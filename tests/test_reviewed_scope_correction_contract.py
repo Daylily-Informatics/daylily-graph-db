@@ -52,6 +52,8 @@ def inventory():
         "subtype": "generic",
         "version": "1.0",
         "euid_prefix": "AGX",
+        "euid_spec_version": None,
+        "record_revision": 1,
     }
     return {
         "sources": [
@@ -144,7 +146,10 @@ def test_migration_replaces_only_the_same_native_function_body():
             source.index(start) : source.index(end, source.index(start)) + len(end)
         ]
 
-    assert body(fresh) == body(upgrade)
+    historical = (root / "schema/pre_adoption_10_1_11/rls.sql").read_text()
+    current = (root / "schema/migrations/20261213_150000_versioned_meridian_issuance.sql").read_text()
+    assert body(historical) == body(upgrade)
+    assert body(fresh) == body(current)
     assert "tapdb-allow-" not in upgrade
     assert "tapdb-transformation:" not in upgrade
     for unchanged in (

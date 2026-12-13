@@ -709,24 +709,50 @@ CREATE INDEX IF NOT EXISTS idx_audit_log_domain_entity
 CREATE INDEX IF NOT EXISTS idx_audit_log_domain_timeline
     ON audit_log(domain_code, issuer_app_code, changed_at DESC);
 
--- Find historical lineage candidates in the selected epoch. Rank all
--- visible revisions of each candidate before deciding endpoint membership.
-CREATE INDEX IF NOT EXISTS idx_audit_lineage_parent_epoch
-    ON audit_log ((json_addl->'after'->>'parent_instance_uid'), (json_addl->>'epoch'))
-    INCLUDE (rel_table_uid_fk)
-    WHERE rel_table_name = 'generic_instance_lineage'
-      AND json_addl->>'format' IN ('tapdb.revision/v1', 'tapdb.adoption/v1');
-CREATE INDEX IF NOT EXISTS idx_audit_lineage_child_epoch
-    ON audit_log ((json_addl->'after'->>'child_instance_uid'), (json_addl->>'epoch'))
-    INCLUDE (rel_table_uid_fk)
-    WHERE rel_table_name = 'generic_instance_lineage'
-      AND json_addl->>'format' IN ('tapdb.revision/v1', 'tapdb.adoption/v1');
-CREATE INDEX IF NOT EXISTS idx_baseline_lineage_parent_epoch
-    ON tapdb_history_baseline ((state->>'parent_instance_uid'), epoch)
+-- RLS must remain in force for each historical candidate. Project
+-- endpoint text so PostgreSQL can use a direct equality index without
+-- pushing JSON extraction below security qualifiers. Group both columns
+-- in one ALTER per table for a single rewrite of retained rows.
+DROP INDEX IF EXISTS idx_audit_lineage_parent_epoch;
+DROP INDEX IF EXISTS idx_audit_lineage_child_epoch;
+DROP INDEX IF EXISTS idx_baseline_lineage_parent_epoch;
+DROP INDEX IF EXISTS idx_baseline_lineage_child_epoch;
+
+ALTER TABLE audit_log
+    ADD COLUMN IF NOT EXISTS lineage_parent_uid TEXT GENERATED ALWAYS AS (
+        CASE WHEN rel_table_name = 'generic_instance_lineage'
+                   AND json_addl->>'format' IN ('tapdb.revision/v1', 'tapdb.adoption/v1')
+             THEN json_addl->'after'->>'parent_instance_uid' END
+    ) STORED,
+    ADD COLUMN IF NOT EXISTS lineage_child_uid TEXT GENERATED ALWAYS AS (
+        CASE WHEN rel_table_name = 'generic_instance_lineage'
+                   AND json_addl->>'format' IN ('tapdb.revision/v1', 'tapdb.adoption/v1')
+             THEN json_addl->'after'->>'child_instance_uid' END
+    ) STORED;
+ALTER TABLE tapdb_history_baseline
+    ADD COLUMN IF NOT EXISTS lineage_parent_uid TEXT GENERATED ALWAYS AS (
+        CASE WHEN rel_table_name = 'generic_instance_lineage'
+             THEN state->>'parent_instance_uid' END
+    ) STORED,
+    ADD COLUMN IF NOT EXISTS lineage_child_uid TEXT GENERATED ALWAYS AS (
+        CASE WHEN rel_table_name = 'generic_instance_lineage'
+             THEN state->>'child_instance_uid' END
+    ) STORED;
+
+CREATE INDEX IF NOT EXISTS idx_audit_lineage_parent_uid
+    ON audit_log (lineage_parent_uid)
     INCLUDE (rel_table_uid_fk)
     WHERE rel_table_name = 'generic_instance_lineage';
-CREATE INDEX IF NOT EXISTS idx_baseline_lineage_child_epoch
-    ON tapdb_history_baseline ((state->>'child_instance_uid'), epoch)
+CREATE INDEX IF NOT EXISTS idx_audit_lineage_child_uid
+    ON audit_log (lineage_child_uid)
+    INCLUDE (rel_table_uid_fk)
+    WHERE rel_table_name = 'generic_instance_lineage';
+CREATE INDEX IF NOT EXISTS idx_baseline_lineage_parent_uid
+    ON tapdb_history_baseline (lineage_parent_uid, epoch)
+    INCLUDE (rel_table_uid_fk)
+    WHERE rel_table_name = 'generic_instance_lineage';
+CREATE INDEX IF NOT EXISTS idx_baseline_lineage_child_uid
+    ON tapdb_history_baseline (lineage_child_uid, epoch)
     INCLUDE (rel_table_uid_fk)
     WHERE rel_table_name = 'generic_instance_lineage';
 

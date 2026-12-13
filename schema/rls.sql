@@ -695,8 +695,9 @@ BEGIN
            OR scope_transition->>'child_euid' IS DISTINCT FROM child_euid
            OR scope_transition->>'parent_tenant' IS DISTINCT FROM parent_tenant::text
            OR scope_transition->>'child_tenant' IS DISTINCT FROM child_tenant::text
+           OR scope_transition->>'record_revision' IS DISTINCT FROM OLD.record_revision::text
            OR scope_transition->>'protected_sha256' IS DISTINCT FROM
-              encode(sha256(convert_to((to_jsonb(OLD) - ARRAY['tenant_id','modified_dt'])::text, 'UTF8')), 'hex')
+              encode(sha256(convert_to((to_jsonb(OLD) - ARRAY['tenant_id','modified_dt','record_revision'])::text, 'UTF8')), 'hex')
            OR (to_jsonb(OLD) - ARRAY['tenant_id','modified_dt','is_deleted']) IS DISTINCT FROM
               (to_jsonb(NEW) - ARRAY['tenant_id','modified_dt','is_deleted'])
            OR jsonb_typeof(scope_transition->'retire') IS DISTINCT FROM 'boolean'
