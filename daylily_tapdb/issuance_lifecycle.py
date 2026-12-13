@@ -21,6 +21,7 @@ from daylily_tapdb.runtime_principal import (
     _seal,
     _target,
     _write_receipt,
+    build_runtime_principal_binding_plan,
     grant_proven_runtime_sequences,
     operator_connection,
 )
@@ -360,13 +361,15 @@ def _plan(
         }
     )
     if role_change:
-        previous = {row["prefix"] for row in bindings}
-        if before.role_prefixes:
-            previous.update(before.role_prefixes.prefixes())
-        if before.external_reference_prefix:
-            previous.add(before.external_reference_prefix)
-        if before.prefix:
-            previous.add(before.prefix)
+        # Historical runtimes can also hold template, stored-row and annotated
+        # allocator grants. The native binding policy owns their classification.
+        previous = {
+            sequence["mapping"]["prefix"]
+            for sequence in build_runtime_principal_binding_plan(connection, cfg)[
+                "sequence_bindings"
+            ].values()
+            if sequence["mapping"]["kind"] == "prefix"
+        }
         displaced = previous - allocators
         if after.prefix:
             displaced.discard(after.prefix)

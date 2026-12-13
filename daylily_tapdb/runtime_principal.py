@@ -1376,7 +1376,9 @@ def set_runtime_identity_access(
             FROM {schema}.generic_instance actor
             JOIN {schema}.generic_template template ON template.uid = actor.template_uid
             WHERE actor.uid = :uid AND actor.euid = :euid
-              AND actor.domain_code = :domain AND actor.issuer_app_code = :actor_owner
+              -- Only the canonical global issuer participates in the resolver's
+              -- cross-issuer grant. An allocation-policy change cannot move it.
+              AND actor.domain_code = :domain AND actor.issuer_app_code = 'daylily-tapdb'
               AND actor.tenant_id IS NULL
               AND actor.polymorphic_discriminator = 'actor_instance'
               AND actor.category = 'actor' AND actor.type = 'user' AND actor.subtype = 'system'
@@ -1394,9 +1396,6 @@ def set_runtime_identity_access(
                     "uid": user_uid,
                     "euid": user_euid,
                     "domain": target["domain_code"],
-                    "actor_owner": profile_from_config(cfg).core_prefix_owner(
-                        target["owner_repo_name"]
-                    ),
                 },
             )
             .mappings()
@@ -1584,6 +1583,7 @@ def set_object_reference_access(
             "enabled": enabled,
             "reason": reason,
         }
+        has_result = apply and result_path.exists()
         if (
             apply
             and isinstance(reviewed, dict)
@@ -1613,6 +1613,12 @@ def set_object_reference_access(
                 raise RuntimePrincipalError(
                     "Object-reference access receipt is stale or names a different request"
                 )
+            if has_result:
+                # A result is replayable only when this exact plan is already
+                # present in the operator-owned enrollment row above.
+                raise RuntimePrincipalError(
+                    "An object-reference result already exists for an unapplied plan"
+                )
             connection.execute(
                 text(f"""
                 INSERT INTO {schema}.{_REFERENCE_ACCESS}
@@ -1626,7 +1632,7 @@ def set_object_reference_access(
                 {**params, "digest": plan["sha256"]},
             )
     result = _seal({**request, "status": "applied", "plan_sha256": plan["sha256"]})
-    if result_path.exists():
+    if has_result:
         if json.loads(result_path.read_text()) != result:
             raise RuntimePrincipalError(
                 "The existing object-reference result names a different request"

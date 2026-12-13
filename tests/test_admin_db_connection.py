@@ -119,6 +119,7 @@ def test_admin_session_scope_sets_search_path(monkeypatch):
         schema_name="tapdb_dev",
     )
     conn = pool_mod.AdminDBConnection(bundle)
+    conn.app_username = "test-operator"
     monkeypatch.setattr(
         "admin.db_metrics.db_username_var",
         type(

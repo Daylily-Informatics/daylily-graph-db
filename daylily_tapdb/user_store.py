@@ -153,17 +153,19 @@ def _get_system_user_template_uid(session: Session) -> int:
             SELECT uid, instance_prefix
             FROM generic_template
             WHERE is_deleted = FALSE
+              AND bstatus = 'active'
+              AND polymorphic_discriminator = 'actor_template'
+              AND tenant_id IS NULL
               AND category = :category
               AND type = :type
               AND subtype = :subtype
               AND version = :version
               AND domain_code = tapdb_current_domain_code()
               AND issuer_app_code = tapdb_current_owner_repo_name()
-              AND upper(NULLIF(instance_prefix, '')) = tapdb_resolve_issuance_prefix('SYS')
-            ORDER BY
-              CASE WHEN bstatus = 'active' THEN 0 ELSE 1 END,
-              uid DESC
-            LIMIT 1
+              -- A Meridian 2 role determines future issuance. The immutable
+              -- definition can retain an earlier policy's declared prefix.
+              AND (tapdb_issuance_policy()->>'version' = '2'
+                   OR instance_prefix = tapdb_resolve_issuance_prefix('SYS'))
             """
         ),
         {

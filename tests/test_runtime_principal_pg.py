@@ -1218,8 +1218,12 @@ def test_native_profile_cutover_retains_rows_and_retires_old_grants(
     principal_database, versioned_issuance_config, attributed_write, tmp_path
 ):
     """Plan and apply as a constrained operator, then issue as the bound tenant."""
-    from sqlalchemy.exc import DBAPIError
+    from dataclasses import replace
 
+    from sqlalchemy.exc import DBAPIError
+    from sqlalchemy.orm import Session
+
+    from daylily_tapdb import user_store
     from daylily_tapdb.issuance import profile_from_config
     from daylily_tapdb.issuance_lifecycle import (
         IssuanceTransitionError,
@@ -1254,13 +1258,19 @@ def test_native_profile_cutover_retains_rows_and_retires_old_grants(
     _install_schema(cfg)
     schema = cfg["schema_name"]
     with rp.operator_connection(cfg, isolation_level="REPEATABLE READ") as connection:
-        # The minimal fixture installs three allocators. Supply every native
+        # The minimal fixture installs three bindings. Supply every native
         # type binding an actual historical TapDB installation would have.
+        for prefix in profile_from_config(cfg).identity_prefixes().values():
+            connection.execute(
+                text(
+                    f'CREATE SEQUENCE IF NOT EXISTS "{schema}".{prefix.lower()}_instance_seq'
+                )
+            )
         connection.execute(
             text(
                 f'INSERT INTO "{schema}".tapdb_identity_prefix_config '
-                '(entity, domain_code, issuer_app_code, prefix) '
-                'VALUES (:entity, :domain, :owner, :prefix) ON CONFLICT DO NOTHING'
+                "(entity, domain_code, issuer_app_code, prefix) "
+                "VALUES (:entity, :domain, :owner, :prefix) ON CONFLICT DO NOTHING"
             ),
             [
                 {
@@ -1269,9 +1279,31 @@ def test_native_profile_cutover_retains_rows_and_retires_old_grants(
                     "owner": cfg["owner_repo_name"],
                     "prefix": prefix,
                 }
-                for entity, prefix in profile_from_config(cfg).identity_prefixes().items()
+                for entity, prefix in profile_from_config(cfg)
+                .identity_prefixes()
+                .items()
             ],
         )
+        apply_transaction_context(
+            connection,
+            replace(_context(cfg), tenant_id=None, allow_global_rows=True),
+            assert_runtime_role=False,
+        )
+        actor_definition = connection.execute(
+            text("""
+                INSERT INTO generic_template
+                    (name, category, type, subtype, version, polymorphic_discriminator,
+                     instance_prefix, bstatus, is_singleton)
+                VALUES ('System user', 'actor', 'user', 'system', '1.0',
+                        'actor_template', 'SYS', 'active', false)
+                RETURNING uid
+            """)
+        ).scalar_one()
+        with Session(connection) as session:
+            old_account, created = user_store.create_or_get(
+                session, login_identifier="old@example.test"
+            )
+            assert created
         original = connection.execute(
             text(f'SELECT uid, euid FROM "{schema}".generic_template ORDER BY uid')
         ).all()
@@ -1292,12 +1324,20 @@ def test_native_profile_cutover_retains_rows_and_retires_old_grants(
     plan = transition_issuance_profile(cfg, **transition)
     assert plan["operation"] == "role-prefix-transition"
     assert {item["prefix"] for item in plan["role_allocators"]} == {
-        "GX", "TX", "LX", "FR", "SA", "SP"
+        "GX",
+        "TX",
+        "LX",
+        "FR",
+        "SA",
+        "SP",
     }
     with pytest.raises(IssuanceTransitionError, match="stale"):
         transition_issuance_profile(
             cfg,
-            **{**transition, "new_profile": {**new_profile, "registry_revision": "different"}},
+            **{
+                **transition,
+                "new_profile": {**new_profile, "registry_revision": "different"},
+            },
             apply=True,
         )
     result = transition_issuance_profile(cfg, **transition, apply=True)
@@ -1309,11 +1349,37 @@ def test_native_profile_cutover_retains_rows_and_retires_old_grants(
     }
     with pytest.raises(IssuanceTransitionError, match="do not replay"):
         transition_issuance_profile(cfg, **transition, apply=True)
-    with rp.operator_connection(updated_cfg, isolation_level="SERIALIZABLE") as connection:
+    with rp.operator_connection(
+        updated_cfg, isolation_level="SERIALIZABLE"
+    ) as connection:
         connection.execute(text(issuance_profile_binding_sql(updated_cfg)))
-        assert connection.execute(
-            text(f'SELECT uid, euid FROM "{schema}".generic_template ORDER BY uid')
-        ).all() == original
+        assert (
+            connection.execute(
+                text(f'SELECT uid, euid FROM "{schema}".generic_template ORDER BY uid')
+            ).all()
+            == original
+        )
+        apply_transaction_context(
+            connection,
+            replace(_context(updated_cfg), tenant_id=None, allow_global_rows=True),
+            assert_runtime_role=False,
+        )
+        with Session(connection) as session:
+            replayed, created = user_store.create_or_get(
+                session, login_identifier="old@example.test"
+            )
+            assert not created and replayed.euid == old_account.euid
+            new_account, created = user_store.create_or_get(
+                session, login_identifier="new@example.test"
+            )
+            assert created
+            assert session.execute(
+                text(
+                    "SELECT template_uid, euid_prefix, euid_spec_version FROM generic_instance "
+                    "WHERE uid = :uid"
+                ),
+                {"uid": new_account.uid},
+            ).one() == (actor_definition, "GX", "2.0.0")
 
     engine = _runtime_engine(updated_cfg)
     try:
@@ -1332,5 +1398,310 @@ def test_native_profile_cutover_retains_rows_and_retires_old_grants(
                 {"tenant": TENANT_A},
             ).one()
             assert tuple(row) == ("TX", "LAB", "2.0.0", "approved-revision")
+    finally:
+        engine.dispose()
+
+
+@pytest.fixture
+def governed_tenant(principal_database, versioned_issuance_config, tmp_path):
+    """One v2 tenant, a distinct canonical user issuer and two reference contracts."""
+    from dataclasses import replace
+
+    from daylily_tapdb.audit_storage import grant_audit_sequences
+    from daylily_tapdb.issuance import profile_from_config
+
+    cfg = {
+        **principal_database,
+        **versioned_issuance_config,
+        "schema_name": principal_database["schema_name"],
+    }
+    rp.bootstrap_runtime_principal(cfg, apply=True)
+    _install_schema(principal_database)
+    profile = profile_from_config(cfg)
+    with rp.operator_connection(cfg, isolation_level="REPEATABLE READ") as connection:
+
+        def global_scope(owner):
+            apply_transaction_context(
+                connection,
+                replace(
+                    _context(cfg),
+                    owner_repo_name=owner,
+                    tenant_id=None,
+                    allow_global_rows=True,
+                ),
+                assert_runtime_role=False,
+            )
+
+        global_scope("daylily-tapdb")
+        connection.execute(text("CREATE SEQUENCE sys_instance_seq"))
+        actor = connection.exec_driver_sql(
+            """
+                WITH actor_definition AS (
+                    INSERT INTO generic_template
+                        (name, category, type, subtype, version,
+                         polymorphic_discriminator, instance_prefix, bstatus)
+                    VALUES ('System account', 'actor', 'user', 'system', '1.0',
+                            'actor_template', 'SYS', 'active') RETURNING uid
+                )
+                INSERT INTO generic_instance
+                    (name, category, type, subtype, version, polymorphic_discriminator,
+                     template_uid, bstatus, json_addl)
+                SELECT 'Account', 'actor', 'user', 'system', '1.0', 'actor_instance',
+                       uid, 'active', '{"role":"operator","is_active":true}'::jsonb
+                FROM actor_definition RETURNING uid, euid
+            """
+        ).one()
+        global_scope(cfg["owner_repo_name"])
+        connection.execute(text(issuance_profile_binding_sql(cfg)))
+        connection.execute(
+            text(
+                "INSERT INTO tapdb_identity_prefix_config "
+                "(domain_code, issuer_app_code, entity, prefix) "
+                "VALUES (:domain, :owner, :entity, :prefix)"
+            ),
+            [
+                {
+                    "entity": entity,
+                    "domain": cfg["domain_code"],
+                    "owner": cfg["owner_repo_name"],
+                    "prefix": prefix,
+                }
+                for entity, prefix in profile.identity_prefixes().items()
+            ],
+        )
+        for app in profile.role_prefixes.prefixes():
+            connection.execute(
+                text(f"CREATE SEQUENCE IF NOT EXISTS {app.lower()}_instance_seq")
+            )
+        grant_audit_sequences(
+            connection, database=cfg["database"], schema=cfg["schema_name"]
+        )
+        references = {
+            version: connection.execute(
+                text("""
+                    INSERT INTO generic_template
+                        (name, category, type, subtype, version,
+                         polymorphic_discriminator, instance_prefix, bstatus)
+                    VALUES ('Object reference', 'reference', 'external_identifier',
+                            'tapdb_object', :version, 'generic_template', 'GX', 'active')
+                    RETURNING uid, euid
+                """),
+                {"version": version},
+            ).one()
+            for version in ("2.0", "3.0")
+        }
+    binding = tmp_path / "runtime.json"
+    rp.bind_runtime_principal(cfg, receipt_path=binding)
+    rp.bind_runtime_principal(cfg, receipt_path=binding, apply=True)
+    return cfg, actor, references
+
+
+def test_governed_issuer_can_grant_and_revoke_only_the_canonical_user_projection(
+    governed_tenant, tmp_path
+):
+    cfg, actor, references = governed_tenant
+    identity = {
+        "user_uid": actor.uid,
+        "user_euid": actor.euid,
+        "enabled": True,
+        "reason": "Grant the existing canonical identity",
+        "receipt_path": tmp_path / "grant.json",
+    }
+    with pytest.raises(rp.RuntimePrincipalError, match="identity is unavailable"):
+        rp.set_runtime_identity_access(
+            cfg, **{**identity, "user_euid": references["2.0"].euid}
+        )
+
+    engine = _runtime_engine(cfg)
+    try:
+
+        def projection():
+            with engine.begin() as connection:
+                apply_transaction_context(connection, _context(cfg))
+                assert (
+                    connection.execute(
+                        text("SELECT count(*) FROM generic_instance WHERE uid=:uid"),
+                        {"uid": actor.uid},
+                    ).scalar_one()
+                    == 0
+                )
+                return connection.execute(
+                    text("SELECT tapdb_resolve_user_authorization(:uid)"),
+                    {"uid": actor.uid},
+                ).scalar_one()
+
+        assert projection() is None
+        plan = rp.set_runtime_identity_access(cfg, **identity)
+        assert plan["identity"]["issuer_app_code"] == "daylily-tapdb"
+        with pytest.raises(rp.RuntimePrincipalError, match="stale"):
+            rp.set_runtime_identity_access(
+                cfg, **{**identity, "reason": "changed"}, apply=True
+            )
+        result = rp.set_runtime_identity_access(cfg, **identity, apply=True)
+        assert result["ordinary_scope_unchanged"] is True
+        assert projection() == {
+            "uid": actor.uid,
+            "euid": actor.euid,
+            "role": "operator",
+            "is_active": True,
+        }
+        with pytest.raises(rp.RuntimePrincipalError, match="do not replay"):
+            rp.set_runtime_identity_access(cfg, **identity, apply=True)
+        revoke = {
+            **identity,
+            "enabled": False,
+            "reason": "End access",
+            "receipt_path": tmp_path / "revoke.json",
+        }
+        rp.set_runtime_identity_access(cfg, **revoke)
+        rp.set_runtime_identity_access(cfg, **revoke, apply=True)
+        assert projection() is None
+    finally:
+        engine.dispose()
+
+
+def test_governed_reference_writer_upgrade_requires_explicit_revocation(
+    governed_tenant, tmp_path
+):
+    cfg, _, references = governed_tenant
+    old = {
+        "template_version": "2.0",
+        "enabled": True,
+        "reason": "Allow historical object targets",
+        "receipt_path": tmp_path / "old.json",
+    }
+    new = {
+        "template_version": "3.0",
+        "enabled": True,
+        "reason": "Allow registered object targets",
+        "receipt_path": tmp_path / "new.json",
+    }
+    with pytest.raises(rp.RuntimePrincipalError, match="template version"):
+        rp.set_object_reference_access(cfg, **{**old, "template_version": "auto"})
+    with pytest.raises(rp.RuntimePrincipalError, match="tenant login"):
+        rp.set_object_reference_access({**cfg, "allow_global_claims": True}, **old)
+    occupied = {**old, "receipt_path": tmp_path / "unrelated.json"}
+    rp.set_object_reference_access(cfg, **occupied)
+    (tmp_path / "unrelated.result.json").write_text("{}")
+    with pytest.raises(rp.RuntimePrincipalError, match="unapplied plan"):
+        rp.set_object_reference_access(cfg, **occupied, apply=True)
+    original = rp.set_object_reference_access(cfg, **old)
+    assert original["previous"] is None
+    assert original["template"]["euid"] == references["2.0"].euid
+    with pytest.raises(rp.RuntimePrincipalError, match="stale"):
+        rp.set_object_reference_access(cfg, **{**old, "reason": "changed"}, apply=True)
+    applied = rp.set_object_reference_access(cfg, **old, apply=True)
+    assert rp.set_object_reference_access(cfg, **old, apply=True) == applied
+    with pytest.raises(rp.RuntimePrincipalError, match="Revoke"):
+        rp.set_object_reference_access(cfg, **new)
+    revoke = {
+        **old,
+        "enabled": False,
+        "reason": "End historical enrollment",
+        "receipt_path": tmp_path / "revoke.json",
+    }
+    rp.set_object_reference_access(cfg, **revoke)
+    rp.set_object_reference_access(cfg, **revoke, apply=True)
+    plan = rp.set_object_reference_access(cfg, **new)
+    assert plan["previous"]["enabled"] is False
+    assert plan["previous"]["template_uid"] == references["2.0"].uid
+    result = rp.set_object_reference_access(cfg, **new, apply=True)
+    assert result["template"] == {
+        "uid": references["3.0"].uid,
+        "euid": references["3.0"].euid,
+        "version": "3.0",
+    }
+    assert result["enabled"] is True
+
+
+def test_singleton_race_has_one_lifetime_winner_per_tenant_and_global_scope(
+    principal_database, tmp_path
+):
+    from concurrent.futures import ThreadPoolExecutor
+    from dataclasses import replace
+    from threading import Barrier
+
+    from sqlalchemy import event
+    from sqlalchemy.orm import Session
+
+    from daylily_tapdb.factory import InstanceFactory, SingletonRetiredError
+    from daylily_tapdb.templates import TemplateManager
+
+    cfg = {
+        **principal_database,
+        "allow_global_claims": True,
+        "additional_tenant_ids": [TENANT_B],
+    }
+    context = replace(_context(cfg), allow_global_rows=True)
+    rp.bootstrap_runtime_principal(cfg, apply=True)
+    _install_schema(cfg)
+    with rp.operator_connection(cfg) as connection:
+        apply_transaction_context(
+            connection, replace(context, tenant_id=None), assert_runtime_role=False
+        )
+        connection.execute(
+            text("""
+                INSERT INTO generic_template
+                    (name, category, type, subtype, version, polymorphic_discriminator,
+                     instance_prefix, bstatus, is_singleton)
+                VALUES ('Inventory', 'set', 'inventory', 'singleton', '1.0',
+                        'generic_template', 'GSE', 'active', true)
+            """)
+        )
+    binding = tmp_path / "singletons.json"
+    rp.bind_runtime_principal(cfg, receipt_path=binding)
+    rp.bind_runtime_principal(cfg, receipt_path=binding, apply=True)
+    engine = _runtime_engine(cfg)
+    factory = InstanceFactory(TemplateManager(), domain_code=cfg["domain_code"])
+
+    def claim(session, tenant):
+        instance = factory.get_or_create_singleton_instance(
+            session,
+            "set/inventory/singleton/1.0/",
+            "Inventory",
+            tenant_id=uuid.UUID(tenant) if tenant else None,
+        )
+        return instance.uid, instance.euid
+
+    race = Barrier(2)
+
+    def compete(index):
+        with Session(engine) as session, session.begin():
+            worker = replace(
+                context,
+                attribution=replace(context.attribution, request_id=f"claim-{index}"),
+            )
+            apply_transaction_context(session, worker)
+
+            @event.listens_for(session, "do_orm_execute")
+            def synchronize_first_inserts(state):
+                # Both initial SELECTs must miss before either writer can win.
+                if state.is_insert:
+                    race.wait(timeout=5)
+
+            return claim(session, TENANT_A)
+
+    try:
+        with ThreadPoolExecutor(max_workers=2) as workers:
+            winners = list(workers.map(compete, range(2)))
+        assert winners[0] == winners[1]
+        with Session(engine) as session, session.begin():
+            apply_transaction_context(session, context)
+            assert claim(session, TENANT_A) == winners[0]
+            other = claim(session, TENANT_B)
+            shared = claim(session, None)
+            assert len({winners[0][0], other[0], shared[0]}) == 3
+            session.execute(
+                text("UPDATE generic_instance SET is_deleted=true WHERE uid=:uid"),
+                {"uid": winners[0][0]},
+            )
+        with Session(engine) as session, session.begin():
+            apply_transaction_context(session, context)
+            with pytest.raises(SingletonRetiredError) as err:
+                claim(session, TENANT_A)
+            retired = err.value.instance
+            assert (retired.uid, retired.euid) == winners[0]
+            assert claim(session, TENANT_B) == other
+            assert claim(session, None) == shared
     finally:
         engine.dispose()

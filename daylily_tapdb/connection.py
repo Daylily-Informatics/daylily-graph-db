@@ -43,8 +43,9 @@ For write operations:
 import logging
 from contextlib import contextmanager
 from typing import Generator, Optional
+from urllib.parse import quote
 
-from sqlalchemy import MetaData, create_engine, text
+from sqlalchemy import MetaData, create_engine
 from sqlalchemy.ext.automap import automap_base
 from sqlalchemy.orm import Session, sessionmaker
 
@@ -202,8 +203,7 @@ class TAPDBConnection:
                 _attach_aurora_password_provider,
             )
 
-            # For Aurora, db_hostname must be the cluster endpoint (host:port
-            # or just host).
+            # The transport port may differ from the IAM signing port.
             if not db_hostname:
                 raise ValueError(
                     "db_hostname (Aurora cluster endpoint) is required "
@@ -229,7 +229,7 @@ class TAPDBConnection:
                 server_port=server_port,
                 defer_credentials=True,
             )
-        elif engine_type in {"local", "compose"}:
+        else:
             if not db_hostname:
                 raise ValueError(
                     f"db_hostname is required when engine_type={engine_type!r}"
@@ -238,15 +238,16 @@ class TAPDBConnection:
                 raise ValueError(
                     f"db_pass is required when engine_type={engine_type!r}"
                 )
-            if not db_user:
-                raise ValueError(
-                    f"db_user is required when engine_type={engine_type!r}"
-                )
             if not db_name:
                 raise ValueError(
                     f"db_name is required when engine_type={engine_type!r}"
                 )
-            self._db_url = f"{db_url_prefix}{db_user}:{db_pass}@{db_hostname}/{db_name}"
+            # Credentials can contain URL delimiters. Never let them change
+            # the configured endpoint or get interpreted as URL parameters.
+            self._db_url = (
+                f"{db_url_prefix}{quote(db_user, safe='')}:{quote(db_pass, safe='')}"
+                f"@{db_hostname}/{db_name}"
+            )
 
         # Create engine with connection pooling
         self.engine = create_engine(
@@ -285,93 +286,8 @@ class TAPDBConnection:
     def _is_postgresql_session(session: Session) -> bool:
         return is_postgresql_session(session)
 
-    def _execute_session_setting(
-        self,
-        session: Session,
-        statement: str,
-        params: Optional[dict[str, object]] = None,
-        *,
-        use_savepoint: bool,
-        warning: str,
-    ) -> bool:
-        """Execute required context SQL; any failure aborts the transaction."""
-        del use_savepoint, warning
-        session.execute(text(statement), params or {})
-        return True
-
-    def _set_session_timezone_utc(self, session: Session, *, local: bool) -> None:
-        """Intentionally leave the session timezone unchanged.
-
-        TAPDB timestamps are DB-managed `TIMESTAMP WITH TIME ZONE` values backed by
-        `CURRENT_TIMESTAMP`/`NOW()` defaults and triggers, so mutating the session
-        TimeZone is not required for storage correctness and breaks some
-        PostgreSQL-compatible backends.
-        """
-        return
-
-    def _set_session_username(self, session: Session) -> None:
-        """Set the per-transaction username for audit logging (no commit)."""
-        self._execute_session_setting(
-            session,
-            "SET LOCAL session.current_username = :username",
-            {"username": self.app_username},
-            use_savepoint=True,
-            warning="Could not set session username",
-        )
-
-    def _set_session_domain_code(self, session: Session, *, local: bool) -> None:
-        """Set the domain code and owner repo name seen by SQL triggers."""
-        if not self._is_postgresql_session(session):
-            return
-        dc_stmt = (
-            "SET LOCAL session.current_domain_code = :code"
-            if local
-            else "SET session.current_domain_code = :code"
-        )
-        owner_stmt = (
-            "SET LOCAL session.current_owner_repo_name = :code"
-            if local
-            else "SET session.current_owner_repo_name = :code"
-        )
-        self._execute_session_setting(
-            session,
-            dc_stmt,
-            {"code": self.domain_code or ""},
-            use_savepoint=local,
-            warning="Could not set session domain code",
-        )
-        self._execute_session_setting(
-            session,
-            owner_stmt,
-            {"code": self.owner_repo_name or ""},
-            use_savepoint=local,
-            warning="Could not set session owner repo name",
-        )
-
-    def _set_session_search_path(self, session: Session, *, local: bool) -> None:
-        """Set the PostgreSQL search_path for TAPDB runtime queries."""
-        if not self._is_postgresql_session(session):
-            return
-        if not self.schema_name:
-            raise ValueError("schema_name is required for PostgreSQL TAPDB sessions.")
-        self._execute_session_setting(
-            session,
-            "SELECT set_config('search_path', :schema_name, :is_local)",
-            {"schema_name": self.schema_name, "is_local": local},
-            use_savepoint=local,
-            warning="Could not set session search_path",
-        )
-
     def get_session(self) -> Session:
-        """
-        Get a new session.
-
-        Note: this does NOT set the audit username because Phase 2 requires
-        `SET LOCAL`, which is per-transaction. Prefer `session_scope()`.
-
-        Returns:
-            New SQLAlchemy Session (caller must close)
-        """
+        """Reject unscoped sessions. Use session_scope for transaction attribution."""
         raise RuntimeError(
             "get_session() cannot establish a fail-closed transaction context; "
             "use session_scope()"
@@ -420,13 +336,14 @@ class TAPDBConnection:
                 # Auto-commits on success, rolls back on exception
         """
         session = self._Session()
-        trans = session.begin()
+        trans = None
         try:
-            if self._is_postgresql_session(session) and not self.schema_name:
-                raise ValueError(
-                    "schema_name is required for PostgreSQL TAPDB sessions."
-                )
+            trans = session.begin()
             if self._is_postgresql_session(session):
+                if not self.schema_name:
+                    raise ValueError(
+                        "schema_name is required for PostgreSQL TAPDB sessions."
+                    )
                 self.install_transaction_context(session)
             yield session
             if commit:
@@ -434,7 +351,8 @@ class TAPDBConnection:
             else:
                 trans.rollback()
         except Exception:
-            trans.rollback()
+            if trans is not None:
+                trans.rollback()
             raise
         finally:
             session.close()

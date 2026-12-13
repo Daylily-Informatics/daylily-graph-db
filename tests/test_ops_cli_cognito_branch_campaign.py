@@ -93,9 +93,10 @@ def test_selected_daycog_file_requires_flat_identity(
 def test_expected_port_and_uri_validation_variants(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(cognito, "get_db_config", lambda: {"ui_port": "invalid"})
-    with pytest.raises(RuntimeError, match="target.ui_port"):
-        cognito._resolve_expected_ui_port()
+    for invalid_port in ("invalid", "0", "65536", "-2", "²"):
+        monkeypatch.setattr(cognito, "get_db_config", lambda: {"ui_port": invalid_port})
+        with pytest.raises(RuntimeError, match="target.ui_port"):
+            cognito._resolve_expected_ui_port()
     monkeypatch.setattr(cognito, "_resolve_expected_ui_port", lambda: (8911, "cfg"))
     assert cognito._validate_bound_cognito_uris({}) == (8911, "cfg", [], [])
     for invalid in ("broken", "http://remote.example/logout"):
@@ -112,6 +113,28 @@ def test_expected_port_and_uri_validation_variants(
             {"COGNITO_LOGOUT_URL": f"https://{local}/"}
         )
         assert "port 443" in errors[0]
+
+
+@pytest.mark.parametrize(
+    "authority",
+    [
+        "example.com:0",
+        "example.com:65536",
+        "example.com:bad",
+        "[::",
+        ":8443",
+        "a:b@example.com",
+    ],
+)
+def test_invalid_callback_fails_before_binding_and_does_not_echo_credential(
+    authority, monkeypatch
+):
+    monkeypatch.setattr(cognito, "_resolve_expected_ui_port", lambda: (8911, "cfg"))
+    with pytest.raises(RuntimeError, match="COGNITO_CALLBACK_URL") as exc:
+        cognito._write_auth_binding_to_tapdb_config(
+            _ctx_values(COGNITO_CALLBACK_URL=f"https://{authority}/auth/callback")
+        )
+    assert authority not in str(exc.value)
 
 
 @pytest.mark.parametrize("root", [None, [], {}, {"target": []}])
@@ -328,6 +351,21 @@ def test_required_client_and_actor_failures(
         cognito._ensure_actor_user_row(
             Environment.target, attribution=attributed_write, email="USER@example.com"
         )
+    monkeypatch.setattr(
+        cognito,
+        "create_or_get",
+        lambda *_a, **_k: (SimpleNamespace(is_active=True, role="admin"), False),
+    )
+    with pytest.raises(RuntimeError, match="has role 'admin', requested 'user'"):
+        cognito._ensure_actor_user_row(
+            Environment.target, attribution=attributed_write, email="USER@example.com"
+        )
+    cognito._ensure_actor_user_row(
+        Environment.target,
+        attribution=attributed_write,
+        email="USER@example.com",
+        role="admin",
+    )
 
 
 @pytest.mark.parametrize("command", ["setup", "setup-with-google"])
@@ -701,8 +739,13 @@ def test_config_fix_flow_and_add_user_branches(
 
     monkeypatch.setattr(cognito, "_ensure_actor_user_row", ensure_actor)
     monkeypatch.setattr(cognito, "_daycog_config_path", lambda: tmp_path / "daycog")
+    with pytest.raises(typer.BadParameter, match="Email is required"):
+        cognito.cognito_add_user(
+            email=" ", password="pw", role="user", display_name=None, no_verify=False
+        )
+    assert not daycog_calls
     cognito.cognito_add_user(
-        email="user@example.com",
+        email=" USER@EXAMPLE.COM ",
         password="pw",
         role="admin",
         display_name="User",
@@ -715,6 +758,7 @@ def test_config_fix_flow_and_add_user_branches(
         display_name=None,
         no_verify=False,
     )
+    assert daycog_calls[0][:2] == ["add-user", "user@example.com"]
     assert "--no-verify" in daycog_calls[0]
     assert "--no-verify" not in daycog_calls[1]
 
@@ -755,6 +799,8 @@ def test_add_user_requires_authenticated_operator_before_daycog(monkeypatch):
         ("pool", "pool-id", "tapdb", None, "--pool-name"),
         ("pool", None, None, None, "--client-name"),
         ("pool", None, "tapdb", "app-id", "--client-name"),
+        (" ", None, "tapdb", None, "--pool-name"),
+        ("pool", None, None, " ", "--client-name"),
     ],
 )
 def test_config_commands_require_exact_selectors(
@@ -769,3 +815,19 @@ def test_config_commands_require_exact_selectors(
             region="region",
             profile="profile",
         )
+
+
+@pytest.mark.parametrize("setting", ["profile", "region"])
+def test_no_implicit_cloud_context_for_auth_config(monkeypatch, setting):
+    values = dict(profile="explicit", region="explicit")
+    values[setting] = " "
+    with pytest.raises(RuntimeError, match="--profile and --region"):
+        cognito.cognito_config_create(
+            pool_name="pool",
+            pool_id=None,
+            client_name="tapdb",
+            client_id=None,
+            **values,
+        )
+    with pytest.raises(RuntimeError, match=f"--{setting}"):
+        cognito._resolve_pool_command_context(Environment.target, **values)

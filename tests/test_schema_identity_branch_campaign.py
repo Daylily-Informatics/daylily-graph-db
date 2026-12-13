@@ -138,16 +138,19 @@ def test_branch_campaign_connection_search_path_and_cleanup_fail_closed(
     )
     connection = connection_module.TAPDBConnection(**_connection_kwargs())
 
-    sqlite_session = SimpleNamespace(
-        bind=SimpleNamespace(dialect=SimpleNamespace(name="sqlite"))
-    )
-    assert connection._set_session_search_path(sqlite_session, local=True) is None
+    from unittest.mock import MagicMock
 
-    postgres_session = SimpleNamespace(
-        bind=SimpleNamespace(dialect=SimpleNamespace(name="postgresql"))
-    )
+    session = MagicMock()
+    session.bind.dialect.name = "sqlite"
+    connection._Session = lambda: session
+    with connection.session_scope():
+        session.execute.assert_not_called()
+    session.bind.dialect.name = "postgresql"
     with pytest.raises(ValueError, match="schema_name is required"):
-        connection._set_session_search_path(postgres_session, local=True)
+        with connection.session_scope():
+            pytest.fail("A PostgreSQL session cannot run without an explicit schema")
+    session.execute.assert_not_called()
+    assert session.close.call_count == 2
 
     assert connection.__exit__(RuntimeError, RuntimeError("body failed"), None) is False
     assert engine.error is not None

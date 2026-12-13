@@ -1378,3 +1378,78 @@ def test_signup_and_password_challenge_and_regular_success_paths(client, monkeyp
         },
     )
     assert "Password changed successfully" in response.text
+
+
+@pytest.mark.parametrize(
+    "username,password,user",
+    [
+        (" ", "entered", None),
+        ("person", "", None),
+        ("person", "entered", {"email": None}),
+    ],
+)
+def test_login_missing_credentials_cannot_reach_the_identity_provider(
+    client, monkeypatch, username, password, user
+):
+    def lookup(value):
+        assert value and password
+        return user
+
+    monkeypatch.setattr(auth_routes, "get_user_by_username", lookup)
+    monkeypatch.setattr(
+        auth_routes,
+        "authenticate_with_cognito",
+        lambda *_: pytest.fail("invalid credentials"),
+    )
+    response = client.post("/login", data={"username": username, "password": password})
+    assert response.status_code == 200
+    assert "Invalid username or password" in response.text
+
+
+def test_login_refuses_a_challenge_without_a_provider_session(client, monkeypatch):
+    monkeypatch.setattr(auth_routes, "get_user_by_username", lambda _: None)
+    monkeypatch.setattr(
+        auth_routes,
+        "authenticate_with_cognito",
+        lambda *_: {"challenge": "NEW_PASSWORD_REQUIRED"},
+    )
+    monkeypatch.setattr(
+        auth_routes,
+        "get_or_create_user_from_email",
+        lambda *a, **kw: pytest.fail("unverified user"),
+    )
+    response = client.post(
+        "/login",
+        data={"username": "person@example.test", "password": "temporary"},
+        follow_redirects=False,
+    )
+    assert "Missing Cognito challenge session" in response.text
+    assert (
+        client.get("/change-password", follow_redirects=False).headers["location"]
+        == "/login"
+    )
+
+
+def test_successful_login_discards_prior_challenge_state_after_auditing(monkeypatch):
+    request = SimpleNamespace(
+        session={
+            "cognito_challenge": "NEW_PASSWORD_REQUIRED",
+            "cognito_challenge_session": "pending",
+            "cognito_challenge_display_name": "Earlier account",
+            "oauth_next": "/pending",
+        }
+    )
+
+    def record(uid):
+        assert uid == 37
+        assert "user_uid" not in request.session
+
+    monkeypatch.setattr(auth_routes, "update_last_login", record)
+    auth_routes._start_authenticated_session(
+        request, {"uid": 37}, "current@example.test", "access"
+    )
+    assert request.session == {
+        "user_uid": 37,
+        "cognito_username": "current@example.test",
+        "cognito_access_token": "access",
+    }

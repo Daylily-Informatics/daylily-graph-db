@@ -455,7 +455,6 @@ def test_db_pool_helpers_cover_engine_build_session_scope_and_dispose(
 ):
     assert pool_mod._parse_bool("yes", default=False) is True
     assert pool_mod._parse_bool("wat", default=True) is True
-    assert pool_mod._audit_username_for_session("") == "unknown"
 
     class _Trans:
         def __init__(self):
@@ -500,6 +499,9 @@ def test_db_pool_helpers_cover_engine_build_session_scope_and_dispose(
         schema_name="tapdb_unit",
     )
     conn = pool_mod.AdminDBConnection(bundle)
+    with pytest.raises(ValueError, match="actor"):
+        with conn.session_scope():
+            pytest.fail("Missing actors must not borrow a pooled session")
     conn.app_username = "admin"
     monkeypatch.setattr(
         "admin.db_metrics.db_username_var",
@@ -511,9 +513,13 @@ def test_db_pool_helpers_cover_engine_build_session_scope_and_dispose(
     assert session.trans.commits == 1
     assert session.closed == 1
 
-    caplog.clear()
-    pool_mod._set_audit_username(_Session(explode=True), "admin")
-    assert "Could not set session audit username" in caplog.text
+    session.explode = True
+    session.bind = SimpleNamespace(dialect=SimpleNamespace(name="postgresql"))
+    with pytest.raises(RuntimeError, match="bad set local"):
+        with conn.session_scope(commit=True):
+            pytest.fail("A failed context install must not reach application code")
+    assert session.trans.rollbacks == 1
+    assert session.closed == 2
 
     captured = {}
     monkeypatch.setattr(

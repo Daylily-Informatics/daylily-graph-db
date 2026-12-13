@@ -223,10 +223,13 @@ def _start_password_challenge(
     display_name: str | None = None,
 ) -> RedirectResponse:
     """Store only the pending challenge. No TapDB session exists yet."""
+    challenge = result.get("session")
+    if not isinstance(challenge, str) or not challenge.strip():
+        raise RuntimeError("Missing Cognito challenge session. Please sign in again.")
     request.session.clear()
     request.session.update(
         cognito_challenge="NEW_PASSWORD_REQUIRED",
-        cognito_challenge_session=result["session"],
+        cognito_challenge_session=challenge,
         cognito_username=username,
         cognito_challenge_display_name=display_name,
     )
@@ -252,6 +255,19 @@ def _provision_authenticated_account(
         display_name=display_name,
         role="user",
         attribution=_cognito_attribution(claims["sub"]),
+    )
+
+
+def _start_authenticated_session(
+    request: Request, user: dict[str, Any], username: str, access_token: str
+) -> None:
+    """Record the login before replacing any pending challenge or OAuth state."""
+    update_last_login(user["uid"])
+    request.session.clear()
+    request.session.update(
+        user_uid=user["uid"],
+        cognito_username=username,
+        cognito_access_token=access_token,
     )
 
 
@@ -348,17 +364,11 @@ def create_tapdb_gui_auth_router(*, templates: Environment) -> APIRouter:
                 "login.html",
                 error=f"OAuth login failed: {exc}",
             )
-        request.session["user_uid"] = user["uid"]
-        request.session["cognito_username"] = profile["email"]
-        if tokens.get("access_token"):
-            request.session["cognito_access_token"] = tokens["access_token"]
-        request.session.pop("cognito_challenge", None)
-        request.session.pop("cognito_challenge_session", None)
-        update_last_login(user["uid"])
-        return RedirectResponse(
-            _safe_next_path(request, request.session.pop("oauth_next", "")),
-            status_code=302,
+        destination = _safe_next_path(request, request.session.get("oauth_next", ""))
+        _start_authenticated_session(
+            request, user, profile["email"], tokens["access_token"]
         )
+        return RedirectResponse(destination, status_code=302)
 
     @router.get("/login", response_class=HTMLResponse)
     async def login_page(request: Request, error: str | None = None):
@@ -375,10 +385,16 @@ def create_tapdb_gui_auth_router(*, templates: Environment) -> APIRouter:
         form = await _form(request)
         identity = form.get("username", "").strip()
         password = form.get("password", "")
-        user = get_user_by_username(identity)
-        cognito_username = str(user.get("email") if user else identity)
         try:
+            if not identity or not password:
+                raise ValueError("Missing login credentials")
+            user = get_user_by_username(identity)
+            cognito_username = user.get("email") if user else identity
+            if not cognito_username:
+                raise ValueError("Login has no Cognito email")
             auth_result = authenticate_with_cognito(cognito_username, password)
+            if auth_result.get("challenge") == "NEW_PASSWORD_REQUIRED":
+                return _start_password_challenge(request, auth_result, cognito_username)
         except ValueError:
             return _render_auth(
                 templates,
@@ -393,8 +409,6 @@ def create_tapdb_gui_auth_router(*, templates: Environment) -> APIRouter:
                 "login.html",
                 error=f"Authentication error: {exc}",
             )
-        if auth_result.get("challenge") == "NEW_PASSWORD_REQUIRED":
-            return _start_password_challenge(request, auth_result, cognito_username)
         access_token = str(auth_result.get("access_token") or "")
         if not access_token:
             request.session.clear()
@@ -417,11 +431,7 @@ def create_tapdb_gui_auth_router(*, templates: Environment) -> APIRouter:
                         f"TapDB user: {exc}"
                     ),
                 )
-        update_last_login(user["uid"])
-        request.session.clear()
-        request.session["user_uid"] = user["uid"]
-        request.session["cognito_username"] = cognito_username
-        request.session["cognito_access_token"] = access_token
+        _start_authenticated_session(request, user, cognito_username, access_token)
         destination = "/change-password" if user.get("require_password_change") else "/"
         return RedirectResponse(_gui_url(request, destination), status_code=302)
 
@@ -476,11 +486,7 @@ def create_tapdb_gui_auth_router(*, templates: Environment) -> APIRouter:
                 "signup.html",
                 error=f"Account creation failed: {exc}",
             )
-        update_last_login(user["uid"])
-        request.session.clear()
-        request.session["user_uid"] = user["uid"]
-        request.session["cognito_username"] = email
-        request.session["cognito_access_token"] = access_token
+        _start_authenticated_session(request, user, email, access_token)
         return RedirectResponse(_gui_url(request, "/"), status_code=302)
 
     @router.get("/logout")
@@ -560,13 +566,11 @@ def create_tapdb_gui_auth_router(*, templates: Environment) -> APIRouter:
                     access_token,
                     display_name=request.session.get("cognito_challenge_display_name"),
                 )
-                update_last_login(authenticated["uid"])
+                _start_authenticated_session(
+                    request, authenticated, username, access_token
+                )
             except Exception as exc:
                 return render_error(f"Password update failed: {exc}")
-            request.session.clear()
-            request.session["user_uid"] = authenticated["uid"]
-            request.session["cognito_username"] = username
-            request.session["cognito_access_token"] = access_token
             return RedirectResponse(_gui_url(request, "/"), status_code=302)
         if not current_password:
             return render_error("Current password is required")

@@ -259,14 +259,24 @@ def test_runtime_helper_branches_and_cache_cleanup(caplog):
             self.executed = True
 
     sqlite_session = _SessionNoPostgres()
-    runtime_mod._set_search_path(sqlite_session, "tapdb")
+    runtime_mod.apply_transaction_context(
+        sqlite_session,
+        runtime_mod.TapdbTransactionContext(
+            config_identity="/tmp/audit.yaml",
+            schema_name="tapdb",
+            domain_code="Z",
+            owner_repo_name="daylily-tapdb",
+            tenant_id=None,
+            actor="operator",
+        ),
+    )
     assert sqlite_session.executed is False
 
     class _Engine:
         def dispose(self):
             raise RuntimeError("dispose failed")
 
-    runtime_mod._bundles[("cfg", "schema")] = runtime_mod.RuntimeBundle(
+    runtime_mod._bundles["cfg"] = runtime_mod.RuntimeBundle(
         config_path="cfg",
         target_name="target",
         engine=_Engine(),

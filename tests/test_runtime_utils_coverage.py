@@ -267,12 +267,26 @@ def test_runtime_helpers_handle_non_postgres_and_rollback_paths(caplog):
         bind = SimpleNamespace(dialect=SimpleNamespace(name="postgresql"))
 
         def execute(self, stmt, params=None):
-            if params and "username" in params:
-                raise RuntimeError("audit unavailable")
-            events.append("execute")
+            settings = dict(json.loads(params["settings"]))
+            assert settings["session.current_username"] == "user@example.com"
+            raise RuntimeError("audit unavailable")
 
+    events.clear()
+    db = runtime_mod.RuntimeDBConnection(
+        runtime_mod.RuntimeBundle(
+            config_path=bundle.config_path,
+            target_name=bundle.target_name,
+            engine=bundle.engine,
+            SessionFactory=AuditFailSession,
+            cfg={"domain_code": "Z", "owner_repo_name": "test-owner"},
+            schema_name=bundle.schema_name,
+        )
+    )
+    db.app_username = "user@example.com"
     with pytest.raises(RuntimeError, match="audit unavailable"):
-        runtime_mod._set_audit_username(AuditFailSession(), "user@example.com")
+        with db.session_scope(commit=True):
+            pytest.fail("A failed context install must not reach application code")
+    assert events == ["rollback", "close"]
 
 
 def test_runtime_engine_cache_key_includes_schema(monkeypatch):
@@ -497,7 +511,7 @@ def test_runtime_clear_cache_logs_dispose_errors(caplog):
         def dispose(self):
             raise RuntimeError("dispose failed")
 
-    runtime_mod._bundles[("/tmp/cfg.yaml", "tapdb_s")] = runtime_mod.RuntimeBundle(
+    runtime_mod._bundles["/tmp/cfg.yaml"] = runtime_mod.RuntimeBundle(
         config_path="/tmp/cfg.yaml",
         target_name="target",
         engine=BadEngine(),

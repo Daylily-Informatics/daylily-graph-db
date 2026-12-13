@@ -224,11 +224,18 @@ def _schema_and_templates(pg_instance):
 
 
 def test_registered_base23_issuance_persists_the_original_binding(
-    pg_instance, versioned_issuance_config
+    pg_instance, versioned_issuance_config, tmp_path
 ):
     from meridian_euid import base23
 
     from daylily_tapdb.audit_storage import grant_audit_sequences
+    from daylily_tapdb.backup.receipts import Actor, write_receipt
+    from daylily_tapdb.backup.source_contract import capture_source_contract
+    from daylily_tapdb.identity_inventory import IdentityInventoryError
+    from daylily_tapdb.identity_prefix_inventory import (
+        capture_prefix_usage,
+        project_source_contract_prefix,
+    )
     from daylily_tapdb.issuance import issuance_profile_binding_sql, profile_from_config
 
     cfg = dict(versioned_issuance_config, schema_name=pg_instance["schema_name"])
@@ -263,6 +270,8 @@ def test_registered_base23_issuance_persists_the_original_binding(
             "CREATE SEQUENCE IF NOT EXISTS gx_instance_seq; "
             "CREATE SEQUENCE tx_instance_seq START WITH 9223372036854775807; "
             "CREATE SEQUENCE lx_instance_seq; "
+            "CREATE SEQUENCE sp_instance_seq; "
+            "CREATE SEQUENCE sa_instance_seq; "
             "CREATE SEQUENCE fr_instance_seq START WITH 9007199254740993"
         )
         grant_audit_sequences(
@@ -297,6 +306,14 @@ def test_registered_base23_issuance_persists_the_original_binding(
             ),
             {"parent": instances[0], "child": instances[1]},
         )
+        assert connection.execute(
+            text(
+                "SELECT lineage_parent_uid, lineage_child_uid FROM audit_log "
+                "WHERE rel_table_name='generic_instance_lineage' "
+                "AND issuer_app_code=:owner"
+            ),
+            {"owner": cfg["owner_repo_name"]},
+        ).one() == (str(instances[0]), str(instances[1]))
         for table, prefix, count in (
             ("generic_template", "TX", 1),
             ("generic_instance", "FR", 2),
@@ -319,6 +336,80 @@ def test_registered_base23_issuance_persists_the_original_binding(
                 assert row.euid_registry_revision == profile.registry_revision
                 assert row.decoded == row.euid_seq
                 assert row.euid == base23.format(row.euid_site, prefix, row.euid_seq)
+
+    # A registered SITE distinct from the operating domain must not hide
+    # audit references in either live discovery or archived evidence.
+    with engine.begin() as connection:
+        target = _mapped_migration_target(
+            connection,
+            dict(
+                _migration_target(pg_instance),
+                owner_repo_name=cfg["owner_repo_name"],
+                issuance_profile=cfg["issuance_profile"],
+            ),
+        )
+        source = capture_source_contract(
+            connection,
+            schema_name=cfg["schema_name"],
+            target=target,
+            source_version="15.0.0",
+        )
+        journal = tmp_path.resolve() / "reservations"
+        journal.mkdir()
+        exact = source["sequence_inventory"]["target"]
+        sequence = next(
+            item
+            for item in source["sequence_inventory"]["sequences"]
+            if item["name"] == "lx_instance_seq"
+        )
+        floor = {
+            "name": sequence["name"],
+            "value": sequence["allocated_floor"],
+            "source": "retained",
+        }
+        for named in (dict(exact, database="other"), exact):
+            write_receipt(
+                journal,
+                operation="sequence_advance",
+                status="succeeded",
+                actor=Actor(surface="cli", username="pytest"),
+                detail={"target": named, "floors": [floor]},
+            )
+        live = capture_prefix_usage(
+            connection,
+            schema_name=cfg["schema_name"],
+            target=target,
+            prefix="LX",
+            allocation_receipts_dirs=[journal],
+        )
+        assert live["has_journal_reservations"]
+        assert [
+            r["floors"] for r in live["allocation_journals"][0]["reservations"]
+        ] == [[floor]]
+    archived = project_source_contract_prefix(source, prefix="LX")
+    for report in (live, archived):
+        assert report["domain_code"] == "Z"
+        assert report["stored_identities"] == [
+            {
+                "table": "generic_instance_lineage",
+                "owner": cfg["owner_repo_name"],
+                "count": 1,
+                "highest_assigned_sequence": 1,
+            }
+        ]
+        assert report["audit_references"] == [{"table": "audit_log", "count": 1}]
+        assert [entry["name"] for entry in report["native_sequences"]] == [
+            "lx_instance_seq"
+        ]
+    audits = source["identity_inventory"]["tables"]["audit_log"]["rows"].values()
+    edge = next(
+        row["identity"]
+        for row in audits
+        if row["identity"]["rel_table_name"] == "generic_instance_lineage"
+    )
+    edge["rel_table_name"] = "generic_template"
+    with pytest.raises(IdentityInventoryError, match="Unresolved archived"):
+        project_source_contract_prefix(source, prefix="LX")
 
 
 def test_postgresql_separate_sessions_claim_one_global_identity(pg_instance):
@@ -1284,6 +1375,15 @@ def test_cli_migration_preflight_apply_and_second_run_noop(pg_instance, tmp_path
                 "Sparse soft-deleted identity successor",
                 create_children=False,
             )
+            edge_uid = session.execute(
+                text(
+                    "INSERT INTO generic_instance_lineage "
+                    "(name, polymorphic_discriminator, parent_instance_uid, child_instance_uid) "
+                    "VALUES ('Sparse lineage', 'generic_instance_lineage', :parent, :child) "
+                    "RETURNING uid"
+                ),
+                {"parent": first_uid, "child": second.uid},
+            ).scalar_one()
             second.is_deleted = True
             second_uid = second.uid
             second_euid_seq = second.euid_seq
@@ -1294,6 +1394,20 @@ def test_cli_migration_preflight_apply_and_second_run_noop(pg_instance, tmp_path
         _set_operator_context(
             connection, pg_instance["schema_name"], "migration:test-preflight"
         )
+        # The released pre-15 schema has the audit history and no derived
+        # endpoint columns. Keep the original revision intact through DDL.
+        for table in ("audit_log", "tapdb_history_baseline"):
+            connection.exec_driver_sql(
+                f"ALTER TABLE {table} DROP COLUMN lineage_parent_uid, "
+                "DROP COLUMN lineage_child_uid"
+            )
+        edge_before = connection.execute(
+            text(
+                "SELECT json_addl FROM audit_log WHERE rel_table_name='generic_instance_lineage' "
+                "AND rel_table_uid_fk=:edge_uid"
+            ),
+            {"edge_uid": edge_uid},
+        ).scalar_one()
         before = connection.execute(
             text(
                 "SELECT uid, euid, euid_prefix, euid_seq, machine_uuid, "
@@ -1315,7 +1429,8 @@ def test_cli_migration_preflight_apply_and_second_run_noop(pg_instance, tmp_path
             text(
                 "DELETE FROM _tapdb_migrations WHERE filename IN "
                 "('20260902_010000_natural_identity_and_owner_uniqueness.sql', "
-                "'20260902_010100_legacy_outbox_message_conversion.sql')"
+                "'20260902_010100_legacy_outbox_message_conversion.sql', "
+                "'20261213_150000_versioned_meridian_issuance.sql')"
             )
         )
 
@@ -1337,7 +1452,7 @@ def test_cli_migration_preflight_apply_and_second_run_noop(pg_instance, tmp_path
     )
     assert dry.exit_code == 0, dry.output
     preflight = json.loads(preflight_path.read_text(encoding="utf-8"))
-    assert len(preflight["pending_migrations"]) == 2
+    assert len(preflight["pending_migrations"]) == 3
     assert preflight["target"]["config_identity"] == str(pg_instance["config_path"])
 
     applied = runner.invoke(
@@ -1368,6 +1483,15 @@ def test_cli_migration_preflight_apply_and_second_run_noop(pg_instance, tmp_path
         _set_operator_context(
             connection, pg_instance["schema_name"], "migration:test-postflight"
         )
+        edge_after = connection.execute(
+            text(
+                "SELECT json_addl, lineage_parent_uid, lineage_child_uid "
+                "FROM audit_log WHERE rel_table_name='generic_instance_lineage' "
+                "AND rel_table_uid_fk=:edge_uid"
+            ),
+            {"edge_uid": edge_uid},
+        ).one()
+        assert edge_after == (edge_before, str(first_uid), str(second_uid))
         after = connection.execute(
             text(
                 "SELECT uid, euid, euid_prefix, euid_seq, machine_uuid, "

@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Generator, Optional
 
-from sqlalchemy import create_engine, text
+from sqlalchemy import create_engine
 from sqlalchemy.engine import URL, Engine
 from sqlalchemy.orm import Session, sessionmaker
 
@@ -54,64 +54,11 @@ def _audit_username_for_session(value: Optional[str]) -> str:
     return normalized
 
 
-def _set_audit_username(session: Session, username: Optional[str]) -> None:
-    """Set required audit attribution or fail closed."""
-    session.execute(
-        "SET LOCAL session.current_username = :username",
-        {"username": _audit_username_for_session(username)},
-    )
-
-
 def _require_schema_name(cfg: dict[str, str]) -> str:
     schema_name = str(cfg.get("schema_name") or "").strip()
     if not schema_name:
         raise RuntimeError("TapDB target config is missing required field: schema_name")
     return schema_name
-
-
-def _set_search_path(session: Session, schema_name: str) -> None:
-    """Set per-transaction PostgreSQL search_path for runtime queries."""
-    bind = getattr(session, "bind", None)
-    dialect = getattr(bind, "dialect", None)
-    dialect_name = str(getattr(dialect, "name", "") or "").strip().lower()
-    if dialect_name != "postgresql":
-        return
-    session.execute(
-        text("SELECT set_config('search_path', :schema_name, true)"),
-        {"schema_name": schema_name},
-    )
-
-
-def _set_identity_scope(session: Session, cfg: dict[str, str]) -> None:
-    """Set per-transaction TapDB identity scope required by EUID triggers."""
-    bind = getattr(session, "bind", None)
-    dialect = getattr(bind, "dialect", None)
-    dialect_name = str(getattr(dialect, "name", "") or "").strip().lower()
-    if dialect_name != "postgresql":
-        return
-    domain_code = str(cfg.get("domain_code") or "").strip()
-    owner_repo_name = str(cfg.get("owner_repo_name") or "").strip()
-    missing = [
-        label
-        for label, value in (
-            ("domain_code", domain_code),
-            ("owner_repo_name", owner_repo_name),
-        )
-        if not value
-    ]
-    if missing:
-        raise RuntimeError(
-            "TapDB target config is missing required identity scope field(s): "
-            + ", ".join(missing)
-        )
-    session.execute(
-        text("SET LOCAL session.current_domain_code = :code"),
-        {"code": domain_code},
-    )
-    session.execute(
-        text("SET LOCAL session.current_owner_repo_name = :owner"),
-        {"owner": owner_repo_name},
-    )
 
 
 @dataclass(frozen=True)
@@ -147,8 +94,9 @@ class RuntimeDBConnection:
         read_only: bool = False,
     ) -> Generator[Session, None, None]:
         session = self._bundle.SessionFactory()
-        trans = session.begin()
+        trans = None
         try:
+            trans = session.begin()
             execution_options = {}
             if isolation_level is not None:
                 execution_options["isolation_level"] = isolation_level
@@ -185,14 +133,15 @@ class RuntimeDBConnection:
             else:
                 trans.rollback()
         except Exception:
-            trans.rollback()
+            if trans is not None:
+                trans.rollback()
             raise
         finally:
             session.close()
 
 
 _bundle_lock = threading.Lock()
-_bundles: dict[tuple[str, str], RuntimeBundle] = {}
+_bundles: dict[str, RuntimeBundle] = {}
 
 
 def _create_engine(
@@ -318,7 +267,7 @@ def get_db(config_path: str) -> RuntimeDBConnection:
     cfg = get_db_config(config_path=config_path)
     schema_name = _require_schema_name(cfg)
     resolved_config_path = str(cfg["config_path"]).strip()
-    key = (resolved_config_path, schema_name)
+    key = resolved_config_path
     displaced = None
     with _bundle_lock:
         bundle = _bundles.get(key)

@@ -476,20 +476,22 @@ class _Session:
         self.calls.append((str(statement), params))
 
 
-def test_branch_campaign_runtime_context_helpers_are_postgres_specific():
-    sqlite = _Session("sqlite")
-    runtime._set_search_path(sqlite, "unit")
-    runtime._set_identity_scope(sqlite, {})
-    assert sqlite.calls == []
-
-    postgres = _Session("postgresql")
-    runtime._set_search_path(postgres, "unit")
-    runtime._set_identity_scope(
-        postgres, {"domain_code": "A", "owner_repo_name": "owner"}
+def test_branch_campaign_context_install_only_runs_in_postgresql():
+    context = runtime.TapdbTransactionContext(
+        config_identity="/tmp/explicit.yaml",
+        schema_name="unit",
+        domain_code="A",
+        owner_repo_name="owner",
+        tenant_id=None,
+        actor="operator",
     )
-    assert len(postgres.calls) == 3
-    with pytest.raises(RuntimeError, match="owner_repo_name"):
-        runtime._set_identity_scope(postgres, {"domain_code": "A"})
+    sqlite = _Session("sqlite")
+    runtime.apply_transaction_context(sqlite, context)
+    assert sqlite.calls == []
+    postgres = _Session("postgresql")
+    runtime.apply_transaction_context(postgres, context)
+    assert len(postgres.calls) == 2
+    assert postgres.calls[-1][0] == "SELECT tapdb_assert_runtime_role()"
 
 
 def test_branch_campaign_runtime_connection_context_manager_returns_self():

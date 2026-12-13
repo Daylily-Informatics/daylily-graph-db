@@ -65,9 +65,9 @@ def _validate_required_client_name(
 def _resolve_expected_ui_port() -> tuple[int, str]:
     cfg = get_db_config()
     raw = str(cfg.get("ui_port") or "").strip()
-    if not raw.isdigit():
+    if not raw.isascii() or not raw.isdigit() or not 1 <= int(raw) <= 65535:
         raise RuntimeError(
-            "target.ui_port is required for Cognito callback configuration"
+            "target.ui_port is required for Cognito callbacks and must be 1 to 65535"
         )
     return int(raw), "config target.ui_port"
 
@@ -82,11 +82,20 @@ def _validate_bound_cognito_uris(
         uri = str(values.get(key) or "").strip()
         if not uri:
             continue
-        parsed = urlparse(uri)
-        if parsed.scheme != "https" or not parsed.netloc:
-            errors.append(f"{key}: must be an absolute HTTPS URI: {uri}")
+        try:
+            parsed = urlparse(uri)
+            port = parsed.port if parsed.port is not None else 443
+        except ValueError:
+            errors.append(f"{key}: invalid host or port in HTTPS URI")
             continue
-        port = parsed.port if parsed.port is not None else 443
+        if (
+            parsed.scheme != "https"
+            or not parsed.hostname
+            or parsed.username is not None
+            or not port
+        ):
+            errors.append(f"{key}: must be an absolute HTTPS URI without credentials")
+            continue
         if (
             parsed.hostname in {"localhost", "127.0.0.1", "::1"}
             and port != expected_port
@@ -283,11 +292,11 @@ def _resolve_pool_command_context(
     values = _load_daycog_config() if region is None or profile is None else {}
     selected_region = region if region is not None else values.get("COGNITO_REGION")
     selected_profile = profile if profile is not None else values.get("AWS_PROFILE")
-    if not selected_region:
+    if not selected_region or not selected_region.strip():
         raise RuntimeError(
             "Explicit --region or selected auth-config COGNITO_REGION is required"
         )
-    if not selected_profile:
+    if not selected_profile or not selected_profile.strip():
         raise RuntimeError(
             "Explicit --profile or selected auth-config AWS_PROFILE is required"
         )
@@ -344,7 +353,7 @@ def _ensure_actor_user_row(
         server_port=int(cfg["server_port"]) if cfg.get("server_port") else None,
     ) as conn:
         with conn.session_scope(commit=True) as session:
-            user, _ = create_or_get(
+            user, created = create_or_get(
                 session,
                 login_identifier=normalized_email,
                 email=normalized_email,
@@ -357,6 +366,11 @@ def _ensure_actor_user_row(
             )
     if not user.is_active:
         raise RuntimeError(f"TAPDB user {normalized_email} is inactive")
+    if not created and user.role != role:
+        raise RuntimeError(
+            f"Existing TAPDB user {normalized_email} has role {user.role!r}, "
+            f"requested {role!r}. Existing permissions were preserved."
+        )
 
 
 @cognito_app.command("setup")
@@ -1096,10 +1110,15 @@ def _auth_config_command(
     profile: str,
     region: str,
 ) -> None:
-    if bool(pool_name) == bool(pool_id):
+    if bool(pool_name) == bool(pool_id) or not (pool_name or pool_id or "").strip():
         raise RuntimeError("Select exactly one explicit --pool-name or --pool-id")
-    if bool(client_name) == bool(client_id):
+    if (
+        bool(client_name) == bool(client_id)
+        or not (client_name or client_id or "").strip()
+    ):
         raise RuntimeError("Select exactly one explicit --client-name or --client-id")
+    if not profile.strip() or not region.strip():
+        raise RuntimeError("Explicit --profile and --region are required")
     args = ["auth-config", operation, "--profile", profile, "--region", region]
     for flag, value in (
         ("--pool-name", pool_name),
@@ -1189,6 +1208,9 @@ def cognito_add_user(
 ) -> None:
     """Create a Cognito user in the TAPDB-bound pool via daycog."""
     env = Environment.target
+    email = email.strip().lower()
+    if not email:
+        raise typer.BadParameter("Email is required for Cognito and TAPDB")
     if role not in ("admin", "user"):
         ccyo_out.error(f"Invalid role: {role}. Must be admin or user")
         raise typer.Exit(1)

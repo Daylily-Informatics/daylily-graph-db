@@ -1000,3 +1000,112 @@ def test_aurora_still_requires_explicit_iam_mode(cfg):
     cfg.pop("iam_auth")
     with pytest.raises(rp.RuntimePrincipalError, match="explicitly true or false"):
         rp.build_runtime_principal_bootstrap_plan(cfg)
+
+
+@pytest.mark.parametrize(
+    "command,operation,selector,expected",
+    [
+        (
+            "identity-access",
+            "set_runtime_identity_access",
+            ["--user-uid", "12", "--user-euid", "stored-actor-label"],
+            {"user_uid": 12, "user_euid": "stored-actor-label"},
+        ),
+        (
+            "object-reference-access",
+            "set_object_reference_access",
+            ["--template-version", "3.0"],
+            {"template_version": "3.0"},
+        ),
+    ],
+)
+def test_cli_access_passes_explicit_selectors_and_redacts_driver_errors(
+    cfg, command, operation, selector, expected, monkeypatch, tmp_path
+):
+    import cli_core_yo.runtime
+
+    monkeypatch.setattr(cli, "get_db_config", lambda: cfg)
+    monkeypatch.setattr(
+        cli_core_yo.runtime, "get_context", lambda: SimpleNamespace(dry_run=True)
+    )
+    receipt = tmp_path / "access.json"
+    args = [
+        command,
+        *selector,
+        "--revoke",
+        "--reason",
+        "End enrollment",
+        "--receipt",
+        str(receipt),
+        "--apply",
+    ]
+
+    def deny_write(target, **kwargs):
+        assert target is cfg
+        assert kwargs == {
+            **expected,
+            "enabled": False,
+            "reason": "End enrollment",
+            "receipt_path": receipt,
+            "apply": False,
+        }
+        return {"status": "planned"}
+
+    monkeypatch.setattr(cli, operation, deny_write)
+    result = CliRunner().invoke(cli.runtime_principal_app, args)
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.output) == {"status": "planned"}
+
+    def broken(*args, **kwargs):
+        raise ValueError("driver secret")
+
+    monkeypatch.setattr(cli, operation, broken)
+    result = CliRunner().invoke(cli.runtime_principal_app, args)
+    assert result.exit_code != 0
+    assert "driver secret" not in result.output
+    assert "ValueError" in result.output
+
+
+def test_object_reference_cli_never_selects_a_writer_implicitly(tmp_path, monkeypatch):
+    monkeypatch.setattr(cli, "get_db_config", lambda: pytest.fail("missing contract"))
+    result = CliRunner().invoke(
+        cli.runtime_principal_app,
+        [
+            "object-reference-access",
+            "--grant",
+            "--reason",
+            "Grant enrollment",
+            "--receipt",
+            str(tmp_path / "access.json"),
+        ],
+    )
+    assert result.exit_code != 0
+    assert "template-version" in result.output
+
+
+@pytest.mark.parametrize(
+    "invalid,reason",
+    [
+        ({"user_uid": True}, "positive BIGINT"),
+        ({"user_uid": 2**63}, "positive BIGINT"),
+        ({"user_euid": " padded-key"}, "user_euid"),
+        ({"enabled": 1}, "explicit boolean"),
+        ({"reason": " "}, "reason"),
+        ({"receipt_path": Path("relative.json")}, "absolute"),
+    ],
+)
+def test_identity_authority_rejects_ambiguous_requests_before_access(
+    cfg, monkeypatch, tmp_path, invalid, reason
+):
+    monkeypatch.setattr(
+        rp, "operator_connection", lambda *a, **kw: pytest.fail("connected")
+    )
+    request = {
+        "user_uid": 12,
+        "user_euid": "stored-actor-label",
+        "enabled": True,
+        "reason": "Grant enrollment",
+        "receipt_path": tmp_path / "plan.json",
+    }
+    with pytest.raises(rp.RuntimePrincipalError, match=reason):
+        rp.set_runtime_identity_access(cfg, **{**request, **invalid})

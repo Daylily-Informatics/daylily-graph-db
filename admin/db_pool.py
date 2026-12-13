@@ -20,7 +20,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Generator, Optional
 
-from sqlalchemy import create_engine, text
+from sqlalchemy import create_engine
 from sqlalchemy.engine import URL, Engine
 from sqlalchemy.orm import Session, sessionmaker
 
@@ -50,22 +50,6 @@ def _parse_bool(value: object, *, default: bool) -> bool:
     return default
 
 
-def _audit_username_for_session(value: Optional[str]) -> str:
-    return (value or "").strip() or "unknown"
-
-
-def _set_audit_username(session: Session, username: Optional[str]) -> None:
-    """Set per-transaction audit username for TAPDB triggers (best-effort)."""
-    try:
-        session.execute(
-            text("SET LOCAL session.current_username = :username"),
-            {"username": _audit_username_for_session(username)},
-        )
-    except Exception as exc:
-        # Don't break requests for audit attribution issues.
-        logger.warning("Could not set session audit username: %s", exc)
-
-
 def _require_schema_name(cfg: dict[str, str], *, env_name: str) -> str:
     schema_name = str(cfg.get("schema_name") or "").strip()
     if not schema_name:
@@ -73,19 +57,6 @@ def _require_schema_name(cfg: dict[str, str], *, env_name: str) -> str:
             "Config for explicit TapDB target is missing required field: schema_name"
         )
     return schema_name
-
-
-def _set_search_path(session: Session, schema_name: str) -> None:
-    """Set per-transaction PostgreSQL search_path for TAPDB queries."""
-    bind = getattr(session, "bind", None)
-    dialect = getattr(bind, "dialect", None)
-    dialect_name = str(getattr(dialect, "name", "") or "").strip().lower()
-    if dialect_name != "postgresql":
-        return
-    session.execute(
-        text("SELECT set_config('search_path', :schema_name, true)"),
-        {"schema_name": schema_name},
-    )
 
 
 @dataclass(frozen=True)
@@ -115,41 +86,40 @@ class AdminDBConnection:
     @contextmanager
     def session_scope(self, commit: bool = False) -> Generator[Session, None, None]:
         from admin.db_metrics import db_username_var
+        from daylily_tapdb.security_context import (
+            TapdbTransactionContext,
+            apply_transaction_context,
+            invocation_attribution,
+        )
 
+        cfg = self._bundle.cfg
+        context = TapdbTransactionContext(
+            config_identity=str(cfg["config_path"]),
+            schema_name=self._bundle.schema_name,
+            domain_code=cfg["domain_code"],
+            owner_repo_name=cfg["owner_repo_name"],
+            tenant_id=cfg.get("tenant_id") or None,
+            actor=self.app_username or "",
+            allow_global_rows=bool(cfg.get("allow_global_claims")),
+            additional_tenant_ids=tuple(cfg.get("additional_tenant_ids", ())),
+            attribution=self.attribution
+            if self.attribution is not None
+            else invocation_attribution(),
+        )
         session = self._bundle.SessionFactory()
-        trans = session.begin()
-        token = db_username_var.set(_audit_username_for_session(self.app_username))
+        trans = None
+        token = db_username_var.set(context.actor)
         try:
-            from daylily_tapdb.security_context import (
-                TapdbTransactionContext,
-                apply_transaction_context,
-                invocation_attribution,
-            )
-
-            cfg = self._bundle.cfg
-            apply_transaction_context(
-                session,
-                TapdbTransactionContext(
-                    config_identity=str(cfg["config_path"]),
-                    schema_name=self._bundle.schema_name,
-                    domain_code=cfg["domain_code"],
-                    owner_repo_name=cfg["owner_repo_name"],
-                    tenant_id=cfg.get("tenant_id") or None,
-                    actor=_audit_username_for_session(self.app_username),
-                    allow_global_rows=bool(cfg.get("allow_global_claims")),
-                    additional_tenant_ids=tuple(cfg.get("additional_tenant_ids", ())),
-                    attribution=self.attribution
-                    if self.attribution is not None
-                    else invocation_attribution(),
-                ),
-            )
+            trans = session.begin()
+            apply_transaction_context(session, context)
             yield session
             if commit:
                 trans.commit()
             else:
                 trans.rollback()
         except Exception:
-            trans.rollback()
+            if trans is not None:
+                trans.rollback()
             raise
         finally:
             db_username_var.reset(token)
