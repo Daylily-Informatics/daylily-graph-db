@@ -129,8 +129,8 @@ def test_admin_extras_missing_reports_required_install(monkeypatch: pytest.Monke
         _require_admin_extras()
 
 
-def test_pg_paths_are_derived_from_explicit_context():
-    from daylily_tapdb.cli import active_context_overrides
+def test_pg_paths_are_derived_from_explicit_context(tmp_path, monkeypatch):
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
     from daylily_tapdb.cli.pg import (
         _active_env,
         _get_instance_lock_file,
@@ -139,21 +139,21 @@ def test_pg_paths_are_derived_from_explicit_context():
         _get_postgres_socket_dir,
     )
 
-    cfg_path = Path(active_context_overrides()["config_path"])
+    state = tmp_path / "tapdb" / "testclient" / "testdb"
     assert _active_env() is Environment.target
     assert (
         _get_postgres_data_dir(Environment.target)
-        == cfg_path.parent / "runtime" / "postgres" / "data"
+        == state / "runtime" / "postgres" / "data"
     )
     assert (
         _get_postgres_log_file(Environment.target)
-        == cfg_path.parent / "runtime" / "postgres" / "postgresql.log"
+        == state / "runtime" / "postgres" / "postgresql.log"
     )
     socket_dir = _get_postgres_socket_dir(Environment.target)
     assert socket_dir.name.startswith("tapdb-pg-")
     assert (
         _get_instance_lock_file(Environment.target)
-        == cfg_path.parent / "runtime" / "locks" / "instance.lock"
+        == state / "runtime" / "locks" / "instance.lock"
     )
 
 

@@ -73,6 +73,10 @@ class _Session:
         entity = statement.column_descriptions[0].get("entity")
         return _Scalars(self.rows.get(entity, []))
 
+    def refresh(self, row, *, with_for_update=False):
+        if not with_for_update:
+            row.record_revision += 1
+
     def flush(self):
         self.flush_count += 1
 
@@ -136,6 +140,9 @@ def _template(euid="stored-template-one"):
 def _instance():
     return SimpleNamespace(
         uid=11,
+        __table__=generic_instance.__table__,
+        record_revision=1,
+        euid_spec_version=None,
         euid="stored-instance-one",
         machine_uuid=None,
         domain_code="Z",
@@ -708,7 +715,24 @@ def test_repository_receipt_and_registry_validation_is_fail_closed(tmp_path: Pat
         read_repository_pack(non_object)
 
 
-def test_exact_selector_mutations_are_allowlisted_audited_and_dry_run_first():
+@pytest.fixture
+def in_memory_object_labels(monkeypatch):
+    def read_label(value, *, spec_version):
+        assert spec_version == "1.0.1"
+        assert value in {
+            "stored-template-one",
+            "stored-instance-one",
+            "stored-lineage-one",
+        }
+
+    monkeypatch.setattr(
+        "daylily_tapdb.services.object_operations.parse_euid", read_label
+    )
+
+
+def test_exact_selector_mutations_are_allowlisted_audited_and_dry_run_first(
+    in_memory_object_labels,
+):
     instance = _instance()
     session = _Session(
         {
@@ -735,8 +759,10 @@ def test_exact_selector_mutations_are_allowlisted_audited_and_dry_run_first():
         selector,
         {"name": "Run two", "json_addl": {"lane": 2}},
         actor="operator@example.test",
+        expected_revision=1,
         dry_run=False,
     )
+    assert applied["record_revision"] == 2
     assert applied["applied"] is True
     assert instance.name == "Run two"
     assert session.flush_count == 1
@@ -753,14 +779,26 @@ def test_exact_selector_mutations_are_allowlisted_audited_and_dry_run_first():
     )
     assert preview_delete["operation"] == "soft-delete"
     assert instance.is_deleted is False
-    soft_delete_object(session, selector, actor="operator@example.test", dry_run=False)
+    soft_delete_object(
+        session,
+        selector,
+        actor="operator@example.test",
+        expected_revision=2,
+        dry_run=False,
+    )
     assert instance.is_deleted is True
 
 
-def test_lineage_relationship_identity_is_not_operator_updateable() -> None:
+def test_lineage_relationship_identity_is_not_operator_updateable(
+    in_memory_object_labels,
+) -> None:
     lineage = SimpleNamespace(
         uid=21,
         euid="stored-lineage-one",
+        euid_spec_version=None,
+        record_revision=1,
+        parent_instance=_instance(),
+        child_instance=_instance(),
         relationship_type="contains",
         name="contains",
         bstatus="active",
@@ -779,13 +817,19 @@ def test_lineage_relationship_identity_is_not_operator_updateable() -> None:
         )
 
 
-def test_exact_selectors_and_payloads_cover_each_governed_object_kind():
+def test_exact_selectors_and_payloads_cover_each_governed_object_kind(
+    in_memory_object_labels,
+):
     instance = _instance()
     instance.machine_uuid = uuid4()
     template = _template()
     lineage = SimpleNamespace(
         uid=21,
         euid="stored-lineage-one",
+        euid_spec_version=None,
+        record_revision=1,
+        parent_instance=_instance(),
+        child_instance=_instance(),
         name="contains",
         domain_code="Z",
         issuer_app_code="example-owner",
@@ -867,7 +911,9 @@ def test_selector_validation_fails_loudly(selector, message):
         selector.validated()
 
 
-def test_object_resolution_and_mutation_error_paths(monkeypatch):
+def test_object_resolution_and_mutation_error_paths(
+    monkeypatch, in_memory_object_labels
+):
     template = _template()
     instance = _instance()
     with pytest.raises(RuntimeError, match="ambiguous"):
@@ -973,6 +1019,10 @@ class _Query:
         self.rows = list(rows)
         self.calls = calls
 
+    def options(self, *options):
+        self.calls.extend(options)
+        return self
+
     def filter(self, *criteria):
         self.calls.extend(criteria)
         return self
@@ -1025,6 +1075,10 @@ def test_search_covers_all_sql_filters_record_types_and_cursor_guards():
     lineage = SimpleNamespace(
         uid=3,
         euid="stored-lineage-one",
+        euid_spec_version=None,
+        record_revision=1,
+        parent_instance=_instance(),
+        child_instance=_instance(),
         name="contains",
         category="lineage",
         type="lineage",
@@ -1178,7 +1232,7 @@ def test_runtime_payload_is_shared_shape_and_never_exposes_secrets(tmp_path: Pat
     assert payload["format"] == "tapdb.runtime-info/v1"
     assert payload["package"]["version"]
     assert payload["python"]["version"]
-    assert payload["meridian"]["version"] == "0.4.8"
+    assert payload["meridian"]["version"] == "2.0.1"
     assert set(payload) == {
         "format",
         "package",
@@ -1479,13 +1533,22 @@ def test_template_import_cli_accepts_explicit_dry_run_and_documents_both_modes(
     assert "--dry-run" in help_text
 
 
-def test_object_cli_commands_use_exact_selectors_and_dry_run_defaults(monkeypatch):
+def test_object_cli_commands_use_exact_selectors_and_dry_run_defaults(
+    monkeypatch, attributed_write
+):
     emitted = []
     calls = []
     conn = _CliConn(object())
     monkeypatch.setattr(objects_cli, "_emit", emitted.append)
     monkeypatch.setattr(objects_cli, "_dry_run_requested", lambda: False)
     monkeypatch.setattr(objects_cli, "_connection", lambda _actor: conn)
+
+    def connect(_env, *, app_username, attribution):
+        assert app_username == "operator"
+        assert attribution is attributed_write
+        return conn
+
+    monkeypatch.setattr(objects_cli, "_tapdb_connection_for_env", connect)
     monkeypatch.setattr(
         objects_cli,
         "get_db_config",
@@ -1529,6 +1592,8 @@ def test_object_cli_commands_use_exact_selectors_and_dry_run_defaults(monkeypatc
     objects_cli.objects_update(
         **selector_args,
         set_values=["name=Run two", 'json_addl={"lane":2}'],
+        attribution=None,
+        expected_revision=1,
         apply=False,
     )
     objects_cli.objects_repair(
@@ -1537,7 +1602,9 @@ def test_object_cli_commands_use_exact_selectors_and_dry_run_defaults(monkeypatc
         repair_json='{"field":"name"}',
         apply=True,
     )
-    objects_cli.objects_delete(**selector_args, apply=False)
+    objects_cli.objects_delete(
+        **selector_args, apply=False, attribution=None, expected_revision=1
+    )
     assert [item["operation"] for item in emitted] == [
         "search",
         "get",

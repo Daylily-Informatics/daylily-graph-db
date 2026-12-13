@@ -71,7 +71,8 @@ def test_canonical_gui_covers_every_still_valid_admin_capability():
         "templates": {
             ("GET", "/templates"),
             ("GET", "/templates/new"),
-            ("POST", "/templates/save"),
+            ("POST", "/api/templates"),
+            ("POST", "/api/templates/validate"),
             ("POST", "/api/templates/repository/import"),
             ("GET", "/api/templates/repository/download"),
         },
@@ -110,6 +111,8 @@ def test_canonical_gui_covers_every_still_valid_admin_capability():
         assert expected <= mounted, f"canonical GUI lost {name}: {expected - mounted}"
 
     removed = {
+        ("POST", "/templates/save"),
+        ("POST", "/templates/repository/export"),
         ("GET", "/api/graph/manifest"),
         ("GET", "/api/graph/data"),
         ("GET", "/api/external-graph"),
@@ -248,6 +251,7 @@ class _GuiConnection:
     def __init__(self, session):
         self.session = session
         self.app_username = None
+        self._bundle = SimpleNamespace(cfg={"client_id": "gui-tests"})
 
     def __enter__(self):
         return self
@@ -267,6 +271,8 @@ def canonical_gui_client():
     async def admin_user(request: Request):
         user = {
             "username": "operator@example.test",
+            "actor_issuer": "host",
+            "actor_subject": "operator",
             "email": "operator@example.test",
             "role": "admin",
         }
@@ -330,6 +336,18 @@ def test_canonical_gui_audit_browser_preserves_role_scoping_and_filters(monkeypa
     monkeypatch.setattr(gui_router, "get_db", lambda _path: connection)
     captured = []
     entry = AuditEntry(
+        audit_uid=21,
+        audit_euid="audit-row",
+        record_table="generic_instance",
+        record_uid=1,
+        domain_code="Z",
+        issuer_app_code="gui-tests",
+        current_context={"name": "Persisted object"},
+        evidence_format=None,
+        revision=2,
+        attribution={"actor_issuer": "host", "actor_subject": "subject"},
+        before_state=None,
+        after_state={"name": "Persisted object"},
         euid="<persisted-object-euid>",
         changed_by="person@example.test",
         operation_type="UPDATE",
@@ -351,8 +369,13 @@ def test_canonical_gui_audit_browser_preserves_role_scoping_and_filters(monkeypa
     monkeypatch.setattr("daylily_tapdb.audit.query_audit_trail", query_audit)
     scoped = gui_router._audit_payload(
         config_path="/tmp/explicit-config.yaml",
-        user={"username": "person@example.test", "role": "user"},
-        euid=" <persisted-object-euid> ",
+        user={
+            "username": "person@example.test",
+            "role": "user",
+            "actor_issuer": "host",
+            "actor_subject": "subject",
+        },
+        euid="<persisted-object-euid>",
         changed_by="someone-else@example.test",
         operation_type=" update ",
         limit=25,
@@ -362,7 +385,9 @@ def test_canonical_gui_audit_browser_preserves_role_scoping_and_filters(monkeypa
     )
     assert scoped["can_query_any_actor"] is False
     assert captured[-1] == {
-        "changed_by": "person@example.test",
+        "changed_by": None,
+        "actor_issuer": "host",
+        "actor_subject": "subject",
         "euid": "<persisted-object-euid>",
         "operation_type": "UPDATE",
         "limit": 25,
@@ -587,11 +612,13 @@ def test_canonical_governed_update_and_delete_api_retain_admin_operations(
     monkeypatch.setattr(gui_router, "get_db", lambda _path: connection)
     calls = []
 
-    def update(_session, selector, changes, *, actor, dry_run):
+    def update(_session, selector, changes, *, actor, dry_run, expected_revision):
+        assert expected_revision == (None if dry_run else 1)
         calls.append(("update", selector.euid, changes, actor, dry_run))
         return {"status": "updated", "euid": selector.euid, "dry_run": dry_run}
 
-    def delete(_session, selector, *, actor, dry_run):
+    def delete(_session, selector, *, actor, dry_run, expected_revision):
+        assert expected_revision == 2
         calls.append(("delete", selector.euid, actor, dry_run))
         return {"status": "deleted", "euid": selector.euid, "dry_run": dry_run}
 
@@ -604,11 +631,18 @@ def test_canonical_governed_update_and_delete_api_retain_admin_operations(
     assert preview.json()["dry_run"] is True
     applied = canonical_gui_client.patch(
         "/api/objects/<persisted-object-euid>",
-        json={"changes": {"name": "Revised"}, "apply": True},
+        json={
+            "changes": {"name": "Revised"},
+            "apply": True,
+            "expected_revision": 1,
+            "reason": "edit test",
+        },
     )
     assert applied.json()["dry_run"] is False
+    assert connection.attribution.actor_subject == "operator"
+    assert connection.attribution.correction_reason == "edit test"
     deleted = canonical_gui_client.delete(
-        "/api/objects/<persisted-object-euid>?apply=true"
+        "/api/objects/<persisted-object-euid>?apply=true&expected_revision=2"
     )
     assert deleted.json()["status"] == "deleted"
     assert calls[-1] == (
@@ -665,7 +699,8 @@ def test_canonical_gui_rejects_unknown_mutation_and_invalid_search_template_inpu
     invalid_template = canonical_gui_client.post("/api/templates/validate", json={})
     assert invalid_template.status_code == 200
     assert invalid_template.json()["valid"] is False
-    assert "non-empty array" in invalid_template.json()["issues"][0]["message"]
+    assert "templates" in invalid_template.json()["issues"][0]["message"]
+    assert "Field required" in invalid_template.json()["issues"][0]["message"]
 
 
 def test_canonical_search_retains_combined_advanced_filters_and_forward_pagination(
@@ -717,6 +752,19 @@ def client(monkeypatch):
         return None
 
     monkeypatch.setattr(auth_routes, "get_current_user", no_user)
+    monkeypatch.setattr(
+        auth_routes,
+        "resolve_tapdb_pool_config",
+        lambda: SimpleNamespace(pool_id="fixture-pool"),
+    )
+    monkeypatch.setattr(
+        "daylily_tapdb.cli.db_config.get_db_config", lambda: {"client_id": "gui-tests"}
+    )
+    monkeypatch.setattr(
+        auth_routes,
+        "get_cognito_token_verifier",
+        lambda: SimpleNamespace(verify_token=lambda token: {"sub": "account-subject"}),
+    )
     app = FastAPI()
     app.add_middleware(SessionMiddleware, secret_key="test-session-secret")
     app.include_router(create_tapdb_gui_auth_router(templates=_build_templates(None)))
@@ -818,7 +866,11 @@ def test_oauth_state_is_exact_and_post_auth_redirect_cannot_leave_tapdb(
     monkeypatch.setattr(
         auth_routes,
         "_resolve_oauth_user_profile",
-        lambda *_args: {"email": "person@example.com", "display_name": "Person"},
+        lambda *_args: {
+            "email": "person@example.com",
+            "display_name": "Person",
+            "subject": "account-subject",
+        },
     )
     monkeypatch.setattr(
         auth_routes,
@@ -986,7 +1038,7 @@ def test_canonical_auth_helpers_cover_success_and_fail_closed_paths(monkeypatch)
         auth_routes._exchange_oauth_authorization_code(runtime, "code")
 
 
-def test_canonical_oauth_claim_resolution_is_exact(monkeypatch, caplog):
+def test_canonical_oauth_claim_resolution_is_exact(monkeypatch):
     runtime = {
         "domain": "pool.example",
         "callback_url": "https://service.example/auth/callback",
@@ -994,51 +1046,38 @@ def test_canonical_oauth_claim_resolution_is_exact(monkeypatch, caplog):
         "client_secret": "",
         "scope": "openid email profile",
     }
-    original_fetch = auth_routes._fetch_oauth_userinfo
+    claims = {"sub": "account-subject"}
+    info = {"sub": "account-subject", "email": "PERSON@EXAMPLE.COM", "name": "Person"}
+    verifier = SimpleNamespace(verify_token=lambda token: claims)
+    monkeypatch.setattr(auth_routes, "get_cognito_token_verifier", lambda: verifier)
     monkeypatch.setattr(
         auth_routes,
         "urlopen",
-        lambda *_args, **_kwargs: _UrlResponse(
-            json.dumps({"email": "PERSON@EXAMPLE.COM", "name": "Person"}).encode()
-        ),
+        lambda *_a, **_k: _UrlResponse(json.dumps(info).encode()),
     )
-    assert auth_routes._fetch_oauth_userinfo(runtime, "opaque-token")["email"] == (
-        "PERSON@EXAMPLE.COM"
-    )
-    profile = auth_routes._resolve_oauth_user_profile(
-        {"access_token": "opaque-token"}, runtime
-    )
-    assert profile == {"email": "person@example.com", "display_name": "Person"}
-
-    monkeypatch.setattr(
-        auth_routes,
-        "_fetch_oauth_userinfo",
-        lambda *_args: (_ for _ in ()).throw(OSError("offline")),
-    )
-    verifier = SimpleNamespace(
-        verify_token=lambda _token: {
-            "cognito:username": "FALLBACK@EXAMPLE.COM",
-            "preferred_username": "Fallback",
-        }
-    )
-    monkeypatch.setattr(auth_routes, "get_cognito_auth", lambda: verifier)
-    assert auth_routes._resolve_oauth_user_profile(
-        {"access_token": "bad", "id_token": "opaque-id"}, runtime
-    ) == {"email": "fallback@example.com", "display_name": "Fallback"}
-
-    verifier.verify_token = lambda _token: (_ for _ in ()).throw(ValueError("bad"))
-    with pytest.raises(RuntimeError, match="no email"):
+    tokens = {"access_token": "opaque-token"}
+    assert auth_routes._resolve_oauth_user_profile(tokens, runtime) == {
+        "email": "person@example.com",
+        "display_name": "Person",
+        "subject": "account-subject",
+    }
+    with pytest.raises(RuntimeError, match="missing an access token"):
         auth_routes._resolve_oauth_user_profile({"id_token": "opaque-id"}, runtime)
-    assert "Failed to verify Cognito" in caplog.text
-
-    monkeypatch.setattr(
-        auth_routes,
-        "urlopen",
-        lambda *_args, **_kwargs: _UrlResponse(b"[]"),
-    )
-    monkeypatch.setattr(auth_routes, "_fetch_oauth_userinfo", original_fetch)
+    info["sub"] = "other-subject"
+    with pytest.raises(RuntimeError, match="subject must match"):
+        auth_routes._resolve_oauth_user_profile(tokens, runtime)
+    info["sub"] = "account-subject"
+    del info["email"]
+    with pytest.raises(RuntimeError, match="no email"):
+        auth_routes._resolve_oauth_user_profile(tokens, runtime)
+    monkeypatch.setattr(auth_routes, "urlopen", lambda *_a, **_k: _UrlResponse(b"[]"))
     with pytest.raises(RuntimeError, match="not an object"):
-        auth_routes._fetch_oauth_userinfo(runtime, "opaque-token")
+        auth_routes._resolve_oauth_user_profile(tokens, runtime)
+    verifier.verify_token = lambda _token: (_ for _ in ()).throw(
+        ValueError("bad token")
+    )
+    with pytest.raises(ValueError, match="bad token"):
+        auth_routes._resolve_oauth_user_profile(tokens, runtime)
 
 
 def test_auth_pages_and_oauth_failure_decisions(client, monkeypatch):
@@ -1206,10 +1245,18 @@ def test_signup_and_password_challenge_and_regular_success_paths(client, monkeyp
     monkeypatch.setattr(
         auth_routes, "create_cognito_user_account", lambda *_a, **_k: None
     )
-    monkeypatch.setattr(
-        auth_routes, "get_or_create_user_from_email", lambda *_a, **_k: user
-    )
-    monkeypatch.setattr(auth_routes, "update_last_login", lambda _uid: None)
+    writes = []
+
+    def provision(email, *, attribution, display_name, role):
+        assert email == "person@example.com"
+        assert display_name == "Person" and role == "user"
+        assert attribution.actor_issuer == "cognito:fixture-pool"
+        assert attribution.actor_subject == "account-subject"
+        writes.append("provision")
+        return user
+
+    monkeypatch.setattr(auth_routes, "get_or_create_user_from_email", provision)
+    monkeypatch.setattr(auth_routes, "update_last_login", writes.append)
     monkeypatch.setattr(
         auth_routes,
         "authenticate_with_cognito",
@@ -1227,10 +1274,7 @@ def test_signup_and_password_challenge_and_regular_success_paths(client, monkeyp
     )
     assert response.headers["location"] == "/change-password"
 
-    async def current(_request):
-        return user
-
-    monkeypatch.setattr(auth_routes, "get_current_user", current)
+    assert writes == []
     assert "change password" in client.get("/change-password").text.lower()
     assert (
         "at least 8"
@@ -1259,6 +1303,15 @@ def test_signup_and_password_challenge_and_regular_success_paths(client, monkeyp
         ).text
     )
     monkeypatch.setattr(
+        auth_routes, "respond_to_new_password_challenge", lambda *_args: {}
+    )
+    missing_token = client.post(
+        "/change-password",
+        data={"new_password": "long-enough", "confirm_password": "long-enough"},
+    )
+    assert "No access token returned" in missing_token.text
+    assert writes == []
+    monkeypatch.setattr(
         auth_routes,
         "respond_to_new_password_challenge",
         lambda *_args: {"access_token": "new-access"},
@@ -1272,6 +1325,7 @@ def test_signup_and_password_challenge_and_regular_success_paths(client, monkeyp
         == "/"
     )
 
+    assert writes == ["provision", 23]
     client.get("/logout")
     monkeypatch.setattr(
         auth_routes,
@@ -1292,6 +1346,11 @@ def test_signup_and_password_challenge_and_regular_success_paths(client, monkeyp
         == "/"
     )
     client.get("/logout")
+
+    async def current(_request):
+        return user
+
+    monkeypatch.setattr(auth_routes, "get_current_user", current)
     monkeypatch.setattr(auth_routes, "get_user_by_username", lambda _value: user)
     monkeypatch.setattr(
         auth_routes,

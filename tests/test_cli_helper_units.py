@@ -42,6 +42,9 @@ def _write_config(
                         "EDG": {"issuer_app_code": prefix_owner},
                         "ADT": {"issuer_app_code": prefix_owner},
                         "SYS": {"issuer_app_code": prefix_owner},
+                        "GVR": {"issuer_app_code": prefix_owner},
+                        "GSE": {"issuer_app_code": prefix_owner},
+                        "XRF": {"issuer_app_code": prefix_owner},
                         "MSG": {"issuer_app_code": prefix_owner},
                     }
                 },

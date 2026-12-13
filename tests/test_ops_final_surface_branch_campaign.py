@@ -101,6 +101,11 @@ def test_bridge_url_and_user_normalization_branches() -> None:
     )
     assert actual == {
         "uid": "alice",
+        "actor_kind": "human",
+        "authentication_source": "host",
+        "actor_issuer": None,
+        "actor_subject": None,
+        "tenant_id": None,
         "username": "alice",
         "email": "alice",
         "display_name": "Alice Example",

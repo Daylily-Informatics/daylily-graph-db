@@ -16,18 +16,21 @@ TENANT_ID = "00000000-0000-4000-8000-000000000203"
 
 @pytest.fixture(autouse=True)
 def _accept_unit_persisted_euid_placeholders(monkeypatch):
-    real_validator = refs.validate_euid
+    parser = refs.parse_euid
+
+    def parse(value, *, spec_version):
+        if value in {REMOTE_EUID, XRF_EUID, LINEAGE_EUID}:
+            assert spec_version == "1.0.1"
+            return SimpleNamespace(canonical=value)
+        return parser(value, spec_version=spec_version)
+
+    from daylily_tapdb.issuance import IssuanceProfile
+
+    monkeypatch.setattr(refs, "parse_euid", parse)
+    monkeypatch.setattr("sqlalchemy.orm.object_session", lambda obj: None)
     monkeypatch.setattr(
-        refs,
-        "validate_euid",
-        lambda value: (
-            (
-                isinstance(value, str)
-                and value.startswith("<persisted-")
-                and value.endswith("-euid>")
-            )
-            or real_validator(value)
-        ),
+        "daylily_tapdb.issuance.profile_for_session",
+        lambda session: IssuanceProfile(version=1, mode="canonical"),
     )
 
 
@@ -48,7 +51,7 @@ class _Related:
 
 def _xrf_template(*, domain: str = "A", owner: str = "owner-a"):
     return SimpleNamespace(
-        **refs._canonical_template_definition("tapdb_object"),
+        **refs._canonical_template_definition("tapdb_object", "2.0"),
         domain_code=domain,
         issuer_app_code=owner,
     )
@@ -79,6 +82,7 @@ def _object(
     return SimpleNamespace(
         uid=uid,
         euid=euid,
+        euid_spec_version=None,
         name=f"Object {uid}",
         category=coords[0],
         type=coords[1],
@@ -126,6 +130,7 @@ def _lineage(
     lineage = SimpleNamespace(
         uid=uid,
         euid=euid,
+        euid_spec_version=None,
         parent_instance=parent,
         child_instance=child,
         relationship_type="references",
@@ -200,6 +205,9 @@ def test_v2_projects_only_canonical_xrf_lineage_with_optional_target_fields():
             "asserted_at": "2026-01-01T00:00:00+00:00",
             "assertion_provenance": "branch-campaign",
             "external_reference_euid": XRF_EUID,
+            "external_reference_euid_spec_version": "1.0.1",
+            "lineage_euid_spec_version": "1.0.1",
+            "target_euid_spec_version": "1.0.1",
             "lineage_euid": LINEAGE_EUID,
             "target_tenant_id": TENANT_ID,
             "target_object_kind": "specimen",
@@ -254,12 +262,15 @@ def test_v2_projects_only_canonical_xrf_lineage_with_optional_target_fields():
     ],
 )
 def test_graph_presentation_rejects_malformed_values(properties, message):
+    node = _object(1, "<persisted-object-euid>", properties=properties)
     with pytest.raises(graphs.DagV2GraphContractError, match=message):
-        graphs.build_object_detail_v2_payload(
-            _object(1, "<persisted-object-euid>", properties=properties),
-            record_type="instance",
-            service_id="local-service",
-        )
+        graphs._v2_node_presentation(node)
+    detail = graphs.build_object_detail_v2_payload(
+        node, record_type="instance", service_id="local-service"
+    )
+    assert detail["traversal_boundary"]["code"] == "invalid_node_presentation"
+    assert detail["expandable"] is False
+    assert detail["properties"] == {}
 
 
 def test_graph_presentation_accepts_complete_contract():
@@ -382,10 +393,6 @@ def test_graph_v2_rejects_invalid_max_edges():
             lambda root, child, edge: setattr(edge, "domain_code", "B"),
             "Lineage row scope",
         ),
-        (
-            lambda root, child, edge: setattr(edge, "child_instance", None),
-            "endpoint could not",
-        ),
     ],
 )
 def test_graph_v2_rejects_scope_and_endpoint_faults(mutate, message):
@@ -442,16 +449,27 @@ def test_v2_edge_requires_persisted_endpoint_euids():
         graphs._v2_edge(edge, service_id="local-service")
 
 
-def test_graph_cycle_is_rejected():
+def test_inaccessible_endpoint_stops_without_disclosing_the_child():
+    root = _object(1, "root-label")
+    child = _object(2, "private-child-label")
+    edge = _lineage(3, "relationship-label", root, child)
+    edge.child_instance = None
+    result = graphs.build_graph_v2_payload(
+        root, record_type="instance", service_id="local-service", depth=2, max_nodes=5
+    )
+    assert result["meta"]["blocked_relationships"] == 1
+    assert "private-child-label" not in repr(result)
+    assert not result["elements"]["edges"]
+
+
+def test_graph_cycle_preserves_both_nodes_and_blocks_return_edge():
     root = _object(1, "<persisted-root-euid>")
     child = _object(2, "<persisted-child-euid>")
     _lineage(3, "<persisted-forward-edge-euid>", root, child)
     _lineage(4, "<persisted-back-edge-euid>", child, root)
-    with pytest.raises(graphs.DagV2GraphContractError, match="Cycle"):
-        graphs.build_graph_v2_payload(
-            root,
-            record_type="instance",
-            service_id="local-service",
-            depth=3,
-            max_nodes=5,
-        )
+    result = graphs.build_graph_v2_payload(
+        root, record_type="instance", service_id="local-service", depth=3, max_nodes=5
+    )
+    assert len(result["elements"]["nodes"]) == 2
+    assert len(result["elements"]["edges"]) == 1
+    assert result["meta"]["blocked_relationships"] == 1

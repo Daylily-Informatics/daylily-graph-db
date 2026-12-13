@@ -27,6 +27,9 @@ def cfg(tmp_path: Path) -> dict[str, Any]:
         "password": "",
         "database": "tapdb_shared",
         "schema_name": "tapdb_beta",
+        "tenant_id": "00000000-0000-4000-8000-000000000001",
+        "allow_global_claims": False,
+        "additional_tenant_ids": [],
         "domain_code": "Z",
         "owner_repo_name": "daylily-tapdb",
         "issuance_profile": {"version": 1, "mode": "canonical"},
@@ -431,10 +434,11 @@ def test_schema_apply_success_and_refusal_paths(
     rls.write_text("SELECT 2;", encoding="utf-8")
     events: list[str] = []
     monkeypatch.setattr(db, "_ensure_dirs", lambda: events.append("dirs"))
-    monkeypatch.setattr(db, "_check_db_exists", lambda *_args: True)
+    for asset in ("runtime_identity_authorization.sql", "object_reference_access.sql"):
+        (tmp_path / asset).write_text("SELECT 3;", encoding="utf-8")
     monkeypatch.setattr(db, "_find_schema_file", lambda: schema)
     monkeypatch.setattr(db, "_ensure_schema_exists", lambda *_args: None)
-    monkeypatch.setattr(db, "_schema_exists", lambda *_args: False)
+    monkeypatch.setattr(db, "_seed_operator_schema_exists", lambda *_args: False)
     monkeypatch.setattr(db, "_run_psql", lambda *_args, **_kwargs: (True, ""))
     monkeypatch.setattr(
         db, "_sync_identity_prefix_config", lambda *_args: events.append("sync")
@@ -446,20 +450,24 @@ def test_schema_apply_success_and_refusal_paths(
     db.db_schema_apply(reinitialize=False)
     assert events[-2:] == ["sync", "baseline"]
 
-    monkeypatch.setattr(db, "_schema_exists", lambda *_args: True)
+    monkeypatch.setattr(db, "_seed_operator_schema_exists", lambda *_args: True)
     db.db_schema_apply(reinitialize=False)
     db.db_schema_apply(reinitialize=True)
 
-    monkeypatch.setattr(db, "_check_db_exists", lambda *_args: False)
-    with pytest.raises(typer.Exit):
+    monkeypatch.setattr(
+        db,
+        "_seed_operator_schema_exists",
+        lambda *_args: (_ for _ in ()).throw(RuntimeError("operator unavailable")),
+    )
+    with pytest.raises(SystemExit):
         db.db_schema_apply()
-    monkeypatch.setattr(db, "_check_db_exists", lambda *_args: True)
+    monkeypatch.setattr(db, "_seed_operator_schema_exists", lambda *_args: True)
     monkeypatch.setattr(
         db,
         "_find_schema_file",
         lambda: (_ for _ in ()).throw(FileNotFoundError("missing")),
     )
-    with pytest.raises(typer.Exit):
+    with pytest.raises(SystemExit):
         db.db_schema_apply()
     monkeypatch.setattr(db, "_find_schema_file", lambda: schema)
     monkeypatch.setattr(
@@ -467,12 +475,12 @@ def test_schema_apply_success_and_refusal_paths(
         "_ensure_schema_exists",
         lambda *_args: (_ for _ in ()).throw(RuntimeError("schema")),
     )
-    with pytest.raises(typer.Exit):
+    with pytest.raises(SystemExit):
         db.db_schema_apply()
 
     monkeypatch.setattr(db, "_ensure_schema_exists", lambda *_args: None)
     rls.unlink()
-    with pytest.raises(typer.Exit):
+    with pytest.raises(SystemExit):
         db.db_schema_apply()
 
 
@@ -578,6 +586,11 @@ class _EngineConnection:
 
 class _TapdbConnection:
     def __init__(self, events: list[str]):
+        from daylily_tapdb.issuance import IssuanceProfile
+
+        self.issuance_profile = IssuanceProfile.from_mapping(
+            {"version": 1, "mode": "canonical"}
+        )
         self.engine = SimpleNamespace(
             connect=lambda: _EngineConnection(events),
             update_execution_options=lambda **kwargs: events.append("isolation"),
@@ -738,7 +751,9 @@ def test_template_validation_seed_and_adapter_helpers(
     monkeypatch.setattr(db, "_loader_load_template_configs", lambda dirs: [template])
     monkeypatch.setattr(db, "_loader_find_duplicate_template_keys", lambda items: {})
     monkeypatch.setattr(
-        db, "_loader_validate_template_configs", lambda dirs, strict: ([template], [])
+        db,
+        "_loader_validate_template_configs",
+        lambda dirs, strict, issuance_profile: ([template], []),
     )
     assert db._load_template_configs(tmp_path) == [template]
     assert db._find_duplicate_template_keys([template]) == {}
@@ -1004,7 +1019,6 @@ def test_backup_default_path_password_and_schema_apply_failures(
     configured: dict[str, Any], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     monkeypatch.chdir(tmp_path)
-    monkeypatch.setattr(db, "_check_db_exists", lambda *_args: True)
     configured["password"] = "hidden"
     seen: dict[str, object] = {}
 
@@ -1014,6 +1028,7 @@ def test_backup_default_path_password_and_schema_apply_failures(
         return subprocess.CompletedProcess(command, 0, "", "")
 
     monkeypatch.setattr(db.subprocess, "run", dump)
+    monkeypatch.setattr(db, "_check_db_exists", lambda *_args: True)
     monkeypatch.setattr(db, "_log_operation", lambda *_args, **_kwargs: None)
     db.db_backup(None, False)
     assert seen["env"]["PGPASSWORD"] == "hidden"  # type: ignore[index]
@@ -1023,11 +1038,13 @@ def test_backup_default_path_password_and_schema_apply_failures(
     schema.write_text("SELECT 1", encoding="utf-8")
     rls.write_text("SELECT 2", encoding="utf-8")
     monkeypatch.setattr(db, "_ensure_dirs", lambda: None)
+    for asset in ("runtime_identity_authorization.sql", "object_reference_access.sql"):
+        (tmp_path / asset).write_text("SELECT 3;", encoding="utf-8")
     monkeypatch.setattr(db, "_find_schema_file", lambda: schema)
     monkeypatch.setattr(db, "_ensure_schema_exists", lambda *_args: None)
-    monkeypatch.setattr(db, "_schema_exists", lambda *_args: True)
+    monkeypatch.setattr(db, "_seed_operator_schema_exists", lambda *_args: True)
     monkeypatch.setattr(db, "_run_psql", lambda *_args, **_kwargs: (False, "apply"))
-    with pytest.raises(typer.Exit):
+    with pytest.raises(SystemExit):
         db.db_schema_apply(False)
 
     monkeypatch.setattr(db, "_run_psql", lambda *_args, **_kwargs: (True, ""))
@@ -1036,5 +1053,5 @@ def test_backup_default_path_password_and_schema_apply_failures(
         "_sync_identity_prefix_config",
         lambda *_args: (_ for _ in ()).throw(ValueError("prefix")),
     )
-    with pytest.raises(typer.Exit):
+    with pytest.raises(SystemExit):
         db.db_schema_apply(False)

@@ -152,7 +152,7 @@ create schema objects, including through `CREATE TABLE IF NOT EXISTS`.
 
 ### Bundled templates
 
-The core pack contains exactly ten substrate templates:
+The core pack includes these substrate types. Federated references have separate template versions for the two supported target contracts.
 
 | Category / type / subtype | Purpose |
 |---|---|
@@ -179,8 +179,11 @@ seeding.
 
 ## Python API
 
-Use the factory inside a caller-owned transaction. Natural identity claims are
-atomic and distinguish a new object from an idempotent replay:
+Create one engine per configured target and credential policy. Supply the
+approved issuance profile and the authenticated invocation's attribution.
+Keep the current tenant and any additional tenant grants explicit. The caller
+owns the transaction. Natural identity claims are atomic and distinguish a
+new object from an idempotent replay.
 
 ```python
 from daylily_tapdb import (
@@ -190,6 +193,15 @@ from daylily_tapdb import (
     TemplateManager,
 )
 
+connection = TAPDBConnection(
+    db_url=runtime_url, engine_type=cfg["engine_type"],
+    app_username=actor.actor_subject, attribution=actor,
+    domain_code=cfg["domain_code"], owner_repo_name=cfg["owner_repo_name"],
+    config_identity=cfg["config_path"], schema_name=cfg["schema_name"],
+    issuance_profile=cfg["issuance_profile"], tenant_id=cfg["tenant_id"],
+    allow_global_rows=cfg["allow_global_claims"],
+)
+domain_code = cfg["domain_code"]
 manager = TemplateManager()
 factory = InstanceFactory(manager, domain_code=domain_code)
 
@@ -232,6 +244,7 @@ from daylily_tapdb.external_references import (
 target = TapDBObjectTarget(
     target_service_id="atlas",
     target_object_euid=remote_object_euid,
+    target_euid_spec_version=remote_spec_version,
     target_object_kind="analysis",
 )
 spec = ExternalLinkSpec(
@@ -243,6 +256,7 @@ spec = ExternalLinkSpec(
 )
 
 with connection.session_scope(commit=True) as session:
+    source = load_source_in_this_session(session)
     outcome = ExternalReferenceService(session).attach(
         source, spec, expected_source_revision=source.record_revision,
         expected_lineage_revision=None,  # Expects no existing association.

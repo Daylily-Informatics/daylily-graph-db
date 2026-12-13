@@ -672,7 +672,21 @@ def test_dry_run_mutates_nothing(env, backup):
 def _drop_db(cfg, name):
     # Explicit local fixture cleanup uses the configured source control DB.
     verify._admin_sql(cfg, f'DROP DATABASE "{name}"')
-    assert not verify._database_exists(cfg, name)
+
+
+def _restored_counts(source):
+    """Restore preserves original data and establishes one new history epoch."""
+    expected = dict(source)
+    expected["tapdb_history_epoch"] += 1
+    expected["tapdb_history_baseline"] += sum(
+        source[table]
+        for table in (
+            "generic_template",
+            "generic_instance",
+            "generic_instance_lineage",
+        )
+    )
+    return expected
 
 
 def test_isolated_restore_recreates_the_schema_in_a_new_database(env, backup):
@@ -694,7 +708,7 @@ def test_isolated_restore_recreates_the_schema_in_a_new_database(env, backup):
 
         probe = dict(cfg, database=result.target_database)
         counts, _ = _live_state(probe, schema=cfg["schema_name"])
-        assert counts == backup.manifest.row_counts
+        assert counts == _restored_counts(backup.manifest.row_counts)
         with service.open_session(
             probe, app_username="pytest", connection_role="operator"
         ) as conn:
@@ -807,7 +821,7 @@ def test_in_place_restore_replaces_the_schema_and_takes_a_safety_backup(
     assert result.ok, [c.to_payload() for c in result.checks if c.failed]
     assert result.safety_backup_id, "in-place must take a safety backup first"
     after_counts, _ = _live_state(cfg)
-    assert after_counts == before_counts
+    assert after_counts == _restored_counts(before_counts)
     assert not any("_superseded_" in name for name in _schemas(cfg))
 
 

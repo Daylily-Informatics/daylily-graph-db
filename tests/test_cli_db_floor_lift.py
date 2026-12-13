@@ -115,8 +115,12 @@ def test_identity_prefix_sync_uses_core_authority_in_client_scope(
 
     class FakeGovernance:
         domain_code = "Z"
+        owner_repo_name = "client-service"
+        site = registry_revision = None
+        require_profile = db_mod.GovernanceContext.require_profile
 
-        def require_prefix(self, prefix: str) -> None:
+        def require_prefix(self, prefix: str, *, owner: str) -> None:
+            assert owner == "daylily-tapdb"
             seen.setdefault("prefixes", []).append(prefix)  # type: ignore[union-attr]
 
     def fake_load(**kwargs):
@@ -146,8 +150,17 @@ def test_identity_prefix_sync_uses_core_authority_in_client_scope(
 
     governance = seen["governance"]
     assert isinstance(governance, dict)
-    assert governance["owner_repo_name"] == "daylily-tapdb"
-    assert seen["prefixes"] == ["TPX", "EDG", "ADT"]
+    assert governance["owner_repo_name"] == "client-service"
+    assert set(seen["prefixes"]) == {
+        "TPX",
+        "EDG",
+        "ADT",
+        "XRF",
+        "GVR",
+        "GSE",
+        "MSG",
+        "SYS",
+    }
     assert "'client-service'" in str(seen["sql"])
     assert "'daylily-tapdb'" not in str(seen["sql"])
     assert seen["grants_after_sql"] is True
@@ -168,6 +181,11 @@ def test_seed_provisions_and_grants_in_one_repeatable_read_transaction(
     seed_session = object()
 
     class Connection:
+        from daylily_tapdb.issuance import IssuanceProfile
+
+        issuance_profile = IssuanceProfile.from_mapping(
+            {"version": 1, "mode": "canonical"}
+        )
         engine = SimpleNamespace(
             update_execution_options=lambda **kwargs: events.append(
                 ("isolation", kwargs)
@@ -331,16 +349,18 @@ def test_db_schema_apply_uses_explicit_target(
     (tmp_path / "rls.sql").write_text("SELECT 2;\n", encoding="utf-8")
 
     monkeypatch.setattr(db_mod, "_ensure_dirs", lambda: None)
-    monkeypatch.setattr(db_mod, "_check_db_exists", lambda env, db: True)
+    for asset in ("runtime_identity_authorization.sql", "object_reference_access.sql"):
+        (tmp_path / asset).write_text("SELECT 3;", encoding="utf-8")
     monkeypatch.setattr(db_mod, "_find_schema_file", lambda: schema_file)
     monkeypatch.setattr(
         db_mod, "_ensure_schema_exists", lambda env: calls.append(("ensure", env))
     )
-    monkeypatch.setattr(db_mod, "_schema_exists", lambda env: False)
+    monkeypatch.setattr(db_mod, "_seed_operator_schema_exists", lambda env: False)
     psql_calls: list[dict[str, object]] = []
 
     def _run_psql(env, **kwargs):
-        psql_calls.append(kwargs)
+        assert kwargs["connection_role"] == "operator"
+        psql_calls.append({"sql": kwargs["file"].read_text()})
         return True, ""
 
     monkeypatch.setattr(db_mod, "_run_psql", _run_psql)
@@ -561,6 +581,11 @@ def test_seed_loader_failure_propagates_as_process_failure(
     }
 
     class FakeConnection:
+        from daylily_tapdb.issuance import IssuanceProfile
+
+        issuance_profile = IssuanceProfile.from_mapping(
+            {"version": 1, "mode": "canonical"}
+        )
         engine = SimpleNamespace(update_execution_options=lambda **kwargs: None)
 
         def __enter__(self):
@@ -581,7 +606,7 @@ def test_seed_loader_failure_propagates_as_process_failure(
     monkeypatch.setattr(
         db_mod,
         "_validate_template_configs",
-        lambda directories, strict: ([template], []),
+        lambda directories, strict, issuance_profile: ([template], []),
     )
     monkeypatch.setattr(db_mod, "_find_duplicate_template_keys", lambda rows: {})
     monkeypatch.setattr(

@@ -116,9 +116,12 @@ def test_additive_xrf_version_preserves_history_and_public_paths(
             floor = connection.execute(
                 text("SELECT last_value FROM xrf_instance_seq")
             ).scalar_one()
+            from daylily_tapdb.issuance import profile_from_config
+
             seeded = seed_templates(
                 session,
                 templates,
+                issuance_profile=profile_from_config(cfg),
                 overwrite=False,
                 core_config_dir=core,
                 domain_code=cfg["domain_code"],
@@ -126,7 +129,7 @@ def test_additive_xrf_version_preserves_history_and_public_paths(
                 domain_registry_path=meta["domain_registry_path"],
                 prefix_registry_path=meta["prefix_ownership_registry_path"],
             )
-            assert seeded.inserted == 2 and seeded.updated == 0
+            assert seeded.inserted == len(templates) and seeded.updated == 0
             assert originals() == before
             with pytest.raises(ExternalReferenceContractError, match="not a core XRF"):
                 _target_from_reference(old_instance)
@@ -157,10 +160,11 @@ def test_additive_xrf_version_preserves_history_and_public_paths(
                 "test:versioned-xrf",
             )
             service = ExternalReferenceService(session)
-            created = service.attach(source, spec)
-            declared_version = next(
-                t["version"] for t in templates if t["subtype"] == "tapdb_object"
+            created = service.attach(
+                source, spec, expected_source_revision=source.record_revision
             )
+            # The remote target is explicitly bound to the historical reader.
+            declared_version = "2.0"
             assert (
                 created.status == "created"
                 and created.reference.version == declared_version
@@ -169,7 +173,12 @@ def test_additive_xrf_version_preserves_history_and_public_paths(
             assert declared_version != historical["version"]
             assert created.reference.euid_seq > floor
             assert _target_from_reference(created.reference) == target
-            replay = service.attach(source, spec)
+            replay = service.attach(
+                source,
+                spec,
+                expected_source_revision=source.record_revision,
+                expected_lineage_revision=created.lineage.record_revision,
+            )
             assert (
                 replay.status == "existing"
                 and replay.reference.uid == created.reference.uid
@@ -182,6 +191,7 @@ def test_additive_xrf_version_preserves_history_and_public_paths(
                     service_name="test",
                     external_service_id="remote-catalog",
                     external_object_euid=remote.euid,
+                    external_euid_spec_version=target.target_euid_spec_version,
                 )["page"]["returned"]
                 == 1
             )

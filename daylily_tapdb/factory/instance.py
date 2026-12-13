@@ -355,8 +355,11 @@ class InstanceFactory:
             transaction = session.get_nested_transaction() or session.get_transaction()
             if transaction is not None:
                 key = (
-                    transaction, owner_for_session(session), self.domain_code,
-                    tenant_id, template_code,
+                    transaction,
+                    owner_for_session(session),
+                    self.domain_code,
+                    tenant_id,
+                    template_code,
                 )
                 template = sibling_templates.get(key)
         if template is None:

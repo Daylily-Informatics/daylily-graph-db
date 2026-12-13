@@ -1322,6 +1322,18 @@ def apply_migration_preflight(
             "live target no longer matches the preflight receipt"
         )
 
+    # A native migration may insert an audited row. Keep the invocation's
+    # explicit actor distinct from the historical migration display name.
+    # Schemas enforcing attribution reject an unattributed write themselves.
+    from daylily_tapdb.security_context import invocation_attribution
+
+    attribution = invocation_attribution()
+    if attribution is not None:
+        connection.execute(
+            text("SELECT set_config('session.tapdb_attribution', :envelope, true)"),
+            {"envelope": attribution.to_json()},
+        )
+
     recovery_intent = begin_recovery(
         receipts_dir,
         target=preflight["target"],

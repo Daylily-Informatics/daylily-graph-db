@@ -198,6 +198,10 @@ def test_allocator_migration_is_only_the_shared_function_asset():
     assert (schema / "allocator_functions.sql").read_text() in _expand_migration_source(
         migration, schema_root=schema
     )
+    frozen = schema / "pre_adoption_10_1_11" / "allocator_functions.sql"
+    assert frozen.read_text() in _expand_migration_source(
+        migration, schema_root=schema, pre_adoption=True
+    )
 
 
 @pytest.mark.parametrize(
@@ -427,6 +431,7 @@ def test_mapping_evidence_is_not_automatically_runtime_authority(
         "operator_user": "operator",
         "domain_code": "Z",
         "owner_repo_name": "owner",
+        "issuance_profile": {"version": 1, "mode": "canonical"},
         "config_path": "/explicit/config",
     }
     state = {"name": "allocator", "owner": "operator", "mapping": mapping}

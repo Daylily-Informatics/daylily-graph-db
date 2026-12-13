@@ -11,10 +11,16 @@ import pytest
 from sqlalchemy import text
 
 from daylily_tapdb.actions.dispatcher import ActionDispatcher
+from daylily_tapdb.audit_storage import (
+    audit_writer_install_sql,
+    audit_writer_role,
+    grant_audit_sequences,
+)
 from daylily_tapdb.backup.service import connection_config_for_role
 from daylily_tapdb.cli.db_config import get_db_config
 from daylily_tapdb.connection import TAPDBConnection
 from daylily_tapdb.factory.instance import InstanceFactory
+from daylily_tapdb.identity_inventory import quote_identifier
 from daylily_tapdb.models.audit import audit_log
 from daylily_tapdb.models.instance import action_instance
 from daylily_tapdb.models.lineage import generic_instance_lineage
@@ -34,6 +40,7 @@ from daylily_tapdb.templates.manager import TemplateManager
 from daylily_tapdb.templates.mutation import allow_template_mutations
 
 _UNSET = object()
+pytestmark = pytest.mark.usefixtures("attributed_write")
 
 
 def _conn_kwargs(**overrides):
@@ -112,41 +119,22 @@ def _provision_runtime_principal(
                 sql.Identifier(database), sql.Identifier(role)
             )
         )
-        cursor.execute(
-            sql.SQL("GRANT USAGE ON SCHEMA {} TO {}").format(
-                sql.Identifier(schema_name), sql.Identifier(role)
-            )
-        )
-        cursor.execute(
-            sql.SQL(
-                "GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA {} TO {}"
-            ).format(sql.Identifier(schema_name), sql.Identifier(role))
-        )
-        cursor.execute(
-            sql.SQL(
-                "GRANT USAGE, SELECT, UPDATE ON ALL SEQUENCES IN SCHEMA {} TO {}"
-            ).format(sql.Identifier(schema_name), sql.Identifier(role))
-        )
+        from daylily_tapdb.issuance import issuance_profile_binding_sql
+        from daylily_tapdb.runtime_principal import runtime_schema_grants_sql
+
         cursor.execute("SELECT current_user")
         operator_role = cursor.fetchone()[0]
         cursor.execute(
-            sql.SQL(
-                "ALTER DEFAULT PRIVILEGES FOR ROLE {} IN SCHEMA {} "
-                "GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO {}"
-            ).format(
-                sql.Identifier(operator_role),
-                sql.Identifier(schema_name),
-                sql.Identifier(role),
-            )
+            runtime_schema_grants_sql(schema_name, role, operator_user=operator_role)
         )
         cursor.execute(
-            sql.SQL(
-                "ALTER DEFAULT PRIVILEGES FOR ROLE {} IN SCHEMA {} "
-                "GRANT USAGE, SELECT, UPDATE ON SEQUENCES TO {}"
-            ).format(
-                sql.Identifier(operator_role),
-                sql.Identifier(schema_name),
-                sql.Identifier(role),
+            issuance_profile_binding_sql(
+                {
+                    "domain_code": domain_code,
+                    "owner_repo_name": owner_repo_name,
+                    "schema_name": schema_name,
+                    "issuance_profile": {"version": 1, "mode": "canonical"},
+                }
             )
         )
         cursor.execute(
@@ -171,6 +159,11 @@ def _provision_runtime_principal(
             sql.SQL("REVOKE ALL ON TABLE tapdb_runtime_principal_scope FROM {}").format(
                 sql.Identifier(role)
             )
+        )
+        cursor.execute(
+            sql.SQL(
+                "GRANT USAGE, SELECT ON SEQUENCE wx_instance_seq, wsx_instance_seq, xx_instance_seq, ay_instance_seq, msg_instance_seq TO {}"
+            ).format(sql.Identifier(role))
         )
         connection.commit()
     except Exception:
@@ -302,7 +295,15 @@ def _apply_schema(
         ):
             cur.execute("SELECT set_config(%s, %s, true)", (name, value))
         cur.execute(schema_sql_path.read_text())
-        cur.execute((schema_sql_path.parent / "rls.sql").read_text())
+        for asset in (
+            "rls.sql",
+            "runtime_identity_authorization.sql",
+            "object_reference_access.sql",
+        ):
+            cur.execute((schema_sql_path.parent / asset).read_text())
+        cur.execute("SELECT current_database(), current_user")
+        database, operator = cur.fetchone()
+        cur.execute(audit_writer_install_sql(database, schema_name, operator))
         conn.commit()
     except Exception:
         conn.rollback()
@@ -325,8 +326,12 @@ def _drop_schema(
     cur = conn.cursor()
     try:
         cur.execute(f"DROP SCHEMA IF EXISTS {schema_name} CASCADE;")
+        from psycopg2 import sql
+
+        cur.execute("SELECT current_database()")
+        writer = audit_writer_role(cur.fetchone()[0], schema_name)
+        cur.execute(sql.SQL("DROP ROLE IF EXISTS {}").format(sql.Identifier(writer)))
         if runtime_dsns:
-            from psycopg2 import sql
             from sqlalchemy.engine import make_url
 
             for runtime_dsn in runtime_dsns:
@@ -401,9 +406,24 @@ def _seed_identity_prefixes(
             "owner_repo_name": owner_repo_name,
         },
     )
-    session.execute(
-        text(f'CREATE SEQUENCE IF NOT EXISTS "{prefix.lower()}_instance_seq"')
-    )
+    sequence = quote_identifier(prefix.lower() + "_instance_seq")
+    session.execute(text(f"CREATE SEQUENCE IF NOT EXISTS {sequence}"))
+    database, schema = session.execute(
+        text("SELECT current_database(), current_schema()")
+    ).one()
+    grant_audit_sequences(session, database=database, schema=schema)
+    roles = session.execute(
+        text(
+            "SELECT role_name FROM tapdb_runtime_principal_scope WHERE domain_code=:domain AND issuer_app_code=:owner"
+        ),
+        {"domain": domain_code, "owner": owner_repo_name},
+    ).scalars()
+    for role in roles:
+        session.execute(
+            text(
+                f"GRANT USAGE, SELECT ON SEQUENCE {sequence} TO {quote_identifier(role)}"
+            )
+        )
 
 
 def _integration_templates() -> list[dict]:

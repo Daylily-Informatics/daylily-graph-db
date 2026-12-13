@@ -23,8 +23,12 @@ class _Conn:
         return False
 
     @contextmanager
-    def session_scope(self, commit=False):
+    def session_scope(self, commit=False, *, isolation_level=None, read_only=False):
         assert commit is False
+        assert (isolation_level, read_only) in {
+            (None, False),
+            ("REPEATABLE READ", True),
+        }
         yield self.session
 
 
@@ -152,6 +156,19 @@ def _v2_client(monkeypatch, *, manifest=None):
     conn = _Conn()
     monkeypatch.setattr(dag_v2.dag_runtime, "get_db", lambda _path: conn)
 
+    def configured_scope(*, config_path):
+        assert config_path == "/explicit/config.yaml"
+        return {"tenant_id": "authorized", "allow_global_claims": True}
+
+    monkeypatch.setattr(dag_v2, "get_db_config", configured_scope)
+
+    def materialize(reader, nodes, edges):
+        assert reader.session is conn.session
+        assert edges == []
+        reader.outgoing.update({node.uid: [] for node in nodes})
+
+    monkeypatch.setattr(dag_v2.GraphLineageReader, "materialize", materialize)
+
     async def authenticated(_request: Request):
         return {"sub": "operator"}
 
@@ -168,7 +185,7 @@ def _v2_client(monkeypatch, *, manifest=None):
 
 def test_branch_campaign_v2_routes_cover_success_and_service_limits(monkeypatch):
     client, conn = _v2_client(monkeypatch)
-    owned = SimpleNamespace(euid="persisted-object")
+    owned = SimpleNamespace(uid=1, euid="persisted-object")
     monkeypatch.setattr(
         dag_v2, "find_object_by_euid", lambda _session, _euid: (owned, "instance")
     )
@@ -180,7 +197,13 @@ def test_branch_campaign_v2_routes_cover_success_and_service_limits(monkeypatch)
     monkeypatch.setattr(
         dag_v2,
         "build_graph_v2_payload",
-        lambda *_a, **kwargs: {"meta": {"max_nodes": kwargs["max_nodes"]}},
+        lambda *_a, **kwargs: {
+            "meta": {
+                "max_nodes": kwargs["max_nodes"],
+                "shared": None in kwargs["tenant_scope"],
+                "authorized": "authorized" in kwargs["tenant_scope"],
+            }
+        },
     )
     monkeypatch.setattr(
         dag_v2,
@@ -191,7 +214,7 @@ def test_branch_campaign_v2_routes_cover_success_and_service_limits(monkeypatch)
     assert client.get("/api/dag/manifest").status_code == 200
     assert client.get("/api/dag/v2/object/persisted-object").status_code == 200
     graph = client.get("/api/dag/v2/data", params={"start_euid": "persisted-object"})
-    assert graph.json()["meta"]["max_nodes"] == 4
+    assert graph.json()["meta"] == {"max_nodes": 4, "shared": True, "authorized": True}
     search = client.get("/api/dag/v2/search", params={"limit": 2, "cursor": "next"})
     assert search.status_code == 200
     assert search.json()["meta"]["ownership_proof"] is False
@@ -272,7 +295,7 @@ def test_branch_campaign_v2_routes_translate_not_owned_and_contract_errors(monke
         == 404
     )
 
-    state["result"] = (SimpleNamespace(euid="persisted-object"), "instance")
+    state["result"] = (SimpleNamespace(uid=1, euid="persisted-object"), "instance")
     monkeypatch.setattr(
         dag_v2,
         "build_object_detail_v2_payload",

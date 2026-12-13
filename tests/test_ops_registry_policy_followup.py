@@ -103,7 +103,11 @@ def test_framework_dry_run_vetoes_explicit_apply_for_new_mutation_commands(
     object_connection = _Connection()
     object_calls: list[bool] = []
     monkeypatch.setattr(objects_cli, "_dry_run_requested", lambda: True)
-    monkeypatch.setattr(objects_cli, "_connection", lambda _actor: object_connection)
+    monkeypatch.setattr(
+        objects_cli,
+        "_tapdb_connection_for_env",
+        lambda _env, **kwargs: object_connection,
+    )
     monkeypatch.setattr(
         objects_cli,
         "update_object",
@@ -119,6 +123,8 @@ def test_framework_dry_run_vetoes_explicit_apply_for_new_mutation_commands(
         machine_uuid="",
         uid=None,
         record_type="instance",
+        expected_revision=1,
+        attribution=None,
         apply=True,
         actor="operator",
     )

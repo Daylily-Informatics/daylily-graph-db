@@ -31,7 +31,8 @@ def allocator(pg_instance):
     database = "allocator_db_" + uuid4().hex
     admin = create_engine(
         make_url(pg_instance["operator_dsn"]).set(database="postgres"),
-        poolclass=NullPool, isolation_level="AUTOCOMMIT",
+        poolclass=NullPool,
+        isolation_level="AUTOCOMMIT",
     )
     with admin.connect() as connection:
         connection.execute(
@@ -499,7 +500,10 @@ def test_interrupted_acquire_intent_stops_retry_even_before_gate_closes(
     from daylily_tapdb.sequences import acquire_database_writer_fence
 
     def interrupt_close(conn, cursor, statement, parameters, context, executemany):
-        if statement.startswith("ALTER DATABASE") and "ALLOW_CONNECTIONS false" in statement:
+        if (
+            statement.startswith("ALTER DATABASE")
+            and "ALLOW_CONNECTIONS false" in statement
+        ):
             raise RuntimeError("interrupted before gate closure")
 
     engine, target = allocator
@@ -510,15 +514,19 @@ def test_interrupted_acquire_intent_stops_retry_even_before_gate_closes(
         try:
             with pytest.raises(RuntimeError, match="interrupted"):
                 acquire_database_writer_fence(
-                    connection, control_connection=control_connection,
-                    inventory=current, receipts_dir=tmp_path,
+                    connection,
+                    control_connection=control_connection,
+                    inventory=current,
+                    receipts_dir=tmp_path,
                 )
         finally:
             event.remove(control_connection, "before_cursor_execute", interrupt_close)
         with pytest.raises(SequenceProtectionError, match="unresolved"):
             acquire_database_writer_fence(
-                connection, control_connection=control_connection,
-                inventory=current, receipts_dir=tmp_path,
+                connection,
+                control_connection=control_connection,
+                inventory=current,
+                receipts_dir=tmp_path,
             )
 
 
@@ -616,9 +624,7 @@ def test_strong_gate_release_rejects_uncommitted_wrong_target_session_and_drift(
             actor="tapdb_operator",
         )
         wrong_target = seal_receipt(
-            dict(
-                acquired, target=dict(acquired["target"], database="other_database")
-            )
+            dict(acquired, target=dict(acquired["target"], database="other_database"))
         )
         with pytest.raises(SequenceProtectionError, match="different fenced"):
             release_database_writer_fence(
@@ -639,9 +645,7 @@ def test_strong_gate_release_rejects_uncommitted_wrong_target_session_and_drift(
             )
         with connection.begin():
             connection.execute(
-                text(
-                    f"SELECT nextval('\"{target['schema_name']}\".objects_uid_seq')"
-                )
+                text(f"SELECT nextval('\"{target['schema_name']}\".objects_uid_seq')")
             )
         with pytest.raises(SequenceProtectionError, match="not confirmed"):
             release_database_writer_fence(

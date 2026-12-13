@@ -60,6 +60,21 @@ def _write_config(path: Path) -> Path:
         ),
         encoding="utf-8",
     )
+    auth_file = path.parent / "native-auth.yaml"
+    auth_file.write_text(
+        yaml.safe_dump(
+            {
+                "COGNITO_USER_POOL_ID": "pool-1",
+                "COGNITO_APP_CLIENT_ID": "client-1",
+                "COGNITO_CLIENT_NAME": "tapdb",
+                "COGNITO_REGION": "us-west-2",
+                "AWS_PROFILE": "fixture-profile",
+                "COGNITO_CALLBACK_URL": "https://localhost:8911/auth/callback",
+                "COGNITO_LOGOUT_URL": "https://localhost:8911/",
+            }
+        ),
+        encoding="utf-8",
+    )
     path.write_text(
         "meta:\n"
         "  config_version: 4\n"
@@ -79,6 +94,7 @@ def _write_config(path: Path) -> Path:
         "  password: filepw\n"
         "  database: tapdb_shared\n"
         "  schema_name: tapdb_testdb\n"
+        f"  cognito_auth_config_path: {auth_file}\n"
         "  cognito_user_pool_id: ''\n"
         "safety:\n"
         "  safety_tier: shared\n"
@@ -99,43 +115,14 @@ def _explicit_target(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     clear_cli_context()
 
 
-def test_detect_running_ui_port_branches(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    pid_file = tmp_path / "ui.pid"
-    monkeypatch.setattr(cognito_mod, "_ui_pid_file", lambda: pid_file)
-
-    assert cognito_mod._detect_running_ui_port() == (None, "ui not running")
-
-    pid_file.write_text("1234\n", encoding="utf-8")
-    monkeypatch.setattr(
-        cognito_mod.os,
-        "kill",
-        lambda *_args, **_kwargs: (_ for _ in ()).throw(ProcessLookupError()),
-    )
-    assert cognito_mod._detect_running_ui_port() == (None, "ui pid missing/stale")
-
-    monkeypatch.setattr(cognito_mod.os, "kill", lambda *_args, **_kwargs: None)
-    monkeypatch.setattr(
-        cognito_mod.subprocess,
-        "run",
-        lambda *args, **kwargs: SimpleNamespace(
-            returncode=0, stdout="uvicorn --port 9443", stderr=""
-        ),
-    )
-    assert cognito_mod._detect_running_ui_port() == (9443, "running ui process")
-
-
 def test_resolve_expected_ui_port_uses_target_config(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     assert cognito_mod._resolve_expected_ui_port() == (8911, "config target.ui_port")
 
     monkeypatch.setattr(cognito_mod, "get_db_config", lambda: {"ui_port": ""})
-    monkeypatch.setattr(
-        cognito_mod, "_detect_running_ui_port", lambda: (9555, "ui process")
-    )
-    assert cognito_mod._resolve_expected_ui_port() == (9555, "ui process")
+    with pytest.raises(RuntimeError, match="target.ui_port is required"):
+        cognito_mod._resolve_expected_ui_port()
 
 
 def test_validate_bound_cognito_uris_uses_explicit_target_port(
@@ -151,32 +138,32 @@ def test_validate_bound_cognito_uris_uses_explicit_target_port(
         {
             "COGNITO_CALLBACK_URL": "https://localhost:8911/auth/callback",
             "COGNITO_LOGOUT_URL": "https://localhost:9443/",
-            "COGNITO_REDIRECT_URI": "http://localhost:8911/auth/callback",
         }
     )
 
     assert expected_port == 8911
     assert source == "config target.ui_port"
     assert any("port 9443" in msg for msg in errors)
-    assert any("must use https" in msg for msg in errors)
     assert notices == ["COGNITO_CALLBACK_URL: https://localhost:8911/auth/callback"]
 
 
-def test_default_pool_name_uses_target_database() -> None:
-    assert cognito_mod._default_pool_name() == "tapdb-tapdb-shared-users"
-
-
-def test_write_pool_id_to_explicit_target_config(tmp_path: Path) -> None:
-    cfg_path = _write_config(tmp_path / "tapdb-config.yaml")
-    set_cli_context(config_path=cfg_path)
-
-    written = cognito_mod._write_pool_id_to_tapdb_config("usw2_pool")
-
-    assert written == cfg_path
-    root = yaml.safe_load(cfg_path.read_text(encoding="utf-8"))
+def test_write_auth_binding_to_explicit_target_config(_explicit_target: Path) -> None:
+    values = cognito_mod._load_daycog_config()
+    written = cognito_mod._write_auth_binding_to_tapdb_config(values)
+    assert written == _explicit_target
+    root = yaml.safe_load(written.read_text(encoding="utf-8"))
     assert root["meta"]["config_version"] == 4
-    assert root["target"]["cognito_user_pool_id"] == "usw2_pool"
+    for key in (
+        "COGNITO_USER_POOL_ID",
+        "COGNITO_APP_CLIENT_ID",
+        "COGNITO_CLIENT_NAME",
+        "COGNITO_REGION",
+        "COGNITO_CALLBACK_URL",
+        "COGNITO_LOGOUT_URL",
+    ):
+        assert root["target"][key.lower()] == values[key]
     assert "environments" not in root
+    assert written.stat().st_mode & 0o777 == 0o600
 
 
 def test_build_daycog_setup_args_uses_required_callback_shape() -> None:
@@ -193,7 +180,7 @@ def test_build_daycog_setup_args_uses_required_callback_shape() -> None:
         idps="COGNITO,Google",
         password_min_length=12,
         mfa="optional",
-        profile="lsmc",
+        profile="fixture-profile",
         client_name="tapdb",
         callback_url=None,
         logout_url=None,
@@ -220,18 +207,19 @@ def test_pool_command_context_can_run_before_binding() -> None:
         cognito_mod._resolve_pool_command_context(
             Environment.target,
             region="us-west-2",
-            profile="lsmc",
+            profile="fixture-profile",
         )
     )
 
-    assert selected_pool == "tapdb-tapdb-shared-users"
+    assert selected_pool == ""
     assert proc_env is None
     assert region == "us-west-2"
-    assert profile == "lsmc"
+    assert profile == "fixture-profile"
 
 
 def test_ensure_actor_user_row_passes_schema_to_connection(
     monkeypatch: pytest.MonkeyPatch,
+    attributed_write,
 ) -> None:
     created: dict[str, object] = {}
 
@@ -240,12 +228,19 @@ def test_ensure_actor_user_row_passes_schema_to_connection(
         created.update(kwargs)
         return SimpleNamespace(is_active=True), True
 
-    fake_conn = _FakeConn
+    def fake_conn(**kwargs):
+        assert kwargs["schema_name"] == "tapdb_testdb"
+        assert kwargs["app_username"] == attributed_write.actor_subject
+        assert kwargs["attribution"] is attributed_write
+        assert kwargs["issuance_profile"]["version"] == 1
+        return _FakeConn(**kwargs)
+
     monkeypatch.setattr(cognito_mod, "TAPDBConnection", fake_conn)
     monkeypatch.setattr(cognito_mod, "create_or_get", _fake_create_or_get)
 
     cognito_mod._ensure_actor_user_row(
         Environment.target,
+        attribution=attributed_write,
         email="Alice@Example.com",
         role="admin",
         display_name="Alice",
@@ -256,7 +251,7 @@ def test_ensure_actor_user_row_passes_schema_to_connection(
 
     with pytest.raises(RuntimeError, match="invalid role"):
         cognito_mod._ensure_actor_user_row(
-            Environment.target, email="a@b.com", role="x"
+            Environment.target, attribution=attributed_write, email="a@b.com", role="x"
         )
 
 
@@ -264,7 +259,17 @@ def test_cognito_bind_cli_has_no_env_positional(tmp_path: Path) -> None:
     cfg_path = _write_config(tmp_path / "tapdb-config.yaml")
 
     ok = runner.invoke(
-        app, ["--config", str(cfg_path), "cognito", "bind", "--pool-id", "pool-1"]
+        app,
+        [
+            "--config",
+            str(cfg_path),
+            "cognito",
+            "bind",
+            "--pool-id",
+            "pool-1",
+            "--client-id",
+            "client-1",
+        ],
     )
     assert ok.exit_code == 0, ok.output
 
@@ -275,6 +280,7 @@ def test_cognito_bind_cli_has_no_env_positional(tmp_path: Path) -> None:
 
 def test_cognito_management_commands_delegate_to_daycog_without_env(
     monkeypatch: pytest.MonkeyPatch,
+    _explicit_target: Path,
 ) -> None:
     calls: list[tuple[list[str], object]] = []
 
@@ -287,6 +293,8 @@ def test_cognito_management_commands_delegate_to_daycog_without_env(
     result = runner.invoke(
         app,
         [
+            "--config",
+            str(_explicit_target),
             "cognito",
             "list-apps",
             "--pool-name",
@@ -294,7 +302,7 @@ def test_cognito_management_commands_delegate_to_daycog_without_env(
             "--region",
             "us-west-2",
             "--profile",
-            "lsmc",
+            "fixture-profile",
         ],
     )
 
@@ -308,6 +316,6 @@ def test_cognito_management_commands_delegate_to_daycog_without_env(
         "--region",
         "us-west-2",
         "--profile",
-        "lsmc",
+        "fixture-profile",
     ]
     assert proc_env is None

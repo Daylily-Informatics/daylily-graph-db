@@ -67,7 +67,7 @@ def integrity_router(
 ) -> APIRouter:
     router = APIRouter()
 
-    async def execute(operation, payload, user, writing):
+    def execute(operation, payload, user, writing):
         allowed = WRITE_OPERATIONS if writing else READ_OPERATIONS
         if operation not in allowed:
             raise HTTPException(404, "unknown operation for this read/write surface")
@@ -103,14 +103,12 @@ def integrity_router(
             raise HTTPException(422, str(exc)) from exc
 
     @router.post("/api/integrity/read/{operation}")
-    async def read(operation: str, payload: dict[str, Any], user=Depends(require_user)):
+    def read(operation: str, payload: dict[str, Any], user=Depends(require_user)):
         # POST carries bounded query specifications; this endpoint never writes.
-        return await execute(operation, payload, user, False)
+        return execute(operation, payload, user, False)
 
     @router.post("/api/integrity/write/{operation}")
-    async def write(
-        operation: str, payload: dict[str, Any], user=Depends(require_admin)
-    ):
-        return await execute(operation, payload, user, True)
+    def write(operation: str, payload: dict[str, Any], user=Depends(require_admin)):
+        return execute(operation, payload, user, True)
 
     return router

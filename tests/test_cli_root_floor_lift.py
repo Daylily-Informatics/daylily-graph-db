@@ -87,11 +87,13 @@ def _explicit_target(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     clear_cli_context()
 
 
-def test_tls_paths_resolve_from_config_runtime(tmp_path: Path):
+def test_tls_paths_resolve_from_config_runtime(tmp_path: Path, monkeypatch):
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
+    state = tmp_path / "tapdb" / "testclient" / "testdb"
     cert, key = cli_mod._resolve_tls_paths()
 
-    assert cert == tmp_path / "runtime" / "ui" / "certs" / "localhost.crt"
-    assert key == tmp_path / "runtime" / "ui" / "certs" / "localhost.key"
+    assert cert == state / "runtime" / "ui" / "certs" / "localhost.crt"
+    assert key == state / "runtime" / "ui" / "certs" / "localhost.key"
 
 
 def test_tls_generation_uses_openssl(monkeypatch: pytest.MonkeyPatch):

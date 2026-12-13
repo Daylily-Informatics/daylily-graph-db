@@ -456,7 +456,7 @@ class CatalogConnection(Connection):
             for expected in contract["triggers"].values()
         ]
         self.scope = None
-        self.leaked_permissions = False
+        self.leaked_permission_kind = None
         self.database_access = {
             "acl": None,
             "runtime_connect": True,
@@ -488,7 +488,13 @@ class CatalogConnection(Connection):
             ("policies", self.policies),
             ("functions", self.functions),
             ("triggers", self.triggers),
-            ("effective_permissions", [self.leaked_permissions]),
+            (
+                "effective_permissions",
+                [
+                    self.leaked_permission_kind
+                    == ("routine" if "has_function_privilege" in sql else "object")
+                ],
+            ),
         ):
             if "tapdb_principal:" + marker + " */" in sql:
                 return Result(rows)
@@ -694,12 +700,15 @@ def test_existing_identical_scope_can_be_planned(cfg, catalog):
     )
 
 
-def test_public_permission_leak_rejects_binding(cfg, catalog, monkeypatch, tmp_path):
+@pytest.mark.parametrize("kind", ["object", "routine"])
+def test_public_permission_leak_rejects_binding(
+    cfg, catalog, monkeypatch, tmp_path, kind
+):
     install_connection(monkeypatch, catalog)
     receipt = tmp_path / "leak.json"
     rp.bind_runtime_principal(cfg, receipt_path=receipt)
-    catalog.leaked_permissions = True
-    with pytest.raises(rp.RuntimePrincipalError, match="forbidden effective object"):
+    catalog.leaked_permission_kind = kind
+    with pytest.raises(rp.RuntimePrincipalError, match=f"forbidden effective {kind}"):
         rp.bind_runtime_principal(cfg, apply=True, receipt_path=receipt)
     assert not receipt.with_name("leak.result.json").exists()
 

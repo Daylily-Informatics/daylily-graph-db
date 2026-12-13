@@ -71,6 +71,11 @@ class _DisposableEngine:
 def _patch_connection_construction(monkeypatch, engine=None):
     engine = engine or _DisposableEngine()
     monkeypatch.setattr(connection_module, "create_engine", lambda *_a, **_k: engine)
+    monkeypatch.setattr(
+        connection_module,
+        "install_engine_profile",
+        lambda engine, profile, *, owner_repo_name: None,
+    )
     monkeypatch.setattr(connection_module, "sessionmaker", lambda bind: lambda: None)
     return engine
 

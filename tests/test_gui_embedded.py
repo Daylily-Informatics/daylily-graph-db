@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import json
 import re
 import tomllib
 from contextlib import contextmanager
@@ -76,6 +75,14 @@ class _Query:
     def yield_per(self, size):
         return iter(self.all())
 
+    def populate_existing(self):
+        return self
+
+    def one_or_none(self):
+        if len(self._rows) > 1:
+            raise RuntimeError("ambiguous in-memory lookup")
+        return self.first()
+
     def first(self):
         return self._rows[0] if self._rows else None
 
@@ -101,7 +108,7 @@ class _Session:
         del params
         if not hasattr(statement, "column_descriptions"):
             return SimpleNamespace(
-                mappings=lambda: SimpleNamespace(all=lambda: []),
+                mappings=lambda: [],
             )
         entity = statement.column_descriptions[0]["entity"]
         params = statement.compile().params
@@ -123,8 +130,14 @@ class _Session:
             scalar_one_or_none=lambda: matches[0] if matches else None
         )
 
+    def refresh(self, obj, *, with_for_update=False):
+        if not with_for_update:
+            obj.record_revision += 1
+
     def flush(self):
         for index, obj in enumerate(self.added, start=100):
+            if getattr(obj, "record_revision", None) is None:
+                obj.record_revision = 1
             if getattr(obj, "uid", None) is None:
                 obj.uid = index
             if getattr(obj, "euid", None) is None:
@@ -152,6 +165,11 @@ class _Conn:
 def _instance(euid, name, *, category="SMP", type_name="sample", subtype="tube"):
     obj = SimpleNamespace(
         euid_spec_version=None,
+        __table__=generic_instance.__table__,
+        issuer_app_code="daylily-tapdb",
+        domain_code="Z",
+        tenant_id=None,
+        record_revision=1,
         uid=len(euid),
         euid=euid,
         name=name,
@@ -187,6 +205,9 @@ def _template(
 ):
     return SimpleNamespace(
         euid_spec_version=None,
+        __table__=generic_template.__table__,
+        issuer_app_code="daylily-tapdb",
+        record_revision=1,
         uid=uid,
         euid=euid,
         name=name,
@@ -197,6 +218,8 @@ def _template(
         version=version,
         instance_prefix=prefix,
         validator_ref=validator_ref,
+        json_addl_schema=None,
+        is_singleton=False,
         bstatus="active",
         is_deleted=False,
         json_addl=json_addl or {"properties": {"external_identifier": {}}},
@@ -209,7 +232,7 @@ def _template(
 
 def _repair_template():
     return _template(
-        "Z-TPX-RPR1",
+        "repair-template-row",
         uid=99,
         name="Repair Record",
         category="evidence",
@@ -264,6 +287,11 @@ def _client(monkeypatch, *, role="admin", session=None, nav_links=()):
                         version=TAPDB_OBJECT_TEMPLATE_CODE.strip("/").split("/")[-1]
                     ),
                     _template(
+                        "base23-template-row",
+                        uid=12,
+                        version="3.0",
+                    ),
+                    _template(
                         "persisted-opaque-template-euid",
                         uid=11,
                         name="Opaque External Identifier",
@@ -274,6 +302,19 @@ def _client(monkeypatch, *, role="admin", session=None, nav_links=()):
                 generic_instance_lineage: [],
                 audit_log: [],
             }
+        )
+
+    def read_fixture_label(value, *, spec_version):
+        assert spec_version == "1.0.1"
+        assert any(
+            value == row.euid
+            for model in (generic_template, generic_instance, generic_instance_lineage)
+            for row in session.rows.get(model, ())
+        )
+
+    for module in ("object_lookup", "object_operations"):
+        monkeypatch.setattr(
+            f"daylily_tapdb.services.{module}.parse_euid", read_fixture_label
         )
     monkeypatch.setattr(
         "daylily_tapdb.gui.router.get_db",
@@ -389,7 +430,7 @@ def test_gui_shell_deduplicates_host_and_builtin_nav_links(monkeypatch):
 
 def test_gui_graph_page_includes_visual_viewer(monkeypatch):
     root = _instance("persisted-sample-euid", "Sample 1")
-    child = _instance("Z-CHD-2Q", "Child 1")
+    child = _instance("child-row", "Child 1")
 
     monkeypatch.setattr(
         "daylily_tapdb.gui.router.find_object_by_euid",
@@ -397,7 +438,7 @@ def test_gui_graph_page_includes_visual_viewer(monkeypatch):
     )
     monkeypatch.setattr(
         "daylily_tapdb.gui.router.build_graph_v2_payload",
-        lambda obj, record_type, service_id, depth, max_nodes, max_edges=None: {
+        lambda obj, record_type, service_id, depth, max_nodes, max_edges, lineage_reader, tenant_scope: {
             "elements": {
                 "nodes": [
                     {
@@ -428,8 +469,8 @@ def test_gui_graph_page_includes_visual_viewer(monkeypatch):
                 "edges": [
                     {
                         "data": {
-                            "id": "Z-LIN-3Q",
-                            "euid": "Z-LIN-3Q",
+                            "id": "lineage-row",
+                            "euid": "lineage-row",
                             "source": child.euid,
                             "target": root.euid,
                             "relationship_type": "contains",
@@ -476,10 +517,10 @@ def test_gui_object_api_returns_detail_relationships_audit_and_refs(monkeypatch)
 
 def test_gui_object_page_links_visible_euids_to_canonical_details(monkeypatch):
     source = _instance("persisted-sample-euid", "Sample 1")
-    child = _instance("Z-CHD-2Q", "Child 1")
+    child = _instance("child-row", "Child 1")
     lineage = SimpleNamespace(
         euid_spec_version=None,
-        euid="Z-LIN-3Q",
+        euid="lineage-row",
         relationship_type="contains",
         is_deleted=False,
         child_instance=child,
@@ -501,8 +542,8 @@ def test_gui_object_page_links_visible_euids_to_canonical_details(monkeypatch):
 
     assert response.status_code == 200
     assert 'href="/object/persisted-sample-euid"' in response.text
-    assert 'href="/object/Z-LIN-3Q"' in response.text
-    assert 'href="/object/Z-CHD-2Q"' in response.text
+    assert 'href="/object/lineage-row"' in response.text
+    assert 'href="/object/child-row"' in response.text
 
 
 def test_gui_admin_pages_require_admin(monkeypatch):
@@ -528,13 +569,13 @@ def test_gui_create_routes_require_admin(monkeypatch):
     )
 
     assert page.status_code == 403
-    assert post_page.status_code == 403
+    assert post_page.status_code in {404, 405}
     assert post_api.status_code == 403
 
 
 def test_gui_create_form_prefills_template_properties(monkeypatch):
     template = _template(
-        euid="Z-SYS-1Q",
+        euid="system-template-row",
         name="System User",
         category="actor",
         type_name="user",
@@ -558,7 +599,7 @@ def test_gui_create_form_prefills_template_properties(monkeypatch):
     )
     client = _client(monkeypatch, session=session)
 
-    response = client.get("/create/Z-SYS-1Q")
+    response = client.get("/create/system-template-row")
 
     assert response.status_code == 200
     assert "actor/user/system/1.0" in response.text
@@ -616,7 +657,7 @@ def test_gui_template_editor_includes_simple_builder(monkeypatch):
     assert response.status_code == 200
     assert 'data-testid="template-builder"' in response.text
     assert 'id="builder-generate-json"' in response.text
-    assert 'value="container/well/generic/1.0"' in response.text
+    assert 'data-builder-child-code value=""' in response.text
     assert "Child Instantiation" in response.text
     assert "data-tapdb-json-editor" in response.text
     assert 'data-json-editor-label="Template pack JSON"' in response.text
@@ -624,7 +665,7 @@ def test_gui_template_editor_includes_simple_builder(monkeypatch):
 
 def test_gui_template_editor_can_seed_builder_from_template_euid(monkeypatch):
     seeded_template = _template(
-        euid="Z-TPX-SEED",
+        euid="seed-template-row",
         name="Seeded Plate",
         category="container",
         type_name="plate",
@@ -658,7 +699,7 @@ def test_gui_template_editor_can_seed_builder_from_template_euid(monkeypatch):
     )
     client = _client(monkeypatch, session=session)
 
-    response = client.get("/templates/new?seed_euid=Z-TPX-SEED")
+    response = client.get("/templates/new?seed_euid=seed-template-row")
 
     assert response.status_code == 200
     assert "Seeded Plate" in response.text
@@ -668,38 +709,23 @@ def test_gui_template_editor_can_seed_builder_from_template_euid(monkeypatch):
     assert "{&#34;columns&#34;: 12, &#34;rows&#34;: 8}" in response.text
     assert 'value="container/well/seeded/1.0"' in response.text
     assert 'type="number" min="1" value="96"' in response.text
-    assert "Z-TPX-SEED" in response.text
+    assert "seed-template-row" in response.text
 
 
-def test_gui_example_template_pack_is_self_contained():
+def test_gui_starter_requires_an_explicit_allocation_prefix():
     from daylily_tapdb.gui.router import (
         _example_template_pack,
         _validate_template_payload,
     )
 
-    payload = _example_template_pack()
-    issues = _validate_template_payload(payload)
-    keys = {
-        (
-            item["category"],
-            item["type"],
-            item["subtype"],
-            item["version"],
-        )
-        for item in payload["templates"]
-    }
-    prefixes = {item["instance_prefix"] for item in payload["templates"]}
-    registry = json.loads(
-        Path("daylily_tapdb/etc/prefix_ownership_registry.json").read_text(
-            encoding="utf-8"
-        )
-    )
-
-    assert issues == []
-    assert ("actor", "person", "example_actor", "1.0") in keys
-    assert ("container", "well", "generic", "1.0") in keys
-    assert ("container", "plate", "96well-generic", "1.0") in keys
-    assert prefixes <= set(registry["ownership"]["Z"])
+    starter = _example_template_pack(instance_prefix="")
+    assert _validate_template_payload(starter)
+    payload = _example_template_pack(instance_prefix="PAT")
+    assert _validate_template_payload(payload) == []
+    (item,) = payload["templates"]
+    assert item["instance_prefix"] == "PAT"
+    assert item["category"] == "object"
+    assert item["json_addl"]["instantiation_layouts"] == []
 
 
 def test_gui_json_editor_asset_is_served_and_base_loads_it(monkeypatch):
@@ -734,7 +760,7 @@ def test_gui_templates_page_renders_template_rows(monkeypatch):
     assert "External Object Reference" in response.text
     assert "persisted-template-euid" in response.text
     assert "/object/persisted-template-euid" in response.text
-    assert "/create/persisted-template-euid" in response.text
+    assert "/create/persisted-template-euid" not in response.text
     assert "New Template Pack" not in response.text
     assert "Build New Template" in response.text
     assert "/templates/new?seed_euid=persisted-template-euid" in response.text
@@ -743,10 +769,10 @@ def test_gui_templates_page_renders_template_rows(monkeypatch):
 def test_gui_template_seed_requires_existing_template(monkeypatch):
     client = _client(monkeypatch)
 
-    response = client.get("/templates/new?seed_euid=Z-NONE-1Q")
+    response = client.get("/templates/new?seed_euid=absent-row")
 
     assert response.status_code == 404
-    assert response.json()["detail"] == "Template seed not found: Z-NONE-1Q"
+    assert response.json()["detail"] == "Template seed not found: absent-row"
 
 
 def test_gui_template_authoring_validation_and_success(monkeypatch):
@@ -756,11 +782,11 @@ def test_gui_template_authoring_validation_and_success(monkeypatch):
             {
                 "name": "Good",
                 "polymorphic_discriminator": "generic_template",
-                "category": "GUD",
+                "category": "container",
                 "type": "container",
                 "subtype": "thing",
                 "version": "1.0",
-                "instance_prefix": "GUD",
+                "instance_prefix": "PAT",
                 "instance_polymorphic_identity": "generic_instance",
                 "json_addl": {},
             }
@@ -824,22 +850,22 @@ def test_gui_create_non_template_euid_returns_clear_404(monkeypatch):
     session = _Session(
         {
             generic_template: [],
-            generic_instance: [_instance("Z-AGX-2N", "Instance not template")],
+            generic_instance: [_instance("actor-row", "Instance not template")],
             generic_instance_lineage: [],
             audit_log: [],
         }
     )
     client = _client(monkeypatch, session=session)
 
-    response = client.get("/create/Z-AGX-2N")
+    response = client.get("/create/actor-row")
 
     assert response.status_code == 404
-    assert response.json()["detail"] == "Template not found: Z-AGX-2N"
+    assert response.json()["detail"] == "Template not found: actor-row"
 
 
 def test_gui_create_api_passes_child_instantiation_flag(monkeypatch):
     template = _template(
-        "Z-PAT-T1Q",
+        "plate-template-row",
         name="Plate Template",
         category="container",
         type_name="plate",
@@ -854,15 +880,18 @@ def test_gui_create_api_passes_child_instantiation_flag(monkeypatch):
             audit_log: [],
         }
     )
-    created = SimpleNamespace(euid_spec_version=None, euid="Z-PAT-2Q")
+    created = SimpleNamespace(
+        euid_spec_version=None, euid="plate-row", record_revision=1
+    )
 
     class _Factory:
         def __init__(self, template_manager, *, domain_code):
             self.domain_code = domain_code
 
         def create_instance(
-            self, session, template_code, name, properties, create_children
+            self, session, template_code, name, properties, create_children, tenant_id
         ):
+            assert tenant_id is None
             assert template_code == "container/plate/96well-generic/1.0/"
             assert name == "Plate API"
             assert properties == {"plate_type": "96-well"}
@@ -873,7 +902,7 @@ def test_gui_create_api_passes_child_instantiation_flag(monkeypatch):
     client = _client(monkeypatch, session=session)
 
     response = client.post(
-        "/api/create/Z-PAT-T1Q",
+        "/api/create/plate-template-row",
         json={
             "name": "Plate API",
             "properties": {"plate_type": "96-well"},
@@ -881,11 +910,12 @@ def test_gui_create_api_passes_child_instantiation_flag(monkeypatch):
         },
     )
 
-    assert response.status_code == 200
+    assert response.status_code == 201
     assert response.json() == {
-        "template_euid": "Z-PAT-T1Q",
+        "template_euid": "plate-template-row",
         "template_code": "container/plate/96well-generic/1.0/",
-        "instance_euid": "Z-PAT-2Q",
+        "instance_euid": "plate-row",
+        "record_revision": 1,
         "create_children": True,
     }
 
@@ -997,7 +1027,8 @@ def test_gui_readiness_page_and_api_report_seeded_external_template(monkeypatch)
         "ok": True,
         "detail": (
             "reference/external_identifier/opaque/1.0/, "
-            "reference/external_identifier/tapdb_object/2.0/"
+            "reference/external_identifier/tapdb_object/2.0/, "
+            "reference/external_identifier/tapdb_object/3.0/"
         ),
     }
     assert "meridian-registry" in page.text
@@ -1018,7 +1049,7 @@ def test_gui_meridian_validation_api_reports_prefix(monkeypatch):
 
 def test_gui_object_mutation_apis_preview_then_apply_with_receipts(monkeypatch):
     source = _instance("persisted-sample-euid", "Sample 1")
-    parent = _instance("Z-PAR-22Q", "Parent 1")
+    parent = _instance("parent-row", "Parent 1")
     session = _Session(
         {
             generic_template: [_template(), _repair_template()],
@@ -1032,7 +1063,7 @@ def test_gui_object_mutation_apis_preview_then_apply_with_receipts(monkeypatch):
     identity_before = (source.uid, source.euid, source.template_uid, source.created_dt)
     json_preview = client.post(
         "/api/object/persisted-sample-euid/edit-json",
-        json={"json_addl": {"properties": {"color": "red"}}},
+        json={"json_addl": {"properties": {"color": "red"}}, "reason": "correct color"},
     )
     name_preview = client.post(
         "/api/object/persisted-sample-euid/name",
@@ -1043,10 +1074,12 @@ def test_gui_object_mutation_apis_preview_then_apply_with_receipts(monkeypatch):
         json={"bstatus": "paused"},
     )
     assert json_preview.status_code == 200
-    assert json_preview.json()["operation"] == "repair"
+    assert json_preview.json()["operation"] == "update"
     assert json_preview.json()["dry_run"] is True
     assert json_preview.json()["applied"] is False
-    assert json_preview.json()["changes"]["subject_mutated"] is False
+    assert json_preview.json()["changes"]["json_addl"]["new"] == {
+        "properties": {"color": "red"}
+    }
     assert name_preview.status_code == 200
     assert name_preview.json()["dry_run"] is True
     assert status_preview.status_code == 200
@@ -1060,21 +1093,25 @@ def test_gui_object_mutation_apis_preview_then_apply_with_receipts(monkeypatch):
         "/api/object/persisted-sample-euid/edit-json",
         json={
             "json_addl": {"properties": {"color": "red"}},
+            "reason": "correct color",
+            "expected_revision": 1,
             "apply": True,
         },
     )
     name_response = client.post(
         "/api/object/persisted-sample-euid/name",
-        json={"name": "Sample 1 renamed", "apply": True},
+        json={"name": "Sample 1 renamed", "apply": True, "expected_revision": 2},
     )
     status_response = client.post(
         "/api/object/persisted-sample-euid/status",
-        json={"bstatus": "paused", "apply": True},
+        json={"bstatus": "paused", "apply": True, "expected_revision": 3},
     )
     lineage_response = client.post(
         "/api/object/persisted-sample-euid/lineage",
         json={
-            "related_euid": "Z-PAR-22Q",
+            "related_euid": "parent-row",
+            "expected_revision": 4,
+            "related_expected_revision": 1,
             "direction": "parent",
             "relationship_type": "contains",
         },
@@ -1084,11 +1121,13 @@ def test_gui_object_mutation_apis_preview_then_apply_with_receipts(monkeypatch):
     assert json_response.json()["format"] == "tapdb.object-operation-receipt/v1"
     assert json_response.json()["euid"] == "persisted-sample-euid"
     assert json_response.json()["applied"] is True
-    assert json_response.json()["changes"]["subject_mutated"] is False
-    assert json_response.json()["changes"]["repair_payload"] == {
-        "properties": {"color": "red"}
+    assert json_response.json()["changes"]["json_addl"] == {
+        "old": {"properties": {"color": "blue"}},
+        "new": {"properties": {"color": "red"}},
     }
-    assert source.json_addl == {"properties": {"color": "blue"}}
+    assert json_response.json()["actor"] == "admin@example.com"
+    assert json_response.json()["record_revision"] == 2
+    assert source.json_addl == {"properties": {"color": "red"}}
     assert name_response.status_code == 200
     assert name_response.json()["operation"] == "update"
     assert name_response.json()["applied"] is True
@@ -1109,13 +1148,15 @@ def test_gui_object_mutation_apis_preview_then_apply_with_receipts(monkeypatch):
         identity_before
     )
     assert lineage_response.status_code == 200
-    assert lineage_response.json()["parent_euid"] == "Z-PAR-22Q"
+    assert lineage_response.json()["parent_euid"] == "parent-row"
     assert lineage_response.json()["child_euid"] == "persisted-sample-euid"
     assert lineage_response.json()["relationship_type"] == "contains"
     assert lineage_response.json()["v0_edge"]["compliance_status"] == "generic"
     assert lineage_response.json()["assessment"]["state"] == "valid_current"
     assert lineage_response.json()["assessment"]["subject_mutated"] is False
-    assert session.added[0].json_addl["properties"]["subject_mutated"] is False
+    assert len(session.added) == 1
+    assert isinstance(session.added[0], generic_instance_lineage)
+    assert source.record_revision == 4
 
 
 def test_gui_object_editor_data_assessment_and_revalidation_are_ephemeral(monkeypatch):
@@ -1140,9 +1181,11 @@ def test_gui_object_editor_data_assessment_and_revalidation_are_ephemeral(monkey
 
     assert page.status_code == 200
     assert "Ephemeral assessment; repair evidence is explicit." in page.text
-    assert "Create repair (Apply)" in page.text
-    assert 'name="apply" value="true">Set Name (Apply)' in page.text
-    assert 'name="apply" value="true">Set Status (Apply)' in page.text
+    assert "Save JSON" in page.text
+    assert 'name="reason" required' in page.text
+    assert 'data-api-kind="name"' in page.text
+    assert 'data-api-kind="status"' in page.text
+    assert 'name="expected_revision" value="1"' in page.text
     assert editor.status_code == 200
     assert editor.json()["validator_ref"] == "CUSTOM_VALIDATOR@1"
     assert editor.json()["assessment"]["subject_mutated"] is False
@@ -1237,7 +1280,7 @@ def test_gui_mutation_apis_reject_templates_even_when_apply_is_explicit(monkeypa
 
 def test_gui_lineage_api_requires_v0_metadata_for_canonical_edges(monkeypatch):
     source = _instance("persisted-sample-euid", "Sample 1")
-    parent = _instance("Z-PAR-22Q", "Parent 1")
+    parent = _instance("parent-row", "Parent 1")
     session = _Session(
         {
             generic_template: [_template()],
@@ -1251,7 +1294,9 @@ def test_gui_lineage_api_requires_v0_metadata_for_canonical_edges(monkeypatch):
     response = client.post(
         "/api/object/persisted-sample-euid/lineage",
         json={
-            "related_euid": "Z-PAR-22Q",
+            "related_euid": "parent-row",
+            "expected_revision": 1,
+            "related_expected_revision": 1,
             "direction": "parent",
             "relationship_type": "HOLDS_MATERIAL",
         },
@@ -1263,7 +1308,7 @@ def test_gui_lineage_api_requires_v0_metadata_for_canonical_edges(monkeypatch):
 
 def test_gui_lineage_api_creates_v0_edge_with_evidence(monkeypatch):
     source = _instance("persisted-sample-euid", "Sample 1")
-    parent = _instance("Z-PAR-22Q", "Parent 1")
+    parent = _instance("parent-row", "Parent 1")
     session = _Session(
         {
             generic_template: [_template()],
@@ -1277,12 +1322,14 @@ def test_gui_lineage_api_creates_v0_edge_with_evidence(monkeypatch):
     response = client.post(
         "/api/object/persisted-sample-euid/lineage",
         json={
-            "related_euid": "Z-PAR-22Q",
+            "related_euid": "parent-row",
+            "expected_revision": 1,
+            "related_expected_revision": 1,
             "direction": "parent",
             "relationship_type": "HOLDS_MATERIAL",
             "v0_edge": {
                 "asserted_by_system": "tapdb-test",
-                "evidence_refs": [{"euid": "Z-EVD-1Q"}],
+                "evidence_refs": [{"euid": "evidence-row"}],
                 "correlation_id": "corr-1",
                 "causation_id": "cause-1",
                 "edge_state": "active",
@@ -1294,10 +1341,10 @@ def test_gui_lineage_api_creates_v0_edge_with_evidence(monkeypatch):
     payload = response.json()
     assert payload["v0_edge"]["compliance_status"] == "canonical"
     assert payload["v0_edge"]["edge_type"] == "HOLDS_MATERIAL"
-    assert payload["v0_edge"]["semantic_source"]["euid"] == "Z-PAR-22Q"
+    assert payload["v0_edge"]["semantic_source"]["euid"] == "parent-row"
     assert payload["v0_edge"]["semantic_target"]["euid"] == "persisted-sample-euid"
     assert session.added[0].json_addl["properties"]["v0_edge"]["evidence_refs"] == [
-        {"euid": "Z-EVD-1Q"}
+        {"euid": "evidence-row"}
     ]
 
 

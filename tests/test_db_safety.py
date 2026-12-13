@@ -153,7 +153,7 @@ def test_upsert_template_overwrite_false_skips_existing():
     assert session.flush_count == 0
 
 
-def test_upsert_template_overwrite_true_updates_existing():
+def test_upsert_template_overwrite_cannot_mutate_published_definition():
     import daylily_tapdb.templates.loader as m
 
     existing = SimpleNamespace(
@@ -174,26 +174,25 @@ def test_upsert_template_overwrite_true_updates_existing():
     )
     session = _FakeUpsertSession(existing=existing)
 
-    outcome, returned = m._upsert_template(
-        session,
-        template={
-            **_template_payload(),
-            "name": "updated",
-            "json_addl": {"k": "new"},
-            "bstatus": "active",
-        },
-        domain_code="Z",
-        owner_repo_name="lsmc-atlas",
-        overwrite=True,
-    )
+    with pytest.raises(ValueError, match="immutable"):
+        outcome, returned = m._upsert_template(
+            session,
+            template={
+                **_template_payload(),
+                "name": "updated",
+                "json_addl": {"k": "new"},
+                "bstatus": "active",
+            },
+            domain_code="Z",
+            owner_repo_name="lsmc-atlas",
+            overwrite=True,
+        )
 
-    assert outcome == "updated"
-    assert returned is existing
-    assert existing.name == "updated"
-    assert existing.json_addl == {"k": "new"}
-    assert existing.bstatus == "active"
-    assert existing.is_deleted is False
-    assert session.flush_count == 1
+    assert existing.name == "existing"
+    assert existing.json_addl == {"k": "old"}
+    assert existing.bstatus == "inactive"
+    assert existing.is_deleted is True
+    assert session.flush_count == 0
 
 
 def test_db_migrate_idempotent_when_all_migrations_already_applied(

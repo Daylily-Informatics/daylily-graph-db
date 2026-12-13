@@ -238,6 +238,13 @@ def test_full_backup_and_isolated_restore_include_rows_from_multiple_tenants(env
             for (uid, _original), tenant_id in zip(
                 selected, (tenant_a, tenant_b), strict=True
             ):
+                # Each audited write needs the operator's explicit tenant.
+                session.execute(
+                    text(
+                        "SELECT set_config('session.current_tenant_id', :tenant, true)"
+                    ),
+                    {"tenant": tenant_id},
+                )
                 session.execute(
                     text(
                         f'UPDATE "{schema}".generic_template '
@@ -399,6 +406,10 @@ def test_template_pack_uses_runtime_rls_scope_without_operator_credentials(
             ).all()
             assert len(rows) == 2
             selected = [(int(row[0]), row[1]) for row in rows]
+            session.execute(
+                text("SELECT set_config('session.current_tenant_id', :tenant, true)"),
+                {"tenant": tenant_id},
+            )
             session.execute(
                 text(
                     f'UPDATE "{schema}".generic_template '

@@ -459,7 +459,7 @@ def test_seed_templates_rejects_missing_domain_and_owner(tmp_path: Path):
         )
 
 
-def test_upsert_template_inserts_updates_and_skips(monkeypatch):
+def test_upsert_inserts_once_and_requires_new_version_for_changes():
     class Result:
         def __init__(self, value):
             self.value = value
@@ -521,9 +521,8 @@ def test_upsert_template_inserts_updates_and_skips(monkeypatch):
     )
     session = Session([None, changed_existing, same_existing, same_existing])
 
-    assert (
-        loader._template_model_for_discriminator("unknown") is loader.generic_template
-    )
+    with pytest.raises(ValueError, match="Unknown native template"):
+        loader._template_model_for_discriminator("unknown")
     inserted, created = loader._upsert_template(
         session,
         base,
@@ -531,13 +530,14 @@ def test_upsert_template_inserts_updates_and_skips(monkeypatch):
         owner_repo_name="daylily-tapdb",
         overwrite=True,
     )
-    updated, updated_obj = loader._upsert_template(
-        session,
-        base,
-        domain_code="Z",
-        owner_repo_name="daylily-tapdb",
-        overwrite=True,
-    )
+    with pytest.raises(ValueError, match="publish a new template version"):
+        loader._upsert_template(
+            session,
+            base,
+            domain_code="Z",
+            owner_repo_name="daylily-tapdb",
+            overwrite=True,
+        )
     skipped, skipped_obj = loader._upsert_template(
         session,
         base,
@@ -555,12 +555,12 @@ def test_upsert_template_inserts_updates_and_skips(monkeypatch):
 
     assert inserted == "inserted"
     assert created in session.added
-    assert updated == "updated"
-    assert updated_obj.name == base["name"]
+    assert changed_existing.name == "Old"
+    assert changed_existing.is_deleted is True
     assert skipped == "skipped"
     assert skipped_obj is same_existing
     assert skipped_no_overwrite == "skipped"
-    assert session.flushed >= 2
+    assert session.flushed == 1
 
 
 def test_seed_templates_counts_outcomes_and_governance_hook(

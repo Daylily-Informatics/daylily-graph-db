@@ -33,6 +33,12 @@ def test_core_bundle_only_seeds_operational_templates():
 
     assert codes == {
         "actor/user/system/1.0",
+        "evidence/repair/scope_assignment/1.0",
+        "governance/correction_receipt/generic/1.0",
+        "query/saved/generic/1.0",
+        "reference/annotation/generic/1.0",
+        "reference/external_identifier/tapdb_object/3.0",
+        "view/dag/generic/1.0",
         "evidence/repair/record/1.0",
         "governance/position/scheme/1.0",
         "governance/relationship/constraint/1.0",

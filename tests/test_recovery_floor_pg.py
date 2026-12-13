@@ -35,7 +35,10 @@ from daylily_tapdb.sequences import (
 
 @pytest.fixture
 def historical_source(pg_instance, tmp_path):
-    set_cli_context(config_path=pg_instance["config_path"])
+    from tests.postgres_fences import disposable_postgres_target
+
+    target = disposable_postgres_target(pg_instance, tmp_path)
+    set_cli_context(config_path=target["config_path"])
     cfg = dict(get_db_config())
     schema = "historical_" + uuid4().hex[:12]
     cfg["schema_name"] = schema
@@ -43,7 +46,7 @@ def historical_source(pg_instance, tmp_path):
     settings["config_dir"] = str(tmp_path)
     settings["storage_uri"] = f"file://{tmp_path / 'store'}"
     engine = create_engine(
-        pg_instance["operator_dsn"], isolation_level="SERIALIZABLE", poolclass=NullPool
+        target["operator_dsn"], isolation_level="SERIALIZABLE", poolclass=NullPool
     )
     with engine.begin() as connection:
         connection.exec_driver_sql(f'CREATE SCHEMA "{schema}"')

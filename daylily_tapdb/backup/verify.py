@@ -2183,17 +2183,21 @@ def _finalize_restored_target(
             # pg_restore --no-acl creates routines with PostgreSQL's initial
             # PUBLIC EXECUTE. Reapply the native denials before any rebinding.
             # Earlier archives may predate either projection.
-            restricted = connection.execute(
-                text(
-                    "SELECT oid::regprocedure::text FROM pg_catalog.pg_proc "
-                    "WHERE oid IN (pg_catalog.to_regprocedure(:identity), "
-                    "pg_catalog.to_regprocedure(:reference))"
-                ),
-                {
-                    "identity": f"{quote_ident(schema)}.tapdb_resolve_user_authorization(bigint)",
-                    "reference": f"{quote_ident(schema)}.tapdb_can_register_object_reference(jsonb)",
-                },
-            ).scalars().all()
+            restricted = (
+                connection.execute(
+                    text(
+                        "SELECT oid::regprocedure::text FROM pg_catalog.pg_proc "
+                        "WHERE oid IN (pg_catalog.to_regprocedure(:identity), "
+                        "pg_catalog.to_regprocedure(:reference))"
+                    ),
+                    {
+                        "identity": f"{quote_ident(schema)}.tapdb_resolve_user_authorization(bigint)",
+                        "reference": f"{quote_ident(schema)}.tapdb_can_register_object_reference(jsonb)",
+                    },
+                )
+                .scalars()
+                .all()
+            )
             for routine in restricted:
                 connection.exec_driver_sql(
                     f"REVOKE EXECUTE ON FUNCTION {routine} FROM PUBLIC"

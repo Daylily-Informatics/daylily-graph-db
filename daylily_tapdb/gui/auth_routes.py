@@ -194,10 +194,6 @@ def _resolve_oauth_user_profile(
         or userinfo.get("given_name")
         or ""
     ).strip()
-    if not claims.get("sub"):
-        raise RuntimeError(
-            "Verified Cognito subject is required for attributable user provisioning"
-        )
     return {"email": email, "display_name": display_name, "subject": str(claims["sub"])}
 
 
@@ -216,6 +212,46 @@ def _cognito_attribution(subject: str):
         cfg["client_id"],
         str(uuid4()),
         str(uuid4()),
+    )
+
+
+def _start_password_challenge(
+    request: Request,
+    result: dict[str, Any],
+    username: str,
+    *,
+    display_name: str | None = None,
+) -> RedirectResponse:
+    """Store only the pending challenge. No TapDB session exists yet."""
+    request.session.clear()
+    request.session.update(
+        cognito_challenge="NEW_PASSWORD_REQUIRED",
+        cognito_challenge_session=result["session"],
+        cognito_username=username,
+        cognito_challenge_display_name=display_name,
+    )
+    return RedirectResponse(_gui_url(request, "/change-password"), status_code=302)
+
+
+async def _password_form_context(request: Request) -> dict[str, Any] | None:
+    if request.session.get("cognito_challenge") == "NEW_PASSWORD_REQUIRED":
+        # Used only to render and submit this particular form.
+        return {
+            "username": request.session["cognito_username"],
+            "require_password_change": True,
+        }
+    return await get_current_user(request)
+
+
+def _provision_authenticated_account(
+    username: str, access_token: str, *, display_name: str | None = None
+) -> dict[str, Any]:
+    claims = get_cognito_token_verifier().verify_token(access_token)
+    return get_or_create_user_from_email(
+        username,
+        display_name=display_name,
+        role="user",
+        attribution=_cognito_attribution(claims["sub"]),
     )
 
 
@@ -357,14 +393,20 @@ def create_tapdb_gui_auth_router(*, templates: Environment) -> APIRouter:
                 "login.html",
                 error=f"Authentication error: {exc}",
             )
+        if auth_result.get("challenge") == "NEW_PASSWORD_REQUIRED":
+            return _start_password_challenge(request, auth_result, cognito_username)
+        access_token = str(auth_result.get("access_token") or "")
+        if not access_token:
+            request.session.clear()
+            return _render_auth(
+                templates,
+                request,
+                "login.html",
+                error="Authentication failed: no access token returned",
+            )
         if not user:
             try:
-                claims = get_cognito_token_verifier().verify_token(
-                    auth_result["access_token"]
-                )
-                user = get_or_create_user_from_email(
-                    cognito_username, attribution=_cognito_attribution(claims["sub"])
-                )
+                user = _provision_authenticated_account(cognito_username, access_token)
             except Exception as exc:
                 return _render_auth(
                     templates,
@@ -375,29 +417,11 @@ def create_tapdb_gui_auth_router(*, templates: Environment) -> APIRouter:
                         f"TapDB user: {exc}"
                     ),
                 )
+        update_last_login(user["uid"])
+        request.session.clear()
         request.session["user_uid"] = user["uid"]
         request.session["cognito_username"] = cognito_username
-        update_last_login(user["uid"])
-        if auth_result.get("challenge") == "NEW_PASSWORD_REQUIRED":
-            request.session["cognito_challenge"] = "NEW_PASSWORD_REQUIRED"
-            request.session["cognito_challenge_session"] = str(
-                auth_result.get("session") or ""
-            )
-            return RedirectResponse(
-                _gui_url(request, "/change-password"), status_code=302
-            )
-        access_token = str(auth_result.get("access_token") or "")
-        if not access_token:
-            request.session.clear()
-            return _render_auth(
-                templates,
-                request,
-                "login.html",
-                error="Authentication failed: no access token returned",
-            )
         request.session["cognito_access_token"] = access_token
-        request.session.pop("cognito_challenge", None)
-        request.session.pop("cognito_challenge_session", None)
         destination = "/change-password" if user.get("require_password_change") else "/"
         return RedirectResponse(_gui_url(request, destination), status_code=302)
 
@@ -435,14 +459,15 @@ def create_tapdb_gui_auth_router(*, templates: Environment) -> APIRouter:
         try:
             create_cognito_user_account(email, password, display_name=display_name)
             auth_result = authenticate_with_cognito(email, password)
-            claims = get_cognito_token_verifier().verify_token(
-                auth_result["access_token"]
-            )
-            user = get_or_create_user_from_email(
-                email,
-                display_name=display_name,
-                role="user",
-                attribution=_cognito_attribution(claims["sub"]),
+            if auth_result.get("challenge") == "NEW_PASSWORD_REQUIRED":
+                return _start_password_challenge(
+                    request, auth_result, email, display_name=display_name
+                )
+            access_token = str(auth_result.get("access_token") or "")
+            if not access_token:
+                raise ValueError("No access token returned")
+            user = _provision_authenticated_account(
+                email, access_token, display_name=display_name
             )
         except Exception as exc:
             return _render_auth(
@@ -451,21 +476,11 @@ def create_tapdb_gui_auth_router(*, templates: Environment) -> APIRouter:
                 "signup.html",
                 error=f"Account creation failed: {exc}",
             )
+        update_last_login(user["uid"])
+        request.session.clear()
         request.session["user_uid"] = user["uid"]
         request.session["cognito_username"] = email
-        update_last_login(user["uid"])
-        if auth_result.get("challenge") == "NEW_PASSWORD_REQUIRED":
-            request.session["cognito_challenge"] = "NEW_PASSWORD_REQUIRED"
-            request.session["cognito_challenge_session"] = str(
-                auth_result.get("session") or ""
-            )
-            return RedirectResponse(
-                _gui_url(request, "/change-password"), status_code=302
-            )
-        if auth_result.get("access_token"):
-            request.session["cognito_access_token"] = auth_result["access_token"]
-        request.session.pop("cognito_challenge", None)
-        request.session.pop("cognito_challenge_session", None)
+        request.session["cognito_access_token"] = access_token
         return RedirectResponse(_gui_url(request, "/"), status_code=302)
 
     @router.get("/logout")
@@ -479,7 +494,7 @@ def create_tapdb_gui_auth_router(*, templates: Environment) -> APIRouter:
         error: str | None = None,
         success: str | None = None,
     ):
-        user = await get_current_user(request)
+        user = await _password_form_context(request)
         if not user:
             return RedirectResponse(_gui_url(request, "/login"), status_code=302)
         return _render_auth(
@@ -497,7 +512,7 @@ def create_tapdb_gui_auth_router(*, templates: Environment) -> APIRouter:
 
     @router.post("/change-password", response_class=HTMLResponse)
     async def change_password_submit(request: Request):
-        user = await get_current_user(request)
+        user = await _password_form_context(request)
         if not user:
             return RedirectResponse(_gui_url(request, "/login"), status_code=302)
         form = await _form(request)
@@ -532,22 +547,26 @@ def create_tapdb_gui_auth_router(*, templates: Environment) -> APIRouter:
                 return render_error(
                     "Missing Cognito challenge session. Please sign in again."
                 )
-            username = str(
-                request.session.get("cognito_username")
-                or user.get("email")
-                or user.get("username")
-                or ""
-            )
+            username = request.session["cognito_username"]
             try:
                 result = respond_to_new_password_challenge(
                     username, new_password, challenge_session
                 )
+                access_token = str(result.get("access_token") or "")
+                if not access_token:
+                    raise ValueError("No access token returned")
+                authenticated = _provision_authenticated_account(
+                    username,
+                    access_token,
+                    display_name=request.session.get("cognito_challenge_display_name"),
+                )
+                update_last_login(authenticated["uid"])
             except Exception as exc:
                 return render_error(f"Password update failed: {exc}")
-            if result.get("access_token"):
-                request.session["cognito_access_token"] = result["access_token"]
-            request.session.pop("cognito_challenge", None)
-            request.session.pop("cognito_challenge_session", None)
+            request.session.clear()
+            request.session["user_uid"] = authenticated["uid"]
+            request.session["cognito_username"] = username
+            request.session["cognito_access_token"] = access_token
             return RedirectResponse(_gui_url(request, "/"), status_code=302)
         if not current_password:
             return render_error("Current password is required")

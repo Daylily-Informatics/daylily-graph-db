@@ -3,6 +3,7 @@ import time
 import uuid
 from pathlib import Path
 
+import pytest
 from sqlalchemy import select
 
 from daylily_tapdb.models.instance import generic_instance
@@ -22,6 +23,8 @@ from tests.test_integration import (
     _seed_identity_prefixes,
     _seed_templates,
 )
+
+pytestmark = pytest.mark.usefixtures("attributed_write")
 
 # Minimal message template definition for tests
 _MSG_TEMPLATE = {

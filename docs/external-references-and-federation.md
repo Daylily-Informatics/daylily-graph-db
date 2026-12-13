@@ -45,6 +45,7 @@ lineage, ownership, or authorization.
 |---|---|
 | `target_service_id` | Exact registered DAG-v2 service ID |
 | `target_object_euid` | Meridian EUID actually persisted by the owning service |
+| `target_euid_spec_version` | Required declaration from the owning service, `1.0.1` or `2.0.0` |
 | `target_tenant_id` | Optional remote tenant UUID descriptor |
 | `target_object_kind` | Optional exact application-owned kind descriptor |
 
@@ -79,7 +80,8 @@ natural-identity winner is selected.
 
 Both target types use the reserved `XRF` prefix and exact core templates:
 
-- `reference/external_identifier/tapdb_object/2.0/`
+- `reference/external_identifier/tapdb_object/2.0/` for historical 1.0.1 targets
+- `reference/external_identifier/tapdb_object/3.0/` for declared 2.0.0 targets
 - `reference/external_identifier/opaque/1.0/`
 
 The direction is always local source to XRF:
@@ -97,7 +99,7 @@ The source-to-XRF lineage stores exactly:
 - `deactivated_at`
 - `deactivation_provenance`
 
-Do not create or mutate either XRF template through `InstanceFactory`, generic
+Do not create or mutate an XRF template through `InstanceFactory`, generic
 object HTTP endpoints, or raw SQL. `ExternalReferenceService` is the only
 supported lifecycle writer.
 
@@ -114,7 +116,7 @@ null or a canonical UUID. An optional object kind must contain 1 to 128
 characters without surrounding whitespace or control characters.
 The schema operator then runs
 `tapdb --config CONFIG db runtime-principal object-reference-access --grant
---reason REASON --receipt ABSOLUTE_PATH`, then applies that receipt with
+--template-version VERSION --reason REASON --receipt ABSOLUTE_PATH`, then applies that receipt with
 `--apply`. Use `--revoke` for a subsequent withdrawal. Source lineages stay in
 the source tenant. This enrollment permits insertion of an object reference and
 its native audit record. The runtime's general global-claim setting remains
@@ -143,6 +145,7 @@ from daylily_tapdb.external_references import (
 target = TapDBObjectTarget(
     target_service_id="atlas",
     target_object_euid=remote_object_euid,
+    target_euid_spec_version=remote_spec_version,
     target_object_kind="analysis",
 )
 spec = ExternalLinkSpec(
@@ -283,6 +286,7 @@ curl -fsS -G "https://service.example/api/dag/v2/search" \
   -H "Authorization: Bearer <service-token>" \
   --data-urlencode "record_type=instance" \
   --data-urlencode "external_service_id=atlas" \
+  --data-urlencode "external_euid_spec_version=<declared-spec-version>" \
   --data-urlencode "external_object_euid=<persisted-euid>" \
   --data-urlencode "limit=100"
 ~~~

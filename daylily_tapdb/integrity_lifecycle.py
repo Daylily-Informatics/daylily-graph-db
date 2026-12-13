@@ -95,7 +95,18 @@ def _digest(connection, schema):
         count = 0
         for value in connection.execute(
             text(
-                f"SELECT (to_jsonb(t) - 'record_revision')::text FROM {_q(schema)}.{table} t ORDER BY uid"
+                # Before adoption these three nullable version declarations
+                # do not exist. SQL NULL on a migrated row means the original
+                # historical contract. Retain every actual populated value.
+                f"""SELECT (CASE
+                    WHEN row_data->>'euid_spec_version' IS NULL
+                     AND row_data->>'euid_site' IS NULL
+                     AND row_data->>'euid_registry_revision' IS NULL
+                    THEN row_data - ARRAY['euid_spec_version','euid_site','euid_registry_revision']
+                    ELSE row_data END)::text
+                    FROM (SELECT uid,to_jsonb(t) - 'record_revision' AS row_data
+                          FROM {_q(schema)}.{table} t) AS original
+                    ORDER BY uid"""
             )
         ).scalars():
             digest.update(value.encode() + b"\n")

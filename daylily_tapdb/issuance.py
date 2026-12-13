@@ -310,7 +310,7 @@ def issuance_profile_binding_sql(
             token = literal(getattr(profile, key))
             columns += f", {key}"
             values += f", {token}"
-            comparison += f" OR {key} IS DISTINCT FROM {token}"
+            comparison += f" AND {key} IS NOT DISTINCT FROM {token}"
     domain, owner = literal(cfg["domain_code"]), literal(cfg["owner_repo_name"])
     mode, prefix = literal(profile.mode), literal(profile.prefix)
     template_prefix = literal(profile.template_prefix)
@@ -318,26 +318,28 @@ def issuance_profile_binding_sql(
     roles = literal(
         json.dumps(profile.role_prefixes.to_dict()) if profile.role_prefixes else None
     )
-    return f"""
-    DO $tapdb_issuance$
+    # Let the unique key arbitrate competing bootstraps. A prior existence
+    # check can miss another issuer's uncommitted, conflicting installation.
+    body = f"""
     BEGIN
-      IF EXISTS (
+      INSERT INTO {table}(domain_code, issuer_app_code, version, mode, prefix, template_prefix, external_reference_prefix, role_prefixes{columns})
+      VALUES ({domain}, {owner}, {profile.version}, {mode}, {prefix}, {template_prefix}, {reference_prefix}, {roles}::jsonb{values})
+      ON CONFLICT (domain_code, issuer_app_code) DO NOTHING;
+      IF NOT FOUND AND NOT EXISTS (
         SELECT 1 FROM {table}
         WHERE domain_code = {domain} AND issuer_app_code = {owner}
-          AND (version <> {profile.version} OR mode <> {mode}
-            OR prefix IS DISTINCT FROM {prefix}
-            OR template_prefix IS DISTINCT FROM {template_prefix}
-            OR external_reference_prefix IS DISTINCT FROM {reference_prefix}
-            OR role_prefixes IS DISTINCT FROM {roles}::jsonb{comparison})
+          AND version = {profile.version} AND mode = {mode}
+          AND prefix IS NOT DISTINCT FROM {prefix}
+          AND template_prefix IS NOT DISTINCT FROM {template_prefix}
+          AND external_reference_prefix IS NOT DISTINCT FROM {reference_prefix}
+          AND role_prefixes IS NOT DISTINCT FROM {roles}::jsonb{comparison}
       ) THEN
         RAISE EXCEPTION 'Existing native issuance profile conflicts with explicit configuration';
       END IF;
     END;
-    $tapdb_issuance$;
-    INSERT INTO {table}(domain_code, issuer_app_code, version, mode, prefix, template_prefix, external_reference_prefix, role_prefixes{columns})
-    VALUES ({domain}, {owner}, {profile.version}, {mode}, {prefix}, {template_prefix}, {reference_prefix}, {roles}::jsonb{values})
-    ON CONFLICT (domain_code, issuer_app_code) DO NOTHING;
     """
+    # A revision is operator-supplied text and may contain a dollar-quote tag.
+    return f"DO {literal(body)};"
 
 
 def claim_configured_template_prefix(cfg: Mapping[str, Any]) -> None:
@@ -378,7 +380,10 @@ def claim_issuer_prefixes(cfg: Mapping[str, Any], prefixes: Iterable[str]) -> No
     if not group or any(
         not isinstance(prefix, str)
         or normalize_prefix(prefix) != prefix
-        or (profile.version == 1 and not re.fullmatch(r"[0-9A-HJ-KMNP-TV-Z]{1,4}", prefix))
+        or (
+            profile.version == 1
+            and not re.fullmatch(r"[0-9A-HJ-KMNP-TV-Z]{1,4}", prefix)
+        )
         for prefix in group
     ):
         raise ValueError("An exact Meridian prefix is required for registration")

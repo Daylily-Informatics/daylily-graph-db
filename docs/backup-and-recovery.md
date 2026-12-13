@@ -678,7 +678,7 @@ If an installation already retains its recovery history outside the default
 receipt location, configure that existing directory through the native CLI:
 
 ```bash
-tapdb --config /absolute/retained/operator.yaml config update \
+tapdb --config /absolute/retained/operator.yaml db-config update \
   --backup-receipts-directory /absolute/retained/journal
 ```
 

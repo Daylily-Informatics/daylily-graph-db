@@ -5,6 +5,11 @@ It requires `meridian-euid==2.0.1`. That package implements specification
 `2.0.0`. Neither number is a registry revision. Installing the package alone
 leaves the database, allocation policy and every persisted identifier unchanged.
 
+The [2.0.1 migration guide](https://github.com/lsmc-bio/meridian-euid/blob/2.0.1/reference-implementations/python/README.md#moving-from-1x)
+and [2.0.0 Base23 vectors](https://github.com/lsmc-bio/meridian-euid/blob/2.0.1/test-vectors/base23-2.0.0.json)
+are the implementation references. Historical vector-set numbers describe
+test collections. They do not select the wire contract for an object.
+
 ## Select the contract before decoding
 
 ```mermaid
@@ -85,6 +90,16 @@ and `generic_instance_lineage` for cross-service assertions. The operator
 command `db runtime-principal object-reference-access` requires an explicit
 `--template-version` and reviewed grant or revoke receipt. Revoke the old
 writer enrollment before granting a different one. Do not rewrite old links.
+
+## CLI configuration
+
+Use `tapdb --config CONFIG db-config init` for new operator-managed files and
+`tapdb --config CONFIG db-config update` for explicit updates. Supply
+`--issuance-profile-json` when creating a file. To retain canonical version 1
+allocation, the exact value is `{"version":1,"mode":"canonical"}`. Existing
+database bindings can only change through the reviewed transition. The
+embedded Typer application exposes the configuration group as `config`.
+The installed command uses `db-config` because the CLI framework owns `config`.
 
 ## Runtime ownership
 

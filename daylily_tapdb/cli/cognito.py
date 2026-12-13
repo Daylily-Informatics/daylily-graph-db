@@ -21,6 +21,7 @@ from rich.console import Console
 from daylily_tapdb import TAPDBConnection
 from daylily_tapdb.cli.db import Environment
 from daylily_tapdb.cli.db_config import get_config_path, get_db_config
+from daylily_tapdb.security_context import Attribution, invocation_attribution
 from daylily_tapdb.user_store import create_or_get
 
 console = Console()
@@ -296,6 +297,7 @@ def _resolve_pool_command_context(
 def _ensure_actor_user_row(
     env: Environment,
     *,
+    attribution: Attribution,
     email: str,
     role: str = "user",
     display_name: Optional[str] = None,
@@ -327,7 +329,8 @@ def _ensure_actor_user_row(
         engine_type=engine_type,
         region=region,
         iam_auth=iam_auth,
-        app_username=normalized_email,
+        app_username=attribution.actor_subject,
+        attribution=attribution,
         domain_code=str(cfg["domain_code"]),
         owner_repo_name=str(cfg["owner_repo_name"]),
         issuance_profile=cfg["issuance_profile"],
@@ -1190,6 +1193,12 @@ def cognito_add_user(
         ccyo_out.error(f"Invalid role: {role}. Must be admin or user")
         raise typer.Exit(1)
 
+    # The authenticated operator, never the newly created account, is the
+    # initiator. Require it before asking Cognito to create a remote user.
+    actor = invocation_attribution()
+    if actor is None:
+        raise typer.BadParameter("Explicit root --attribution is required for add-user")
+
     try:
         pool_id, auth_config_path, _, proc_env = _resolve_bound_daycog_config(env)
     except RuntimeError as e:
@@ -1204,6 +1213,7 @@ def cognito_add_user(
     try:
         _ensure_actor_user_row(
             env,
+            attribution=actor,
             email=email,
             role=role,
             display_name=display_name,

@@ -285,7 +285,9 @@ class _TableRowEvidence:
             else:
                 fields[column] = (encoded, hashlib.sha256(encoded).hexdigest())
             columns[column] = fields[column][1]
-            if column in _DISPLAY_IDENTITIES or column.endswith(("_uid", "_euid", "_uuid")):
+            if column in _DISPLAY_IDENTITIES or column.endswith(
+                ("_uid", "_euid", "_uuid")
+            ):
                 identity[column] = value
         digest.update(b"}")
         self._previous = fields

@@ -15,7 +15,7 @@ from typing import Any
 
 from sqlalchemy import text
 
-from daylily_tapdb.euid import normalize_prefix
+from daylily_tapdb.sequences import validate_allocator_prefix
 from daylily_tapdb.identity_inventory import (
     INVENTORY_VERSION,
     LEGACY_INVENTORY_VERSION,
@@ -43,10 +43,7 @@ def project_source_contract_prefix(
     """
     from daylily_tapdb.identity_inventory import content_hash
 
-    if normalize_prefix(prefix) != prefix or not prefix:
-        raise IdentityInventoryError(
-            "prefix must be an explicit canonical Meridian token"
-        )
+    validate_allocator_prefix(prefix)
     if source_contract.get("schema_version") != "tapdb-source-contract/v1":
         raise IdentityInventoryError(
             "archived projection requires a native source contract"
@@ -77,7 +74,6 @@ def project_source_contract_prefix(
             "archived identity and sequence evidence name different targets"
         )
     domain = target["domain_code"]
-    euid_start = f"{domain}-{prefix}-"
     # The full inventory retains some scalar values as native per-column
     # hashes. This computes a lookup key for the requested value, not a receipt
     # checksum or a second verification of the successful native operation.
@@ -143,9 +139,22 @@ def project_source_contract_prefix(
                             "entity_value_hash": row["columns"]["entity"],
                         }
                     )
-            if "rel_table_euid_fk" in columns:
-                reference = values["rel_table_euid_fk"]
-                if isinstance(reference, str) and reference.startswith(euid_start):
+            if "rel_table_euid_fk" in columns and values.get("domain_code") == domain:
+                # The audit tuple identifies the record. SITE can differ from
+                # the operating domain, even between rows in one snapshot.
+                relation = tables.get(values.get("rel_table_name"), {})
+                key = content_hash([values.get("rel_table_uid_fk")])
+                record = relation.get("rows", {}).get(key, {}).get("identity", {})
+                if (
+                    relation.get("primary_key") != ["uid"]
+                    or record.get("domain_code") != domain
+                    or record.get("issuer_app_code") != values.get("issuer_app_code")
+                    or record.get("euid") != values["rel_table_euid_fk"]
+                ):
+                    raise IdentityInventoryError(
+                        f"Unresolved archived identity reference in {name}"
+                    )
+                if record["euid_prefix"] == prefix:
                     references[name] += row["count"]
     stored = [
         {"table": name, "owner": owner, **values}
@@ -332,10 +341,7 @@ def project_prefix_from_evidence(
     is recomputed, and no global or timeless namespace absence is asserted.
     """
     source_path = _evidence_path(evidence_path, "evidence_path")
-    if normalize_prefix(prefix) != prefix or not prefix:
-        raise IdentityInventoryError(
-            "prefix must be an explicit canonical Meridian token"
-        )
+    validate_allocator_prefix(prefix)
     if evidence_kind == "catalog_schema_absent":
         if any(
             item is not None
@@ -499,20 +505,17 @@ def capture_prefix_usage(
     Multiple databases require separate explicit invocations; an empty result
     from one database never asserts availability across an entire domain.
     """
-    normalized = normalize_prefix(prefix)
-    if normalized is None or normalized != prefix:
-        raise IdentityInventoryError(
-            "prefix must be an explicit canonical Meridian token"
-        )
+    validate_allocator_prefix(prefix)
     exact_target = validate_target(target, schema_name)
     parameters = {
         "domain": exact_target["domain_code"],
         "prefix": prefix,
-        "euid_pattern": f"{exact_target['domain_code']}-{prefix}-%",
     }
     identities: list[dict[str, Any]] = []
     bindings: list[dict[str, Any]] = []
     audit_references: list[dict[str, Any]] = []
+    reference_tables: list[tuple[str, str]] = []
+    record_queries: list[str] = []
     with catalog_capture_context(connection, schema_name=schema_name):
         physical = physical_target(connection, exact_target)
         for table in catalog_tables(connection, schema_name):
@@ -548,6 +551,14 @@ def capture_prefix_usage(
                     parameters,
                 ).mappings()
                 identities.extend({"table": name, **dict(row)} for row in rows)
+                if "uid" in columns:
+                    relation = f"relation_{len(record_queries)}"
+                    parameters[relation] = name
+                    record_queries.append(
+                        f"SELECT CAST(:{relation} AS text) AS relation, uid, euid, "
+                        f"issuer_app_code, euid_prefix FROM ONLY {qualified} "
+                        "WHERE domain_code = :domain"
+                    )
             if name == "generic_template" and "instance_prefix" in columns:
                 rows = connection.execute(
                     text(
@@ -577,15 +588,33 @@ def capture_prefix_usage(
                     {"kind": "identity", "table": name, **dict(row)} for row in rows
                 )
             if "rel_table_euid_fk" in columns:
-                count = connection.execute(
-                    text(
-                        f"SELECT count(*) FROM ONLY {qualified} "
-                        "WHERE rel_table_euid_fk LIKE :euid_pattern"
-                    ),
-                    parameters,
-                ).scalar_one()
-                if count:
-                    audit_references.append({"table": name, "count": count})
+                if not {"rel_table_name", "rel_table_uid_fk", "domain_code", "issuer_app_code"} <= columns:
+                    raise IdentityInventoryError(
+                        f"Prefix discovery requires scoped reference columns in {name}"
+                    )
+                reference_tables.append((name, qualified))
+
+        # Resolve by record identity in the same snapshot. Textual token
+        # matching cannot establish an issuer, wire version or database scope.
+        for name, qualified in reference_tables:
+            if not record_queries:
+                raise IdentityInventoryError(f"No identity records for {name}")
+            count, unresolved = connection.execute(
+                text(
+                    "WITH records AS (" + " UNION ALL ".join(record_queries) + ") "
+                    "SELECT count(*) FILTER (WHERE r.euid_prefix=:prefix), "
+                    "count(*) FILTER (WHERE r.uid IS NULL) "
+                    f"FROM ONLY {qualified} a LEFT JOIN records r ON "
+                    "r.relation = a.rel_table_name AND r.uid = a.rel_table_uid_fk "
+                    "AND r.euid = a.rel_table_euid_fk AND r.issuer_app_code = a.issuer_app_code "
+                    "WHERE a.domain_code = :domain"
+                ),
+                parameters,
+            ).one()
+            if unresolved:
+                raise IdentityInventoryError(f"Unresolved identity reference in {name}")
+            if count:
+                audit_references.append({"table": name, "count": count})
 
         # Include a matching native name even if its binding annotation is absent.
         # That is an existing generator requiring disposition, never proof of a

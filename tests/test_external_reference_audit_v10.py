@@ -116,7 +116,7 @@ def _reference(target, template, *, uid, euid, extra=None):
         category="reference",
         type="external_identifier",
         subtype=template.subtype,
-        version="1.0",
+        version=template.version,
         parent_template=template,
         domain_code="Z",
         issuer_app_code="daylily-tapdb",
@@ -305,13 +305,18 @@ def test_audit_reports_missing_and_malformed_core_template_state():
     payload = audit_external_references(Session([broken], [], []))
 
     assert payload["ok"] is False
-    states = {item["subtype"]: item for item in payload["seed_state"]}
-    assert states["tapdb_object"]["diagnostics"] == [
+    states = {
+        (item["subtype"], item["version"]): item for item in payload["seed_state"]
+    }
+    assert states["tapdb_object", "2.0"]["diagnostics"] == [
         "template schema is not the exact canonical shape",
-        "template instance_prefix is not XRF",
+        "template instance_prefix does not match the explicit issuance profile",
         "template is not active",
     ]
-    assert states["opaque"]["diagnostics"] == ["expected one template, found 0"]
+    assert states["tapdb_object", "3.0"]["diagnostics"] == [
+        "expected one template, found 0"
+    ]
+    assert states["opaque", "1.0"]["diagnostics"] == ["expected one template, found 0"]
 
 
 def test_audit_counts_tenant_and_deleted_state_and_bounds_samples():

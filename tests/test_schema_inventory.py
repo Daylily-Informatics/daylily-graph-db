@@ -16,7 +16,7 @@ from daylily_tapdb.schema_inventory import (
     load_live_schema_inventory,
     schema_asset_files,
 )
-from tests.test_integration import _drop_schema, _install_bound_schema
+from tests.test_integration import _drop_schema, _install_bound_schema, _install_schema
 
 
 def _repo_schema_root() -> Path:
@@ -137,15 +137,16 @@ def test_diff_schema_inventory_strict_mode_flags_only_tapdb_owned_extras():
     assert strict.unexpected["tables"] == []
 
 
-def test_live_inventory_and_diff_against_real_postgres(pytestconfig):
+def test_live_inventory_and_diff_against_real_postgres(pg_instance):
     schema_root = _repo_schema_root()
     schema_sql_path = schema_root / "tapdb_schema.sql"
     schema_name = f"tapdb_drift_{int(time.time())}_{random.randint(1, 1_000_000)}"
-    operator_dsn, runtime_dsn, _config_identity = _install_bound_schema(
-        pytestconfig,
+    operator_dsn = pg_instance["operator_dsn"]
+    _install_schema(
+        operator_dsn,
         schema_name,
         schema_sql_path,
-        domain_code="T",
+        config_identity=str(pg_instance["config_path"]),
     )
 
     engine = create_engine(operator_dsn)
@@ -171,7 +172,7 @@ def test_live_inventory_and_diff_against_real_postgres(pytestconfig):
             database="tapdb_test",
             strict=True,
         )
-        assert clean.has_drift is False
+        assert clean.has_drift is False, (clean.missing, clean.unexpected)
 
         with engine.begin() as conn:
             conn.execute(
@@ -197,7 +198,7 @@ def test_live_inventory_and_diff_against_real_postgres(pytestconfig):
         )
     finally:
         engine.dispose()
-        _drop_schema(operator_dsn, schema_name, runtime_dsns=(runtime_dsn,))
+        _drop_schema(operator_dsn, schema_name)
 
 
 def test_explicit_live_inventory_schema_bypasses_multi_schema_discovery(

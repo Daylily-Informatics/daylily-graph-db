@@ -299,7 +299,7 @@ def test_api_cli_python_read_parity(db):
         ExternalReferenceService,
     )
     from daylily_tapdb.gui.integrity import integrity_router
-    from daylily_tapdb.web.runtime import _bundles
+    from daylily_tapdb.web.runtime import dispose_all_runtime_engines
 
     value = str(uuid4())
     payload = {
@@ -337,8 +337,7 @@ def test_api_cli_python_read_parity(db):
         assert result.json()["reference"]["euid"] == identity
         denied = client.post("/api/integrity/read/register", json=payload)
         assert denied.status_code == 404
-    for bundle in _bundles.values():
-        bundle.engine.dispose()
+    dispose_all_runtime_engines()
     path = db["config_path"].parent / "resolve-reference.json"
     path.write_text(__import__("json").dumps(payload))
     result = CliRunner().invoke(app, ["references", "resolve", "--payload", str(path)])
@@ -1055,7 +1054,7 @@ def test_cli_api_writes_and_read_only_counts(db, tmp_path):
     from fastapi.testclient import TestClient
 
     from daylily_tapdb.gui.integrity import integrity_router
-    from daylily_tapdb.web.runtime import _bundles
+    from daylily_tapdb.web.runtime import dispose_all_runtime_engines
 
     target = {
         "target_type": "opaque",
@@ -1152,8 +1151,7 @@ def test_cli_api_writes_and_read_only_counts(db, tmp_path):
         assert (
             client.post("/api/integrity/write/register", json=target).status_code == 403
         )
-    for bundle in _bundles.values():
-        bundle.engine.dispose()
+    dispose_all_runtime_engines()
 
 
 def test_runtime_cannot_disable_protections_or_truncate_domain(db):
@@ -1418,7 +1416,7 @@ def test_authenticated_api_correction_and_conflict_parity(db):
     from fastapi.testclient import TestClient
 
     from daylily_tapdb.gui.integrity import integrity_router
-    from daylily_tapdb.web.runtime import _bundles
+    from daylily_tapdb.web.runtime import dispose_all_runtime_engines
 
     async def actor():
         return {
@@ -1468,8 +1466,7 @@ def test_authenticated_api_correction_and_conflict_parity(db):
                 len(rows) == 2
                 and rows[-1].attribution["actor_subject"] == "human-corrector"
             )
-    for bundle in _bundles.values():
-        bundle.engine.dispose()
+    dispose_all_runtime_engines()
 
 
 def test_offline_reads_do_not_load_correction_plugins(db, monkeypatch):

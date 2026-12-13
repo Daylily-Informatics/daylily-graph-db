@@ -16,10 +16,14 @@ from sqlalchemy import create_engine, text
 from sqlalchemy.engine import URL
 
 from daylily_tapdb import runtime_principal as rp
+from daylily_tapdb.audit_storage import audit_writer_install_sql, audit_writer_role
+from daylily_tapdb.issuance import issuance_profile_binding_sql
+from daylily_tapdb.runtime_catalog_contract import canonical_security_contract
 from daylily_tapdb.security_context import (
     TapdbTransactionContext,
     apply_transaction_context,
     assert_operator_role,
+    invocation_attribution,
     operator_role_assertion_sql,
 )
 
@@ -125,7 +129,7 @@ def test_allowlisted_lineage_accepts_visible_scopes_and_rejects_hidden_endpoint(
             connection,
             replace(
                 _context(cfg),
-                tenant_id=None,
+                tenant_id=uuid.UUID(int=12),
                 allow_global_rows=True,
             ),
             assert_runtime_role=False,
@@ -199,13 +203,16 @@ def test_canonical_security_catalog(principal_database):
     _install_schema(cfg)
     with rp.operator_connection(cfg, isolation_level="REPEATABLE READ") as connection:
         plan = rp.build_runtime_principal_binding_plan(connection, cfg)
-    assert len(plan["routine_grants"]) == 31
-    assert len(plan["triggers"]) == 19
-    assert set(plan["security_asset_sha256"]) == {
-        "tapdb_schema.sql",
-        "rls.sql",
-        "allocator_functions.sql",
+    contract = canonical_security_contract(cfg["schema_name"], cfg["schema_name"])
+    assert {(row["name"], row["arguments"]) for row in plan["routine_grants"]} == {
+        key
+        for key in contract["functions"]
+        if key[0] not in {"record_insert", "record_update"}
     }
+    assert {(row["relation"], row["name"]) for row in plan["triggers"]} == set(
+        contract["triggers"]
+    )
+    assert set(plan["security_asset_sha256"]) == set(contract["asset_sha256"])
 
 
 def test_allocator_helper_and_public_factory_keep_persistent_schema_authority(
@@ -432,7 +439,7 @@ def test_real_temp_dependent_grant_refuses_cascade_and_rolls_back(
 
 
 @pytest.fixture
-def principal_database(pg_instance, tmp_path, request):
+def principal_database(pg_instance, tmp_path, request, attributed_write):
     suffix = uuid.uuid4().hex[:12]
     operator = f"principal_operator_{suffix}"
     runtime = f"{getattr(request, 'param', 'principal_runtime')}_{suffix}"
@@ -455,6 +462,7 @@ def principal_database(pg_instance, tmp_path, request):
         "database_name": "test",
         "domain_code": "Z",
         "owner_repo_name": "daylily-tapdb",
+        "issuance_profile": {"version": 1, "mode": "canonical"},
         "tenant_id": TENANT_A,
         "allow_global_claims": False,
     }
@@ -471,6 +479,8 @@ def principal_database(pg_instance, tmp_path, request):
         with admin.cursor() as cursor:
             cursor.execute(f'DROP DATABASE "{database}" WITH (FORCE)')
             cursor.execute(f'DROP ROLE IF EXISTS "{runtime}"')
+            writer = audit_writer_role(database, cfg["schema_name"])
+            cursor.execute(f'DROP ROLE IF EXISTS "{writer}"')
             cursor.execute(f'DROP ROLE "{operator}"')
         admin.close()
 
@@ -498,11 +508,31 @@ def _install_schema(cfg):
             cursor.execute(
                 "SELECT set_config('session.allow_global_rows', 'true', true)"
             )
+            cursor.execute(
+                "SELECT set_config('session.tapdb_attribution', %s, true)",
+                (invocation_attribution().to_json(),),
+            )
             cursor.execute((ROOT / "schema/tapdb_schema.sql").read_text())
             for prefix in ("adt", "edg", "tpx", "gse"):
                 cursor.execute(f"CREATE SEQUENCE {prefix}_instance_seq")
             cursor.execute((ROOT / "schema/rls.sql").read_text())
+            cursor.execute(
+                (ROOT / "schema/runtime_identity_authorization.sql").read_text()
+            )
+            cursor.execute((ROOT / "schema/object_reference_access.sql").read_text())
+            cursor.execute(
+                audit_writer_install_sql(
+                    cfg["database"], cfg["schema_name"], cfg["operator_user"]
+                )
+            )
+            writer = audit_writer_role(cfg["database"], cfg["schema_name"])
+            cursor.execute(
+                f'GRANT USAGE, SELECT ON SEQUENCE adt_instance_seq TO "{writer}"'
+            )
             for owner in ("daylily-tapdb", "another-owner"):
+                cursor.execute(
+                    issuance_profile_binding_sql({**cfg, "owner_repo_name": owner})
+                )
                 for entity, prefix in (
                     ("generic_template", "TPX"),
                     ("generic_instance_lineage", "EDG"),
@@ -525,6 +555,10 @@ def _install_schema(cfg):
                 cursor.execute(
                     "SELECT set_config('session.current_owner_repo_name', %s, true)",
                     (owner,),
+                )
+                cursor.execute(
+                    "SELECT set_config('session.current_tenant_id', %s, true)",
+                    (tenant or "",),
                 )
                 cursor.execute(
                     """INSERT INTO generic_template (
@@ -556,6 +590,7 @@ def _context(cfg):
         owner_repo_name=cfg["owner_repo_name"],
         tenant_id=cfg["tenant_id"],
         actor="test:runtime-principal",
+        attribution=invocation_attribution(),
         allow_global_rows=False,
         additional_tenant_ids=tuple(cfg.get("additional_tenant_ids", ())),
     )
@@ -1177,3 +1212,125 @@ def test_real_retained_operator_session_owns_transactions_and_holds_session_lock
                 ).scalar_one()
                 is True
             )
+
+
+def test_native_profile_cutover_retains_rows_and_retires_old_grants(
+    principal_database, versioned_issuance_config, attributed_write, tmp_path
+):
+    """Plan and apply as a constrained operator, then issue as the bound tenant."""
+    from sqlalchemy.exc import DBAPIError
+
+    from daylily_tapdb.issuance import profile_from_config
+    from daylily_tapdb.issuance_lifecycle import (
+        IssuanceTransitionError,
+        transition_issuance_profile,
+    )
+
+    new_profile = versioned_issuance_config["issuance_profile"]
+    proposed = profile_from_config(versioned_issuance_config)
+    # This database's existing logical owner differs from the isolated profile
+    # fixture's owner. Supply that owner's own private, offline assignment file.
+    assignments = tmp_path / "operator-assigned.json"
+    assignments.write_text(
+        json.dumps(
+            {
+                "version": "1",
+                "ownership": {
+                    "LAB": {
+                        app: {"issuer_app_code": principal_database["owner_repo_name"]}
+                        for app in proposed.role_prefixes.prefixes()
+                    }
+                },
+            }
+        )
+    )
+    cfg = {
+        **principal_database,
+        "domain_registry_path": versioned_issuance_config["domain_registry_path"],
+        "prefix_ownership_registry_path": str(assignments),
+        "governance_authorization": {"deployment_environment": "development"},
+    }
+    rp.bootstrap_runtime_principal(cfg, apply=True)
+    _install_schema(cfg)
+    schema = cfg["schema_name"]
+    with rp.operator_connection(cfg, isolation_level="REPEATABLE READ") as connection:
+        # The minimal fixture installs three allocators. Supply every native
+        # type binding an actual historical TapDB installation would have.
+        connection.execute(
+            text(
+                f'INSERT INTO "{schema}".tapdb_identity_prefix_config '
+                '(entity, domain_code, issuer_app_code, prefix) '
+                'VALUES (:entity, :domain, :owner, :prefix) ON CONFLICT DO NOTHING'
+            ),
+            [
+                {
+                    "entity": entity,
+                    "domain": cfg["domain_code"],
+                    "owner": cfg["owner_repo_name"],
+                    "prefix": prefix,
+                }
+                for entity, prefix in profile_from_config(cfg).identity_prefixes().items()
+            ],
+        )
+        original = connection.execute(
+            text(f'SELECT uid, euid FROM "{schema}".generic_template ORDER BY uid')
+        ).all()
+    updated_cfg = {**cfg, "issuance_profile": new_profile}
+    with pytest.raises(DBAPIError, match="conflicts with explicit configuration"):
+        with rp.operator_connection(cfg, isolation_level="SERIALIZABLE") as connection:
+            connection.execute(text(issuance_profile_binding_sql(updated_cfg)))
+
+    binding = tmp_path / "runtime.json"
+    rp.bind_runtime_principal(cfg, receipt_path=binding)
+    rp.bind_runtime_principal(cfg, receipt_path=binding, apply=True)
+    transition = {
+        "expected_profile": cfg["issuance_profile"],
+        "new_profile": new_profile,
+        "receipt_path": tmp_path / "transition.json",
+        "attribution": attributed_write,
+    }
+    plan = transition_issuance_profile(cfg, **transition)
+    assert plan["operation"] == "role-prefix-transition"
+    assert {item["prefix"] for item in plan["role_allocators"]} == {
+        "GX", "TX", "LX", "FR", "SA", "SP"
+    }
+    with pytest.raises(IssuanceTransitionError, match="stale"):
+        transition_issuance_profile(
+            cfg,
+            **{**transition, "new_profile": {**new_profile, "registry_revision": "different"}},
+            apply=True,
+        )
+    result = transition_issuance_profile(cfg, **transition, apply=True)
+    assert result["status"] == "applied"
+    assert result["previous_profile"] == {"version": 1, "mode": "canonical"}
+    assert result["new_profile"] == new_profile
+    assert "tpx_instance_seq" in {
+        grant["name"] for grant in result["retired_runtime_grants"]
+    }
+    with pytest.raises(IssuanceTransitionError, match="do not replay"):
+        transition_issuance_profile(cfg, **transition, apply=True)
+    with rp.operator_connection(updated_cfg, isolation_level="SERIALIZABLE") as connection:
+        connection.execute(text(issuance_profile_binding_sql(updated_cfg)))
+        assert connection.execute(
+            text(f'SELECT uid, euid FROM "{schema}".generic_template ORDER BY uid')
+        ).all() == original
+
+    engine = _runtime_engine(updated_cfg)
+    try:
+        with engine.begin() as connection:
+            apply_transaction_context(connection, _context(updated_cfg))
+            row = connection.execute(
+                text("""
+                    INSERT INTO generic_template (
+                        name, tenant_id, polymorphic_discriminator, category, type,
+                        subtype, version, instance_prefix, bstatus, is_singleton, json_addl
+                    ) VALUES (
+                        'Registered tube', :tenant, 'generic_template', 'specimen',
+                        'sample', 'tube', '1.0', 'FR', 'active', false, '{}'::jsonb
+                    ) RETURNING euid_prefix, euid_site, euid_spec_version, euid_registry_revision
+                """),
+                {"tenant": TENANT_A},
+            ).one()
+            assert tuple(row) == ("TX", "LAB", "2.0.0", "approved-revision")
+    finally:
+        engine.dispose()

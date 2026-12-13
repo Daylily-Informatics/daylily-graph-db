@@ -63,6 +63,7 @@ class TestFailFastConnection:
         with pytest.raises(ValueError, match="owner_repo_name is required"):
             m.TAPDBConnection(
                 db_url="postgresql://x",
+                issuance_profile={"version": 1, "mode": "canonical"},
                 db_user="tapdb",
                 app_username="pytest",
                 domain_code="T",

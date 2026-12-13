@@ -394,10 +394,14 @@ def test_v2_routes_are_authenticated_and_dispatch_exact_external_search(
     monkeypatch, tmp_path
 ) -> None:
     root = _instance(1, "persisted-root")
+
     def parse_bound_label(value, *, spec_version):
         assert value == root.euid and spec_version == "1.0.1"
         return SimpleNamespace(canonical=value)
-    monkeypatch.setattr("daylily_tapdb.services.object_lookup.parse_euid", parse_bound_label)
+
+    monkeypatch.setattr(
+        "daylily_tapdb.services.object_lookup.parse_euid", parse_bound_label
+    )
     app = FastAPI()
 
     async def authenticated(request: Request):

@@ -41,9 +41,13 @@ PRODUCTION_AUTHORIZATION = {
 
 @pytest.fixture(autouse=True)
 def _isolated_context():
+    from cli_core_yo.runtime import _reset
+
     clear_cli_context()
+    _reset()
     yield
     clear_cli_context()
+    _reset()
 
 
 def _registries(tmp_path: Path) -> tuple[Path, Path]:
@@ -261,6 +265,10 @@ def test_public_config_controls_can_authorize_an_existing_rejected_config(
         "local",
         "--host",
         "localhost",
+        "--port",
+        "5533",
+        "--ui-port",
+        "8911",
         "--user",
         "runtime",
         "--database",
@@ -449,7 +457,7 @@ def test_gui_meridian_validation_reuses_explicit_config_authorization(tmp_path):
 
     config = _config(tmp_path, PRODUCTION_AUTHORIZATION)
     result = _meridian_validation_payload(
-        config_path=str(config), euid="", prefix="ASY"
+        config_path=str(config), euid="", prefix="ASY", spec_version="1.0.1"
     )
     assert result["domain_code"] == "M"
     assert result["prefix_owner"] == "example-owner"
@@ -642,3 +650,74 @@ def test_new_profile_cannot_gain_implicit_grants(versioned_issuance_config, malf
         )
     with pytest.raises(ValueError):
         issuance_profile_binding_sql(cfg)
+
+
+def test_local_prefix_claims_are_atomic_and_reject_foreign_authority(tmp_path):
+    from daylily_tapdb.issuance import claim_issuer_prefixes
+
+    domains, owners = _registries(tmp_path)
+    cfg = {
+        "issuance_profile": {"version": 1, "mode": "canonical"},
+        "domain_code": "Z",
+        "owner_repo_name": "other-owner",
+        "domain_registry_path": str(domains),
+        "prefix_ownership_registry_path": str(owners),
+    }
+    initial = owners.read_text()
+    with pytest.raises(ValueError, match="already owned"):
+        claim_issuer_prefixes(cfg, ["AB", "ASY"])
+    assert owners.read_text() == initial
+    for invalid in ("AB", ["L"], ["ab"], [" AB"]):
+        with pytest.raises(ValueError):
+            claim_issuer_prefixes(cfg, invalid)
+    claim_issuer_prefixes(cfg, ["AB", "TG"])
+    claims = json.loads(owners.read_text())["ownership"]["Z"]
+    assert claims == {
+        "ASY": {"issuer_app_code": "example-owner"},
+        "AB": {"issuer_app_code": "other-owner"},
+        "TG": {"issuer_app_code": "other-owner"},
+    }
+
+
+def test_assigned_export_never_gains_grants_from_a_local_claim(
+    versioned_issuance_config,
+):
+    from daylily_tapdb.issuance import claim_issuer_prefixes
+
+    cfg = versioned_issuance_config
+    owners = Path(cfg["prefix_ownership_registry_path"])
+    initial = owners.read_text()
+    claim_issuer_prefixes(cfg, ["LX", "GX"])
+    with pytest.raises(EUIDGovernanceError, match="no matching assigned"):
+        claim_issuer_prefixes(cfg, ["GX", "XX"])
+    assert owners.read_text() == initial
+
+
+def test_versioned_private_holder_and_approval_requirements(
+    versioned_issuance_config,
+):
+    from daylily_tapdb.issuance import profile_from_config
+
+    cfg = versioned_issuance_config
+    cfg["issuance_profile"]["site"] = "M"
+    domains = Path(cfg["domain_registry_path"])
+    owners = Path(cfg["prefix_ownership_registry_path"])
+    domains.write_text(json.dumps({"domains": {"M": DOMAIN_METADATA["M"]}}))
+    assigned = json.loads(owners.read_text())
+    assigned["ownership"]["M"] = assigned["ownership"].pop("LAB")
+    owners.write_text(json.dumps(assigned))
+    profile = profile_from_config(cfg)
+    with pytest.raises(EUIDGovernanceError, match="authorized holder"):
+        GovernanceContext.for_config(cfg, profile)
+    authorization = cfg["governance_authorization"]
+    authorization["reserved_for"] = "LSMC"
+    with pytest.raises(EUIDGovernanceError, match="three explicit"):
+        GovernanceContext.for_config(cfg, profile)
+    authorization["approval_tokens"] = ["one", "two", "three"]
+    authority = GovernanceContext.for_config(cfg, profile)
+    authority.require_profile(profile)
+    with pytest.raises(TypeError):
+        authority.domain_registry_metadata["M"]["status"] = "assigned"
+    with pytest.raises(EUIDGovernanceError, match="cannot delegate"):
+        authority.require_prefix("LX", owner="unrelated")
+    assert "approval_tokens" not in json.dumps(authority.effective_policy())

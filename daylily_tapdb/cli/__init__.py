@@ -12,6 +12,7 @@ import subprocess
 import sys
 import time
 import uuid
+from functools import cache
 from pathlib import Path
 from typing import Annotated, Optional
 
@@ -2292,20 +2293,24 @@ def build_app():
     return app
 
 
-# Expose a module-level Typer app for tests and embedding.
-#
-# Keep this guarded so imports don't explode in partially-provisioned
-# environments (e.g., importing the package without console scripts).
-try:
-    if (
-        importlib.util.find_spec("typer") is not None
-        and importlib.util.find_spec("rich") is not None
-    ):
-        app = build_app()
-    else:
-        app = None
-except Exception:
-    app = None
+# Importing a configuration helper must not initialize every CLI surface.
+# Build after the importing module is ready and propagate any real failure.
+@cache
+def _embedded_app():
+    return build_app()
+
+
+@cache
+def _framework_app():
+    return create_app(spec)
+
+
+def __getattr__(name: str):
+    if name == "app":
+        return _embedded_app()
+    if name in {"framework_app", "cli"}:
+        return _framework_app()
+    raise AttributeError(name)
 
 
 def _registry_add_command(
@@ -2384,7 +2389,7 @@ def _replace_framework_info(registry, *, callback, help_text: str) -> None:
 
 
 def register(registry, spec) -> None:
-    cli_app = app or build_app()
+    cli_app = _embedded_app()
     for cmd in getattr(cli_app, "registered_commands", []):
         cmd_name = cmd.name or cmd.callback.__name__.replace("_", "-")
         if cmd_name in ("version", "config"):
@@ -2415,14 +2420,6 @@ def main():
 
     clear_cli_context()
     sys.exit(run(spec, sys.argv[1:]))
-
-
-try:
-    framework_app = create_app(spec)
-except Exception:
-    framework_app = None
-
-cli = framework_app
 
 
 if __name__ == "__main__":

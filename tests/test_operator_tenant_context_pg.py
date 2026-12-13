@@ -63,6 +63,7 @@ def _runtime_connection(
             f"{pg_instance['database']}"
         ),
         db_user=role,
+        issuance_profile={"version": 1, "mode": "canonical"},
         app_username="pytest:fixed-tenant-runtime",
         domain_code="Z",
         owner_repo_name="daylily-tapdb",
@@ -151,7 +152,7 @@ def test_operator_inventory_is_complete_while_runtime_is_fixed_tenant(
             )
             connection.exec_driver_sql(
                 "GRANT USAGE, SELECT ON SEQUENCE generic_instance_uid_seq, "
-                f'msg_instance_seq TO "{role}"'
+                f'edg_instance_seq, msg_instance_seq TO "{role}"'
             )
             connection.execute(
                 text(
@@ -170,6 +171,10 @@ def test_operator_inventory_is_complete_while_runtime_is_fixed_tenant(
                 },
             )
         for tenant_id, identity_key in keys.items():
+            connection.execute(
+                text("SELECT set_config('session.current_tenant_id', :tenant, true)"),
+                {"tenant": str(tenant_id) if tenant_id else ""},
+            )
             inserted_instance = connection.execute(
                 text(
                     "INSERT INTO generic_instance ("

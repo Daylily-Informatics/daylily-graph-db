@@ -194,6 +194,7 @@ def test_changed_function_is_accepted_by_native_catalog_parser(monkeypatch):
                 "rls.sql",
                 "allocator_functions.sql",
                 "runtime_identity_authorization.sql",
+                "object_reference_access.sql",
             )
         },
     )

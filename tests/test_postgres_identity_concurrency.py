@@ -137,6 +137,20 @@ def _migration_target(pg_instance) -> dict[str, object]:
     }
 
 
+def _install_legacy_outbox_fields(connection) -> None:
+    """Reproduce the mixed payload/message schema consumed by the conversion."""
+    connection.execute(
+        text(
+            "ALTER TABLE outbox_event ALTER COLUMN message_uid DROP NOT NULL; "
+            "ALTER TABLE outbox_event ADD COLUMN IF NOT EXISTS event_id UUID; "
+            "ALTER TABLE outbox_event ADD COLUMN IF NOT EXISTS event_type TEXT; "
+            "ALTER TABLE outbox_event ADD COLUMN IF NOT EXISTS aggregate_euid TEXT; "
+            "ALTER TABLE outbox_event ADD COLUMN IF NOT EXISTS payload JSONB; "
+            "ALTER TABLE outbox_event ADD COLUMN IF NOT EXISTS delivered_dt TIMESTAMPTZ"
+        )
+    )
+
+
 def _seed_owner_message_template(connection, *, owner: str) -> int:
     connection.execute(
         text(
@@ -1455,6 +1469,7 @@ def test_migration_receipt_cannot_replay_under_different_config_identity(
     engine.dispose()
 
 
+@pytest.mark.usefixtures("attributed_write")
 def test_legacy_outbox_conversion_preserves_event_identity_and_mapping(
     pg_instance, tmp_path
 ):
@@ -1482,17 +1497,7 @@ def test_legacy_outbox_conversion_preserves_event_identity_and_mapping(
         _set_operator_context(
             connection, pg_instance["schema_name"], "migration:legacy-fixture"
         )
-        connection.execute(
-            text(
-                "ALTER TABLE outbox_event ALTER COLUMN message_uid DROP NOT NULL; "
-                "ALTER TABLE outbox_event ADD COLUMN IF NOT EXISTS event_id UUID; "
-                "ALTER TABLE outbox_event ADD COLUMN IF NOT EXISTS event_type TEXT; "
-                "ALTER TABLE outbox_event ADD COLUMN IF NOT EXISTS aggregate_euid TEXT; "
-                "ALTER TABLE outbox_event ADD COLUMN IF NOT EXISTS payload JSONB; "
-                "ALTER TABLE outbox_event ADD COLUMN IF NOT EXISTS delivered_dt "
-                "TIMESTAMP WITH TIME ZONE"
-            )
-        )
+        _install_legacy_outbox_fields(connection)
         existing_outbox_id = connection.execute(
             text(
                 "INSERT INTO outbox_event ("
@@ -1671,6 +1676,7 @@ def test_legacy_outbox_conversion_preserves_event_identity_and_mapping(
     )
 
 
+@pytest.mark.usefixtures("attributed_write")
 def test_legacy_outbox_conversion_uses_exact_client_owner_core_template(
     pg_instance,
     tmp_path,
@@ -1687,17 +1693,7 @@ def test_legacy_outbox_conversion_uses_exact_client_owner_core_template(
             pg_instance["schema_name"],
             "migration:client-owner-fixture",
         )
-        connection.execute(
-            text(
-                "ALTER TABLE outbox_event ALTER COLUMN message_uid DROP NOT NULL; "
-                "ALTER TABLE outbox_event ADD COLUMN IF NOT EXISTS event_id UUID; "
-                "ALTER TABLE outbox_event ADD COLUMN IF NOT EXISTS event_type TEXT; "
-                "ALTER TABLE outbox_event ADD COLUMN IF NOT EXISTS aggregate_euid TEXT; "
-                "ALTER TABLE outbox_event ADD COLUMN IF NOT EXISTS payload JSONB; "
-                "ALTER TABLE outbox_event ADD COLUMN IF NOT EXISTS delivered_dt "
-                "TIMESTAMP WITH TIME ZONE"
-            )
-        )
+        _install_legacy_outbox_fields(connection)
         old_outbox_id = connection.execute(
             text(
                 "INSERT INTO outbox_event ("
@@ -1808,6 +1804,14 @@ def test_legacy_outbox_conversion_uses_exact_client_owner_core_template(
 
 
 def test_preflight_refuses_euid_generator_behind_assigned_identity(pg_instance):
+    with _connection(pg_instance, "migration:behind-sequence") as connection:
+        with connection.session_scope(commit=True) as session:
+            InstanceFactory(TemplateManager(), domain_code="Z").create_instance(
+                session,
+                "message/webhook/event/1.0/",
+                "Persisted allocation",
+                create_children=False,
+            )
     engine = _migration_test_engine(
         pg_instance["operator_dsn"],
         connect_args={"options": f"-csearch_path={pg_instance['schema_name']}"},
@@ -1846,6 +1850,7 @@ def test_preflight_refuses_euid_generator_behind_assigned_identity(pg_instance):
             )
 
 
+@pytest.mark.usefixtures("attributed_write")
 def test_restored_backup_migrates_to_identical_identity_and_sequence_evidence(
     pg_instance, tmp_path
 ):
@@ -1863,40 +1868,13 @@ def test_restored_backup_migrates_to_identical_identity_and_sequence_evidence(
     operator_user = str(pg_instance["operator_user"])
 
     with source_engine.begin() as connection:
-        connection.execute(
-            text("SELECT set_config('search_path', :schema, true)"),
-            {"schema": schema_name},
-        )
-        connection.execute(
-            text(
-                "SELECT set_config('session.current_domain_code', 'Z', true), "
-                "set_config('session.current_owner_repo_name', "
-                "'daylily-tapdb', true), "
-                "set_config('session.current_username', "
-                "'migration:restore-fixture', true), "
-                "set_config('session.current_tenant_id', '', true), "
-                "set_config('session.allow_global_rows', 'true', true)"
-            )
-        )
-        connection.execute(
-            text(
-                "DELETE FROM generic_instance "
-                "WHERE identity_key = "
-                "'labcore:sequencing_run:<persisted-euid>'"
-            )
-        )
+        _set_operator_context(connection, schema_name, "migration:restore-fixture")
         connection.execute(text("SELECT setval('msg_instance_seq', 1000, true)"))
         deterministic_event_id = uuid.UUID("ba930d7a-3974-4b4d-a81f-26a8bd13f663")
         deterministic_created_dt = datetime(2026, 8, 30, 9, 8, 7, tzinfo=UTC)
+        _install_legacy_outbox_fields(connection)
         connection.execute(
             text(
-                "ALTER TABLE outbox_event ALTER COLUMN message_uid DROP NOT NULL; "
-                "ALTER TABLE outbox_event ADD COLUMN IF NOT EXISTS event_id UUID; "
-                "ALTER TABLE outbox_event ADD COLUMN IF NOT EXISTS event_type TEXT; "
-                "ALTER TABLE outbox_event ADD COLUMN IF NOT EXISTS aggregate_euid TEXT; "
-                "ALTER TABLE outbox_event ADD COLUMN IF NOT EXISTS payload JSONB; "
-                "ALTER TABLE outbox_event ADD COLUMN IF NOT EXISTS delivered_dt "
-                "TIMESTAMP WITH TIME ZONE; "
                 "INSERT INTO outbox_event ("
                 "message_uid, event_id, tenant_id, domain_code, issuer_app_code, "
                 "event_type, aggregate_euid, payload, destination, dedupe_key, "
@@ -2047,7 +2025,9 @@ _PRE_ADOPTION_TAIL = [
 ]
 
 
-@pytest.mark.parametrize("historical_change", [None, "audit_attribution", "template_validator"])
+@pytest.mark.parametrize(
+    "historical_change", [None, "audit_attribution", "template_validator"]
+)
 def test_released_9_1_0_schema_migrates_populated_rows_without_identity_change(
     pg_instance,
     tmp_path,
@@ -2116,9 +2096,14 @@ def test_released_9_1_0_schema_migrates_populated_rows_without_identity_change(
                     ") VALUES ("
                     "'Released 9.1 message', 'generic_template', 'message', "
                     "'webhook', 'event', '1.0', 'MSG', '{}'::jsonb, "
-                    "'UNIVERSAL_PASS@1', 'active', false, false"
+                    ":validator_ref, 'active', false, false"
                     ") RETURNING uid"
-                )
+                ),
+                {
+                    "validator_ref": ""
+                    if historical_change == "template_validator"
+                    else "UNIVERSAL_PASS@1"
+                },
             ).scalar_one()
             first_uid = connection.execute(
                 text(
@@ -2180,18 +2165,27 @@ def test_released_9_1_0_schema_migrates_populated_rows_without_identity_change(
             expected_change = {}
             if historical_change == "audit_attribution":
                 audit_uid = connection.execute(
-                    text("UPDATE audit_log SET changed_by = '' "
-                         "WHERE uid = (SELECT min(uid) FROM audit_log) RETURNING uid")
+                    text(
+                        "UPDATE audit_log SET changed_by = '' "
+                        "WHERE uid = (SELECT min(uid) FROM audit_log) RETURNING uid"
+                    )
                 ).scalar_one()
-                expected_change[("audit_log", audit_uid, "changed_by")] = "migration:pre-9.2-unattributed"
+                expected_change[("audit_log", audit_uid, "changed_by")] = (
+                    "migration:pre-9.2-unattributed"
+                )
             validator_asset = "20260612_154200_add_template_validator_ref.sql"
             if historical_change == "template_validator":
-                expected_change[("generic_template", template_uid, "validator_ref")] = "UNIVERSAL_PASS@1"
+                expected_change[("generic_template", template_uid, "validator_ref")] = (
+                    "UNIVERSAL_PASS@1"
+                )
             prior_migrations = [
                 path.name
                 for path in sorted(migrations_dir.glob("*.sql"))
                 if path.name < "20260902_010000"
-                and not (historical_change == "template_validator" and path.name == validator_asset)
+                and not (
+                    historical_change == "template_validator"
+                    and path.name == validator_asset
+                )
             ]
             connection.execute(
                 text(
@@ -2253,14 +2247,21 @@ def test_released_9_1_0_schema_migrates_populated_rows_without_identity_change(
             assert migrated_rows.keys() == historical_rows.keys()
             for key, historical_row in historical_rows.items():
                 for column, historical_hash in historical_row["column_sha256"].items():
-                    transition = (table_name, historical_row["identity"].get("uid"), column)
+                    transition = (
+                        table_name,
+                        historical_row["identity"].get("uid"),
+                        column,
+                    )
                     if transition in expected_change:
                         assert historical_hash == migration_identity._sha256("")
-                        assert migrated_rows[key]["column_sha256"][column] == migration_identity._sha256(
-                            expected_change.pop(transition)
-                        )
+                        assert migrated_rows[key]["column_sha256"][
+                            column
+                        ] == migration_identity._sha256(expected_change.pop(transition))
                     else:
-                        assert migrated_rows[key]["column_sha256"][column] == historical_hash
+                        assert (
+                            migrated_rows[key]["column_sha256"][column]
+                            == historical_hash
+                        )
         assert not expected_change
         instances = postflight["tables"]["generic_instance"]
         assert instances["active_count"] == 1
@@ -2494,6 +2495,7 @@ def test_released_9_2_2_migrates_to_tenant_identity_without_mutating_rows(
         engine.dispose()
 
 
+@pytest.mark.usefixtures("attributed_write")
 def test_failed_guarded_migration_rolls_back_rows_and_sequences(pg_instance, tmp_path):
     receipts = tmp_path / "recovery-receipts"
     migrations = tmp_path / "migrations"
@@ -2526,9 +2528,7 @@ def test_failed_guarded_migration_rolls_back_rows_and_sequences(pg_instance, tmp
             pg_instance["schema_name"],
             "migration:rollback-fixture",
         )
-        connection.execute(
-            text("ALTER TABLE outbox_event ALTER COLUMN message_uid DROP NOT NULL")
-        )
+        _install_legacy_outbox_fields(connection)
         connection.execute(
             text(
                 "INSERT INTO outbox_event ("
@@ -2571,6 +2571,7 @@ def test_failed_guarded_migration_rolls_back_rows_and_sequences(pg_instance, tmp
     assert after["sequences"] == preflight["sequences"]
 
 
+@pytest.mark.usefixtures("attributed_write")
 def test_failure_after_transactional_sequence_restart_rolls_back_exactly(
     pg_instance, tmp_path, monkeypatch
 ):
@@ -2604,15 +2605,7 @@ def test_failure_after_transactional_sequence_restart_rolls_back_exactly(
             pg_instance["schema_name"],
             "migration:post-advance-fixture",
         )
-        connection.execute(
-            text(
-                "ALTER TABLE outbox_event ALTER COLUMN message_uid DROP NOT NULL; "
-                "ALTER TABLE outbox_event ADD COLUMN IF NOT EXISTS event_id UUID; "
-                "ALTER TABLE outbox_event ADD COLUMN IF NOT EXISTS event_type TEXT; "
-                "ALTER TABLE outbox_event ADD COLUMN IF NOT EXISTS aggregate_euid TEXT; "
-                "ALTER TABLE outbox_event ADD COLUMN IF NOT EXISTS payload JSONB"
-            )
-        )
+        _install_legacy_outbox_fields(connection)
         connection.execute(
             text(
                 "INSERT INTO outbox_event ("

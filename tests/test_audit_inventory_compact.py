@@ -322,4 +322,6 @@ def test_cli_source_current_postflight_and_recovery_keep_explicit_mode(
         )["status"]
         == "committed"
     )
-    assert len(captures) == 8
+    # The runner releases its interim inventory before finalization. The
+    # contract applies to every capture, independently of how many it needs.
+    assert captures and set(captures) == {audit.MODE}

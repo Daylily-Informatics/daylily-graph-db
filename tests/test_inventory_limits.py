@@ -150,7 +150,7 @@ def test_decimal_evidence_is_distinct_from_a_string_in_nested_json(capture):
 
 def test_streamed_row_and_column_hashes_retain_canonical_json_types(capture):
     rows = [
-        {"id": index, "quoted\"key": [value], "category": "α", "deleted": None}
+        {"id": index, 'quoted"key': [value], "category": "α", "deleted": None}
         for index, value in enumerate((1.25, 1.25, "1.25", True, 1))
     ]
     _, run = capture(rows, None)

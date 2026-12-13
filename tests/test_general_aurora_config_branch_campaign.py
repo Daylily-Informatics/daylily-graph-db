@@ -229,10 +229,11 @@ def test_general_campaign_governance_validation_and_resolution(
 ) -> None:
     with pytest.raises(ValueError, match="explicit registry"):
         governance._resolved_path(None)
-    for invalid in ("", "AB", "-"):
+    for invalid in ("", "ABCDE", "-", "L"):
         with pytest.raises(ValueError, match="domain code"):
             governance._validate_domain_code(invalid)
     assert governance._validate_domain_code(" z ") == "Z"
+    assert governance._validate_domain_code("AB") == "AB"
 
     registry_path = tmp_path / "domains.json"
     registry_path.write_text(json.dumps({"domains": {"Z": {"name": "test"}}}))
@@ -368,7 +369,9 @@ def test_general_campaign_context_config_metadata_failures(
 
 def test_general_campaign_context_resolution_optional_and_required(
     tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    monkeypatch.setattr(context, "_runtime_context", lambda: None)
     resolved = context.resolve_context(
         require_keys=False, client_id="alpha", database_name="beta"
     )
@@ -426,6 +429,7 @@ def test_general_campaign_db_config_small_helper_branches(
     assert db_config.default_database_name_for_namespace("db", "dev") == "tapdb_db_dev"
     ctx = _db_context(tmp_path)
     monkeypatch.setattr(db_config, "resolve_context", lambda **_kwargs: ctx)
+    monkeypatch.setattr(db_config, "active_config_path", lambda: None)
     assert db_config.get_config_paths() == [ctx.config_path()]
     assert db_config.get_config_path() == ctx.config_path()
 

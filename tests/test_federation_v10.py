@@ -407,8 +407,8 @@ def test_value_limits_fleet_and_transport_validation_are_complete():
     with pytest.raises(ValueError, match="alphanumerics"):
         federation._service_id("bad service")
     for invalid in (None, "", " bad", "bad value"):
-        with pytest.raises(ValueError, match="persisted Meridian"):
-            federation._persisted_euid(invalid)
+        with pytest.raises(ValueError, match="CHARACTER"):
+            federation.exact_euid_key(invalid)
 
     for kwargs, field in (
         ({"concurrency": 0}, "concurrency"),
@@ -669,6 +669,8 @@ async def test_graph_input_start_failure_local_edges_and_hard_bounds():
                         "namespace": "doi",
                         "kind": "article",
                         "value": "10.1000/example",
+                        "external_reference_euid": "persisted-opaque-reference",
+                        "external_reference_euid_spec_version": "1.0.1",
                         "lineage_euid_spec_version": "1.0.1",
                         "lineage_euid": "persisted-opaque-lineage",
                     }

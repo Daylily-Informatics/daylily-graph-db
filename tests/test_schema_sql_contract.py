@@ -56,21 +56,23 @@ def test_template_validator_ref_is_physical_schema_and_orm_column():
     assert generic_template.__table__.columns["validator_ref"].nullable is False
 
 
-def test_instance_euid_trigger_uses_template_instance_prefix_not_taxonomy():
+def test_instance_allocator_scopes_template_and_resolves_policy_once():
     schema_path = Path(__file__).resolve().parents[1] / "schema" / "tapdb_schema.sql"
     schema_sql = schema_path.read_text()
     function_body = schema_sql.split(
         "CREATE OR REPLACE FUNCTION set_generic_instance_euid()", 1
     )[1].split("$$ LANGUAGE plpgsql;", 1)[0]
 
-    assert "SELECT t.instance_prefix FROM %I.generic_template t" in function_body
-    assert (
-        "WHERE t.uid = $1 AND t.domain_code = $2 AND t.issuer_app_code = $3"
-        in function_body
-    )
+    assert function_body.count("tapdb_issuance_policy()") == 1
+    assert "FROM %I.generic_template t" in function_body
+    assert "WHERE t.uid = $1 AND t.domain_code = $2" in function_body
+    assert "AND t.issuer_app_code = $3 AND t.is_deleted IS FALSE" in function_body
     assert "TG_TABLE_SCHEMA" in function_body
     assert (
-        "INTO prefix USING NEW.template_uid, NEW.domain_code, NEW.issuer_app_code"
-        in function_body
+        "USING NEW.template_uid, NEW.domain_code, NEW.issuer_app_code" in function_body
     )
+    assert (
+        "tapdb_validate_meridian_prefix(template_type.instance_prefix)" in function_body
+    )
+    assert "tapdb_role_instance_prefix(" in function_body
     assert "tapdb_validate_meridian_prefix(NEW.category)" not in function_body

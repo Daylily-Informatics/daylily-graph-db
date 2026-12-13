@@ -154,6 +154,25 @@ class HistoryService:
             selection += " AND rel_table_uid_fk = ANY(CAST(:uids AS bigint[]))"
         if endpoints is not None:
             params["endpoints"] = endpoints
+            # A lineage can move between endpoints over its history. Find
+            # every identity *ever* adjacent under RLS, rank every visible
+            # revision for those UIDs, then test the selected endpoints
+            # again. Filtering revisions directly would resurrect old edges.
+            params["endpoint_text"] = [str(uid) for uid in endpoints]
+            selection += """
+                AND rel_table_uid_fk = ANY(ARRAY(
+                    SELECT rel_table_uid_fk FROM audit_log
+                    WHERE rel_table_name=:table
+                      AND json_addl->>'format' IN ('tapdb.revision/v1','tapdb.adoption/v1')
+                      AND json_addl->>'epoch'=:epoch
+                      AND (json_addl->'after'->>'parent_instance_uid' = ANY(CAST(:endpoint_text AS text[]))
+                        OR json_addl->'after'->>'child_instance_uid' = ANY(CAST(:endpoint_text AS text[])))
+                    UNION
+                    SELECT rel_table_uid_fk FROM tapdb_history_baseline
+                    WHERE rel_table_name=:table AND epoch=CAST(:epoch AS uuid)
+                      AND (state->>'parent_instance_uid' = ANY(CAST(:endpoint_text AS text[]))
+                        OR state->>'child_instance_uid' = ANY(CAST(:endpoint_text AS text[])))
+                ))"""
             outer.append(
                 "((json_addl->'after'->>'parent_instance_uid')::bigint = ANY(CAST(:endpoints AS bigint[])) OR (json_addl->'after'->>'child_instance_uid')::bigint = ANY(CAST(:endpoints AS bigint[])))"
             )
@@ -294,7 +313,8 @@ class HistoryService:
                 endpoints=sorted(frontier),
                 limit=10001,
             )
-            if len(adjacent) > 10000:
+            edges.update({e["euid"]: e for e in adjacent})
+            if len(adjacent) > 10000 or len(edges) > 10000:
                 raise HistoryError("bounded historical edge limit exceeded")
             active = [e for e in adjacent if not e["state"]["is_deleted"]]
             neighbors = {
@@ -326,26 +346,17 @@ class HistoryService:
             )
             if missing_endpoints:
                 complete = False
-            edges.update({e["euid"]: e for e in active})
             frontier = {n["state"]["uid"] for n in candidates}
             nodes.update({n["state"]["uid"]: n for n in candidates})
-        # Include active edges whose endpoints are both included, including cycles.
-        if nodes:
-            adjacent = self._states(
-                boundary,
-                record_table="generic_instance_lineage",
-                endpoints=sorted(nodes),
-                limit=10001,
-            )
-            if len(adjacent) > 10000:
-                raise HistoryError("bounded historical edge limit exceeded")
-            edges = {
-                e["euid"]: e
-                for e in adjacent
-                if not e["state"]["is_deleted"]
-                and e["state"]["parent_instance_uid"] in nodes
-                and e["state"]["child_instance_uid"] in nodes
-            }
+        # Every admitted node was expanded once, including the final
+        # frontier. Reuse those rows for the induced graph and its cycles.
+        edges = {
+            e["euid"]: e
+            for e in edges.values()
+            if not e["state"]["is_deleted"]
+            and e["state"]["parent_instance_uid"] in nodes
+            and e["state"]["child_instance_uid"] in nodes
+        }
         return {
             "boundary": boundary,
             "nodes": sorted(nodes.values(), key=lambda n: n["euid"]),
