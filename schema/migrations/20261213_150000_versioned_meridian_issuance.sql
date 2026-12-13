@@ -91,14 +91,14 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_generic_instance_singleton_tenant
     WHERE is_singleton = TRUE AND tenant_id IS NOT NULL;
 DROP INDEX IF EXISTS idx_generic_instance_unique_singleton_key;
 
+-- tapdb-transformation: audit_log.lineage_parent_uid:generated_endpoint_v1
+-- tapdb-transformation: audit_log.lineage_child_uid:generated_endpoint_v1
+-- tapdb-transformation: tapdb_history_baseline.lineage_parent_uid:generated_endpoint_v1
+-- tapdb-transformation: tapdb_history_baseline.lineage_child_uid:generated_endpoint_v1
 -- RLS must remain in force for each historical candidate. Project
 -- endpoint text so PostgreSQL can use a direct equality index without
 -- pushing JSON extraction below security qualifiers. Group both columns
 -- in one ALTER per table for a single rewrite of retained rows.
-DROP INDEX IF EXISTS idx_audit_lineage_parent_epoch;
-DROP INDEX IF EXISTS idx_audit_lineage_child_epoch;
-DROP INDEX IF EXISTS idx_baseline_lineage_parent_epoch;
-DROP INDEX IF EXISTS idx_baseline_lineage_child_epoch;
 
 ALTER TABLE audit_log
     ADD COLUMN IF NOT EXISTS lineage_parent_uid TEXT GENERATED ALWAYS AS (

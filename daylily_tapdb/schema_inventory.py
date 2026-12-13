@@ -23,19 +23,16 @@ _TABLE_BLOCK_RE = re.compile(
     r"CREATE TABLE(?: IF NOT EXISTS)?\s+\"?([A-Za-z_][A-Za-z0-9_]*)\"?\s*\((.*?)\);",
     re.IGNORECASE | re.DOTALL,
 )
-_ALTER_ADD_COLUMN_RE = re.compile(
-    r"ALTER TABLE\s+\"?([A-Za-z_][A-Za-z0-9_]*)\"?\s+ADD COLUMN(?: IF NOT EXISTS)?\s+"
-    r"\"?([A-Za-z_][A-Za-z0-9_]*)\"?",
+_ALTER_TABLE_RE = re.compile(
+    r'ALTER TABLE\s+"?([A-Za-z_][A-Za-z0-9_]*)"?\s+((?:ADD|DROP|ALTER)\b[^;]*);',
     re.IGNORECASE,
 )
-_ALTER_ADD_COLUMN_UNIQUE_RE = re.compile(
-    r"ALTER TABLE\s+\"?([A-Za-z_][A-Za-z0-9_]*)\"?\s+ADD COLUMN(?: IF NOT EXISTS)?\s+"
-    r"\"?([A-Za-z_][A-Za-z0-9_]*)\"?[^;]*\bUNIQUE\b",
+_ALTER_ADD_COLUMN_RE = re.compile(
+    r'ADD COLUMN(?: IF NOT EXISTS)?\s+"?([A-Za-z_][A-Za-z0-9_]*)"?',
     re.IGNORECASE,
 )
 _ALTER_ADD_UNIQUE_CONSTRAINT_RE = re.compile(
-    r"ALTER TABLE\s+\"?([A-Za-z_][A-Za-z0-9_]*)\"?\s+ADD CONSTRAINT(?: IF NOT EXISTS)?\s+"
-    r"\"?([A-Za-z_][A-Za-z0-9_]*)\"?\s+UNIQUE\b",
+    r'ADD CONSTRAINT(?: IF NOT EXISTS)?\s+"?([A-Za-z_][A-Za-z0-9_]*)"?\s+UNIQUE\b',
     re.IGNORECASE,
 )
 _CREATE_SEQUENCE_RE = re.compile(
@@ -519,17 +516,16 @@ def _parse_schema_file(path: Path, inventory: TapdbSchemaInventory) -> None:
             inventory.add_column(table_name, column_name)
         _add_constraint_backed_indexes(table_name, match.group(2), inventory)
 
-    for match in _ALTER_ADD_COLUMN_RE.finditer(sql):
-        inventory.add_column(match.group(1), match.group(2))
-
-    for match in _ALTER_ADD_COLUMN_UNIQUE_RE.finditer(sql):
-        inventory.add_index(
-            match.group(1),
-            f"{_normalize_identifier(match.group(1))}_{_normalize_identifier(match.group(2))}_key",
-        )
-
-    for match in _ALTER_ADD_UNIQUE_CONSTRAINT_RE.finditer(sql):
-        inventory.add_index(match.group(1), match.group(2))
+    for match in _ALTER_TABLE_RE.finditer(sql):
+        table_name = _normalize_identifier(match.group(1))
+        for clause in _table_entries(match.group(2)):
+            if column := _ALTER_ADD_COLUMN_RE.match(clause):
+                column_name = _normalize_identifier(column.group(1))
+                inventory.add_column(table_name, column_name)
+                if re.search(r"\bUNIQUE\b", clause, re.IGNORECASE):
+                    inventory.add_index(table_name, f"{table_name}_{column_name}_key")
+            elif constraint := _ALTER_ADD_UNIQUE_CONSTRAINT_RE.match(clause):
+                inventory.add_index(table_name, constraint.group(1))
 
     for match in _CREATE_SEQUENCE_RE.finditer(sql):
         inventory.add_sequence(match.group(1))
@@ -551,7 +547,7 @@ def _parse_schema_file(path: Path, inventory: TapdbSchemaInventory) -> None:
 
 
 def _table_entries(block: str) -> Iterator[str]:
-    """Split the packaged CREATE TABLE body only at top-level commas."""
+    """Split packaged CREATE and ALTER TABLE clauses only at top-level commas."""
     depth = start = 0
     # SQL quotes are escaped by doubling. Ignore punctuation in quoted values,
     # identifiers, type parameters, array literals and nested expressions.

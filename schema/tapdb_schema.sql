@@ -713,10 +713,6 @@ CREATE INDEX IF NOT EXISTS idx_audit_log_domain_timeline
 -- endpoint text so PostgreSQL can use a direct equality index without
 -- pushing JSON extraction below security qualifiers. Group both columns
 -- in one ALTER per table for a single rewrite of retained rows.
-DROP INDEX IF EXISTS idx_audit_lineage_parent_epoch;
-DROP INDEX IF EXISTS idx_audit_lineage_child_epoch;
-DROP INDEX IF EXISTS idx_baseline_lineage_parent_epoch;
-DROP INDEX IF EXISTS idx_baseline_lineage_child_epoch;
 
 ALTER TABLE audit_log
     ADD COLUMN IF NOT EXISTS lineage_parent_uid TEXT GENERATED ALWAYS AS (

@@ -93,6 +93,11 @@ def _digest(connection, schema):
     for table in (*_DOMAIN, "audit_log"):
         digest = hashlib.sha256()
         count = 0
+        # Stored endpoint projections contain only values derived from
+        # json_addl. Digest that authoritative JSON before and after adoption.
+        projected = ["record_revision"]
+        if table == "audit_log":
+            projected.extend(("lineage_parent_uid", "lineage_child_uid"))
         for value in connection.execute(
             text(
                 # Before adoption these three nullable version declarations
@@ -104,10 +109,11 @@ def _digest(connection, schema):
                      AND row_data->>'euid_registry_revision' IS NULL
                     THEN row_data - ARRAY['euid_spec_version','euid_site','euid_registry_revision']
                     ELSE row_data END)::text
-                    FROM (SELECT uid,to_jsonb(t) - 'record_revision' AS row_data
+                    FROM (SELECT uid,to_jsonb(t) - CAST(:projected AS text[]) AS row_data
                           FROM {_q(schema)}.{table} t) AS original
                     ORDER BY uid"""
-            )
+            ),
+            {"projected": projected},
         ).scalars():
             digest.update(value.encode() + b"\n")
             count += 1

@@ -74,12 +74,20 @@ def test_inventory_splits_table_entries_without_inventing_constraint_columns(tmp
             CONSTRAINT unique_counter
                 UNIQUE (version, counter)
         );
+        ALTER TABLE allocation
+            ADD COLUMN IF NOT EXISTS parent TEXT GENERATED ALWAYS AS (
+                CASE WHEN version IN (1, 2) THEN label END
+            ) STORED,
+            ADD COLUMN IF NOT EXISTS child NUMERIC(20, 0) UNIQUE,
+            ADD CONSTRAINT unique_pair UNIQUE (parent, child);
         """,
         encoding="utf-8",
     )
     inventory = load_expected_schema_inventory([asset], dynamic_sequence_name="")
-    assert inventory.columns["allocation"] == {"version", "label", "counter"}
-    assert inventory.indexes["allocation"] == {"unique_counter"}
+    assert inventory.columns["allocation"] == {"version", "label", "counter", "parent", "child"}
+    assert inventory.indexes["allocation"] == {
+        "unique_counter", "allocation_child_key", "unique_pair"
+    }
 
 
 def test_diff_schema_inventory_strict_mode_flags_only_tapdb_owned_extras():

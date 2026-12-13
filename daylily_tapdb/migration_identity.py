@@ -20,6 +20,7 @@ from sqlalchemy.engine import Connection
 from sqlalchemy.exc import SQLAlchemyError
 
 from daylily_tapdb.advisory_locks import derive_advisory_lock_key
+from daylily_tapdb.identity_inventory import is_lineage_endpoint_projection
 from daylily_tapdb.security_context import assert_operator_role
 
 RECEIPT_VERSION = "tapdb-migration-receipt/v1"
@@ -169,6 +170,15 @@ class _TransformationContract:
 
 
 _TRANSFORMATION_CONTRACTS = {
+    **{
+        f"{table}.{column}:generated_endpoint_v1": _TransformationContract(
+            column=f"{table}.{column}",
+            kind="generated-endpoint",
+            requires_allow_column=False,
+        )
+        for table in ("audit_log", "tapdb_history_baseline")
+        for column in ("lineage_parent_uid", "lineage_child_uid")
+    },
     "generic_template.validator_ref:null_or_empty_to_universal_pass_v1": (
         _TransformationContract(
             column="generic_template.validator_ref",
@@ -820,6 +830,21 @@ def _verify_preservation(
         transformations=transformation_markers,
     )
     contracts_by_column = {contract.column: contract for contract in contracts.values()}
+    # A STORED projection is defined by PostgreSQL's catalog expression and
+    # the original source fields. The latter are compared for every row below.
+    for contract in contracts.values():
+        if contract.kind != "generated-endpoint":
+            continue
+        table_name, column_name = contract.column.split(".", 1)
+        columns = postflight["identity_inventory"]["tables"].get(table_name, {}).get("columns", [])
+        if not any(
+            column["name"] == column_name
+            and is_lineage_endpoint_projection(table_name, column)
+            for column in columns
+        ):
+            raise MigrationReceiptMismatchError(
+                f"missing or invalid stored endpoint projection {contract.column}"
+            )
     immutable_columns = {
         f"{table_name}.{column}"
         for table_name, columns in _IMMUTABLE_COLUMNS.items()
@@ -887,6 +912,8 @@ def _verify_preservation(
                 qualified_column = f"{table_name}.{column}"
                 new_value = new_row["column_sha256"][column]
                 contract = contracts_by_column.get(qualified_column)
+                if contract is not None and contract.kind == "generated-endpoint":
+                    continue
                 if (
                     contract is not None
                     and contract.kind == "null-to-legacy-outbox-mapping"

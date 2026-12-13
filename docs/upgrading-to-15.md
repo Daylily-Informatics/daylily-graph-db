@@ -36,7 +36,7 @@ provenance. It cannot select the database, owner, tenant or principal.
 | Unqualified validation | `validate_euid(value, spec_version=declaration)` checks syntax. Use authorized lookup for access. An explicitly empty allowed domain set denies all. |
 | Prefix-based formatting | `format_euid(site=site, app=app, x=allocated_integer, spec_version="2.0.0")` formats an already allocated integer. Only the native writer issues a key. |
 | Assumed external object format | Supply `target_euid_spec_version` to `TapDBObjectTarget` and `external_euid_spec_version` to exact reverse search. Carry the declaration with the remote projection. |
-| CLI identifier cleanup | Pass the exact value from the owner to `objects get --euid` or `templates export --euid` with root `--config`. Unpadded, case-sensitive input is required. |
+| CLI identifier cleanup | Pass the exact value from the owner to `objects get --actor ACTOR --euid` or `templates export --euid` with root `--config`. Unpadded, case-sensitive input is required. |
 
 Use the scoped database binding for a native row. Its nullable historical
 column reserves SQL NULL for the specifically retained 1.0.1 reader. This
@@ -62,6 +62,13 @@ RANGE and CHECK errors separately from lookup, denial and availability.
    databases first reach the pre-adoption boundary using the packaged
    10.1.11 SQL dependencies. Complete explicit integrity adoption before
    applying later migrations. Never bootstrap over unadopted history.
+
+   Allow a maintenance window, free disk space and WAL capacity for the
+   stored lineage endpoints. Adding these columns rewrites `audit_log` and
+   `tapdb_history_baseline` once per populated table under a DDL lock.
+   They project the original typed lineage state. Row security and the
+   historical snapshot still govern which revision can be read. The
+   additional columns count toward backup inventory limits.
 3. Keep all original keys, references, audit rows and sequence positions.
    The migration installs versioned allocation support. It does not switch
    profiles. Keep existing services on their explicit version 1 profiles until
@@ -81,7 +88,9 @@ RANGE and CHECK errors separately from lookup, denial and availability.
    absolute `--receipt`. Keep the old configuration through review and apply.
    Use the same arguments plus `--apply` for an approved plan. Update the
    operator and runtime profiles only after success. Do not switch an
-   established version 2 issuer back to historical issuance.
+   established version 2 issuer back to historical issuance. The transition
+   retires surplus writer grants from the previous profile. If the reviewed
+   grant inventory has changed, stop and obtain a fresh plan before applying.
 
 The version 2.0 object-reference template retains the historical target
 contract. Version 3.0 explicitly carries the remote 2.0.0 declaration.
