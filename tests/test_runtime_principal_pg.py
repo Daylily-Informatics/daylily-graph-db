@@ -1326,6 +1326,11 @@ def test_native_profile_cutover_retains_rows_and_retires_old_grants(
         "receipt_path": tmp_path / "transition.json",
         "attribution": attributed_write,
     }
+    preview = transition_issuance_profile(cfg, **transition, preview_only=True)
+    assert preview["operation"] == "role-prefix-transition"
+    assert not transition["receipt_path"].exists()
+    with pytest.raises(IssuanceTransitionError, match="preview"):
+        transition_issuance_profile(cfg, **transition, preview_only=True, apply=True)
     plan = transition_issuance_profile(cfg, **transition)
     assert plan["operation"] == "role-prefix-transition"
     assert {item["prefix"] for item in plan["role_allocators"]} == {

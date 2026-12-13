@@ -28,6 +28,7 @@ from daylily_tapdb.cli.db_config import get_config_path, get_db_config
 from daylily_tapdb.cli.identity import identity_app
 from daylily_tapdb.cli.issuance import issuance_app
 from daylily_tapdb.cli.migration_run import archive_app, migration_run_app
+from daylily_tapdb.cli.output import dry_run_requested, emit_document, json_requested
 from daylily_tapdb.cli.runtime_principal import runtime_principal_app
 from daylily_tapdb.cli.sequences import sequences_app
 from daylily_tapdb.governance import GovernanceContext
@@ -1407,15 +1408,14 @@ def db_schema_drift_check(
     ),
 ):
     """Detect TAPDB schema drift against canonical TAPDB schema assets."""
-    from cli_core_yo.runtime import get_context
 
-    json_output = bool(json_output or get_context().json_mode)
+    json_output = bool(json_output or json_requested())
     env = Environment.target
     cfg = _get_db_config(env)
 
     def emit_failure(message: str) -> None:
         if json_output:
-            ccyo_out.emit_json(
+            emit_document(
                 {
                     "status": "error",
                     "target": "explicit",
@@ -1439,7 +1439,7 @@ def db_schema_drift_check(
         raise SystemExit(2) from exc
 
     if json_output:
-        ccyo_out.emit_json(payload)
+        emit_document(payload)
         raise SystemExit(1 if has_drift else 0)
 
     schema_name = payload.get("schema_name") or "(not found)"
@@ -1750,9 +1750,8 @@ def db_migrate(
     if dry_run and apply:
         ccyo_out.error("Choose exactly one of --dry-run or --apply")
         raise SystemExit(2)
-    from cli_core_yo.runtime import get_context
 
-    effective_apply = bool(apply) and not bool(get_context().dry_run)
+    effective_apply = bool(apply) and not dry_run_requested()
     if receipt is None or not receipt.is_absolute():
         ccyo_out.error("--receipt must be an absolute, new JSON file path")
         raise SystemExit(2)

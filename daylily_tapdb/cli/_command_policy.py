@@ -1,4 +1,4 @@
-"""Explicit cli-core-yo v2 registration policies for TapDB."""
+"""Explicit cli-core-yo 3 registration policies for TapDB."""
 
 from __future__ import annotations
 
@@ -38,6 +38,8 @@ JSON_COMMANDS: set[tuple[str | None, str]] = {
     ("db/sequences", "advance"),
     ("db/sequences", "reconcile"),
     ("db/sequences", "verify"),
+    ("db/runtime-principal", "identity-access"),
+    ("db/runtime-principal", "object-reference-access"),
     ("db/runtime-principal", "bootstrap"),
     ("db/runtime-principal", "bind"),
     ("db/issuance-profile", "transition"),
@@ -66,12 +68,19 @@ JSON_COMMANDS: set[tuple[str | None, str]] = {
     ("templates", "inventory"),
     ("objects", "search"),
     ("objects", "get"),
+    ("objects/scope-correct", "preview"),
+    ("objects/scope-correct", "apply"),
+    ("objects/scope-correct", "status"),
     ("objects", "update"),
     ("objects", "repair"),
     ("objects", "delete"),
 }
 
 MUTATING_COMMANDS = {
+    ("db/archive", "restore-plan"),
+    ("db/migration-run", "prepare"),
+    ("integrity-adopt", "plan"),
+    ("backup", "verify"),  # Verification records a receipt.
     ("db/archive", "fence"),
     ("db/migration-run", "resume"),
     ("db/migration-run", "reconcile"),
@@ -85,6 +94,8 @@ MUTATING_COMMANDS = {
     ("references", "reconcile"),
     ("db/sequences", "advance"),
     ("db/sequences", "reconcile"),
+    ("db/runtime-principal", "identity-access"),
+    ("db/runtime-principal", "object-reference-access"),
     ("db/runtime-principal", "bootstrap"),
     ("db/runtime-principal", "bind"),
     ("db/issuance-profile", "transition"),
@@ -138,12 +149,16 @@ MUTATING_COMMANDS = {
     ("backup", "prune"),
     ("templates", "export"),
     ("templates", "import"),
+    ("objects/scope-correct", "preview"),
+    ("objects/scope-correct", "apply"),
+    ("objects/scope-correct", "status"),
     ("objects", "update"),
     ("objects", "repair"),
     ("objects", "delete"),
 }
 
 INTERACTIVE_COMMANDS = {
+    ("cognito", "remove-app"),
     ("db", "delete"),
     ("db/schema", "reset"),
     ("db/data", "restore"),
@@ -159,14 +174,7 @@ INTERACTIVE_COMMANDS = {
     # which a pipe can satisfy.
 }
 
-#: Commands that honour the framework-level ``--dry-run``.
-#:
-#: **Must stay a subset of MUTATING_COMMANDS.** ``CommandPolicy.__post_init__``
-#: raises when ``supports_dry_run`` is set without ``mutates_state``, and
-#: policies are built during registration -- so a violation breaks the whole
-#: CLI at import time, not when the offending command is invoked. Read-only
-#: commands (plan, restore-plan, verify, list) have nothing to simulate and
-#: must never appear here.
+# CLI Core derives preview support from the registered planner and writer.
 DRY_RUN_COMMANDS = {
     ("db/archive", "fence"),
     ("db/migration-run", "resume"),
@@ -214,12 +222,11 @@ def help_text(callback: Callable[..., Any]) -> str:
 
 
 def policy_for_command(group_path: str | None, name: str) -> CommandPolicy:
-    """Return the v2 command policy for one registered TapDB command."""
+    """Return the command policy for one registered TapDB command."""
     key = (group_path, name)
     return CommandPolicy(
         supports_json=key in JSON_COMMANDS,
         mutates_state=key in MUTATING_COMMANDS or key in INTERACTIVE_COMMANDS,
         interactive=key in INTERACTIVE_COMMANDS,
         long_running=key in LONG_RUNNING_COMMANDS,
-        supports_dry_run=key in DRY_RUN_COMMANDS,
     )

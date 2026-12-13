@@ -10,6 +10,7 @@ import typer
 from cli_core_yo import ccyo_out
 
 from daylily_tapdb.cli.db_config import get_db_config
+from daylily_tapdb.cli.output import emit_document
 from daylily_tapdb.identity_inventory import (
     InventoryLimitExceededError,
     capture_identity_inventory,
@@ -140,7 +141,7 @@ def prefix_from_evidence(
     except Exception as exc:
         _fail(exc)
         return
-    ccyo_out.emit_json(payload)
+    emit_document(payload)
 
 
 @identity_app.command("inventory")
@@ -310,7 +311,7 @@ def inventory(
     except Exception as exc:
         _fail(exc)
         return
-    ccyo_out.emit_json(
+    emit_document(
         {
             "receipt": str(receipt),
             "schema_version": payload["schema_version"],
@@ -363,6 +364,6 @@ def verify(
     except Exception as exc:
         _fail(exc)
         return
-    ccyo_out.emit_json(result)
+    emit_document(result)
     if not result["ok"]:
         raise SystemExit(1)

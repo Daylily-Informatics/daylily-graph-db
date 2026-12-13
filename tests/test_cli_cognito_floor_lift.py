@@ -173,8 +173,6 @@ def test_build_daycog_setup_args_uses_required_callback_shape() -> None:
         region="us-west-2",
         domain_prefix="tapdb-login",
         attach_domain=True,
-        port=8911,
-        callback_path="auth/callback",
         oauth_flows="code",
         scopes="openid,email,profile",
         idps="COGNITO,Google",
@@ -182,10 +180,10 @@ def test_build_daycog_setup_args_uses_required_callback_shape() -> None:
         mfa="optional",
         profile="fixture-profile",
         client_name="tapdb",
-        callback_url=None,
+        callback_url="https://localhost:8911/auth/callback",
         logout_url=None,
         autoprovision=True,
-        generate_secret=False,
+        secret_file=None,
         require_uppercase=True,
         require_lowercase=True,
         require_numbers=True,
@@ -194,6 +192,9 @@ def test_build_daycog_setup_args_uses_required_callback_shape() -> None:
     )
 
     assert args[:2] == ["setup", "--name"]
+    assert "--port" not in args
+    assert "--callback-path" not in args
+    assert "--logout-url" not in args
     assert "--callback-url" in args
     assert "https://localhost:8911/auth/callback" in args
     assert "--client-name" in args
@@ -203,16 +204,13 @@ def test_build_daycog_setup_args_uses_required_callback_shape() -> None:
 
 
 def test_pool_command_context_can_run_before_binding() -> None:
-    selected_pool, proc_env, region, profile = (
-        cognito_mod._resolve_pool_command_context(
-            Environment.target,
-            region="us-west-2",
-            profile="fixture-profile",
-        )
+    selected_pool, region, profile = cognito_mod._resolve_pool_command_context(
+        Environment.target,
+        region="us-west-2",
+        profile="fixture-profile",
     )
 
     assert selected_pool == ""
-    assert proc_env is None
     assert region == "us-west-2"
     assert profile == "fixture-profile"
 
@@ -282,10 +280,10 @@ def test_cognito_management_commands_delegate_to_daycog_without_env(
     monkeypatch: pytest.MonkeyPatch,
     _explicit_target: Path,
 ) -> None:
-    calls: list[tuple[list[str], object]] = []
+    calls: list[list[str]] = []
 
-    def _fake_daycog(args, env=None):
-        calls.append((args, env))
+    def _fake_daycog(args):
+        calls.append(args)
         return "ok"
 
     monkeypatch.setattr(cognito_mod, "_run_daycog", _fake_daycog)
@@ -308,7 +306,7 @@ def test_cognito_management_commands_delegate_to_daycog_without_env(
 
     assert result.exit_code == 0, result.output
     assert calls
-    args, proc_env = calls[0]
+    args = calls[0]
     assert args == [
         "list-apps",
         "--pool-name",
@@ -318,4 +316,3 @@ def test_cognito_management_commands_delegate_to_daycog_without_env(
         "--profile",
         "fixture-profile",
     ]
-    assert proc_env is None

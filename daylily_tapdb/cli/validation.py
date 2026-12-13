@@ -9,6 +9,7 @@ import typer
 from cli_core_yo import ccyo_out
 
 from daylily_tapdb.cli.db_config import get_config_path, get_db_config
+from daylily_tapdb.cli.output import emit_document
 from daylily_tapdb.validation import (
     assess_object,
     create_repair_record,
@@ -21,7 +22,7 @@ repair_app = typer.Typer(help="Explicit repair evidence commands")
 
 
 def _print_payload(payload: dict) -> None:
-    ccyo_out.emit_json(payload)
+    emit_document(payload)
 
 
 def _read_json_object(raw: str, *, label: str) -> dict:

@@ -12,20 +12,15 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 from typer import rich_utils
 from typer.testing import CliRunner
 
-from daylily_tapdb.cli import app, framework_app
-from daylily_tapdb.cli._registry_v2 import (
-    DRY_RUN_COMMANDS,
-    INTERACTIVE_COMMANDS,
-    JSON_COMMANDS,
-    LONG_RUNNING_COMMANDS,
-    MUTATING_COMMANDS,
-    policy_for_command,
-)
+from daylily_tapdb.backup import prune, service, verify
+from daylily_tapdb.backup.errors import BackupNotFoundError
+from daylily_tapdb.cli import app, backup, framework_app
 from daylily_tapdb.cli.backup import EXIT_ERROR, EXIT_FINDINGS, EXIT_OK
 
 runner = CliRunner()
@@ -71,73 +66,152 @@ BACKUP_COMMANDS = (
 # ---------------------------------------------------------------------------
 
 
-def test_every_backup_command_is_registered():
-    registry = framework_app._cli_core_yo_registry
-
-    for name in BACKUP_COMMANDS:
-        assert registry.get_command(("backup", name)) is not None, name
-
-
 @pytest.mark.parametrize("name", BACKUP_COMMANDS)
-def test_every_backup_command_supports_json(name):
-    assert policy_for_command("backup", name).supports_json is True
+def test_backup_command_contract(name):
+    registration = framework_app.registry.get_command(("backup", name))
+    assert registration is not None
+    previewable = name in {"create", "restore", "rehearse", "prune"}
+    assert registration.policy.supports_json
+    assert not registration.policy.supports_jsonl
+    # Verification writes an immutable receipt even when reading a loose archive.
+    assert registration.policy.mutates_state is (previewable or name == "verify")
+    assert registration.supports_dry_run is previewable
+    assert registration.policy.interactive is (name == "restore")
+    if previewable:
+        assert registration.policy.long_running
 
 
-@pytest.mark.parametrize("name", ["create", "restore", "rehearse"])
-def test_mutating_commands_are_marked_mutating_and_long_running(name):
-    policy = policy_for_command("backup", name)
-
-    assert policy.mutates_state is True
-    assert policy.long_running is True
-
-
-@pytest.mark.parametrize("name", ["plan", "verify", "list", "restore-plan"])
-def test_read_only_commands_are_not_marked_mutating(name):
-    assert policy_for_command("backup", name).mutates_state is False
+@pytest.fixture
+def framework_args(monkeypatch, tmp_path):
+    config = tmp_path / "test.yaml"
+    config.write_text("meta: {}\ntarget: {}\n", encoding="utf-8")
+    monkeypatch.setattr(backup, "_resolve", lambda: ({}, {}))
+    monkeypatch.setattr(
+        backup, "_log", lambda *_: pytest.fail("unexpected operation log")
+    )
+    return ["--config", str(config)]
 
 
-def test_restore_is_interactive_like_the_command_it_replaces():
-    # ("db/data", "restore") is already interactive; the replacement must not
-    # be less guarded than what it supersedes.
-    assert policy_for_command("backup", "restore").interactive is True
-    assert ("db/data", "restore") in INTERACTIVE_COMMANDS
+def test_restore_preview_keeps_fingerprint_and_excludes_private_evidence(
+    framework_args, monkeypatch, tmp_path
+):
+    evidence = {"purpose": "isolated_rehearsal"}
+    source = tmp_path / "recovery.json"
+    source.write_text(json.dumps(evidence), encoding="utf-8")
+    plan = verify.RestorePlan(
+        backup_id="archive",
+        mode=verify.MODE_ISOLATED,
+        target_database="isolated",
+        target_schema="study",
+        source_label="original",
+        required_confirm_target="original",
+        plan_fingerprint="reviewed",
+        recovery={"recovery_source": evidence, "writer_fence": {"proof": "private"}},
+    )
+    restore = Mock(
+        return_value=verify.RestoreResult(
+            plan.backup_id,
+            plan.mode,
+            plan.target_database,
+            plan.target_schema,
+            dry_run=True,
+            plan=plan,
+        )
+    )
+    monkeypatch.setattr(verify, "restore_backup", restore)
+    result = runner.invoke(
+        framework_app,
+        [
+            *framework_args,
+            "--json",
+            "--dry-run",
+            "backup",
+            "restore",
+            "--backup-id",
+            plan.backup_id,
+            "--target-database",
+            plan.target_database,
+            "--recovery-source",
+            str(source),
+        ],
+    )
+    assert result.exit_code == EXIT_OK, result.output
+    restore.assert_called_once()
+    assert restore.call_args.kwargs["dry_run"] is True
+    assert restore.call_args.kwargs["recovery_source"] == evidence
+    preview = json.loads(result.stdout)
+    assert preview["plan"]["plan_fingerprint"] == plan.plan_fingerprint
+    assert "recovery" not in preview["plan"]
+    assert "private" not in result.output
 
 
-@pytest.mark.parametrize("name", ["create", "restore", "rehearse"])
-def test_dry_run_is_advertised_where_supported(name):
-    assert policy_for_command("backup", name).supports_dry_run is True
+def test_prune_global_preview_overrides_apply(framework_args, monkeypatch):
+    operation = Mock(
+        return_value=prune.PruneResult(
+            "preview", "target", True, prune.PrunePlan("target", keep_last=1)
+        )
+    )
+    monkeypatch.setattr(prune, "prune_backups", operation)
+    result = runner.invoke(
+        framework_app,
+        [*framework_args, "--json", "--dry-run", "backup", "prune", "--apply"],
+    )
+    assert result.exit_code == EXIT_OK, result.output
+    operation.assert_called_once()
+    assert operation.call_args.kwargs["apply"] is False
+    assert json.loads(result.stdout)["dry_run"] is True
 
 
-@pytest.mark.parametrize("name", ["plan", "verify", "list", "restore-plan"])
-def test_read_only_commands_do_not_advertise_dry_run(name):
-    # There is nothing to simulate, and CommandPolicy rejects the combination.
-    assert policy_for_command("backup", name).supports_dry_run is False
+def test_failed_create_preview_keeps_findings_status(framework_args, monkeypatch):
+    report = service.VerifyReport(
+        "archive", "plan", [service.CheckResult("schema.present", "fail", "missing")]
+    )
+    create = Mock(
+        return_value=service.BackupResult(
+            "archive", "full", "prefix", verify=report, dry_run=True
+        )
+    )
+    monkeypatch.setattr(service, "create_backup", create)
+    result = runner.invoke(
+        framework_app, [*framework_args, "--json", "--dry-run", "backup", "create"]
+    )
+    assert result.exit_code == EXIT_FINDINGS, result.output
+    create.assert_called_once()
+    assert create.call_args.kwargs["dry_run"] is True
+    assert json.loads(result.stdout)["verify"] == report.to_payload()
 
 
-def test_dry_run_commands_are_a_subset_of_mutating_commands():
-    """The invariant that would otherwise break the CLI at import.
+def test_verify_rejects_preview_and_reports_native_errors_on_stderr(
+    framework_args, monkeypatch
+):
+    operation = Mock(side_effect=BackupNotFoundError("archive missing"))
+    monkeypatch.setattr(service, "verify_backup", operation)
+    command = ["backup", "verify", "--backup-id", "archive"]
+    preview = runner.invoke(
+        framework_app, [*framework_args, "--json", "--dry-run", *command]
+    )
+    assert preview.exit_code == EXIT_ERROR, preview.output
+    assert json.loads(preview.stderr)["error"]["code"] == "contract_violation"
+    operation.assert_not_called()
 
-    ``CommandPolicy.__post_init__`` raises when ``supports_dry_run`` is set
-    without ``mutates_state``, and policies are built during registration --
-    so a violation is not a failed command, it is a CLI that will not start.
-    """
-    assert DRY_RUN_COMMANDS <= (MUTATING_COMMANDS | INTERACTIVE_COMMANDS)
+    applied = runner.invoke(framework_app, [*framework_args, "--json", *command])
+    assert applied.exit_code == EXIT_FINDINGS, applied.output
+    assert applied.stdout == ""
+    assert json.loads(applied.stderr)["error"]["details"]["error"] == "backup_not_found"
+    operation.assert_called_once()
+    assert operation.call_args.kwargs["actor"].surface == backup.SURFACE_CLI
 
 
-def test_the_whole_cli_still_builds():
-    # The end state of the invariant above: if it were violated, importing and
-    # building the app would raise rather than reach this assertion.
-    from daylily_tapdb.cli import build_app
-
-    assert build_app() is not None
-
-
-def test_backup_commands_appear_in_the_declared_sets():
-    for name in BACKUP_COMMANDS:
-        assert ("backup", name) in JSON_COMMANDS
-    for name in ("create", "restore", "rehearse"):
-        assert ("backup", name) in MUTATING_COMMANDS
-        assert ("backup", name) in LONG_RUNNING_COMMANDS
+@pytest.mark.parametrize("flags", [[], ["--json"]])
+def test_health_always_emits_one_machine_result(framework_args, monkeypatch, flags):
+    report = service.HealthReport("target", unavailable=["storage"])
+    monkeypatch.setattr(service, "health_report", lambda *_: report)
+    result = runner.invoke(
+        framework_app,
+        [*framework_args, *flags, "backup", "health", *(["--human"] if flags else [])],
+    )
+    assert result.exit_code == EXIT_ERROR, result.output
+    assert json.loads(result.stdout) == report.to_payload()
 
 
 # ---------------------------------------------------------------------------
@@ -427,7 +501,7 @@ def test_legacy_commands_still_exist():
     # Deprecated, not removed: scripts pinned to them keep working across the
     # upgrade. Checked through the registry because `db data --help` needs a
     # resolved config and this assertion is about registration, not context.
-    registry = framework_app._cli_core_yo_registry
+    registry = framework_app.registry
 
     assert registry.get_command(("db", "data", "backup")) is not None
     assert registry.get_command(("db", "data", "restore")) is not None

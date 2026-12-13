@@ -33,6 +33,8 @@ from daylily_tapdb.backup.manifest import (
     BACKUP_CLASSES,
 )
 from daylily_tapdb.backup.receipts import SURFACE_CLI, Actor
+from daylily_tapdb.cli.output import dry_run_requested as _dry_run_requested
+from daylily_tapdb.cli.output import emit_document, json_requested
 
 backup_app = typer.Typer(help="Backup and recovery lifecycle")
 
@@ -68,26 +70,6 @@ def _read_control_config(path: Path | None) -> dict[str, Any] | None:
 # ---------------------------------------------------------------------------
 
 
-def _json_mode() -> bool:
-    """Return whether the framework put this invocation in JSON mode."""
-    try:
-        from cli_core_yo.runtime import get_context
-
-        return bool(get_context().json_mode)
-    except Exception:
-        return False
-
-
-def _dry_run_requested() -> bool:
-    """Return the framework-level ``--dry-run`` flag."""
-    try:
-        from cli_core_yo.runtime import get_context
-
-        return bool(get_context().dry_run)
-    except Exception:
-        return False
-
-
 def _resolve() -> tuple[dict[str, Any], dict[str, Any]]:
     """Resolve target config and backup settings, or exit 2.
 
@@ -100,43 +82,18 @@ def _resolve() -> tuple[dict[str, Any], dict[str, Any]]:
         return get_db_config(), get_backup_settings()
     except Exception as exc:
         _fail(f"Cannot resolve TapDB target configuration: {exc}", code=EXIT_ERROR)
-        raise  # pragma: no cover - _fail always raises
 
 
-def _exit(code: int) -> NoReturn:
-    """Leave a command with ``code``, in a way the real entry point preserves.
-
-    **Do not replace this with ``typer.Exit``.** The two are not equivalent
-    here, and the difference is invisible under ``CliRunner``:
-
-    ``cli_core_yo.app.run`` -- what ``main()`` calls, and therefore what the
-    ``tapdb`` binary does -- invokes the app with ``standalone_mode=False``.
-    In that mode click *returns* the code of a ``click.exceptions.Exit``
-    (which ``typer.Exit`` is) instead of raising it, and ``run`` discards that
-    return value and reports 0. Every non-zero exit is silently lost, so
-    ``tapdb backup verify`` on a corrupt archive would tell a monitoring job
-    it succeeded.
-
-    A plain ``SystemExit`` is not intercepted by click, so it reaches ``run``'s
-    own ``except SystemExit`` handler, which returns ``exc.code`` correctly.
-
-    ``CliRunner`` handles both identically, which is exactly why this needs
-    the end-to-end coverage in ``tests/test_backup_cli_exit_codes.py`` rather
-    than another ``CliRunner`` assertion.
-    """
-    raise SystemExit(code)
-
-
-def _fail(message: str, *, code: int, detail: Optional[dict] = None) -> None:
-    if _json_mode():
+def _fail(message: str, *, code: int, detail: Optional[dict] = None) -> NoReturn:
+    if json_requested():
         ccyo_out.emit_error_json("backup_error", message, detail)
     else:
         ccyo_out.error(message)
-    _exit(code)
+    raise typer.Exit(code)
 
 
 def _emit(payload: dict[str, Any], *, human: Optional[str] = None) -> None:
-    if _json_mode():
+    if json_requested():
         ccyo_out.emit_json(payload)
     elif human:
         ccyo_out.print_text(human)
@@ -237,7 +194,7 @@ def backup_plan(
             + _render_checks(payload["checks"])
         ),
     )
-    _exit(EXIT_OK if plan.ok else EXIT_FINDINGS)
+    raise typer.Exit(EXIT_OK if plan.ok else EXIT_FINDINGS)
 
 
 @backup_app.command("list")
@@ -264,7 +221,7 @@ def backup_list(
         return
 
     payload = listing.to_payload()
-    if _json_mode():
+    if json_requested():
         # Carry the same status block the canonical GUI exposes. Without it
         # the CLI is the one surface that cannot answer "is the backup schedule
         # healthy, and is the receipt chain intact" -- which is exactly what a
@@ -284,12 +241,12 @@ def backup_list(
         ]
         ccyo_out.print_text("\n".join(lines))
 
-    if listing.damaged and not _json_mode():
+    if listing.damaged and not json_requested():
         ccyo_out.warning(
             f"{len(listing.damaged)} backup(s) have an unreadable manifest: "
             + ", ".join(listing.damaged)
         )
-    _exit(EXIT_OK)
+    raise typer.Exit(EXIT_OK)
 
 
 @backup_app.command("health")
@@ -325,7 +282,7 @@ def backup_health(
         # write to stderr unless the global --json flag happened to be set,
         # and a consumer doing json.loads(stdout) would raise inside its own
         # integration rather than report a TapDB problem.
-        ccyo_out.emit_json(
+        emit_document(
             {
                 "target_label": service.target_label(cfg),
                 "status": "unavailable",
@@ -335,21 +292,17 @@ def backup_health(
                 "checks": [],
             }
         )
-        _exit(EXIT_ERROR)
-        return
+        raise typer.Exit(EXIT_ERROR) from exc
 
     payload = report.to_payload()
-    if human:
+    if human and not json_requested():
         summary = f"{payload['target_label']}: {payload['status']}\n" + _render_checks(
             payload["checks"]
         )
         ccyo_out.print_text(summary)
     else:
-        # Emitted directly rather than through `_emit`, which is a no-op unless
-        # the global --json flag is set. Going through it would print nothing
-        # at all for the default invocation.
-        ccyo_out.emit_json(payload)
-    _exit(report.exit_code)
+        emit_document(payload)
+    raise typer.Exit(report.exit_code)
 
 
 @backup_app.command("verify")
@@ -362,7 +315,7 @@ def backup_verify(
     ),
     level: str = typer.Option(service.VERIFY_DEEP, "--level", help="quick or deep"),
 ) -> None:
-    """Verify a backup's integrity. Reads only; never touches a database."""
+    """Verify archive integrity and record the outcome in a receipt."""
     if not backup_id and not path:
         raise typer.BadParameter("Supply either --backup-id or --path")
     if level not in (service.VERIFY_QUICK, service.VERIFY_DEEP):
@@ -384,13 +337,13 @@ def backup_verify(
 
     payload = report.to_payload()
     _emit(payload, human=_render_checks(payload["checks"]))
-    if path is not None and not _json_mode():
+    if path is not None and not json_requested():
         # Say plainly what a loose-file check cannot cover.
         ccyo_out.warning(
             "Verifying a loose file checks readability only; without its "
             "manifest there is nothing to compare checksums or scope against."
         )
-    _exit(EXIT_OK if report.ok else EXIT_FINDINGS)
+    raise typer.Exit(EXIT_OK if report.ok else EXIT_FINDINGS)
 
 
 @backup_app.command("restore-plan")
@@ -486,7 +439,7 @@ def backup_restore_plan(
             + _render_checks(payload["checks"])
         ),
     )
-    _exit(EXIT_OK if plan.ok else EXIT_FINDINGS)
+    raise typer.Exit(EXIT_OK if plan.ok else EXIT_FINDINGS)
 
 
 # ---------------------------------------------------------------------------
@@ -522,7 +475,7 @@ def backup_create(
             "--recovery-family", help="Absolute sealed recovery-family descriptor"
         ),
     ] = None,
-) -> None:
+) -> dict[str, Any] | None:
     """Capture a backup. The database is only ever read."""
     resolved_class = _validate_class(backup_class)
     if existing_snapshot and resolved_class != BACKUP_CLASS_PROVIDER_SNAPSHOT:
@@ -549,14 +502,18 @@ def backup_create(
             recovery_family=_read_evidence(recovery_family),
         )
     except Exception as exc:
-        _log("BACKUP_CREATE_FAILED", str(exc)[:200])
+        if not dry_run:
+            _log("BACKUP_CREATE_FAILED", str(exc)[:200])
         _handle(exc)
         return
 
+    payload = result.to_payload()
+    ok = result.verify is None or result.verify.ok
+    if dry_run and ok:
+        return payload
     if not dry_run:
         _log("BACKUP_CREATE", f"{result.backup_id} -> {result.storage_prefix}")
 
-    payload = result.to_payload()
     _emit(
         payload,
         human=(
@@ -564,10 +521,14 @@ def backup_create(
             f"[bold]{result.backup_id}[/bold]\n"
             f"  class:   {result.backup_class}\n"
             f"  storage: {result.storage_prefix}"
+            + (
+                "\n" + _render_checks(payload["verify"]["checks"])
+                if dry_run and not ok
+                else ""
+            )
         ),
     )
-    ok = result.dry_run or (result.verify is None or result.verify.ok)
-    _exit(EXIT_OK if ok else EXIT_FINDINGS)
+    raise typer.Exit(EXIT_OK if ok else EXIT_FINDINGS)
 
 
 def _restore_options(
@@ -667,7 +628,7 @@ def backup_restore(
         Optional[Path],
         typer.Option("--quarantine-receipt", help="Absolute source quarantine receipt"),
     ] = None,
-) -> None:
+) -> dict[str, Any] | None:
     """Restore a backup.
 
     ``--mode isolated`` (the default) restores into a separate database and
@@ -707,17 +668,29 @@ def backup_restore(
             quarantine_receipt=_read_evidence(quarantine_receipt),
         )
     except Exception as exc:
-        _log("BACKUP_RESTORE_FAILED", f"{backup_id}: {str(exc)[:180]}")
+        if not dry_run:
+            _log("BACKUP_RESTORE_FAILED", f"{backup_id}: {str(exc)[:180]}")
         _handle(exc)
         return
 
-    if not dry_run:
+    payload = result.to_payload()
+    if dry_run:
+        # Keep the plan fingerprint and findings. The submitted recovery
+        # documents belong to the operator, outside the framework preview.
+        if payload.get("plan") is not None:
+            payload["plan"] = {
+                key: value
+                for key, value in payload["plan"].items()
+                if key != "recovery"
+            }
+        if result.ok:
+            return payload
+    else:
         _log(
             "BACKUP_RESTORE",
             f"{backup_id} -> {result.target_database}/{result.target_schema}",
         )
 
-    payload = result.to_payload()
     _emit(
         payload,
         human=(
@@ -734,12 +707,12 @@ def backup_restore(
             + _render_checks(payload["checks"])
         ),
     )
-    if result.quarantined and not _json_mode():
+    if result.quarantined and not json_requested():
         ccyo_out.warning(
             "Post-restore verification failed; the restored database has been "
             "retained and flagged quarantined for inspection."
         )
-    _exit(EXIT_OK if (result.dry_run or result.ok) else EXIT_FINDINGS)
+    raise typer.Exit(EXIT_OK if result.ok else EXIT_FINDINGS)
 
 
 @backup_app.command("prune")
@@ -769,7 +742,7 @@ def backup_prune(
     allow_bulk: bool = typer.Option(
         False, "--allow-bulk", help="Proceed past the bulk-delete ceiling"
     ),
-) -> None:
+) -> dict[str, Any] | None:
     """Delete backups that no retention rule protects.
 
     **Dry run is the default.** Without ``--apply`` this prints what would go
@@ -803,9 +776,8 @@ def backup_prune(
     # The framework's --dry-run is a veto, never merely advisory. A scheduled
     # invocation wrapped in it must not delete because someone also passed
     # --apply in the same command line.
-    wants_apply = apply_changes and not _dry_run_requested()
-    if apply_changes and _dry_run_requested():
-        ccyo_out.warning("--dry-run is set; --apply ignored and nothing deleted.")
+    dry_run = _dry_run_requested()
+    wants_apply = apply_changes and not dry_run
 
     try:
         result = prune_mod.prune_backups(
@@ -825,9 +797,11 @@ def backup_prune(
         return
 
     payload = result.to_payload()
+    if dry_run and result.ok:
+        return payload
     plan = result.plan
 
-    if _json_mode():
+    if json_requested():
         ccyo_out.emit_json(payload)
     else:
         lines: list[str] = []
@@ -867,15 +841,12 @@ def backup_prune(
         ccyo_out.print_text("\n".join(lines))
 
     for gate in plan.blocking:
-        if not _json_mode():
+        if not json_requested():
             ccyo_out.error(f"{gate.id}: {gate.detail}")
 
-    _log(
-        "backup-prune",
-        f"{'applied' if not result.dry_run else 'planned'} "
-        f"deletable={len(plan.deletable)}",
-    )
-    _exit(EXIT_OK if result.ok else EXIT_FINDINGS)
+    if not result.dry_run:
+        _log("backup-prune", f"applied deletable={len(plan.deletable)}")
+    raise typer.Exit(EXIT_OK if result.ok else EXIT_FINDINGS)
 
 
 @backup_app.command("rehearse")
@@ -884,7 +855,7 @@ def backup_rehearse(
     keep: bool = typer.Option(
         False, "--keep", help="Keep the rehearsal database for inspection"
     ),
-) -> None:
+) -> dict[str, Any] | None:
     """Restore into a throwaway database and prove the backup verifies.
 
     Live data is never touched. Evidence is written to storage even when the
@@ -903,17 +874,20 @@ def backup_rehearse(
             actor=_actor(),
         )
     except Exception as exc:
-        _log("BACKUP_REHEARSE_FAILED", f"{backup_id}: {str(exc)[:180]}")
+        if not dry_run:
+            _log("BACKUP_REHEARSE_FAILED", f"{backup_id}: {str(exc)[:180]}")
         _handle(exc)
         return
 
+    payload = evidence.to_payload()
+    if dry_run and evidence.ok:
+        return payload
     if not dry_run:
         _log(
             "BACKUP_REHEARSE",
             f"{backup_id} -> {evidence.database} ok={evidence.ok}",
         )
 
-    payload = evidence.to_payload()
     _emit(
         payload,
         human=(
@@ -924,7 +898,7 @@ def backup_rehearse(
             + _render_checks(payload["checks"])
         ),
     )
-    _exit(EXIT_OK if (evidence.dry_run or evidence.ok) else EXIT_FINDINGS)
+    raise typer.Exit(EXIT_OK if evidence.ok else EXIT_FINDINGS)
 
 
 __all__ = ["EXIT_ERROR", "EXIT_FINDINGS", "EXIT_OK", "backup_app"]

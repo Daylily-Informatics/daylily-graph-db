@@ -9,6 +9,7 @@ from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
+from cli_core_yo import ccyo_out
 from typer.testing import CliRunner
 
 from daylily_tapdb.backup.recovery import build_recovery_family
@@ -44,10 +45,10 @@ def command(monkeypatch, tmp_path):
     monkeypatch.setattr(
         cli, "capture_sequence_inventory", lambda *args, **kwargs: current
     )
-    monkeypatch.setattr(cli, "get_context", lambda: SimpleNamespace(dry_run=False))
-    monkeypatch.setattr(cli.ccyo_out, "emit_json", output.append)
+    monkeypatch.setattr(cli, "dry_run_requested", lambda: False)
+    monkeypatch.setattr(ccyo_out, "emit_json", output.append)
     monkeypatch.setattr(
-        cli.ccyo_out, "emit_error_json", lambda *args: events.append(("error", *args))
+        ccyo_out, "emit_error_json", lambda *args: events.append(("error", *args))
     )
     monkeypatch.setattr(
         cli,
@@ -95,9 +96,10 @@ def test_default_advance_emits_read_only_dry_plan(command):
 
 
 def test_global_dry_run_vetoes_explicit_apply_without_extra_paths(command, monkeypatch):
-    _, _, events, output, args = command
-    monkeypatch.setattr(cli, "get_context", lambda: SimpleNamespace(dry_run=True))
+    _, files, events, output, args = command
+    monkeypatch.setattr(cli, "dry_run_requested", lambda: True)
     cli.advance(**dict(args, apply=True))
+    assert args["receipt"] not in files
     assert output[0]["schema_version"] == "tapdb-sequence-advance/v1"
     assert ("apply",) not in events
     assert events[0][1]["read_only"] is True
@@ -353,7 +355,7 @@ def reconciliation_command(monkeypatch, tmp_path):
     monkeypatch.setattr(cli, "operator_session", session)
     monkeypatch.setattr(cli, "build_writer_fence_takeover_plan", build)
     monkeypatch.setattr(cli, "apply_writer_fence_takeover", apply)
-    monkeypatch.setattr(cli, "get_context", lambda: SimpleNamespace(dry_run=False))
+    monkeypatch.setattr(cli, "dry_run_requested", lambda: False)
     args = [
         "reconcile",
         "--control-config",
@@ -396,14 +398,15 @@ def test_reconcile_global_dry_veto_and_stale_disk_receipt(
     reconciliation_command, monkeypatch, tmp_path
 ):
     args, plan, events = reconciliation_command
-    monkeypatch.setattr(cli, "get_context", lambda: SimpleNamespace(dry_run=True))
+    monkeypatch.setattr(cli, "dry_run_requested", lambda: True)
     result = CliRunner().invoke(
         cli.sequences_app,
         [*args, "--apply", "--receipt", str(tmp_path / "vetoed.json")],
     )
     assert result.exit_code == 0, result.output
     assert ("session", "target") not in events
-    monkeypatch.setattr(cli, "get_context", lambda: SimpleNamespace(dry_run=False))
+    assert not (tmp_path / "vetoed.json").exists()
+    monkeypatch.setattr(cli, "dry_run_requested", lambda: False)
     stale = tmp_path / "stale.json"
     write_json_receipt(
         stale,
@@ -558,7 +561,7 @@ def real_files_command(monkeypatch, tmp_path):
     monkeypatch.setattr(identity_cli, "get_db_config", lambda: cfg)
     monkeypatch.setattr(cli, "operator_connection", connection)
     monkeypatch.setattr(cli, "capture_sequence_inventory", capture)
-    monkeypatch.setattr(cli, "get_context", lambda: SimpleNamespace(dry_run=False))
+    monkeypatch.setattr(cli, "dry_run_requested", lambda: False)
     return current, floors, paths, writer_fence, events
 
 

@@ -41,13 +41,9 @@ PRODUCTION_AUTHORIZATION = {
 
 @pytest.fixture(autouse=True)
 def _isolated_context():
-    from cli_core_yo.runtime import _reset
-
     clear_cli_context()
-    _reset()
     yield
     clear_cli_context()
-    _reset()
 
 
 def _registries(tmp_path: Path) -> tuple[Path, Path]:
@@ -358,7 +354,7 @@ def test_public_config_controls_can_authorize_an_existing_rejected_config(
 def test_dedicated_public_update_preserves_operator_config_without_admin(
     tmp_path, as_json, newline
 ):
-    from daylily_tapdb.cli._registry_v2 import policy_for_command
+    from daylily_tapdb.cli._command_policy import policy_for_command
 
     config = _config(tmp_path)
     root = yaml.safe_load(config.read_text())

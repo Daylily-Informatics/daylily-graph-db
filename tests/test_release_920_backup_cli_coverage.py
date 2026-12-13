@@ -57,14 +57,12 @@ def _result(*, dry_run: bool, ok: bool = True):
 def _patch_common(monkeypatch: pytest.MonkeyPatch, *, json_mode: bool):
     monkeypatch.setattr(backup_cli, "_resolve", lambda: ({"cfg": 1}, {"settings": 2}))
     monkeypatch.setattr(backup_cli, "_actor", lambda: "actor")
-    monkeypatch.setattr(backup_cli, "_json_mode", lambda: json_mode)
-    exits: list[int] = []
+    monkeypatch.setattr(backup_cli, "json_requested", lambda: json_mode)
     logs: list[tuple[str, str]] = []
-    monkeypatch.setattr(backup_cli, "_exit", exits.append)
     monkeypatch.setattr(
         backup_cli, "_log", lambda op, detail="": logs.append((op, detail))
     )
-    return exits, logs
+    return logs
 
 
 def test_prune_rejects_unknown_hold_before_resolution() -> None:
@@ -75,7 +73,7 @@ def test_prune_rejects_unknown_hold_before_resolution() -> None:
 def test_prune_json_apply_passes_every_safety_option(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    exits, logs = _patch_common(monkeypatch, json_mode=True)
+    logs = _patch_common(monkeypatch, json_mode=True)
     monkeypatch.setattr(backup_cli, "_dry_run_requested", lambda: False)
     emitted: list[dict] = []
     monkeypatch.setattr(backup_cli.ccyo_out, "emit_json", emitted.append)
@@ -87,15 +85,16 @@ def test_prune_json_apply_passes_every_safety_option(
 
     monkeypatch.setattr(prune_service, "prune_backups", _prune)
     hold = prune_service.RELEASABLE_HOLDS[0]
-    _invoke_prune(
-        apply_changes=True,
-        confirm_target="local/tapdb/schema",
-        release=[hold],
-        ignore_damaged=True,
-        allow_delete_markers=True,
-        allow_unknown_reclaim=True,
-        allow_bulk=True,
-    )
+    with pytest.raises(typer.Exit) as exc:
+        _invoke_prune(
+            apply_changes=True,
+            confirm_target="local/tapdb/schema",
+            release=[hold],
+            ignore_damaged=True,
+            allow_delete_markers=True,
+            allow_unknown_reclaim=True,
+            allow_bulk=True,
+        )
 
     assert captured == {
         "cfg": {"cfg": 1},
@@ -110,14 +109,14 @@ def test_prune_json_apply_passes_every_safety_option(
         "actor": "actor",
     }
     assert emitted == [{"dry_run": False, "ok": True}]
-    assert exits == [backup_cli.EXIT_OK]
+    assert exc.value.exit_code == backup_cli.EXIT_OK
     assert logs == [("backup-prune", "applied deletable=1")]
 
 
 def test_prune_global_dry_run_veto_and_complete_human_report(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    exits, logs = _patch_common(monkeypatch, json_mode=False)
+    logs = _patch_common(monkeypatch, json_mode=False)
     monkeypatch.setattr(backup_cli, "_dry_run_requested", lambda: True)
     warnings: list[str] = []
     printed: list[str] = []
@@ -132,10 +131,11 @@ def test_prune_global_dry_run_veto_and_complete_human_report(
         return _result(dry_run=True, ok=False)
 
     monkeypatch.setattr(prune_service, "prune_backups", _prune)
-    _invoke_prune(apply_changes=True)
+    with pytest.raises(typer.Exit) as exc:
+        _invoke_prune(apply_changes=True)
 
     assert captured["apply"] is False
-    assert warnings == ["--dry-run is set; --apply ignored and nothing deleted."]
+    assert warnings == []
     report = printed[0]
     assert "Reconciled 1 interrupted prune(s): old-prune" in report
     assert "held by: keep-last, legal-hold" in report
@@ -144,14 +144,14 @@ def test_prune_global_dry_run_veto_and_complete_human_report(
     assert "Not this target's (1)" in report
     assert "Dry run -- nothing was deleted" in report
     assert errors == ["retention-gate: operator action required"]
-    assert exits == [backup_cli.EXIT_FINDINGS]
-    assert logs == [("backup-prune", "planned deletable=1")]
+    assert exc.value.exit_code == backup_cli.EXIT_FINDINGS
+    assert logs == []
 
 
 def test_prune_human_report_handles_empty_optional_sections(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    exits, _logs = _patch_common(monkeypatch, json_mode=False)
+    _patch_common(monkeypatch, json_mode=False)
     monkeypatch.setattr(backup_cli, "_dry_run_requested", lambda: False)
     printed: list[str] = []
     monkeypatch.setattr(backup_cli.ccyo_out, "print_text", printed.append)
@@ -172,12 +172,13 @@ def test_prune_human_report_handles_empty_optional_sections(
     )
     monkeypatch.setattr(prune_service, "prune_backups", lambda *args, **kwargs: result)
 
-    _invoke_prune()
+    with pytest.raises(typer.Exit) as exc:
+        _invoke_prune()
 
     assert "Deleted (0):" in printed[0]
     assert "(nothing)" in printed[0]
     assert "Dry run" not in printed[0]
-    assert exits == [backup_cli.EXIT_OK]
+    assert exc.value.exit_code == backup_cli.EXIT_OK
 
 
 def test_prune_service_failure_uses_shared_error_translation(

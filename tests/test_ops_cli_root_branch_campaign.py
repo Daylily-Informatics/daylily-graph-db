@@ -713,14 +713,9 @@ def test_config_update_rejects_missing_and_malformed_documents(
 def test_framework_registration_and_main_helpers(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    class Registry:
-        def __init__(self):
-            self.calls = []
+    from cli_core_yo.registry import CommandRegistry
 
-        def add_command(self, **kwargs):
-            self.calls.append(kwargs)
-
-    registry = Registry()
+    registry = CommandRegistry()
     cli._registry_add_command(
         registry=registry,
         group_path=None,
@@ -728,17 +723,15 @@ def test_framework_registration_and_main_helpers(
         callback=lambda: None,
         help_text="sample",
     )
-    assert registry.calls[0]["name"] == "sample"
-    assert "policy" not in registry.calls[0]
+    entry = registry.get_command("sample")
+    assert not entry.policy.mutates_state
+    assert not entry.supports_dry_run
 
     monkeypatch.setattr(cli, "clear_cli_context", lambda: None)
     import cli_core_yo.app as core_app
 
-    monkeypatch.setattr(core_app, "run", lambda _spec, _args: 7)
-    monkeypatch.setattr(cli.sys, "argv", ["tapdb", "info"])
-    with pytest.raises(SystemExit) as raised:
-        cli.main()
-    assert raised.value.code == 7
+    monkeypatch.setattr(core_app, "run", lambda _spec: 7)
+    assert cli.main() == 7
 
 
 def test_ui_start_rejects_missing_admin_extras(

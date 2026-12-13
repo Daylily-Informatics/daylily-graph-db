@@ -205,11 +205,14 @@ def test_mounted_guis_resolve_auth_for_their_own_target_during_concurrent_reques
 
 
 def test_request_config_restores_parent_after_failure_and_isolates_explicit_cli(
-    tmp_path,
+    tmp_path, monkeypatch
 ):
-    import click
+    from types import SimpleNamespace
+
+    from cli_core_yo import runtime
 
     from daylily_tapdb.cli.context import active_config_path, request_config_path
+    from daylily_tapdb.cli.spec import spec
 
     caller = tmp_path / "cli.yaml"
     request = tmp_path / "ui.yaml"
@@ -222,13 +225,14 @@ def test_request_config_restores_parent_after_failure_and_isolates_explicit_cli(
                 assert active_config_path() == nested
                 raise RuntimeError("request failed")
         assert active_config_path() == request
-        with click.Context(click.Command("uvicorn")):
+        with monkeypatch.context() as scoped:
+            command = SimpleNamespace(spec=SimpleNamespace(prog_name="uvicorn"))
+            scoped.setattr(runtime, "get_context", lambda: command)
             assert active_config_path() == request
-        with click.Context(click.Command("tapdb")) as command:
-            assert active_config_path() == caller
-            command.meta["cli_core_yo_spec"] = command.command
-            command.command.prog_name = "tapdb"
-            command.params["config"] = selected
+            command.spec = spec
+            command.settings = runtime.service_settings(spec)
+            assert active_config_path() is None
+            command.settings = runtime.service_settings(spec, config=selected)
             assert active_config_path() == selected
         assert active_config_path() == request
     assert active_config_path() == caller

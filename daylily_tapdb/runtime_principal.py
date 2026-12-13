@@ -1202,7 +1202,11 @@ def _verify_bound_permissions(
 
 
 def bind_runtime_principal(
-    cfg: Mapping[str, Any], *, apply: bool = False, receipt_path: Path
+    cfg: Mapping[str, Any],
+    *,
+    apply: bool = False,
+    receipt_path: Path,
+    preview_only: bool = False,
 ) -> dict[str, Any]:
     """Receipt-bind CONNECT/schema grants, TEMP denial and immutable scope.
 
@@ -1211,6 +1215,8 @@ def bind_runtime_principal(
     TEMP does not close old runtime sessions or remove their temporary objects;
     service adoption must close and recreate those sessions separately.
     """
+    if apply and preview_only:
+        raise RuntimePrincipalError("A preview cannot apply an access change")
     target = _target(cfg)
     receipt_path = Path(receipt_path)
     if not receipt_path.is_absolute():
@@ -1233,7 +1239,7 @@ def bind_runtime_principal(
             raise RuntimePrincipalError(
                 "Binding result already exists; inspect it before any new operation"
             )
-    elif receipt_path.exists():
+    elif not preview_only and receipt_path.exists():
         raise RuntimePrincipalError(
             "Binding receipt already exists; select an unused explicit path"
         )
@@ -1242,7 +1248,8 @@ def bind_runtime_principal(
     ) as connection:
         plan = build_runtime_principal_binding_plan(connection, cfg)
         if not apply:
-            _write_receipt(receipt_path, plan)
+            if not preview_only:
+                _write_receipt(receipt_path, plan)
             return plan
         if reviewed != plan:
             raise RuntimePrincipalError(

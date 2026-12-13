@@ -4,12 +4,13 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from typing import Any
 
 import typer
 from cli_core_yo import ccyo_out
-from cli_core_yo.runtime import get_context
 
 from daylily_tapdb.cli.db_config import get_db_config
+from daylily_tapdb.cli.output import dry_run_requested, emit_document, preview_or_emit
 from daylily_tapdb.issuance_lifecycle import transition_issuance_profile
 from daylily_tapdb.runtime_principal import RuntimePrincipalError
 from daylily_tapdb.security_context import invocation_attribution
@@ -42,7 +43,7 @@ def claim_external_reference_prefix(
         current = profile_from_config(cfg).to_dict()
         IssuanceProfile.from_mapping({**current, "external_reference_prefix": prefix})
         claim_issuer_prefix(cfg, prefix)
-        ccyo_out.emit_json(
+        emit_document(
             {
                 "status": "assigned",
                 "domain": cfg["domain_code"],
@@ -75,7 +76,7 @@ def transition(
     apply: bool = typer.Option(
         False, "--apply", help="Apply the reviewed prospective allocator transition"
     ),
-) -> None:
+) -> dict[str, Any] | None:
     """Change future role, template or external-reference allocation while retaining persisted identities.
 
     Requires an explicit root --attribution envelope and configured native
@@ -93,7 +94,8 @@ def transition(
             new_profile=json.loads(new_profile_json),
             attribution=attribution,
             receipt_path=receipt,
-            apply=apply and not bool(get_context().dry_run),
+            apply=apply and not dry_run_requested(),
+            preview_only=dry_run_requested(),
         )
     except Exception as exc:
         message = (
@@ -103,4 +105,4 @@ def transition(
         )
         ccyo_out.emit_error_json("issuance_transition_error", message)
         raise SystemExit(2) from None
-    ccyo_out.emit_json(result)
+    return preview_or_emit(result)

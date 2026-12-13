@@ -1,7 +1,6 @@
 """CLI entry point for daylily-tapdb."""
 
 import importlib.util
-import inspect
 import json
 import os
 import secrets
@@ -12,14 +11,21 @@ import subprocess
 import sys
 import time
 import uuid
-from functools import cache, wraps
+from functools import cache, partial, wraps
 from pathlib import Path
 from typing import Annotated, Optional
 
 from cli_core_yo import ccyo_out
 from cli_core_yo.app import create_app
+from cli_core_yo.registry import Plan
+from cli_core_yo.runtime import get_context
+from cli_core_yo.spec import CommandPolicy
 
-from daylily_tapdb.cli._registry_v2 import help_text, policy_for_command
+from daylily_tapdb.cli._command_policy import (
+    DRY_RUN_COMMANDS,
+    help_text,
+    policy_for_command,
+)
 from daylily_tapdb.cli.context import (
     TapdbContext,
     active_context_overrides,
@@ -28,7 +34,12 @@ from daylily_tapdb.cli.context import (
     set_cli_context,
 )
 from daylily_tapdb.cli.db_config import validate_postgres_identifier_component
-from daylily_tapdb.cli.output import print_renderable
+from daylily_tapdb.cli.output import (
+    emit_document,
+    json_requested,
+    print_renderable,
+    public_result,
+)
 from daylily_tapdb.cli.spec import spec
 from daylily_tapdb.governance import GovernanceAuthorization, normalize_owner_repo_name
 from daylily_tapdb.issuance import IssuanceProfile
@@ -322,21 +333,10 @@ def build_app():
         """Prepare explicit invocation context for tests and embedding."""
         if ctx.resilient_parsing:
             return
-        from cli_core_yo import runtime
-        from cli_core_yo.errors import ContextNotInitializedError
-
-        try:
-            parent_runtime = runtime.get_context()
-        except ContextNotInitializedError:
-            parent_runtime = None
-        runtime._reset()
         prior_context = active_context_overrides()
 
         def restore_context() -> None:
             set_cli_context(**prior_context)
-            runtime._reset()
-            if parent_runtime is not None:
-                runtime.initialize(**vars(parent_runtime))
 
         # Embedded invocations share a process with their caller. Scope the
         # explicit target to this command, including failures during parsing.
@@ -1107,12 +1107,6 @@ def build_app():
         force: bool,
         aurora_fields: dict[str, object],
     ) -> tuple[Path, dict]:
-        current = active_context_overrides()
-        set_cli_context(
-            client_id=client_id,
-            database_name=database_name,
-            config_path=current["config_path"],
-        )
         config_path = _require_explicit_config_flag()
 
         normalized_owner_repo_name = normalize_owner_repo_name(owner_repo_name)
@@ -2270,17 +2264,8 @@ def build_app():
         from daylily_tapdb.runtime_info import build_runtime_info
 
         payload = build_runtime_info()
-        framework_json = False
-        try:
-            from cli_core_yo.runtime import get_context
-
-            framework_json = bool(get_context().json_mode)
-        except Exception:
-            # The legacy Typer app remains an intentional direct embedding
-            # surface and has no cli-core runtime context.
-            pass
-        if as_json or framework_json:
-            sys.stdout.write(json.dumps(payload, indent=2, sort_keys=True) + "\n")
+        if as_json or json_requested():
+            emit_document(payload)
             return
         table = Table(title="TAPDB Runtime Info", show_header=True)
         table.add_column("Section", style="cyan")
@@ -2325,111 +2310,78 @@ def __getattr__(name: str):
     raise AttributeError(name)
 
 
-def _framework_callback(callback):
-    """Preserve explicit Typer exit statuses across cli-core's runner.
+def _planner(callback):
+    """Bind the selected arguments once. Only the writer runs a live operation.
 
-    The runner invokes Typer in non-standalone mode and ignores callback
-    results. Typer turns Exit into a return value in that mode, while cli-core
-    propagates SystemExit. Leave callbacks on the embedded app untouched.
+    On --dry-run, use the command's native read-only projection. The command
+    returns its public fields and CLI Core renders those fields exactly once.
     """
-    from typer import Exit
 
     @wraps(callback)
-    def invoke(*args, **kwargs):
-        try:
-            return callback(*args, **kwargs)
-        except Exit as exc:
-            raise SystemExit(exc.exit_code) from None
+    def plan(*args, **kwargs):
+        operation = partial(callback, *args, **kwargs)
+        if get_context().dry_run:
+            preview = operation()
+            if not isinstance(preview, dict):
+                raise TypeError("TapDB dry-run commands must return a preview object")
+            return Plan(None, public_result(preview))
+        return Plan(operation, {})
 
-    return invoke
+    return plan
+
+
+def _apply_operation(operation):
+    return operation()
 
 
 def _registry_add_command(
     *, registry, group_path, name, callback, help_text: str
 ) -> None:
-    kwargs = {
-        "group_path": group_path,
-        "name": name,
-        "callback": _framework_callback(callback),
-        "help_text": help_text,
-    }
-    try:
-        add_command_params = inspect.signature(registry.add_command).parameters
-    except (TypeError, ValueError):
-        add_command_params = {}
-    if "policy" in add_command_params:
-        kwargs["policy"] = policy_for_command(group_path, name)
-    registry.add_command(**kwargs)
+    previewable = (group_path, name) in DRY_RUN_COMMANDS
+    registry.add_command(
+        group_path=group_path,
+        name=name,
+        callback=_planner(callback) if previewable else callback,
+        apply=_apply_operation if previewable else None,
+        help_text=help_text,
+        policy=policy_for_command(group_path, name),
+    )
 
 
 def _register_typer_group(registry, group, *, parent_path: str | None = None) -> None:
+    """Use the same command declarations for embedding and the console."""
     group_name = group.name or group.typer_instance.info.name
     if parent_path is None and group_name == "config":
         group_name = "db-config"
-    group_help = group.help or group.typer_instance.info.help or ""
     group_path = group_name if parent_path is None else f"{parent_path}/{group_name}"
-
-    if parent_path is None and hasattr(registry, "add_group"):
-        registry.add_group(group_name, help_text=group_help)
-
-    for cmd in getattr(group.typer_instance, "registered_commands", []):
-        cmd_name = cmd.name or cmd.callback.__name__.replace("_", "-")
+    group_help = group.help or group.typer_instance.info.help or ""
+    registry.add_group(group_path, help_text=group_help)
+    for cmd in group.typer_instance.registered_commands:
         _registry_add_command(
             registry=registry,
             group_path=group_path,
-            name=cmd_name,
+            name=cmd.name or cmd.callback.__name__.replace("_", "-"),
             callback=cmd.callback,
-            help_text=cmd.help or "",
+            help_text=cmd.help or help_text(cmd.callback),
         )
-
-    for nested_group in getattr(group.typer_instance, "registered_groups", []):
-        _register_typer_group(registry, nested_group, parent_path=group_path)
-
-
-def _replace_framework_info(registry, *, callback, help_text: str) -> None:
-    """Replace cli-core's built-in info command with TapDB runtime info.
-
-    cli-core-yo 2.1.1 reserves ``info`` before loading plugins and exposes no
-    public replacement method.  The dependency is exactly pinned, so validate
-    its registry shape and fail loudly if that contract changes.
-    """
-    existing = registry.get_command(("info",))
-    roots = getattr(registry, "_roots", None)
-    commands = getattr(registry, "_commands", None)
-    if (
-        existing is None
-        or not isinstance(roots, dict)
-        or not isinstance(commands, dict)
-        or "info" not in roots
-        or ("info",) not in commands
-    ):
-        raise RuntimeError(
-            "cli-core-yo registry does not expose the pinned root info command"
-        )
-
-    del roots["info"]
-    del commands[("info",)]
-    registry.add_command(
-        group_path=None,
-        name="info",
-        callback=_framework_callback(callback),
-        help_text=help_text,
-        policy=existing.policy,
-        order=existing.order,
-    )
+    for nested in group.typer_instance.registered_groups:
+        _register_typer_group(registry, nested, parent_path=group_path)
 
 
 def register(registry, spec) -> None:
     cli_app = _embedded_app()
-    for cmd in getattr(cli_app, "registered_commands", []):
+    for cmd in cli_app.registered_commands:
         cmd_name = cmd.name or cmd.callback.__name__.replace("_", "-")
         if cmd_name in ("version", "config"):
             continue
         if cmd_name == "info":
-            _replace_framework_info(
-                registry,
-                callback=cmd.callback,
+            registry.replace_builtin(
+                "info",
+                cmd.callback,
                 help_text=help_text(cmd.callback),
+                policy=CommandPolicy(
+                    mutates_state=False, supports_json=True, runtime_guard="exempt"
+                ),
             )
             continue
         _registry_add_command(
@@ -2439,18 +2391,17 @@ def register(registry, spec) -> None:
             callback=cmd.callback,
             help_text=help_text(cmd.callback),
         )
-    for group in getattr(cli_app, "registered_groups", []):
+    for group in cli_app.registered_groups:
         _register_typer_group(registry, group)
 
 
-def main():
-    """Main CLI entry point."""
-    import sys
+def main() -> int:
+    """Return the CLI Core status to the console entry point."""
 
     from cli_core_yo.app import run
 
     clear_cli_context()
-    sys.exit(run(spec, sys.argv[1:]))
+    return run(spec)
 
 
 if __name__ == "__main__":

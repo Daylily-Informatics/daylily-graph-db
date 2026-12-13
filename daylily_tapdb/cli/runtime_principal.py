@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
-import json
 from pathlib import Path
+from typing import Any
 
 import typer
 
 from daylily_tapdb.cli.db_config import get_db_config
+from daylily_tapdb.cli.output import dry_run_requested as _preview_requested
+from daylily_tapdb.cli.output import emit_document, preview_or_emit
 from daylily_tapdb.runtime_principal import (
     bind_runtime_principal,
     bootstrap_runtime_principal,
@@ -21,9 +23,7 @@ runtime_principal_app = typer.Typer(
 
 
 def _apply(requested: bool) -> bool:
-    from cli_core_yo.runtime import get_context
-
-    return requested and not bool(get_context().dry_run)
+    return requested and not _preview_requested()
 
 
 @runtime_principal_app.command("bootstrap")
@@ -33,7 +33,7 @@ def bootstrap(
         "--apply",
         help="Create/validate only target.user and grant CONNECT to the existing exact database",
     ),
-) -> None:
+) -> dict[str, Any] | None:
     """Default: offline configuration-only plan with no connections or changes."""
     try:
         result = bootstrap_runtime_principal(get_db_config(), apply=_apply(apply))
@@ -47,7 +47,7 @@ def bootstrap(
         raise typer.BadParameter(
             f"Runtime principal bootstrap failed: {message}"
         ) from None
-    typer.echo(json.dumps(result, indent=2, sort_keys=True))
+    return preview_or_emit(result)
 
 
 @runtime_principal_app.command("identity-access")
@@ -81,7 +81,7 @@ def identity_access(
             str(exc) if isinstance(exc, RuntimePrincipalError) else type(exc).__name__
         )
         raise typer.BadParameter(f"Runtime identity access failed: {message}") from None
-    typer.echo(json.dumps(result, indent=2, sort_keys=True))
+    emit_document(result)
 
 
 @runtime_principal_app.command("object-reference-access")
@@ -111,7 +111,7 @@ def object_reference_access(
             str(exc) if isinstance(exc, RuntimePrincipalError) else type(exc).__name__
         )
         raise typer.BadParameter(f"Object-reference access failed: {message}") from None
-    typer.echo(json.dumps(result, indent=2, sort_keys=True))
+    emit_document(result)
 
 
 @runtime_principal_app.command("bind")
@@ -126,7 +126,7 @@ def bind(
         "--apply",
         help="Apply reviewed CONNECT/schema grants, immutable scope, and database TEMP restriction; existing runtime sessions must be restarted",
     ),
-) -> None:
+) -> dict[str, Any] | None:
     """Bind existing schema access and deny runtime temporary-object creation.
 
     The plan discloses database-wide PUBLIC TEMP revocation. Apply does not
@@ -134,7 +134,10 @@ def bind(
     """
     try:
         result = bind_runtime_principal(
-            get_db_config(), apply=_apply(apply), receipt_path=receipt
+            get_db_config(),
+            apply=_apply(apply),
+            receipt_path=receipt,
+            preview_only=_preview_requested(),
         )
     except Exception as exc:
         from daylily_tapdb.runtime_principal import RuntimePrincipalError
@@ -145,4 +148,4 @@ def bind(
         raise typer.BadParameter(
             f"Runtime principal binding failed: {message}"
         ) from None
-    typer.echo(json.dumps(result, indent=2, sort_keys=True))
+    return preview_or_emit(result)

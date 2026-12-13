@@ -278,9 +278,7 @@ def test_operator_transition_cli_preserves_explicit_input(
     calls = []
     out = []
     monkeypatch.setattr(commands, "get_db_config", lambda: {"issuance_profile": SINGLE})
-    monkeypatch.setattr(
-        commands, "get_context", lambda: SimpleNamespace(dry_run=dry_run)
-    )
+    monkeypatch.setattr(commands, "dry_run_requested", lambda: dry_run)
     monkeypatch.setattr(commands.ccyo_out, "emit_json", out.append)
 
     def operator(cfg, **request):
@@ -298,6 +296,7 @@ def test_operator_transition_cli_preserves_explicit_input(
                 "new_profile": SPLIT,
                 "receipt_path": receipt,
                 "apply": apply and not dry_run,
+                "preview_only": dry_run,
                 "attribution": attributed_write,
             },
         )

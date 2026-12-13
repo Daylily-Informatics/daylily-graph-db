@@ -1,13 +1,12 @@
 """Thin CLI for explicit migration composition and retained archive receipts."""
 
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Any
 
 import typer
-from cli_core_yo import ccyo_out
-from cli_core_yo.runtime import get_context
 
 from daylily_tapdb.cli.identity import _fail, _read, _resolve
+from daylily_tapdb.cli.output import dry_run_requested, emit_document, preview_or_emit
 from daylily_tapdb.migration_identity import write_json_receipt
 from daylily_tapdb.migration_run import prepare_run, reconcile_run, run_migration
 from daylily_tapdb.retained_archive import archive_restore_plan, retain_archive
@@ -29,7 +28,7 @@ def fence_for_archive(
     apply: bool = typer.Option(
         False, help="Close the native database gate and leave it closed for archival"
     ),
-) -> None:
+) -> dict[str, Any] | None:
     try:
         from daylily_tapdb.backup.source_contract import validate_source_contract
         from daylily_tapdb.cli.db_config import get_db_config
@@ -50,8 +49,8 @@ def fence_for_archive(
             raise ValueError("Archival requires an explicit recovery family")
         if not receipt.is_absolute() or receipt.exists():
             raise ValueError("--receipt must name a new absolute file")
-        if not apply or get_context().dry_run:
-            ccyo_out.emit_json(
+        if not apply or dry_run_requested():
+            return preview_or_emit(
                 {
                     "phase": "planned",
                     "target": target,
@@ -60,7 +59,6 @@ def fence_for_archive(
                     "control_config": str(control_config),
                 }
             )
-            return
         control_cfg = get_db_config(config_path=control_config)
         with operator_session(cfg, isolation_level="REPEATABLE READ") as connection:
             with operator_session(
@@ -83,7 +81,7 @@ def fence_for_archive(
     except Exception as exc:
         _fail(exc)
         return
-    ccyo_out.emit_json(result)
+    emit_document(result)
 
 
 @migration_run_app.command("prepare")
@@ -97,24 +95,23 @@ def prepare(
     except Exception as exc:
         _fail(exc)
         return
-    ccyo_out.emit_json({"receipt": str(receipt), "sha256": result["sha256"]})
+    emit_document({"receipt": str(receipt), "sha256": result["sha256"]})
 
 
 @migration_run_app.command("resume")
 def resume(
     plan: Path = typer.Option(...), receipts_dir: Path = typer.Option(...)
-) -> None:
+) -> dict[str, Any] | None:
     try:
         _cfg, target = _resolve()
         prepared = _read(plan)
-        if get_context().dry_run:
-            ccyo_out.emit_json({"dry_run": True, "plan": prepared})
-            return
+        if dry_run_requested():
+            return {"dry_run": True, "plan": prepared}
         result = run_migration(prepared, target=target, receipts_dir=receipts_dir)
     except Exception as exc:
         _fail(exc)
         return
-    ccyo_out.emit_json(result)
+    emit_document(result)
     if result["phase"] != "succeeded":
         raise SystemExit(result.get("returncode", 1))
 
@@ -133,7 +130,7 @@ def reconcile(
     except Exception as exc:
         _fail(exc)
         return
-    ccyo_out.emit_json(outcome)
+    emit_document(outcome)
 
 
 @archive_app.command("retain")
@@ -159,7 +156,7 @@ def retain(
     except Exception as exc:
         _fail(exc)
         return
-    ccyo_out.emit_json(result)
+    emit_document(result)
 
 
 @archive_app.command("restore-plan")
@@ -181,4 +178,4 @@ def restore_plan(
     except Exception as exc:
         _fail(exc)
         return
-    ccyo_out.emit_json(result)
+    emit_document(result)

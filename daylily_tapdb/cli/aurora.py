@@ -18,7 +18,7 @@ from rich.console import Console
 from rich.table import Table
 
 from daylily_tapdb.cli.db_config import get_db_config
-from daylily_tapdb.cli.output import print_renderable
+from daylily_tapdb.cli.output import emit_document, print_renderable
 
 console = Console()
 
@@ -412,7 +412,7 @@ def aurora_status(
         raise typer.Exit(1)
 
     if as_json:
-        ccyo_out.emit_json(info)
+        emit_document(info)
         return
 
     status = info["status"]
@@ -525,7 +525,7 @@ def aurora_list(
         raise typer.Exit(1)
 
     if as_json:
-        ccyo_out.emit_json(stacks)
+        emit_document(stacks)
         return
 
     if not stacks:

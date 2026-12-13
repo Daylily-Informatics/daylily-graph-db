@@ -24,9 +24,18 @@
 Read [Upgrading to TapDB 15](docs/upgrading-to-15.md) before changing a dependency.
 This breaking release separates Meridian issuance policy from database ownership
 and tenant access. Read exact stored keys under their original declarations.
-The new dependency is `meridian-euid==2.0.2`. Its wire specification is `2.0.0`.
+TapDB pins `meridian-euid==2.0.2` with wire specification `2.0.0`.
 Existing allocation profiles remain explicit. Installing the package never
 activates a new issuer or migrates a database.
+
+The CLI uses `cli-core-yo==3.0.2`. The base install includes database,
+object and backup commands. Use `daylily-tapdb[cli]` to add [Cognito
+administration](docs/daycog.md) without installing the GUI. The `gui` extra
+pins `daylily-auth-cognito[web,cli]==3.2.0`.
+
+> **Candidate status** — Native GUI login is deferred. The GUI sections
+> describe the intended interface. Keep existing web deployments on their
+> current release until login and session migration are complete.
 
 ## Retained identity and authoring contract
 

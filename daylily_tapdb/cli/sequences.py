@@ -3,14 +3,13 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Any
 
 import typer
-from cli_core_yo import ccyo_out
-from cli_core_yo.runtime import get_context
 
 from daylily_tapdb.cli.db_config import get_db_config
 from daylily_tapdb.cli.identity import _fail, _read, _resolve
+from daylily_tapdb.cli.output import dry_run_requested, emit_document, preview_or_emit
 from daylily_tapdb.identity_inventory import seal_receipt
 from daylily_tapdb.migration_identity import write_json_receipt
 from daylily_tapdb.runtime_principal import operator_connection, operator_session
@@ -91,7 +90,7 @@ def advance(
             help="Absolute sealed recovery family; retain all explicit family journal floors",
         ),
     ] = None,
-) -> None:
+) -> dict[str, Any] | None:
     """Default to a dry-run receipt. Apply requires an unchanged target and fence."""
     applied = None
     try:
@@ -106,7 +105,7 @@ def advance(
         floor_document = _read(floors)
         if set(floor_document) != {"floors"}:
             raise ValueError("--floors must contain exactly a floors array")
-        effective_apply = apply and not get_context().dry_run
+        effective_apply = apply and not dry_run_requested()
         if establish_writer_fence and (not apply or writer_fence is not None):
             raise ValueError(
                 "--establish-writer-fence requires --apply and is mutually exclusive with --writer-fence"
@@ -187,8 +186,8 @@ def advance(
                     )
                 payload = seal_receipt({**payload, "writer_fence_release": released})
             write_json_receipt(receipt, payload)
-            ccyo_out.emit_json(payload)
-            return
+            emit_document(payload)
+            return None
         with operator_connection(
             cfg, isolation_level="REPEATABLE READ", read_only=not effective_apply
         ) as connection:
@@ -229,11 +228,12 @@ def advance(
                 outcome="committed",
                 actor=cfg["operator_user"],
             )
-        write_json_receipt(receipt, payload)
+        if not dry_run_requested():
+            write_json_receipt(receipt, payload)
     except Exception as exc:
         _fail(exc)
-        return
-    ccyo_out.emit_json(payload)
+        return None
+    return preview_or_emit(payload)
 
 
 @sequences_app.command("verify")
@@ -274,7 +274,7 @@ def verify(
     except Exception as exc:
         _fail(exc)
         return
-    ccyo_out.emit_json(result)
+    emit_document(result)
     if not result["ok"]:
         raise SystemExit(1)
 
@@ -348,7 +348,7 @@ def reconcile(
             "--recovery-family", help="Absolute identical original recovery family JSON"
         ),
     ] = None,
-) -> None:
+) -> dict[str, Any] | None:
     """Review an explicit takeover, release or already restored original ACL."""
     try:
         if not receipt.is_absolute() or receipt.exists():
@@ -369,7 +369,7 @@ def reconcile(
             raise ValueError(
                 "Original-ACL restoration requires an exact takeover intent and recovery family"
             )
-        effective_apply = apply and not get_context().dry_run
+        effective_apply = apply and not dry_run_requested()
         if effective_apply and preflight_receipt is None:
             raise ValueError("--apply requires an unchanged --preflight-receipt")
         cfg, target = _resolve(sequence_mappings)
@@ -438,8 +438,9 @@ def reconcile(
                     )
                 else:
                     payload = planned
-        write_json_receipt(receipt, payload)
+        if not dry_run_requested():
+            write_json_receipt(receipt, payload)
     except Exception as exc:
         _fail(exc)
-        return
-    ccyo_out.emit_json(payload)
+        return None
+    return preview_or_emit(payload)

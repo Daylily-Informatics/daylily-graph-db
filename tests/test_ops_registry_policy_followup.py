@@ -2,9 +2,10 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from daylily_tapdb.cli import framework_app
 from daylily_tapdb.cli import objects as objects_cli
 from daylily_tapdb.cli import templates as templates_cli
-from daylily_tapdb.cli._registry_v2 import policy_for_command
+from daylily_tapdb.cli._command_policy import policy_for_command
 from daylily_tapdb.templates.repository import RepositoryImportResult
 
 
@@ -41,13 +42,22 @@ def test_template_command_policies_match_file_and_database_effects() -> None:
 
     assert export.supports_json is True
     assert export.mutates_state is True
-    assert export.supports_dry_run is False
+    assert (
+        framework_app.registry.get_command(("templates", "export")).supports_dry_run
+        is False
+    )
     assert import_.supports_json is True
     assert import_.mutates_state is True
-    assert import_.supports_dry_run is True
+    assert (
+        framework_app.registry.get_command(("templates", "import")).supports_dry_run
+        is True
+    )
     assert inventory.supports_json is True
     assert inventory.mutates_state is False
-    assert inventory.supports_dry_run is False
+    assert (
+        framework_app.registry.get_command(("templates", "inventory")).supports_dry_run
+        is False
+    )
 
 
 def test_object_command_policies_match_read_and_dry_run_mutation_effects() -> None:
@@ -55,13 +65,19 @@ def test_object_command_policies_match_read_and_dry_run_mutation_effects() -> No
         policy = policy_for_command("objects", command)
         assert policy.supports_json is True
         assert policy.mutates_state is False
-        assert policy.supports_dry_run is False
+        assert (
+            framework_app.registry.get_command(("objects", command)).supports_dry_run
+            is False
+        )
 
     for command in ("update", "repair", "delete"):
         policy = policy_for_command("objects", command)
         assert policy.supports_json is True
         assert policy.mutates_state is True
-        assert policy.supports_dry_run is True
+        assert (
+            framework_app.registry.get_command(("objects", command)).supports_dry_run
+            is True
+        )
 
 
 def test_framework_dry_run_vetoes_explicit_apply_for_new_mutation_commands(

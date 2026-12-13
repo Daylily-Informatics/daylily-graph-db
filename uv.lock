@@ -332,16 +332,16 @@ wheels = [
 
 [[package]]
 name = "cli-core-yo"
-version = "2.1.1"
+version = "3.0.2"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "click" },
     { name = "rich" },
     { name = "typer" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/40/6e/2d5b690639e684483b55633f88a68280b96a87cc00a87e860f784701e31c/cli_core_yo-2.1.1.tar.gz", hash = "sha256:cc73bc220e48051843294f4d4d97067492ce01b41b961a1da23ad6af39153c86", size = 63822, upload-time = "2026-04-27T14:49:18.808Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/0c/d5/c15731bc73888109839be3223627ca8ccce428359e57dd900545a3f153a2/cli_core_yo-3.0.2.tar.gz", hash = "sha256:50992d8dfd90231f9e1d57911838dab9df1ebc2b0cf5c3eca1929c62885d5ce0", size = 51928, upload-time = "2026-12-13T23:01:58.653Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/3b/15/d7b7e1de008ba81968c56ad6a7e609c72cba38dca284638c720262ce807c/cli_core_yo-2.1.1-py3-none-any.whl", hash = "sha256:c23685086fa2f96ebdcf6fbf64f3a6d7fb96ce8a8a7c262a7f52cadbc2b139e1", size = 36913, upload-time = "2026-04-27T14:49:17.506Z" },
+    { url = "https://files.pythonhosted.org/packages/52/5e/69314b5e5dfea42d62bfaa7d7109ec657dbbf18b98c3ef7053845284b253/cli_core_yo-3.0.2-py3-none-any.whl", hash = "sha256:abf9660078955434fa49041681e131d7fb30327a7691de08a51853687287fdb3", size = 41113, upload-time = "2026-12-13T23:01:57.593Z" },
 ]
 
 [[package]]
@@ -504,21 +504,27 @@ wheels = [
 
 [[package]]
 name = "daylily-auth-cognito"
-version = "2.1.9"
+version = "3.2.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
+    { name = "python-jose", extra = ["cryptography"] },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/d2/46/2cb865188ee0686630bf422341046cfacd8f7cdc25caca1d15e167a6736b/daylily_auth_cognito-3.2.0.tar.gz", hash = "sha256:287f78fb675bbb40de0cb504f83aff44a2b12576d200bfec0449a00287e51564", size = 93620, upload-time = "2026-12-13T23:32:41.036Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/b8/df/4d200b5a82b96224ae615af7c19349181ea52a6f9c951f865c7fafb0ea98/daylily_auth_cognito-3.2.0-py3-none-any.whl", hash = "sha256:1e00af7fa09eef64f01151a70c3c01a3673bacd8fd2deac69570ec81371cd09a", size = 53306, upload-time = "2026-12-13T23:32:39.795Z" },
+]
+
+[package.optional-dependencies]
+cli = [
     { name = "boto3" },
     { name = "cli-core-yo" },
-    { name = "fastapi" },
-    { name = "itsdangerous" },
-    { name = "python-jose", extra = ["cryptography"] },
     { name = "pyyaml" },
     { name = "rich" },
     { name = "typer" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/e3/24/078f8e7114527d05f31fe306121b67cd64c88cd6f8b85f3d4ab3af26e604/daylily_auth_cognito-2.1.9.tar.gz", hash = "sha256:c20876a033606a4af3ebf43243db8e5750b539fdd5469cf724a188ec01bb116a", size = 67988, upload-time = "2026-10-14T06:23:45.675Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/a7/63/faa9ae0788ae55a10b4c03ec193cbba07692ea9c9defc85c1e121954b6e7/daylily_auth_cognito-2.1.9-py3-none-any.whl", hash = "sha256:2cfdf832be3a19210706fd2c4377cfc004dae98410a887449ed99bcc1ffae62d", size = 51170, upload-time = "2026-10-14T06:23:44.522Z" },
+web = [
+    { name = "fastapi" },
+    { name = "starlette" },
 ]
 
 [[package]]
@@ -545,6 +551,9 @@ aurora = [
     { name = "boto3" },
     { name = "botocore" },
 ]
+cli = [
+    { name = "daylily-auth-cognito", extra = ["cli"] },
+]
 dev = [
     { name = "bandit" },
     { name = "black" },
@@ -562,7 +571,7 @@ dev = [
 ]
 gui = [
     { name = "bcrypt" },
-    { name = "daylily-auth-cognito" },
+    { name = "daylily-auth-cognito", extra = ["cli", "web"] },
     { name = "fastapi" },
     { name = "itsdangerous" },
     { name = "jinja2" },
@@ -578,9 +587,10 @@ requires-dist = [
     { name = "black", marker = "extra == 'dev'", specifier = ">=23.0" },
     { name = "boto3", marker = "extra == 'aurora'", specifier = ">=1.34" },
     { name = "botocore", marker = "extra == 'aurora'" },
-    { name = "cli-core-yo", specifier = "==2.1.1" },
-    { name = "cli-core-yo", marker = "extra == 'dev'", specifier = "==2.1.1" },
-    { name = "daylily-auth-cognito", marker = "extra == 'gui'", specifier = "==2.1.9" },
+    { name = "cli-core-yo", specifier = "==3.0.2" },
+    { name = "cli-core-yo", marker = "extra == 'dev'", specifier = "==3.0.2" },
+    { name = "daylily-auth-cognito", extras = ["cli"], marker = "extra == 'cli'", specifier = "==3.2.0" },
+    { name = "daylily-auth-cognito", extras = ["cli", "web"], marker = "extra == 'gui'", specifier = "==3.2.0" },
     { name = "detect-secrets", marker = "extra == 'dev'", specifier = ">=1.4" },
     { name = "fastapi", marker = "extra == 'api'" },
     { name = "fastapi", marker = "extra == 'gui'" },

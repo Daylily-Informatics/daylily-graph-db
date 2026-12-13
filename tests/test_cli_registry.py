@@ -9,7 +9,6 @@ from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
-from cli_core_yo import runtime
 from cli_core_yo.app import run
 from click import unstyle
 from typer.testing import CliRunner
@@ -134,8 +133,8 @@ def test_canonical_example_is_v4_runtime_parseable(tmp_path: Path) -> None:
     assert "replace-me" not in json.dumps(payload, sort_keys=True)
 
 
-def test_cli_spec_uses_platform_v2_context_contract() -> None:
-    assert spec.policy.profile == "platform-v2"
+def test_cli_spec_declares_immutable_invocation_options() -> None:
+    assert framework_app.spec is spec
     assert spec.context is not None
     assert [option.name for option in spec.context.options] == [
         "attribution",
@@ -144,9 +143,9 @@ def test_cli_spec_uses_platform_v2_context_contract() -> None:
     ]
 
 
-def test_cli_registry_exposes_v2_command_tree_and_policies() -> None:
+def test_cli_registry_exposes_command_tree_and_policies() -> None:
     assert framework_app is not None
-    registry = framework_app._cli_core_yo_registry
+    registry = framework_app.registry
 
     for argv in (
         ["version"],
@@ -162,7 +161,7 @@ def test_cli_registry_exposes_v2_command_tree_and_policies() -> None:
         ["cognito", "status"],
         ["aurora", "status"],
     ):
-        assert registry.resolve_command_args(argv) is not None
+        assert registry.get_command(tuple(argv)) is not None
 
     version_cmd = registry.get_command(("version",))
     info_cmd = registry.get_command(("info",))
@@ -232,7 +231,6 @@ def test_framework_xrf_audit_emits_json_and_preserves_status(
         assert active_session is session and sample_limit == 7
         return {"ok": valid, "violations": 0 if valid else 1}
 
-    monkeypatch.setattr(runtime, "_context", None)
     monkeypatch.setattr(validation, "get_db", get_db)
     monkeypatch.setattr(external_reference_audit, "audit_external_references", audit)
     # CliRunner defaults to standalone mode. Exercise the actual installed
@@ -264,7 +262,6 @@ def test_framework_reports_unavailable_user_store(tmp_path, monkeypatch, capsys)
     def unavailable(*args, **kwargs):
         raise RuntimeError("user store offline")
 
-    monkeypatch.setattr(runtime, "_context", None)
     monkeypatch.setattr(user, "_open_connection", unavailable)
     status = run(spec, ["--config", str(config), "users", "list"])
     assert status == 1
@@ -307,7 +304,7 @@ def test_framework_info_help_describes_the_tapdb_command() -> None:
     assert result.exit_code == 0, result.output
     assert "shared sanitized runtime-information payload" in help_text
     assert "--json" in help_text
-    registry_info = framework_app._cli_core_yo_registry.get_command(("info",))
+    registry_info = framework_app.registry.get_command(("info",))
     assert registry_info is not None
     assert registry_info.callback.__module__ == "daylily_tapdb.cli"
 
@@ -340,47 +337,18 @@ def test_module_entrypoint_uses_shared_runtime_info_command(tmp_path: Path) -> N
 
 def test_json_rejected_for_non_json_command(tmp_path: Path) -> None:
     assert framework_app is not None
-    cfg_path = tmp_path / "tapdb-config.yaml"
+    from tests.test_cli_service_readiness import _aurora_config_args
 
-    result = runner.invoke(
-        framework_app,
-        [
-            "--json",
-            "--config",
-            str(cfg_path),
-            "db-config",
-            "init",
-            "--issuance-profile-json",
-            '{"version":1,"mode":"canonical"}',
-            "--client-id",
-            "alpha",
-            "--database-name",
-            "beta",
-            "--owner-repo-name",
-            "daylily-tapdb",
-            "--domain-code",
-            "Z",
-            "--engine-type",
-            "local",
-            "--host",
-            "localhost",
-            "--port",
-            "5533",
-            "--ui-port",
-            "8911",
-            "--user",
-            "tapdb",
-            "--database",
-            "tapdb_shared",
-            "--schema-name",
-            "tapdb_beta",
-        ],
-    )
-
+    # Supply all required arguments to reach the registered policy. Missing
+    # inputs are a separate parser error before CLI Core dispatches a command.
+    cfg_path, args = _aurora_config_args(tmp_path)
+    result = runner.invoke(framework_app, ["--json", *args])
+    assert not cfg_path.exists()
     assert result.exit_code == 2
-    payload = json.loads(result.stdout)
+    assert not result.stdout
+    payload = json.loads(result.stderr)
     assert payload["error"]["code"] == "contract_violation"
-    assert payload["error"]["details"]["command"] == "db-config/init"
+    assert payload["error"]["details"]["command"] == "db-config init"
 
 
 def test_framework_invocation_context_reaches_runtime_command(tmp_path: Path) -> None:
@@ -394,3 +362,67 @@ def test_framework_invocation_context_reaches_runtime_command(tmp_path: Path) ->
 
     assert result.exit_code == 0
     assert "not running" in result.stdout.lower()
+
+
+def test_read_only_command_rejects_dry_run_before_dispatch():
+    result = runner.invoke(framework_app, ["--json", "--dry-run", "info"])
+    assert result.exit_code == 2
+    assert not result.stdout
+    assert json.loads(result.stderr)["error"]["details"]["command"] == "info"
+
+
+def test_registry_exposes_only_supported_preview_handlers():
+    from daylily_tapdb.cli._command_policy import DRY_RUN_COMMANDS
+
+    registered = {
+        ("/".join(entry.path[:-1]), entry.name)
+        for entry in framework_app.registry.command_registrations()
+        if entry.supports_dry_run and entry.path[0] != "config"
+    }
+    assert registered == DRY_RUN_COMMANDS
+
+
+@pytest.mark.parametrize("machine", [False, True])
+def test_cli_output_has_one_document_and_rejects_opaque_values(capsys, machine):
+    from datetime import date
+    from decimal import Decimal
+    from types import SimpleNamespace
+
+    from cli_core_yo.runtime import invocation_context
+
+    from daylily_tapdb.cli.output import emit_document
+
+    with invocation_context(SimpleNamespace(json_mode=machine)):
+        emit_document({"day": date(2026, 12, 13), "count": Decimal("4.20")})
+        assert json.loads(capsys.readouterr().out) == {
+            "day": "2026-12-13",
+            "count": "4.20",
+        }
+        with pytest.raises(TypeError, match="Unsupported result type"):
+            emit_document({"private": object()})
+        assert not capsys.readouterr().out
+
+
+def test_dispatched_namespace_cannot_supply_a_missing_target(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+
+    from cli_core_yo import runtime
+
+    from daylily_tapdb.cli import context
+    from daylily_tapdb.cli.db_config import get_config_path
+
+    parent = _write_config(tmp_path / "parent" / "config.yaml")
+    monkeypatch.setattr(context, "_ACTIVE_CONFIG_PATH", parent)
+    child = runtime.service_settings(spec)
+    with runtime.invocation_context(
+        SimpleNamespace(
+            spec=spec,
+            settings=child,
+            invocation={"client_id": "alpha", "database_name": "beta"},
+        )
+    ):
+        with pytest.raises(RuntimeError, match="--config"):
+            get_config_path()
+        with pytest.raises(RuntimeError, match="--config"):
+            context.resolve_context()
+    assert context.active_config_path() == parent

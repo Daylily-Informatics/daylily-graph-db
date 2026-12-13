@@ -411,12 +411,15 @@ def transition_issuance_profile(
     attribution: Attribution,
     receipt_path: Path,
     apply: bool = False,
+    preview_only: bool = False,
 ) -> dict[str, Any]:
     """Plan/apply a prospective split, retaining all previously issued objects.
 
     Apply consumes its unchanged plan receipt. The database changes and grants
     commit together; configuration is deliberately updated separately afterward.
     """
+    if preview_only and apply:
+        raise IssuanceTransitionError("A preview cannot change an issuance profile")
     if not isinstance(attribution, Attribution):
         raise IssuanceTransitionError("Explicit operator Attribution is required")
     before, after = _profiles(cfg, expected_profile, new_profile)
@@ -436,7 +439,7 @@ def transition_issuance_profile(
             raise IssuanceTransitionError(
                 "Issuance transition result already exists; do not replay"
             )
-    elif receipt_path.exists() or result_path.exists():
+    elif not preview_only and (receipt_path.exists() or result_path.exists()):
         raise IssuanceTransitionError("Issuance transition receipt path must be unused")
     with operator_connection(
         cfg, isolation_level="SERIALIZABLE", read_only=not apply
@@ -464,7 +467,8 @@ def transition_issuance_profile(
             )
         plan = _plan(connection, cfg, before, after, attribution)
         if not apply:
-            _write_receipt(receipt_path, plan)
+            if not preview_only:
+                _write_receipt(receipt_path, plan)
             return plan
         if reviewed != plan:
             raise IssuanceTransitionError(

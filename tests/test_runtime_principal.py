@@ -338,14 +338,14 @@ def test_binding_receipt_cannot_overwrite_existing_evidence(cfg, tmp_path):
 
 
 def test_cli_honors_framework_dry_run_veto(cfg, monkeypatch):
-    import cli_core_yo.runtime
+    from daylily_tapdb.cli import framework_app
 
     monkeypatch.setattr(cli, "get_db_config", lambda: cfg)
-    monkeypatch.setattr(
-        cli_core_yo.runtime, "get_context", lambda: SimpleNamespace(dry_run=True)
-    )
     monkeypatch.setattr(rp, "operator_connection", lambda *_: pytest.fail("connected"))
-    result = CliRunner().invoke(cli.runtime_principal_app, ["bootstrap", "--apply"])
+    result = CliRunner().invoke(
+        framework_app,
+        ["--json", "--dry-run", "db", "runtime-principal", "bootstrap", "--apply"],
+    )
     assert result.exit_code == 0, result.output
     assert json.loads(result.output)["status"] == "planned"
     help_result = CliRunner().invoke(cli.runtime_principal_app, ["bootstrap", "--help"])
@@ -741,6 +741,36 @@ def test_public_permission_leak_rejects_binding(
     with pytest.raises(rp.RuntimePrincipalError, match=f"forbidden effective {kind}"):
         rp.bind_runtime_principal(cfg, apply=True, receipt_path=receipt)
     assert not receipt.with_name("leak.result.json").exists()
+
+
+def test_registered_binding_preview_leaves_no_receipt(
+    cfg, catalog, monkeypatch, tmp_path
+):
+    from daylily_tapdb.cli import framework_app
+
+    monkeypatch.setattr(cli, "get_db_config", lambda: cfg)
+    install_connection(monkeypatch, catalog)
+    receipt = tmp_path / "preview.json"
+    preview = CliRunner().invoke(
+        framework_app,
+        [
+            "--json",
+            "--dry-run",
+            "db",
+            "runtime-principal",
+            "bind",
+            "--receipt",
+            str(receipt),
+            "--apply",
+        ],
+    )
+    assert preview.exit_code == 0, preview.output
+    assert json.loads(preview.stdout)["operation"] == "bind"
+    assert not receipt.exists()
+    with pytest.raises(rp.RuntimePrincipalError, match="preview"):
+        rp.bind_runtime_principal(
+            cfg, apply=True, receipt_path=receipt, preview_only=True
+        )
 
 
 def test_cli_bind_and_runtime_errors(cfg, catalog, monkeypatch, tmp_path):

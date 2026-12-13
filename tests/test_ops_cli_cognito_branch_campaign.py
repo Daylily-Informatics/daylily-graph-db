@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import subprocess
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 import typer
 import yaml
+from typer.testing import CliRunner
 
 import daylily_tapdb.cli.cognito as cognito
 from daylily_tapdb.cli.db import Environment
@@ -31,14 +34,12 @@ def _setup_kwargs(**updates):
         client_name="tapdb",
         profile="profile",
         region="us-west-2",
-        domain_prefix=None,
+        domain_prefix="login",
         attach_domain=True,
-        port=8911,
-        callback_path="/auth/callback",
-        callback_url=None,
+        callback_url="https://localhost:8911/auth/callback",
         logout_url=None,
         autoprovision=True,
-        generate_secret=False,
+        secret_file=None,
         oauth_flows="code",
         scopes="openid,email",
         idps="COGNITO",
@@ -165,61 +166,73 @@ def test_write_binding_requires_file_and_full_identity(
         )
 
 
-def test_daycog_subprocess_success_failure_and_printing(
+def test_daycog_uses_selected_file_and_preserves_native_prompt(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
-    selected = tmp_path / "auth.yaml"
+    selected = tmp_path / "native auth.yaml"
     monkeypatch.setattr(cognito, "_daycog_config_path", lambda: selected)
-    calls: list[list[str]] = []
+    calls = []
 
-    def _run(cmd, **_kwargs):
-        calls.append(cmd)
+    def run(cmd, **kwargs):
+        calls.append((cmd, kwargs))
         return SimpleNamespace(returncode=0, stdout=" output \n", stderr="")
 
-    monkeypatch.setattr(cognito.subprocess, "run", _run)
-    assert cognito._run_daycog(["status"], env={"A": "B"}) == "output"
-    assert calls == [["daycog", "--config", str(selected), "status"]]
-    cognito._run_daycog_printing(["status"])
+    monkeypatch.setattr(cognito.subprocess, "run", run)
+    assert cognito._run_daycog(["list-pools"]) == "output"
+    assert calls[0][0] == [
+        sys.executable,
+        "-m",
+        "daylily_auth_cognito.cli.main",
+        "--config",
+        str(selected),
+        "list-pools",
+    ]
+    assert calls[0][1]["stdout"] == subprocess.PIPE
+    cognito._run_daycog_printing(["remove-app", "--client-id", "selected"])
+    assert calls[-1][1]["stdout"] is None
+    cognito._run_daycog_printing(["remove-app", "--client-id", "selected", "--force"])
+    assert calls[-1][1]["stdout"] == subprocess.PIPE
 
+
+def test_daycog_failure_retains_exit_status_without_credential_details(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    messages = []
+    monkeypatch.setattr(cognito.ccyo_out, "error", messages.append)
+    monkeypatch.setattr(cognito, "_daycog_config_path", lambda: tmp_path / "auth.yaml")
     monkeypatch.setattr(
         cognito.subprocess,
         "run",
-        lambda *_a, **_k: SimpleNamespace(returncode=3, stdout="", stderr="bad"),
+        lambda *_a, **_k: SimpleNamespace(
+            returncode=3, stdout="private output", stderr="private diagnostic"
+        ),
     )
-    with pytest.raises(RuntimeError, match="bad"):
-        cognito._run_daycog(["status"])
-    monkeypatch.setattr(
-        cognito.subprocess,
-        "run",
-        lambda *_a, **_k: SimpleNamespace(returncode=4, stdout="", stderr=""),
-    )
-    with pytest.raises(RuntimeError, match=r"daycog failed \(4\)"):
-        cognito._run_daycog(["status"])
-    monkeypatch.setattr(cognito, "_run_daycog", lambda *_a, **_k: "")
-    cognito._run_daycog_printing(["quiet"])
+    with pytest.raises(typer.Exit) as failed:
+        cognito._run_daycog(["auth-config", "create"])
+    assert failed.value.exit_code == 3
+    assert messages == ["daycog auth-config create failed (exit 3)."]
 
 
-def test_build_setup_args_all_false_options() -> None:
+def test_build_setup_args_all_false_options(monkeypatch) -> None:
+    monkeypatch.setattr(cognito, "get_db_config", lambda: {"ui_port": "8911"})
     args = cognito._build_daycog_setup_args(
         command="setup",
         selected_pool_name="pool",
         region="us-west-2",
         domain_prefix=None,
         attach_domain=False,
-        port=8911,
-        callback_path="callback",
         oauth_flows="code",
         scopes="openid",
         idps="COGNITO",
         password_min_length=8,
         mfa="off",
-        profile=None,
-        client_name=None,
+        profile="profile",
+        client_name="tapdb",
         callback_url="https://remote/callback",
         logout_url="https://remote/logout",
         autoprovision=False,
-        generate_secret=False,
+        secret_file=None,
         require_uppercase=False,
         require_lowercase=False,
         require_numbers=False,
@@ -231,7 +244,8 @@ def test_build_setup_args_all_false_options() -> None:
     assert "--no-require-lowercase" in args
     assert "--no-require-numbers" in args
     assert "--require-symbols" in args
-    assert "--profile" not in args
+    assert "--profile" in args
+    assert "--autoprovision" not in args
 
 
 def test_finalize_setup_binding_success_and_errors(
@@ -278,15 +292,14 @@ def test_bound_and_pool_context_resolution(
         with pytest.raises(RuntimeError, match=key):
             cognito._resolve_bound_daycog_config(Environment.target)
         target[key] = original
-    pool, path, loaded, env = cognito._resolve_bound_daycog_config(Environment.target)
+    pool, path, loaded = cognito._resolve_bound_daycog_config(Environment.target)
     assert (pool, path, loaded) == ("pool-id", selected, values)
-    assert env is not cognito.os.environ
     assert cognito._resolve_pool_command_context(
         Environment.target, pool_name="explicit"
-    ) == ("explicit", None, "us-west-2", "profile")
+    ) == ("explicit", "us-west-2", "profile")
     assert cognito._resolve_pool_command_context(
         Environment.target, pool_name="explicit", region="other"
-    ) == ("explicit", None, "other", "profile")
+    ) == ("explicit", "other", "profile")
     for key, option in (("COGNITO_REGION", "--region"), ("AWS_PROFILE", "--profile")):
         with monkeypatch.context() as scoped:
             scoped.delitem(values, key)
@@ -369,80 +382,73 @@ def test_required_client_and_actor_failures(
 
 
 @pytest.mark.parametrize("command", ["setup", "setup-with-google"])
-def test_setup_input_validation(command: str, monkeypatch: pytest.MonkeyPatch) -> None:
-    function = (
-        cognito.cognito_setup
-        if command == "setup"
-        else cognito.cognito_setup_with_google
-    )
+@pytest.mark.parametrize(
+    ("changes", "reason"),
+    [
+        ({"region": " "}, "--region"),
+        ({"profile": ""}, "--profile"),
+        ({"domain_prefix": None}, "--domain-prefix"),
+        ({"client_name": "other"}, "--client-name"),
+        ({"callback_url": ""}, "--callback-url"),
+        ({"callback_url": "https://localhost:9000/return"}, "port 9000"),
+        ({"secret_file": Path("relative")}, "--secret-file"),
+    ],
+)
+def test_invalid_setup_stops_before_provisioning(
+    command, changes, reason, tmp_path, monkeypatch
+):
     monkeypatch.setattr(cognito, "get_db_config", lambda: {"ui_port": "8911"})
-    kwargs = _setup_kwargs(region=None)
+    monkeypatch.setattr(cognito, "_run_daycog", lambda *_: pytest.fail("remote write"))
+    kwargs = _setup_kwargs(**changes)
+    function = cognito.cognito_setup
     if command == "setup-with-google":
+        function = cognito.cognito_setup_with_google
         kwargs.update(
-            google_client_id=None,
-            google_client_secret=None,
-            google_client_json=None,
-            google_scopes="",
+            google_client_json=tmp_path / "web.json",
+            attribute_map="email=email",
+            google_scopes="openid",
         )
-    with pytest.raises(RuntimeError, match="region"):
-        function(**kwargs)
-
-    kwargs.update(region="r", port=9000)
-    with pytest.raises(typer.Exit):
-        function(**kwargs)
-
-    kwargs.update(port=None, client_name="wrong")
-    with pytest.raises(typer.Exit):
+    with pytest.raises(typer.BadParameter, match=reason):
         function(**kwargs)
 
 
-def test_setup_success_variants(monkeypatch: pytest.MonkeyPatch) -> None:
-    calls: list[list[str]] = []
-    finalized: list[dict[str, str]] = []
+def test_setup_binds_only_the_registered_callback_and_file_destinations(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls = []
+    finalized = []
     monkeypatch.setattr(cognito, "get_db_config", lambda: {"ui_port": "8911"})
+    monkeypatch.setattr(cognito, "_run_daycog", calls.append)
     monkeypatch.setattr(
-        cognito, "_run_daycog", lambda args, **_k: calls.append(args) or ""
+        cognito, "_finalize_setup_binding", lambda **kw: finalized.append(kw)
     )
-    monkeypatch.setattr(
-        cognito, "_finalize_setup_binding", lambda **kwargs: finalized.append(kwargs)
-    )
-    cognito.cognito_setup(**_setup_kwargs(client_name=None, port=None))
-    assert calls[-1][0] == "setup"
-    assert calls[-1][1:3] == ["--name", "pool"]
+    cognito.cognito_setup(**_setup_kwargs())
+    assert calls[-1][:3] == ["setup", "--name", "pool"]
+    assert "--port" not in calls[-1] and "--callback-path" not in calls[-1]
+    assert "--secret-file" not in calls[-1]
     assert finalized[-1] == {"selected_client_name": "tapdb", "region": "us-west-2"}
-
-    google = _setup_kwargs(
-        pool_name="pool",
-        client_name=None,
-        google_client_id="gid",
-        google_client_secret="secret",
-        google_client_json="client.json",
-        google_scopes="openid",
+    secret_file = tmp_path / "client-secret"
+    google_client = tmp_path / "web.json"
+    cognito.cognito_setup_with_google(
+        **_setup_kwargs(
+            google_client_json=google_client,
+            attribute_map="email=email",
+            google_scopes="openid",
+            secret_file=secret_file,
+        )
     )
-    cognito.cognito_setup_with_google(**google)
-    assert calls[-1][0] == "setup-with-google"
-    assert calls[-1][-8:] == [
-        "--google-client-id",
-        "gid",
-        "--google-client-secret",
-        "secret",
+    args = calls[-1]
+    assert args[0] == "setup-with-google"
+    assert args[args.index("--secret-file") + 1] == str(secret_file)
+    assert args[-6:] == [
         "--google-client-json",
-        "client.json",
+        str(google_client),
+        "--attribute-map",
+        "email=email",
         "--google-scopes",
         "openid",
     ]
-
-    google.update(
-        pool_name="pool",
-        client_name="tapdb",
-        port=8911,
-        google_client_id=None,
-        google_client_secret=None,
-        google_client_json=None,
-        google_scopes="",
-    )
-    cognito.cognito_setup_with_google(**google)
-    assert "--google-scopes" not in calls[-1]
+    assert len(finalized) == 2
 
 
 def test_status_variants(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -467,203 +473,139 @@ def test_status_variants(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Non
     cognito.cognito_status()
 
 
-def test_pool_and_app_commands_render_all_options(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    calls: list[tuple[list[str], object]] = []
-    monkeypatch.setattr(
-        cognito,
-        "_resolve_pool_command_context",
-        lambda *_a, **_k: ("pool", {"BOUND": "1"}, "region", "profile"),
-    )
-    monkeypatch.setattr(
-        cognito,
-        "_run_daycog_printing",
-        lambda args, env=None: calls.append((args, env)),
-    )
-    cognito.cognito_list_pools(profile="profile", region="region")
-    cognito.cognito_list_apps(pool_name="pool", profile="profile", region="region")
-    cognito.cognito_add_app(
-        app_name="app",
-        callback_url="https://callback",
-        pool_name="pool",
-        profile="profile",
-        region="region",
-        logout_url="https://logout",
-        generate_secret=True,
-        oauth_flows="code",
-        scopes="openid",
-        idps="COGNITO",
-        read_attributes="email,name",
-        set_default=True,
-    )
-    cognito.cognito_edit_app(
-        app_name="app",
-        client_id="client",
-        new_app_name="new",
-        callback_url="https://callback",
-        logout_url="https://logout",
-        oauth_flows="code",
-        scopes="openid",
-        idps="COGNITO",
-        set_default=True,
-        pool_name="pool",
-        profile="profile",
-        region="region",
-    )
-    cognito.cognito_remove_app(
-        app_name="app",
-        client_id="client",
-        pool_name="pool",
-        profile="profile",
-        region="region",
-        force=True,
-        delete_config=False,
-    )
-    cognito.cognito_add_google_idp(
-        app_name="app",
-        client_id="client",
-        pool_name="pool",
-        profile="profile",
-        region="region",
-        google_client_id="gid",
-        google_client_secret="secret",
-        google_client_json="json",
-        scopes="openid",
-    )
-    assert len(calls) == 6
-    assert "--generate-secret" in calls[2][0]
-    assert "--read-attributes" in calls[2][0]
-    assert "--new-app-name" in calls[3][0]
-    assert "--keep-config" in calls[4][0]
-    assert "--google-client-secret" in calls[5][0]
+def test_app_commands_delegate_public_daycog_options(monkeypatch, tmp_path):
+    forwarded = []
+    monkeypatch.setattr(cognito, "_run_daycog_printing", forwarded.append)
+    pool = ["--pool-name", "selected", "--profile", "profile", "--region", "region"]
+    selectors = ["--client-id", "client"]
+    app_policy = [
+        "--read-attributes",
+        "email,name",
+        "--explicit-auth-flows",
+        "ALLOW_USER_PASSWORD_AUTH",
+        "--set-default",
+    ]
+    google = [
+        "--google-client-json",
+        str(tmp_path / "web.json"),
+        "--attribute-map",
+        "email=email",
+    ]
+    secret = ["--secret-file", str(tmp_path / "client-secret")]
+    runner = CliRunner()
+    for cmd in (
+        ["list-pools", "--profile", "profile", "--region", "region"],
+        ["list-apps", *pool],
+        [
+            "add-app",
+            *pool,
+            "--app-name",
+            "tapdb",
+            "--callback-url",
+            "https://host/callback",
+            "--logout-url",
+            "https://host/",
+            *secret,
+            *app_policy,
+        ],
+        [
+            "edit-app",
+            *pool,
+            *selectors,
+            "--new-app-name",
+            "renamed",
+            "--callback-url",
+            "https://host/callback",
+            "--logout-url",
+            "https://host/",
+            "--oauth-flows",
+            "code",
+            "--idp",
+            "COGNITO",
+            "--scopes",
+            "openid",
+            *app_policy,
+        ],
+        ["remove-app", *pool, *selectors, "--force"],
+        ["add-google-idp", *pool, *selectors, *google],
+    ):
+        result = runner.invoke(cognito.cognito_app, cmd)
+        assert result.exit_code == 0, (result.output, result.exception)
+        args = forwarded[-1]
+        assert args[0] == cmd[0]
+        for i, token in enumerate(cmd[1:], 1):
+            if token.startswith("--"):
+                assert token in args
+                if token not in ("--force", "--set-default"):
+                    assert args[args.index(token) + 1] == cmd[i + 1]
+    assert "--generate-secret" not in forwarded[2]
+    assert "--keep-config" not in forwarded[4]
+    assert "--google-client-secret" not in forwarded[5]
 
 
-def test_app_commands_minimal_and_selector_errors(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    calls: list[list[str]] = []
+@pytest.mark.parametrize("command", ["edit-app", "remove-app", "add-google-idp"])
+@pytest.mark.parametrize("selection", [[], ["--app-name", "one", "--client-id", "two"]])
+def test_app_commands_require_one_selector(monkeypatch, command, selection, tmp_path):
     monkeypatch.setattr(
-        cognito,
-        "_resolve_pool_command_context",
-        lambda *_a, **_k: ("pool", None, "region", "configured-profile"),
+        cognito, "_run_daycog", lambda *_: pytest.fail("remote mutation")
     )
-    monkeypatch.setattr(
-        cognito, "_run_daycog_printing", lambda args, env=None: calls.append(args)
-    )
-    cognito.cognito_list_pools(profile=None, region="region")
-    cognito.cognito_list_apps(pool_name="pool", profile=None, region="region")
-    cognito.cognito_add_app(
-        app_name="app",
-        callback_url="url",
-        pool_name="pool",
-        profile=None,
-        region="region",
-        logout_url=None,
-        generate_secret=False,
-        oauth_flows="code",
-        scopes="openid",
-        idps="COGNITO",
-        read_attributes=None,
-        set_default=False,
-    )
-    cognito.cognito_edit_app(
-        app_name="app",
-        client_id=None,
-        new_app_name=None,
-        callback_url=None,
-        logout_url=None,
-        oauth_flows=None,
-        scopes=None,
-        idps=None,
-        set_default=False,
-        pool_name="pool",
-        profile=None,
-        region="region",
-    )
-    cognito.cognito_remove_app(
-        app_name=None,
-        client_id="client",
-        pool_name="pool",
-        profile=None,
-        region="region",
-        force=False,
-        delete_config=True,
-    )
-    cognito.cognito_add_google_idp(
-        app_name=None,
-        client_id="client",
-        pool_name="pool",
-        profile=None,
-        region="region",
-        google_client_id=None,
-        google_client_secret=None,
-        google_client_json=None,
-        scopes="openid",
-    )
-    assert all("configured-profile" in args for args in calls)
+    args = [command, "--pool-name", "pool", *selection]
+    if command == "add-google-idp":
+        args.extend(
+            [
+                "--google-client-json",
+                str(tmp_path / "web.json"),
+                "--attribute-map",
+                "email=email",
+            ]
+        )
+    result = CliRunner().invoke(cognito.cognito_app, args)
+    assert result.exit_code == 2
+    assert "exactly one" in result.output
 
-    for function, kwargs in [
-        (
-            cognito.cognito_edit_app,
-            dict(
-                app_name=None,
-                client_id=None,
-                new_app_name=None,
-                callback_url=None,
-                logout_url=None,
-                oauth_flows=None,
-                scopes=None,
-                idps=None,
-                set_default=False,
-                pool_name="pool",
-                profile=None,
-                region="r",
-            ),
-        ),
-        (
-            cognito.cognito_remove_app,
-            dict(
-                app_name=None,
-                client_id=None,
-                pool_name="pool",
-                profile=None,
-                region="r",
-                force=False,
-                delete_config=True,
-            ),
-        ),
-        (
-            cognito.cognito_add_google_idp,
-            dict(
-                app_name=None,
-                client_id=None,
-                pool_name="pool",
-                profile=None,
-                region="r",
-                google_client_id=None,
-                google_client_secret=None,
-                google_client_json=None,
-                scopes="openid",
-            ),
-        ),
-    ]:
-        with pytest.raises(typer.Exit):
-            function(**kwargs)
+
+def test_bound_profile_and_minimal_management_options(monkeypatch, tmp_path):
+    calls = []
+    monkeypatch.setattr(cognito, "_load_daycog_config", lambda: _ctx_values())
+    monkeypatch.setattr(cognito, "_run_daycog_printing", calls.append)
+    runner = CliRunner()
+    for args in (
+        ["list-pools"],
+        ["list-apps", "--pool-name", "pool"],
+        [
+            "add-app",
+            "--pool-name",
+            "pool",
+            "--app-name",
+            "tapdb",
+            "--callback-url",
+            "https://host/callback",
+        ],
+        ["edit-app", "--pool-name", "pool", "--app-name", "tapdb"],
+        ["remove-app", "--pool-name", "pool", "--app-name", "tapdb"],
+        [
+            "add-google-idp",
+            "--pool-name",
+            "pool",
+            "--app-name",
+            "tapdb",
+            "--google-client-json",
+            str(tmp_path / "web.json"),
+            "--attribute-map",
+            "email=email",
+        ],
+    ):
+        result = runner.invoke(cognito.cognito_app, args)
+        assert result.exit_code == 0, (result.output, result.exception)
+        assert calls[-1][calls[-1].index("--profile") + 1] == "profile"
+        assert calls[-1][calls[-1].index("--region") + 1] == "us-west-2"
 
 
 def test_config_fix_flow_and_add_user_branches(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, attributed_write
 ) -> None:
     calls: list[list[str]] = []
-    monkeypatch.setattr(
-        cognito,
-        "_resolve_pool_command_context",
-        lambda *_a, **_k: ("pool", {"BOUND": "1"}, "region", "profile"),
-    )
-    monkeypatch.setattr(
-        cognito, "_run_daycog_printing", lambda args, env=None: calls.append(args)
-    )
+    monkeypatch.setattr(cognito, "_run_daycog_printing", calls.append)
     cognito.cognito_config_print()
     cognito.cognito_config_create(
         pool_name="pool",
@@ -697,17 +639,17 @@ def test_config_fix_flow_and_add_user_branches(
     monkeypatch.setattr(
         cognito,
         "_resolve_bound_daycog_config",
-        lambda _env: ("pool-id", "ctx", _ctx_values(), {"A": "B"}),
+        lambda _env: ("pool-id", "ctx", _ctx_values()),
     )
     cognito.cognito_fix_auth_flows()
 
     with pytest.raises(typer.Exit):
         cognito.cognito_add_user(
             email="user@example.com",
-            password="pw",
+            password_file=tmp_path / "password",
             role="owner",
             display_name=None,
-            no_verify=True,
+            email_verified=True,
         )
 
     monkeypatch.setattr(
@@ -718,21 +660,19 @@ def test_config_fix_flow_and_add_user_branches(
     with pytest.raises(typer.Exit):
         cognito.cognito_add_user(
             email="user@example.com",
-            password="pw",
+            password_file=tmp_path / "password",
             role="user",
             display_name=None,
-            no_verify=True,
+            email_verified=True,
         )
 
     monkeypatch.setattr(
         cognito,
         "_resolve_bound_daycog_config",
-        lambda _env: ("pool-id", "ctx", _ctx_values(), {"A": "B"}),
+        lambda _env: ("pool-id", "ctx", _ctx_values()),
     )
     daycog_calls: list[list[str]] = []
-    monkeypatch.setattr(
-        cognito, "_run_daycog", lambda args, env=None: daycog_calls.append(args) or ""
-    )
+    monkeypatch.setattr(cognito, "_run_daycog", daycog_calls.append)
 
     def ensure_actor(_environment, **kwargs):
         assert kwargs["attribution"] is attributed_write
@@ -741,26 +681,38 @@ def test_config_fix_flow_and_add_user_branches(
     monkeypatch.setattr(cognito, "_daycog_config_path", lambda: tmp_path / "daycog")
     with pytest.raises(typer.BadParameter, match="Email is required"):
         cognito.cognito_add_user(
-            email=" ", password="pw", role="user", display_name=None, no_verify=False
+            email=" ",
+            password_file=tmp_path / "password",
+            role="user",
+            display_name=None,
+            email_verified=False,
         )
     assert not daycog_calls
     cognito.cognito_add_user(
         email=" USER@EXAMPLE.COM ",
-        password="pw",
+        password_file=tmp_path / "password",
         role="admin",
         display_name="User",
-        no_verify=True,
+        email_verified=True,
     )
     cognito.cognito_add_user(
         email="user2@example.com",
-        password="pw",
+        password_file=tmp_path / "password",
         role="user",
         display_name=None,
-        no_verify=False,
+        email_verified=False,
     )
     assert daycog_calls[0][:2] == ["add-user", "user@example.com"]
-    assert "--no-verify" in daycog_calls[0]
-    assert "--no-verify" not in daycog_calls[1]
+    assert daycog_calls[0][2:] == [
+        "--email-verified",
+        "--password-file",
+        str(tmp_path / "password"),
+    ]
+    assert daycog_calls[1][2:] == [
+        "--email-unverified",
+        "--password-file",
+        str(tmp_path / "password"),
+    ]
 
     monkeypatch.setattr(
         cognito,
@@ -770,22 +722,139 @@ def test_config_fix_flow_and_add_user_branches(
     with pytest.raises(typer.Exit):
         cognito.cognito_add_user(
             email="user@example.com",
-            password="pw",
+            password_file=tmp_path / "password",
             role="user",
             display_name=None,
-            no_verify=False,
+            email_verified=False,
         )
 
 
-def test_add_user_requires_authenticated_operator_before_daycog(monkeypatch):
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        ["add-user", "user@example.org", "--email-unverified"],
+        ["add-user", "user@example.org", "--password-file", "/private/password"],
+        [
+            "add-user",
+            "user@example.org",
+            "--email-verified",
+            "--password-file",
+            "relative",
+        ],
+        ["add-user", "user@example.org", "--password", "unused", "--email-verified"],
+        [
+            "add-user",
+            "user@example.org",
+            "--password-file",
+            "/private/password",
+            "--no-verify",
+        ],
+        [
+            "setup",
+            "--pool-name",
+            "pool",
+            "--region",
+            "region",
+            "--profile",
+            "profile",
+            "--no-attach-domain",
+        ],
+        [
+            "add-google-idp",
+            "--pool-name",
+            "pool",
+            "--client-id",
+            "selected",
+            "--google-client-json",
+            "/private/web.json",
+        ],
+        [
+            "add-google-idp",
+            "--pool-name",
+            "pool",
+            "--client-id",
+            "selected",
+            "--attribute-map",
+            "email=email",
+            "--google-client-json",
+            "relative",
+        ],
+        [
+            "add-google-idp",
+            "--pool-name",
+            "pool",
+            "--client-id",
+            "selected",
+            "--attribute-map",
+            "email=email",
+            "--google-client-secret",
+            "unused",
+        ],
+    ],
+)
+def test_missing_or_retired_credentials_fail_before_daycog(
+    monkeypatch, arguments, attributed_write
+):
+    monkeypatch.setattr(cognito, "_load_daycog_config", lambda: _ctx_values())
+    monkeypatch.setattr(
+        cognito,
+        "_resolve_bound_daycog_config",
+        lambda _env: ("pool-id", "ctx", _ctx_values()),
+    )
+    monkeypatch.setattr(cognito, "_run_daycog", lambda *_: pytest.fail("remote write"))
+    result = CliRunner().invoke(cognito.cognito_app, arguments)
+    assert result.exit_code == 2, (result.output, result.exception)
+
+
+@pytest.mark.parametrize("verification", ["--email-verified", "--email-unverified"])
+def test_daycog_user_failure_does_not_provision_actor(
+    monkeypatch, tmp_path, attributed_write, verification
+):
+    password_file = str(tmp_path / "temporary password")
+    monkeypatch.setattr(
+        cognito,
+        "_resolve_bound_daycog_config",
+        lambda _env: ("pool-id", "ctx", _ctx_values()),
+    )
+
+    def fail_native(args):
+        assert args == [
+            "add-user",
+            "user@example.org",
+            verification,
+            "--password-file",
+            password_file,
+        ]
+        raise typer.Exit(3)
+
+    monkeypatch.setattr(cognito, "_run_daycog", fail_native)
+    monkeypatch.setattr(
+        cognito,
+        "_ensure_actor_user_row",
+        lambda *_a, **_k: pytest.fail("local write after failed remote operation"),
+    )
+    result = CliRunner().invoke(
+        cognito.cognito_app,
+        [
+            "add-user",
+            "USER@example.org",
+            verification,
+            "--password-file",
+            password_file,
+        ],
+    )
+    assert result.exit_code == 3, (result.output, result.exception)
+
+
+def test_add_user_requires_authenticated_operator_before_daycog(monkeypatch, tmp_path):
     monkeypatch.setattr(cognito, "invocation_attribution", lambda: None)
     with pytest.raises(typer.BadParameter, match="--attribution"):
         cognito.cognito_add_user(
             email="new@example.com",
-            password="pw",
+            password_file=tmp_path / "password",
             role="user",
             display_name=None,
-            no_verify=False,
+            email_verified=False,
         )
 
 

@@ -129,6 +129,23 @@ command `db runtime-principal object-reference-access` requires an explicit
 `--template-version` and reviewed grant or revoke receipt. Revoke the old
 writer enrollment before granting a different one. Do not rewrite old links.
 
+## CLI and Cognito migration
+
+TapDB uses [CLI Core 3.0.2](https://github.com/Daylily-Informatics/cli-core-yo/blob/3.0.2/docs/migration-v3.md).
+Place global flags before the command, for example
+`tapdb --config "$TAPDB_CONFIG" --json info`. On success, read the JSON
+result from stdout. On failure, use the exit status and stderr. For commands
+that support previews, `--dry-run` returns the planned result without
+applying it or persisting a receipt. Run the explicit planning command
+without that flag when you need a durable operator receipt.
+
+The `cli` extra installs `daylily-auth-cognito[cli]==3.2.0` for
+administration. The `gui` extra pins `daylily-auth-cognito[web,cli]==3.2.0`.
+Select a flat Daycog config and use explicit callback URLs. Update scripts
+to deliver new credentials through private files and to specify the email
+verification state when adding a user. See the [TapDB command guide](daycog.md)
+and [Cognito migration guide](https://github.com/Daylily-Informatics/daylily-auth-cognito/blob/3.2.0/MIGRATING_TO_3_0_0.md).
+
 ## CLI configuration
 
 Use `tapdb --config CONFIG db-config init` for new operator-managed files and
@@ -177,10 +194,12 @@ the snapshot short and materialize the result before releasing it.
 
 ## Embedded applications
 
-Native GUI sign-ins, OAuth state and password challenges bind to the selected
-target. Users with pre-15 cookies must sign in again. Changing the database,
-schema, owner, tenant, issuance policy or Cognito pool/client also requires
-a fresh sign-in. Rotating a password alone does not select a new target.
+Native GUI login is deferred in this candidate. Keep existing deployments
+on their current release. The migration must bind sign-ins, OAuth state
+and password challenges to the selected target and require a fresh sign-in
+for old cookies or a change in database, schema, owner, tenant, issuance
+policy or Cognito pool/client. Password rotation alone keeps the same target.
+
 Host applications keep their own sign-in flow. Provide an active host
 identity with access to the configured tenant.
 

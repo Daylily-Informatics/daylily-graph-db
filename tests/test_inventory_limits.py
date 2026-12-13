@@ -229,7 +229,7 @@ def test_native_config_update_sets_validated_inventory_policy(tmp_path, monkeypa
 
     from daylily_tapdb.cli import context, framework_app
     from daylily_tapdb.cli.db_config import get_db_config
-    from tests.test_cli_registry_v2 import _write_config
+    from tests.test_cli_registry import _write_config
 
     parent = _write_config(tmp_path / "parent" / "tapdb.yaml")
     config = _write_config(tmp_path / "child" / "tapdb.yaml")
@@ -266,7 +266,7 @@ def test_embedded_invocation_returns_to_parent_target_on_success_and_failure(
     from typer.testing import CliRunner
 
     from daylily_tapdb.cli import app, context, framework_app
-    from tests.test_cli_registry_v2 import _write_config
+    from tests.test_cli_registry import _write_config
 
     parent = _write_config(tmp_path / "parent" / "tapdb.yaml")
     child = _write_config(tmp_path / "child" / "tapdb.yaml")
@@ -274,7 +274,8 @@ def test_embedded_invocation_returns_to_parent_target_on_success_and_failure(
     runner = CliRunner()
     outer = runner.invoke(framework_app, ["--config", str(parent), "--json", "version"])
     assert outer.exit_code == 0, outer.output
-    parent_runtime = runtime.get_context()
+    with pytest.raises(runtime.ContextNotInitializedError):
+        runtime.get_context()
     for command, success in (
         (["version"], True),
         (["config", "update", "--clear", "invalid"], False),
@@ -282,7 +283,8 @@ def test_embedded_invocation_returns_to_parent_target_on_success_and_failure(
         inner = runner.invoke(app, ["--config", str(child), *command])
         assert (inner.exit_code == 0) is success
         assert context.active_config_path() == parent
-        assert runtime.get_context() == parent_runtime
+        with pytest.raises(runtime.ContextNotInitializedError):
+            runtime.get_context()
 
 
 def test_source_contract_accepts_exact_prerelease_version(monkeypatch):

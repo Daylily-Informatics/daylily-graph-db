@@ -6,7 +6,7 @@ import pytest
 from cli_core_yo.app import run
 
 from daylily_tapdb.cli import db, spec
-from tests.test_cli_registry_v2 import _write_config
+from tests.test_cli_registry import _write_config
 
 
 @pytest.mark.parametrize("global_flag", [False, True])

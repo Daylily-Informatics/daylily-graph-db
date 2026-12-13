@@ -129,7 +129,7 @@ def test_uncertain_reconciliation_requires_the_owning_attempt(run, tmp_path, inv
 def prepared_definition(tmp_path, attributed_write):
     import sys
 
-    from tests.test_cli_registry_v2 import _write_config
+    from tests.test_cli_registry import _write_config
 
     config = _write_config(tmp_path / "tapdb.yaml")
     attribution = tmp_path / "operator.json"
