@@ -569,8 +569,8 @@ def gui_server(monkeypatch):
     monkeypatch.setattr(
         router_mod,
         "_readiness_payload",
-        lambda config_path: {
-            "ready": True,
+        lambda *, config_path, username: {
+            "ready": username == "browser@example.com",
             "config_path": config_path,
             "client_id": "browser",
             "issuance_profile": {"version": 1, "mode": "canonical"},
