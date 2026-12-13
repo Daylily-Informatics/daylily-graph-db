@@ -22,7 +22,7 @@ from daylily_tapdb.external_references import _is_xrf_coordinates
 from daylily_tapdb.factory import IdentityScope, InstanceFactory
 from daylily_tapdb.models.instance import generic_instance
 from daylily_tapdb.models.lineage import generic_instance_lineage
-from daylily_tapdb.revisions import lock_records, require_revision, apply_guarded_fields
+from daylily_tapdb.revisions import apply_guarded_fields, lock_records, require_revision
 from daylily_tapdb.services.object_operations import ObjectSelector, resolve_object
 from daylily_tapdb.templates.manager import TemplateManager
 
@@ -69,11 +69,13 @@ class HistoryService:
 
     def _scope(self) -> dict[str, Any]:
         row = (
-            self.session.execute(text("""SELECT current_database() AS database,
+            self.session.execute(
+                text("""SELECT current_database() AS database,
             current_schema() AS schema, tapdb_current_domain_code() AS domain,
             tapdb_current_owner_repo_name() AS owner, tapdb_current_tenant_id()::text AS tenant,
             tapdb_allowed_tenant_ids()::text AS tenants,
-            (SELECT epoch::text FROM tapdb_history_epoch WHERE active) AS epoch"""))
+            (SELECT epoch::text FROM tapdb_history_epoch WHERE active) AS epoch""")
+            )
             .mappings()
             .one()
         )
@@ -227,10 +229,14 @@ class HistoryService:
         selected_epoch = str(UUID(epoch)) if epoch is not None else scope["epoch"]
         rows = (
             self.session.execute(
-                text("""SELECT json_addl FROM """ + _HISTORY_ROWS + """
+                text(
+                    """SELECT json_addl FROM """
+                    + _HISTORY_ROWS
+                    + """
             WHERE rel_table_name=:table AND rel_table_euid_fk=:euid
               AND json_addl->>'epoch'=:epoch AND (CASE WHEN json_addl->>'format' IN ('tapdb.revision/v1','tapdb.adoption/v1') THEN json_addl->>'revision' END)::bigint=:revision
-              AND json_addl->>'format' IN ('tapdb.revision/v1','tapdb.adoption/v1')"""),
+              AND json_addl->>'format' IN ('tapdb.revision/v1','tapdb.adoption/v1')"""
+                ),
                 {
                     "table": _TABLES[record_type],
                     "euid": euid,

@@ -13,12 +13,16 @@ from typing import Generator, Optional
 from sqlalchemy import create_engine, event, text
 from sqlalchemy.engine import URL, Engine
 from sqlalchemy.orm import Session, sessionmaker
-from daylily_tapdb.issuance import IssuanceProfile, install_engine_profile, profile_from_config
 
 from daylily_tapdb.aurora.connection import AuroraConnectionBuilder
 from daylily_tapdb.cli.db_config import (
     get_admin_settings,
     get_db_config,
+)
+from daylily_tapdb.issuance import (
+    IssuanceProfile,
+    install_engine_profile,
+    profile_from_config,
 )
 from daylily_tapdb.security_context import (
     Attribution,
@@ -136,7 +140,10 @@ class RuntimeDBConnection:
 
     @contextmanager
     def session_scope(
-        self, commit: bool = False, *, isolation_level: str | None = None,
+        self,
+        commit: bool = False,
+        *,
+        isolation_level: str | None = None,
         read_only: bool = False,
     ) -> Generator[Session, None, None]:
         session = self._bundle.SessionFactory()

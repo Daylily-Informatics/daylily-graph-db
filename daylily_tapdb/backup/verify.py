@@ -2143,8 +2143,8 @@ def _finalize_restored_target(
         with connection.begin():
             from daylily_tapdb.audit_storage import (
                 audit_writer_install_sql,
-                grant_audit_sequences,
                 enforce_audit_read_grants,
+                grant_audit_sequences,
             )
 
             history_present = connection.execute(

@@ -11,6 +11,7 @@ from daylily_tapdb.cli.db_config import get_db_config
 from daylily_tapdb.runtime_principal import (
     bind_runtime_principal,
     bootstrap_runtime_principal,
+    set_object_reference_access,
     set_runtime_identity_access,
 )
 
@@ -65,13 +66,47 @@ def identity_access(
     """
     try:
         result = set_runtime_identity_access(
-            get_db_config(), user_uid=user_uid, user_euid=user_euid,
-            enabled=enabled, reason=reason, receipt_path=receipt, apply=_apply(apply),
+            get_db_config(),
+            user_uid=user_uid,
+            user_euid=user_euid,
+            enabled=enabled,
+            reason=reason,
+            receipt_path=receipt,
+            apply=_apply(apply),
         )
     except Exception as exc:
         from daylily_tapdb.runtime_principal import RuntimePrincipalError
-        message = str(exc) if isinstance(exc, RuntimePrincipalError) else type(exc).__name__
+
+        message = (
+            str(exc) if isinstance(exc, RuntimePrincipalError) else type(exc).__name__
+        )
         raise typer.BadParameter(f"Runtime identity access failed: {message}") from None
+    typer.echo(json.dumps(result, indent=2, sort_keys=True))
+
+
+@runtime_principal_app.command("object-reference-access")
+def object_reference_access(
+    enabled: bool = typer.Option(..., "--grant/--revoke"),
+    reason: str = typer.Option(..., "--reason"),
+    receipt: Path = typer.Option(..., "--receipt"),
+    apply: bool = typer.Option(False, "--apply"),
+) -> None:
+    """Plan or apply registration of canonical object references by the bound runtime."""
+    from daylily_tapdb.runtime_principal import RuntimePrincipalError
+
+    try:
+        result = set_object_reference_access(
+            get_db_config(),
+            enabled=enabled,
+            reason=reason,
+            receipt_path=receipt,
+            apply=_apply(apply),
+        )
+    except Exception as exc:
+        message = (
+            str(exc) if isinstance(exc, RuntimePrincipalError) else type(exc).__name__
+        )
+        raise typer.BadParameter(f"Object-reference access failed: {message}") from None
     typer.echo(json.dumps(result, indent=2, sort_keys=True))
 
 

@@ -9,11 +9,11 @@ from uuid import UUID
 
 from sqlalchemy import select
 
-from daylily_tapdb.revisions import lock_records, require_revision, apply_guarded_fields
 from daylily_tapdb.external_references import _is_xrf_coordinates
 from daylily_tapdb.models.instance import generic_instance
 from daylily_tapdb.models.lineage import generic_instance_lineage
 from daylily_tapdb.models.template import generic_template
+from daylily_tapdb.revisions import apply_guarded_fields, lock_records, require_revision
 from daylily_tapdb.validation.governance import create_repair_record
 
 RECORD_MODELS = {
@@ -232,7 +232,8 @@ def _reject_saved_definition_mutation(obj: Any, record_type: str) -> None:
     from daylily_tapdb.services.saved_queries import is_saved_definition
 
     if is_saved_definition(obj) or (
-        record_type == "lineage" and (
+        record_type == "lineage"
+        and (
             is_saved_definition(obj.parent_instance)
             or is_saved_definition(obj.child_instance)
         )
@@ -283,7 +284,12 @@ def update_object(
         if getattr(obj, field, None) != value
     }
     if not dry_run:
-        apply_guarded_fields(session,obj,{field:change["new"] for field,change in delta.items()},expected_revision=expected_revision)
+        apply_guarded_fields(
+            session,
+            obj,
+            {field: change["new"] for field, change in delta.items()},
+            expected_revision=expected_revision,
+        )
     return _mutation_receipt(
         operation="update",
         selector=selector,
@@ -357,7 +363,9 @@ def soft_delete_object(
     if getattr(obj, "is_deleted", False):
         raise ValueError("object is already soft-deleted")
     if not dry_run:
-        apply_guarded_fields(session,obj,{"is_deleted":True},expected_revision=expected_revision)
+        apply_guarded_fields(
+            session, obj, {"is_deleted": True}, expected_revision=expected_revision
+        )
     return _mutation_receipt(
         operation="soft-delete",
         selector=selector,

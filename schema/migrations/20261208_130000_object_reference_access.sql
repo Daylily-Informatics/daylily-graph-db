@@ -1,0 +1,9 @@
+-- Install the opt-in native reference policy. Enrollment is a separate
+-- runtime-principal operation by the schema operator.
+-- tapdb-allow-new-table: tapdb_object_reference_access
+-- tapdb-allow-schema: tapdb_object_reference_access
+-- tapdb-allow-schema: generic_template
+-- tapdb-allow-schema: tapdb_runtime_principal_scope
+-- tapdb-allow-schema: generic_instance
+-- tapdb-allow-schema: audit_log
+-- tapdb-include: ../object_reference_access.sql

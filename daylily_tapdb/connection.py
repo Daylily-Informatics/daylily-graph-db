@@ -49,13 +49,12 @@ from sqlalchemy.ext.automap import automap_base
 from sqlalchemy.orm import Session, sessionmaker
 
 from daylily_tapdb.issuance import IssuanceProfile, install_engine_profile
-
 from daylily_tapdb.security_context import (
     Attribution,
-    invocation_attribution,
     TapdbTransactionContext,
     apply_transaction_context,
     assert_operator_role,
+    invocation_attribution,
     is_postgresql_session,
 )
 
@@ -152,7 +151,8 @@ class TAPDBConnection:
         self.logger = logging.getLogger(__name__ + ".TAPDBConnection")
 
         self.issuance_profile = (
-            issuance_profile if isinstance(issuance_profile, IssuanceProfile)
+            issuance_profile
+            if isinstance(issuance_profile, IssuanceProfile)
             else IssuanceProfile.from_mapping(issuance_profile)
         )
 
@@ -367,7 +367,9 @@ class TAPDBConnection:
             tenant_id=self.tenant_id,
             additional_tenant_ids=self.additional_tenant_ids,
             actor=self.app_username,
-            attribution=self.attribution if self.attribution is not None else invocation_attribution(),
+            attribution=self.attribution
+            if self.attribution is not None
+            else invocation_attribution(),
             allow_global_rows=self.allow_global_rows,
         )
 

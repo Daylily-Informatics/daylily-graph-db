@@ -6,14 +6,21 @@ second history store. Executors are explicitly registered Python services.
 
 from __future__ import annotations
 
+import json
 from collections.abc import Callable, Mapping
 from copy import deepcopy
 from dataclasses import dataclass
-import json
 from typing import Annotated, Any, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, JsonValue, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    JsonValue,
+    field_validator,
+    model_validator,
+)
 from sqlalchemy import select
 
 from daylily_tapdb.euid import validate_euid
@@ -31,11 +38,25 @@ QUERY_VARIANT = "saved_query_variant_of"
 VIEW_VARIANT = "saved_view_variant_of"
 VIEW_QUERY = "saved_view_of_query"
 RELATIONSHIPS = frozenset({QUERY_VARIANT, VIEW_VARIANT, VIEW_QUERY})
-_FORBIDDEN_FIELDS = frozenset({
-    "sql", "statement", "query_text", "credentials", "credential", "password",
-    "secret", "access_token", "refresh_token", "api_key", "authorization",
-    "cookie", "headers", "connection_string", "dsn",
-})
+_FORBIDDEN_FIELDS = frozenset(
+    {
+        "sql",
+        "statement",
+        "query_text",
+        "credentials",
+        "credential",
+        "password",
+        "secret",
+        "access_token",
+        "refresh_token",
+        "api_key",
+        "authorization",
+        "cookie",
+        "headers",
+        "connection_string",
+        "dsn",
+    }
+)
 
 
 class DefinitionModel(BaseModel):
@@ -131,18 +152,26 @@ class ViewDefinition(DefinitionModel):
     node_offsets: list[ViewNodeOffset]
     lanes: list[ViewLane]
     visibility: ViewVisibility
-    viewport: Annotated[FitViewViewport | FixedViewViewport, Field(discriminator="mode")]
+    viewport: Annotated[
+        FitViewViewport | FixedViewViewport, Field(discriminator="mode")
+    ]
     replay: ViewReplay
     labels: list[Literal["euid", "name", "type", "position"]]
 
     @model_validator(mode="after")
     def unambiguous_presentation(self):
-        groups = [(item.group.service_id, item.group.euid) for item in self.group_offsets]
+        groups = [
+            (item.group.service_id, item.group.euid) for item in self.group_offsets
+        ]
         if len(groups) != len(set(groups)):
-            raise ValueError("group_offsets must contain each owning-service/EUID pair once")
+            raise ValueError(
+                "group_offsets must contain each owning-service/EUID pair once"
+            )
         nodes = [(item.node.service_id, item.node.euid) for item in self.node_offsets]
         if len(nodes) != len(set(nodes)):
-            raise ValueError("node_offsets must contain each owning-service/EUID pair once")
+            raise ValueError(
+                "node_offsets must contain each owning-service/EUID pair once"
+            )
         lane_ids = [lane.lane_id for lane in self.lanes]
         if len(lane_ids) != len(set(lane_ids)):
             raise ValueError("lanes must contain each declared lane_id once")
@@ -209,8 +238,11 @@ def _native_object_search(session, specification, parameters, principal, owner):
     from daylily_tapdb.services.object_search import search_objects
 
     return search_objects(
-        session, service_name=owner, tenant_id=str(principal.tenant_id),
-        **specification, **parameters,
+        session,
+        service_name=owner,
+        tenant_id=str(principal.tenant_id),
+        **specification,
+        **parameters,
     )
 
 
@@ -230,7 +262,9 @@ def query_executors(
             raise TypeError("executors must be QueryExecutor registrations")
         for model in (executor.definition_model, executor.parameters_model):
             if not isinstance(model, type) or not issubclass(model, BaseModel):
-                raise TypeError("executor definitions and parameters need Pydantic models")
+                raise TypeError(
+                    "executor definitions and parameters need Pydantic models"
+                )
             if model.model_config.get("extra") != "forbid":
                 raise ValueError("executor schemas must forbid unknown fields")
         if not callable(executor.execute):
@@ -268,16 +302,20 @@ def is_saved_definition(obj: Any) -> bool:
     def value(name):
         return obj.get(name) if isinstance(obj, Mapping) else getattr(obj, name, None)
 
-    return tuple(value(name) for name in ("category", "type", "subtype", "version")) in {
-        tuple(QUERY_TEMPLATE.split("/")), tuple(VIEW_TEMPLATE.split("/"))
-    }
+    return tuple(
+        value(name) for name in ("category", "type", "subtype", "version")
+    ) in {tuple(QUERY_TEMPLATE.split("/")), tuple(VIEW_TEMPLATE.split("/"))}
 
 
 class SavedQueryService:
     """Caller-owned transaction with native factory, lineage, CAS and history."""
 
     def __init__(
-        self, session: Any, *, domain_code: str, owner_repo_name: str,
+        self,
+        session: Any,
+        *,
+        domain_code: str,
+        owner_repo_name: str,
         principal: SavedQueryPrincipal,
         executors: Mapping[str, QueryExecutor] | None = None,
     ):
@@ -334,7 +372,10 @@ class SavedQueryService:
     def _definition(self, kind: str, definition: dict) -> dict:
         _definition_fields(definition)
         if kind == "view":
-            if not isinstance(definition, dict) or definition.get("contract") != VIEW_DEFINITION_CONTRACT:
+            if (
+                not isinstance(definition, dict)
+                or definition.get("contract") != VIEW_DEFINITION_CONTRACT
+            ):
                 raise ValueError(
                     f"DAG view authoring and execution require {VIEW_DEFINITION_CONTRACT}; "
                     "supply a complete definition through a guarded update or variant"
@@ -349,7 +390,8 @@ class SavedQueryService:
         ).model_dump(mode="json")
         _definition_fields(specification)
         return {
-            "contract": parsed.contract, "executor": parsed.executor,
+            "contract": parsed.contract,
+            "executor": parsed.executor,
             "specification": _json(specification),
         }
 
@@ -363,22 +405,29 @@ class SavedQueryService:
             generic_instance_lineage.relationship_type.in_(RELATIONSHIPS),
         )
         if relationship is not None:
-            stmt = stmt.where(generic_instance_lineage.relationship_type == relationship)
+            stmt = stmt.where(
+                generic_instance_lineage.relationship_type == relationship
+            )
         return list(self.session.execute(stmt).scalars())
 
     def _payload(self, kind: str, obj) -> dict:
         return {
-            "contract": "tapdb.saved-definition/v1", "kind": kind,
-            "euid": obj.euid, "record_revision": obj.record_revision,
-            "tenant_id": str(obj.tenant_id), "name": obj.name,
+            "contract": "tapdb.saved-definition/v1",
+            "kind": kind,
+            "euid": obj.euid,
+            "record_revision": obj.record_revision,
+            "tenant_id": str(obj.tenant_id),
+            "name": obj.name,
             "template_code": TEMPLATES[kind],
             "properties": deepcopy(self._properties(obj)),
             "created_at": obj.created_dt.isoformat(),
             "modified_at": obj.modified_dt.isoformat() if obj.modified_dt else None,
-            "is_deleted": obj.is_deleted, "can_edit": self._can_edit(obj),
+            "is_deleted": obj.is_deleted,
+            "can_edit": self._can_edit(obj),
             "relationships": [
                 {
-                    "euid": edge.euid, "record_revision": edge.record_revision,
+                    "euid": edge.euid,
+                    "record_revision": edge.record_revision,
                     "relationship_type": edge.relationship_type,
                     "parent_euid": edge.parent_instance.euid,
                     "child_euid": edge.child_instance.euid,
@@ -392,12 +441,17 @@ class SavedQueryService:
             raise ValueError("limit must be an integer from 1 through 100")
         if type(after_uid) is not int or after_uid < 0:
             raise ValueError("after_uid must be a nonnegative integer")
-        rows = list(self.session.execute(
-            self._selection(kind).where(
-                generic_instance.is_deleted.is_(False),
-                generic_instance.uid > after_uid,
-            ).order_by(generic_instance.uid).limit(limit + 1)
-        ).scalars())
+        rows = list(
+            self.session.execute(
+                self._selection(kind)
+                .where(
+                    generic_instance.is_deleted.is_(False),
+                    generic_instance.uid > after_uid,
+                )
+                .order_by(generic_instance.uid)
+                .limit(limit + 1)
+            ).scalars()
+        )
         return {
             "items": [self._payload(kind, row) for row in rows[:limit]],
             "page": {
@@ -415,14 +469,17 @@ class SavedQueryService:
         if not isinstance(description, str):
             raise ValueError("description must be a string")
         obj = self.factory.create_instance(
-            self.session, TEMPLATES[kind], _exact(name, "name"),
+            self.session,
+            TEMPLATES[kind],
+            _exact(name, "name"),
             properties={
                 "contract": "tapdb.saved-definition/v1",
                 "creator": self.principal.creator,
                 "description": description,
                 "definition": self._definition(kind, definition),
             },
-            create_children=False, tenant_id=self.principal.tenant_id,
+            create_children=False,
+            tenant_id=self.principal.tenant_id,
         )
         self.session.refresh(obj)
         return obj
@@ -431,7 +488,14 @@ class SavedQueryService:
         return self._payload(kind, self._create(kind, name, description, definition))
 
     def update(
-        self, kind, euid, *, expected_revision, name, description, definition,
+        self,
+        kind,
+        euid,
+        *,
+        expected_revision,
+        name,
+        description,
+        definition,
     ) -> dict:
         obj = self._get(kind, euid)
         lock_records(self.session, [obj])
@@ -446,7 +510,9 @@ class SavedQueryService:
             description=description, definition=self._definition(kind, definition)
         )
         apply_guarded_fields(
-            self.session, obj, {"name": _exact(name, "name"), "json_addl": payload},
+            self.session,
+            obj,
+            {"name": _exact(name, "name"), "json_addl": payload},
             expected_revision=expected_revision,
         )
         return self._payload(kind, obj)
@@ -456,30 +522,52 @@ class SavedQueryService:
         lock_records(self.session, [obj])
         self._require_edit(obj)
         apply_guarded_fields(
-            self.session, obj, {"is_deleted": True},
+            self.session,
+            obj,
+            {"is_deleted": True},
             expected_revision=expected_revision,
         )
         return self._payload(kind, obj)
 
     def _edge(self, parent, child, relationship, *, source_revision=None):
         edge = generic_instance_lineage(
-            name=f"{child.name}: {relationship}", tenant_id=self.principal.tenant_id,
+            name=f"{child.name}: {relationship}",
+            tenant_id=self.principal.tenant_id,
             polymorphic_discriminator="generic_instance_lineage",
-            category="generic", type="lineage", subtype="instance_lineage", version="1.0.0",
-            bstatus="active", parent_instance_uid=parent.uid, child_instance_uid=child.uid,
+            category="generic",
+            type="lineage",
+            subtype="instance_lineage",
+            version="1.0.0",
+            bstatus="active",
+            parent_instance_uid=parent.uid,
+            child_instance_uid=child.uid,
             parent_type=parent.polymorphic_discriminator,
-            child_type=child.polymorphic_discriminator, relationship_type=relationship,
-            json_addl={"properties": {
-                "contract": "tapdb.saved-definition-link/v1",
-                **({"source_revision": source_revision} if source_revision is not None else {}),
-            }},
+            child_type=child.polymorphic_discriminator,
+            relationship_type=relationship,
+            json_addl={
+                "properties": {
+                    "contract": "tapdb.saved-definition-link/v1",
+                    **(
+                        {"source_revision": source_revision}
+                        if source_revision is not None
+                        else {}
+                    ),
+                }
+            },
         )
         self.session.add(edge)
         self.session.flush()
         return edge
 
     def variant(
-        self, kind, euid, *, expected_revision, name, description, definition=None,
+        self,
+        kind,
+        euid,
+        *,
+        expected_revision,
+        name,
+        description,
+        definition=None,
     ) -> dict:
         source = self._get(kind, euid)
         lock_records(self.session, [source])
@@ -488,11 +576,14 @@ class SavedQueryService:
             raise LookupError("variant source was deleted")
         copy_definition = (
             deepcopy(self._properties(source)["definition"])
-            if definition is None else definition
+            if definition is None
+            else definition
         )
         variant = self._create(kind, name, description, copy_definition)
         self._edge(
-            source, variant, QUERY_VARIANT if kind == "query" else VIEW_VARIANT,
+            source,
+            variant,
+            QUERY_VARIANT if kind == "query" else VIEW_VARIANT,
             source_revision=expected_revision,
         )
         if kind == "view":
@@ -510,7 +601,11 @@ class SavedQueryService:
         return links[0] if links else None
 
     def bind_query(
-        self, view_euid, *, expected_revision, query_euid=None,
+        self,
+        view_euid,
+        *,
+        expected_revision,
+        query_euid=None,
         expected_query_revision=None,
     ) -> dict:
         view = self._get("view", view_euid)
@@ -525,20 +620,25 @@ class SavedQueryService:
         if view.is_deleted:
             raise LookupError("DAG view was deleted")
         binding = self._binding(view)
-        records = ([query] if query is not None else []) + ([binding] if binding else [])
+        records = ([query] if query is not None else []) + (
+            [binding] if binding else []
+        )
         lock_records(self.session, records)
         if query is not None:
             require_revision(query, expected_query_revision)
             if query.is_deleted:
                 raise LookupError("saved query was deleted")
         if (binding is None and query is None) or (
-            binding is not None and query is not None
+            binding is not None
+            and query is not None
             and binding.parent_instance_uid == query.uid
         ):
             return self._payload("view", view)
         if binding is not None:
             apply_guarded_fields(
-                self.session, binding, {"is_deleted": True},
+                self.session,
+                binding,
+                {"is_deleted": True},
                 expected_revision=binding.record_revision,
             )
             recorded_at = binding.modified_dt
@@ -552,7 +652,9 @@ class SavedQueryService:
         payload = deepcopy(view.json_addl)
         payload["properties"]["query_binding_recorded_at"] = recorded_at.isoformat()
         apply_guarded_fields(
-            self.session, view, {"json_addl": payload},
+            self.session,
+            view,
+            {"json_addl": payload},
             expected_revision=expected_revision,
         )
         return self._payload("view", view)
@@ -562,19 +664,31 @@ class SavedQueryService:
         require_revision(obj, expected_revision)
         definition = self._definition("query", self._properties(obj)["definition"])
         executor = self.executors[definition["executor"]]
-        parsed = executor.parameters_model.model_validate(parameters).model_dump(mode="json")
+        parsed = executor.parameters_model.model_validate(parameters).model_dump(
+            mode="json"
+        )
         _definition_fields(parsed)
         result = executor.execute(
-            self.session, deepcopy(definition["specification"]), parsed,
-            self.principal, self.owner,
+            self.session,
+            deepcopy(definition["specification"]),
+            parsed,
+            self.principal,
+            self.owner,
         )
         return {
-            "contract": "tapdb.saved-query-result/v1", "query_euid": obj.euid,
-            "query_revision": obj.record_revision, "result": result,
+            "contract": "tapdb.saved-query-result/v1",
+            "query_euid": obj.euid,
+            "query_revision": obj.record_revision,
+            "result": result,
         }
 
     def run_view(
-        self, euid, *, expected_revision, expected_query_revision, parameters,
+        self,
+        euid,
+        *,
+        expected_revision,
+        expected_query_revision,
+        parameters,
     ) -> dict:
         view = self._get("view", euid)
         require_revision(view, expected_revision)
@@ -586,7 +700,8 @@ class SavedQueryService:
             "contract": "tapdb.dag-view-result/v1",
             "view": self._payload("view", view),
             "query": self.run(
-                binding.parent_instance.euid, expected_revision=expected_query_revision,
+                binding.parent_instance.euid,
+                expected_revision=expected_query_revision,
                 parameters=parameters,
             ),
         }

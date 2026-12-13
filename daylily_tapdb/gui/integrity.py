@@ -1,17 +1,20 @@
 """Authenticated management API; native services own all integrity behavior."""
 
 from __future__ import annotations
+
 from typing import Any, Callable
 from uuid import uuid4
+
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.encoders import jsonable_encoder
+
+from daylily_tapdb.revisions import RevisionConflict
 from daylily_tapdb.security_context import Attribution
 from daylily_tapdb.services.integrity_operations import (
     READ_OPERATIONS,
     WRITE_OPERATIONS,
     execute_integrity_operation,
 )
-from daylily_tapdb.revisions import RevisionConflict
 from daylily_tapdb.web.runtime import get_db
 
 

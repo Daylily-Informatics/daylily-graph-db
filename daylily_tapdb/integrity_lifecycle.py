@@ -7,22 +7,32 @@ They do not allocate business IDs or alter identity generator state.
 
 from __future__ import annotations
 
-from daylily_tapdb.issuance import issuance_profile_binding_sql, profile_from_config
-
 import hashlib
 import json
 from pathlib import Path
 from typing import Any, Mapping
 from uuid import uuid4
+
 from sqlalchemy import text
+
+from daylily_tapdb.adoption_allocators import (
+    allocation_paths,
+    build_adoption_allocator_inputs,
+    capture_allocation_surface,
+    require_adoption_history,
+    require_bounded_allocation_surface,
+)
 from daylily_tapdb.audit_storage import (
     audit_writer_install_sql,
-    grant_audit_sequences,
     enforce_audit_read_grants,
+    grant_audit_sequences,
 )
 from daylily_tapdb.audit_uid_sequence_denial import (
-    apply_audit_uid_sequence_denial, plan_audit_uid_sequence_denial,
+    apply_audit_uid_sequence_denial,
+    plan_audit_uid_sequence_denial,
 )
+from daylily_tapdb.identity_inventory import seal_receipt, validate_receipt
+from daylily_tapdb.issuance import issuance_profile_binding_sql, profile_from_config
 from daylily_tapdb.runtime_catalog_contract import security_assets
 from daylily_tapdb.runtime_principal import (
     runtime_schema_grants_sql,
@@ -35,11 +45,6 @@ from daylily_tapdb.security_context import (
     assert_operator_role,
 )
 from daylily_tapdb.sequences import capture_sequence_inventory, validate_writer_fence
-from daylily_tapdb.identity_inventory import seal_receipt, validate_receipt
-from daylily_tapdb.adoption_allocators import (
-    allocation_paths, build_adoption_allocator_inputs, capture_allocation_surface,
-    require_adoption_history, require_bounded_allocation_surface,
-)
 
 _DOMAIN = ("generic_template", "generic_instance", "generic_instance_lineage")
 
@@ -179,7 +184,10 @@ def _adoption_snapshot(connection: Any, cfg: Mapping[str, Any]) -> dict[str, Any
 
 
 def plan_adoption(
-    connection: Any, cfg: Mapping[str, Any], *, receipts_dir: Path,
+    connection: Any,
+    cfg: Mapping[str, Any],
+    *,
+    receipts_dir: Path,
     recovery_family: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Seal one complete adoption, prior-floor advance and allocation budget.
@@ -189,11 +197,16 @@ def plan_adoption(
     """
     snapshot = _adoption_snapshot(connection, cfg)
     allocator = build_adoption_allocator_inputs(
-        connection, cfg, snapshot["sequences"], snapshot["new_core_templates"],
-        receipts_dir=receipts_dir, recovery_family=recovery_family,
+        connection,
+        cfg,
+        snapshot["sequences"],
+        snapshot["new_core_templates"],
+        receipts_dir=receipts_dir,
+        recovery_family=recovery_family,
     )
-    return seal_receipt({"schema_version": "tapdb.integrity-adoption/v2",
-                         **snapshot, **allocator})
+    return seal_receipt(
+        {"schema_version": "tapdb.integrity-adoption/v2", **snapshot, **allocator}
+    )
 
 
 def _establish_epoch(connection: Any, cfg: Mapping[str, Any], *, origin: str) -> str:
@@ -245,8 +258,10 @@ def apply_adoption(
 ) -> dict[str, Any]:
     """Apply the combined native plan in the caller's one transaction."""
     from daylily_tapdb.sequences import (
-        apply_sequence_advance_plan, build_sequence_advance_plan,
-        build_sequence_allocation_reservation, finalize_sequence_allocation,
+        apply_sequence_advance_plan,
+        build_sequence_advance_plan,
+        build_sequence_allocation_reservation,
+        finalize_sequence_allocation,
     )
 
     validate_receipt(plan, "tapdb.integrity-adoption/v2")
@@ -255,8 +270,10 @@ def apply_adoption(
     _context(connection, cfg, "apply-adoption")
     ns = _q(cfg["schema_name"])
     validate_receipt(fence_receipt, "tapdb-writer-fence/v1")
-    if (fence_receipt["phase"] != "acquired"
-            or fence_receipt.get("recovery_family") != plan["history"]["recovery_family"]):
+    if (
+        fence_receipt["phase"] != "acquired"
+        or fence_receipt.get("recovery_family") != plan["history"]["recovery_family"]
+    ):
         raise ValueError("adoption requires its acquired original-family writer fence")
     writer_fence = fence_receipt["fence"]
     validate_writer_fence(connection, plan["sequences"], writer_fence)
@@ -273,29 +290,48 @@ def apply_adoption(
     validate_receipt(plan["allocation_surface"], "tapdb-adoption-allocation-surface/v1")
     if capture_allocation_surface(connection, cfg) != plan["allocation_surface"]:
         raise ValueError("adoption allocation surface changed before advancement")
-    require_adoption_history(plan["history"], current["sequences"], fence_receipt=fence_receipt)
+    require_adoption_history(
+        plan["history"], current["sequences"], fence_receipt=fence_receipt
+    )
     advance = build_sequence_advance_plan(
-        current["sequences"], floors=plan["history"]["floors"],
+        current["sequences"],
+        floors=plan["history"]["floors"],
         recovery_family=plan["history"]["recovery_family"],
     )
-    paths = allocation_paths(connection, cfg, current["sequences"], current["new_core_templates"])
+    paths = allocation_paths(
+        connection, cfg, current["sequences"], current["new_core_templates"]
+    )
     reservation = build_sequence_allocation_reservation(
-        advance, allocation_counts=paths["allocation_counts"])
-    if (advance != plan["allocator_plan"] or paths != plan["allocation_paths"]
-            or reservation != plan["allocation_reservation"]):
+        advance, allocation_counts=paths["allocation_counts"]
+    )
+    if (
+        advance != plan["allocator_plan"]
+        or paths != plan["allocation_paths"]
+        or reservation != plan["allocation_reservation"]
+    ):
         raise ValueError("adoption allocator/history inputs changed after review")
     # Deny only the reviewed direct audit UID grants before allocator advancement
     # and before DDL legitimately grants the dedicated audit writer access.
     audit_uid_denial = apply_audit_uid_sequence_denial(
-        connection, cfg, plan=plan["audit_uid_sequence_denial"])
+        connection, cfg, plan=plan["audit_uid_sequence_denial"]
+    )
     # No adoption schema/template/audit mutation occurs before this exact native
     # advance. Its intent reserves the permitted allocation window durably.
     allocated = apply_sequence_advance_plan(
-        connection, advance, writer_fence=writer_fence, receipts_dir=receipts_dir,
-        allocation_reservation=reservation, operation_sha256=plan["sha256"],
+        connection,
+        advance,
+        writer_fence=writer_fence,
+        receipts_dir=receipts_dir,
+        allocation_reservation=reservation,
+        operation_sha256=plan["sha256"],
     )
     assets = security_assets()
-    for name in ("tapdb_schema.sql", "rls.sql", "runtime_identity_authorization.sql"):
+    for name in (
+        "tapdb_schema.sql",
+        "rls.sql",
+        "runtime_identity_authorization.sql",
+        "object_reference_access.sql",
+    ):
         connection.exec_driver_sql(assets[name].replace("%", "%%"))
     connection.execute(text(issuance_profile_binding_sql(cfg)))
     connection.exec_driver_sql(
@@ -340,11 +376,13 @@ def apply_adoption(
     catalog_proof = require_bounded_allocation_surface(connection, cfg)
     # Install only these two exact bundled definitions, using the native loader.
     # Their new identities are issued normally; no old identity or floor changes.
-    from sqlalchemy.orm import Session
     from dataclasses import asdict
+
+    from sqlalchemy.orm import Session
+
     from daylily_tapdb.templates.loader import (
-        seed_templates,
         find_tapdb_core_config_dir,
+        seed_templates,
     )
 
     with Session(bind=connection) as session:
@@ -362,14 +400,23 @@ def apply_adoption(
             create_governance_objects=False,
         )
         session.flush()
-    if (installed.inserted + installed.skipped != 2 or installed.updated != 0
-            or installed.templates_loaded != 2):
+    if (
+        installed.inserted + installed.skipped != 2
+        or installed.updated != 0
+        or installed.templates_loaded != 2
+    ):
         raise RuntimeError("native adoption exceeded its exact two-template operation")
     finalized = finalize_sequence_allocation(
-        connection, allocated, writer_fence=writer_fence, receipts_dir=receipts_dir,
-        operation_sha256=plan["sha256"], adoption_epoch=epoch,
-        allocation_counts={name: count // 2 * installed.inserted
-                           for name, count in paths["allocation_counts"].items()},
+        connection,
+        allocated,
+        writer_fence=writer_fence,
+        receipts_dir=receipts_dir,
+        operation_sha256=plan["sha256"],
+        adoption_epoch=epoch,
+        allocation_counts={
+            name: count // 2 * installed.inserted
+            for name, count in paths["allocation_counts"].items()
+        },
     )
     return {
         "templates": asdict(installed),
@@ -401,8 +448,8 @@ def adopt_integrity(
     from daylily_tapdb.runtime_principal import operator_session
     from daylily_tapdb.sequences import (
         acquire_database_writer_fence,
-        release_database_writer_fence,
         record_sequence_advance_outcome,
+        release_database_writer_fence,
     )
 
     if control_cfg["database"] == cfg["database"]:
@@ -425,7 +472,11 @@ def adopt_integrity(
         )
         with conn.begin():
             result = apply_adoption(
-                conn, cfg, plan=plan, fence_receipt=acquired, receipts_dir=Path(receipts_dir)
+                conn,
+                cfg,
+                plan=plan,
+                fence_receipt=acquired,
+                receipts_dir=Path(receipts_dir),
             )
         committed = record_sequence_advance_outcome(
             result["allocator_receipt"],
@@ -440,8 +491,12 @@ def adopt_integrity(
             receipts_dir=receipts_dir,
             control_connection=control,
         )
-        return seal_receipt({
-            **result, "schema_version": "tapdb.integrity-adoption-receipt/v2",
-            "fence_released": True, "allocator_receipt": committed,
-            "fence_sha256": acquired["sha256"],
-        })
+        return seal_receipt(
+            {
+                **result,
+                "schema_version": "tapdb.integrity-adoption-receipt/v2",
+                "fence_released": True,
+                "allocator_receipt": committed,
+                "fence_sha256": acquired["sha256"],
+            }
+        )

@@ -4,13 +4,13 @@ from __future__ import annotations
 
 import json
 import secrets
-from contextlib import asynccontextmanager
 from collections.abc import Mapping
+from contextlib import asynccontextmanager
 from dataclasses import asdict
 from pathlib import Path
 from typing import Any
-from uuid import UUID
 from urllib.parse import parse_qs, urlencode
+from uuid import UUID
 
 from fastapi import APIRouter, Depends, FastAPI, HTTPException, Query, Request
 from fastapi.encoders import jsonable_encoder
@@ -18,7 +18,6 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import (
     HTMLResponse,
     PlainTextResponse,
-    RedirectResponse,
     Response,
 )
 from jinja2 import ChoiceLoader, Environment, FileSystemLoader, select_autoescape
@@ -46,7 +45,6 @@ from daylily_tapdb import InstanceFactory, TemplateManager, __version__
 from daylily_tapdb.cli.context import set_cli_context
 from daylily_tapdb.cli.db_config import get_admin_settings, get_db_config
 from daylily_tapdb.euid import validate_euid
-from daylily_tapdb.factory.instance import _instance_model_for_template
 from daylily_tapdb.external_references import (
     OPAQUE_IDENTIFIER_TEMPLATE_CODE,
     TAPDB_OBJECT_TEMPLATE_CODE,
@@ -54,18 +52,19 @@ from daylily_tapdb.external_references import (
     _is_xrf_coordinates,
     _project_outbound_external_references,
 )
+from daylily_tapdb.factory.instance import _instance_model_for_template
 from daylily_tapdb.governance import GovernanceContext
-from daylily_tapdb.issuance import profile_from_config
 from daylily_tapdb.graph_contracts import (
     attach_v0_edge_metadata,
     describe_lineage_contract,
     is_strict_canonical_edge_type,
 )
-from daylily_tapdb.revisions import RevisionConflict, lock_records, require_revision
+from daylily_tapdb.issuance import profile_from_config
 from daylily_tapdb.models.audit import audit_log
 from daylily_tapdb.models.instance import generic_instance
 from daylily_tapdb.models.lineage import generic_instance_lineage
 from daylily_tapdb.models.template import generic_template
+from daylily_tapdb.revisions import RevisionConflict, lock_records, require_revision
 from daylily_tapdb.security_context import configured_graph_tenant_scope
 from daylily_tapdb.services.graph_payloads import (
     GraphLineageReader,
@@ -82,14 +81,16 @@ from daylily_tapdb.services.object_operations import (
 from daylily_tapdb.services.object_search import search_objects
 from daylily_tapdb.services.saved_queries import QueryExecutor, is_saved_definition
 from daylily_tapdb.templates.loader import ConfigIssue
-from daylily_tapdb.templates.runtime import (
-    RuntimeTemplatePack, TemplateExistsError, author_templates,
-)
 from daylily_tapdb.templates.repository import (
     export_repository_pack,
     import_repository_pack,
     repository_inventory,
     repository_pack_bytes,
+)
+from daylily_tapdb.templates.runtime import (
+    RuntimeTemplatePack,
+    TemplateExistsError,
+    author_templates,
 )
 from daylily_tapdb.validation.governance import (
     assess_evidence,
@@ -431,7 +432,9 @@ def _object_detail_context(
         "audit_rows": _audit_rows(session, euid),
         "external_refs": external["external_refs"],
         "external_identifiers": external["external_identifiers"],
-        "manual_create_allowed": not (_is_xrf_coordinates(obj) or is_saved_definition(obj)),
+        "manual_create_allowed": not (
+            _is_xrf_coordinates(obj) or is_saved_definition(obj)
+        ),
         "dedicated_definition": dedicated_definition,
         "editor": editor_data_for_object(session, euid),
     }
@@ -553,7 +556,9 @@ def _template_row(template: generic_template) -> dict[str, Any]:
         ),
         "bstatus": template.bstatus,
         "code": _template_code(template),
-        "manual_create_allowed": not (_is_xrf_coordinates(template) or is_saved_definition(template)),
+        "manual_create_allowed": not (
+            _is_xrf_coordinates(template) or is_saved_definition(template)
+        ),
     }
 
 
@@ -628,7 +633,9 @@ def _builder_seed_from_template(
     layouts = json_addl.get("instantiation_layouts")
     editable_layouts = isinstance(layouts, list) and all(
         isinstance(layout, dict)
-        and set(layout).issubset({"relationship_type", "name_pattern", "child_templates"})
+        and set(layout).issubset(
+            {"relationship_type", "name_pattern", "child_templates"}
+        )
         and layout.get("name_pattern") in (None, "{parent_name}_{index}")
         and isinstance(layout.get("child_templates"), list)
         and len(layout["child_templates"]) == 1
@@ -691,7 +698,9 @@ def _template_editor_context(
             seed_euid=str(seed_template.get("euid") or "") if seed_template else "",
         )
     else:
-        raise ValueError("Template editor requires an explicit nonempty definition pack")
+        raise ValueError(
+            "Template editor requires an explicit nonempty definition pack"
+        )
 
     return {
         "raw_json": json.dumps(payload, indent=2, sort_keys=True),
@@ -748,7 +757,8 @@ def _create_instance_from_template(
 def _require_generic_instance_template(template: Any) -> None:
     if _is_xrf_coordinates(template) or is_saved_definition(template):
         raise HTTPException(
-            403, "This template requires its dedicated native API",
+            403,
+            "This template requires its dedicated native API",
         )
 
 
@@ -869,20 +879,27 @@ def _add_object_lineage(
 ) -> dict[str, Any]:
     if direction not in {"parent", "child"}:
         raise HTTPException(422, "direction must be parent or child")
-    if not isinstance(relationship_type, str) or not relationship_type.strip() or relationship_type != relationship_type.strip():
+    if (
+        not isinstance(relationship_type, str)
+        or not relationship_type.strip()
+        or relationship_type != relationship_type.strip()
+    ):
         raise HTTPException(422, "relationship_type must be nonblank exact text")
     current = _resolve_instance(session, euid, label="Object")
     related = _resolve_instance(session, related_euid, label="Related object")
-    if any(_is_xrf_coordinates(obj) or is_saved_definition(obj) for obj in (current, related)):
+    if any(
+        _is_xrf_coordinates(obj) or is_saved_definition(obj)
+        for obj in (current, related)
+    ):
         raise HTTPException(403, "This relationship requires its dedicated native API")
-    lock_records(session,[current,related])
+    lock_records(session, [current, related])
     try:
-        require_revision(current,expected_revision)
-        require_revision(related,related_expected_revision)
+        require_revision(current, expected_revision)
+        require_revision(related, related_expected_revision)
     except RevisionConflict as exc:
-        raise HTTPException(409,str(exc)) from exc
+        raise HTTPException(409, str(exc)) from exc
     except ValueError as exc:
-        raise HTTPException(400,str(exc)) from exc
+        raise HTTPException(400, str(exc)) from exc
     if direction == "child":
         parent, child = current, related
     else:
@@ -1214,6 +1231,7 @@ def _audit_payload(
     with get_db(config_path) as conn:
         conn.app_username = current_identifier
         from daylily_tapdb.gui.integrity import authenticated_attribution
+
         initiator = authenticated_attribution(user, conn) if not is_admin else None
         with conn.session_scope() as session:
             entries = query_audit_trail(
@@ -1267,7 +1285,9 @@ def create_tapdb_gui_router(
     @router.get("/static/tapdb-api.js")
     async def gui_api_js():
         path = BASE_DIR / "static" / "js" / "tapdb-api.js"
-        return Response(path.read_text(encoding="utf-8"), media_type="application/javascript")
+        return Response(
+            path.read_text(encoding="utf-8"), media_type="application/javascript"
+        )
 
     @router.get("/static/tapdb-json-editor.js")
     async def gui_json_editor_js():
@@ -1631,6 +1651,7 @@ def create_tapdb_gui_router(
         with get_db(resolved_config_path) as conn:
             conn.app_username = user.get("username")
             from daylily_tapdb.gui.integrity import authenticated_attribution
+
             conn.attribution = authenticated_attribution(user, conn) if apply else None
             with conn.session_scope(commit=apply) as session:
                 try:
@@ -1646,7 +1667,9 @@ def create_tapdb_gui_router(
                             ),
                             issuance_profile=profile_from_config(cfg),
                             execution="runtime",
-                            governance_authorization=cfg.get("governance_authorization"),
+                            governance_authorization=cfg.get(
+                                "governance_authorization"
+                            ),
                             dry_run=not apply,
                         )
                     )
@@ -1660,7 +1683,9 @@ def create_tapdb_gui_router(
         user: dict[str, Any] = Depends(require_tapdb_gui_admin),
     ):
         cfg = get_db_config(config_path=resolved_config_path)
-        payload = _example_template_pack(instance_prefix=profile_from_config(cfg).prefix or "")
+        payload = _example_template_pack(
+            instance_prefix=profile_from_config(cfg).prefix or ""
+        )
         seed_template = None
         if str(seed_euid or "").strip():
             with get_db(resolved_config_path) as conn:
@@ -1708,7 +1733,8 @@ def create_tapdb_gui_router(
                 _example_template_pack(
                     instance_prefix=profile_from_config(
                         get_db_config(config_path=resolved_config_path)
-                    ).prefix or "",
+                    ).prefix
+                    or "",
                 ),
             ),
             issues=[
@@ -1781,17 +1807,22 @@ def create_tapdb_gui_router(
             with get_db(resolved_config_path) as conn:
                 conn.app_username = user.get("username")
                 from daylily_tapdb.gui.integrity import authenticated_attribution
+
                 conn.attribution = authenticated_attribution(user, conn)
                 with conn.session_scope(commit=True) as session:
                     result = author_templates(
-                        session, payload.model_dump(), governance=governance,
+                        session,
+                        payload.model_dump(),
+                        governance=governance,
                         issuance_profile=profile,
                     )
             return jsonable_encoder(result)
         except TemplateExistsError as exc:
             raise HTTPException(409, str(exc)) from exc
         except IntegrityError as exc:
-            raise HTTPException(409, "Template coordinates already exist or violate a native constraint") from exc
+            raise HTTPException(
+                409, "Template coordinates already exist or violate a native constraint"
+            ) from exc
         except PermissionError as exc:
             raise HTTPException(403, str(exc)) from exc
         except (ValueError, KeyError, OSError, RuntimeError) as exc:
@@ -1837,7 +1868,9 @@ def create_tapdb_gui_router(
         user: dict[str, Any] = Depends(require_tapdb_gui_admin),
     ):
         payload = await _read_optional_json_object(request)
-        _reject_unknown_payload_fields(payload, allowed={"name", "properties", "create_children"})
+        _reject_unknown_payload_fields(
+            payload, allowed={"name", "properties", "create_children"}
+        )
         name = payload.get("name")
         properties = payload.get("properties")
         create_children = payload.get("create_children")
@@ -1852,11 +1885,16 @@ def create_tapdb_gui_router(
             with get_db(resolved_config_path) as conn:
                 conn.app_username = user.get("username")
                 from daylily_tapdb.gui.integrity import authenticated_attribution
+
                 conn.attribution = authenticated_attribution(user, conn)
                 with conn.session_scope(commit=True) as session:
                     result = _create_instance_from_template(
-                        session, cfg=cfg, template_euid=template_euid,
-                        name=name, properties=properties, create_children=create_children,
+                        session,
+                        cfg=cfg,
+                        template_euid=template_euid,
+                        name=name,
+                        properties=properties,
+                        create_children=create_children,
                     )
             return jsonable_encoder(result)
         except PermissionError as exc:
@@ -1864,7 +1902,10 @@ def create_tapdb_gui_router(
         except (ValueError, RuntimeError) as exc:
             raise HTTPException(422, str(exc)) from exc
         except IntegrityError as exc:
-            raise HTTPException(409, "Instance creation violates a native identity or lineage constraint") from exc
+            raise HTTPException(
+                409,
+                "Instance creation violates a native identity or lineage constraint",
+            ) from exc
 
     def _graph_payload(
         session: Any,
@@ -2093,7 +2134,8 @@ def create_tapdb_gui_router(
     ):
         payload = await _read_optional_json_object(request)
         _reject_unknown_payload_fields(
-            payload, allowed={"changes", "apply", "expected_revision", "reason"},
+            payload,
+            allowed={"changes", "apply", "expected_revision", "reason"},
         )
         changes = payload.get("changes")
         if not isinstance(changes, dict):
@@ -2102,9 +2144,16 @@ def create_tapdb_gui_router(
         with get_db(resolved_config_path) as conn:
             conn.app_username = user.get("username")
             from daylily_tapdb.gui.integrity import authenticated_attribution
-            conn.attribution = authenticated_attribution(
-                user, conn, reason=payload.get("reason"),
-            ) if apply else None
+
+            conn.attribution = (
+                authenticated_attribution(
+                    user,
+                    conn,
+                    reason=payload.get("reason"),
+                )
+                if apply
+                else None
+            )
             with conn.session_scope(commit=apply) as session:
                 try:
                     return update_object(
@@ -2134,6 +2183,7 @@ def create_tapdb_gui_router(
         with get_db(resolved_config_path) as conn:
             conn.app_username = user.get("username")
             from daylily_tapdb.gui.integrity import authenticated_attribution
+
             conn.attribution = authenticated_attribution(user, conn) if apply else None
             with conn.session_scope(commit=apply) as session:
                 try:
@@ -2261,6 +2311,7 @@ def create_tapdb_gui_router(
         with get_db(resolved_config_path) as conn:
             conn.app_username = user.get("username")
             from daylily_tapdb.gui.integrity import authenticated_attribution
+
             conn.attribution = authenticated_attribution(user, conn) if apply else None
             with conn.session_scope(commit=apply) as session:
                 return jsonable_encoder(
@@ -2283,11 +2334,14 @@ def create_tapdb_gui_router(
     ):
         payload = await _read_optional_json_object(request)
         _reject_immutable_object_fields(payload)
-        _reject_unknown_payload_fields(payload, allowed={"apply", "name", "expected_revision"})
+        _reject_unknown_payload_fields(
+            payload, allowed={"apply", "name", "expected_revision"}
+        )
         apply = payload.get("apply") is True
         with get_db(resolved_config_path) as conn:
             conn.app_username = user.get("username")
             from daylily_tapdb.gui.integrity import authenticated_attribution
+
             conn.attribution = authenticated_attribution(user, conn) if apply else None
             with conn.session_scope(commit=apply) as session:
                 return jsonable_encoder(
@@ -2296,7 +2350,7 @@ def create_tapdb_gui_router(
                         euid=euid,
                         name=str(payload.get("name") or ""),
                         actor=str(user.get("username") or ""),
-                    expected_revision=payload.get("expected_revision"),
+                        expected_revision=payload.get("expected_revision"),
                         dry_run=not apply,
                     )
                 )
@@ -2309,7 +2363,8 @@ def create_tapdb_gui_router(
     ):
         payload = await _read_optional_json_object(request)
         _reject_unknown_payload_fields(
-            payload, allowed={"apply", "json_addl", "reason", "expected_revision"},
+            payload,
+            allowed={"apply", "json_addl", "reason", "expected_revision"},
         )
         json_addl = payload.get("json_addl")
         if not isinstance(json_addl, dict):
@@ -2322,11 +2377,19 @@ def create_tapdb_gui_router(
             with get_db(resolved_config_path) as conn:
                 conn.app_username = user.get("username")
                 from daylily_tapdb.gui.integrity import authenticated_attribution
-                conn.attribution = authenticated_attribution(user, conn, reason=reason) if apply else None
+
+                conn.attribution = (
+                    authenticated_attribution(user, conn, reason=reason)
+                    if apply
+                    else None
+                )
                 with conn.session_scope(commit=apply) as session:
                     result = update_object(
-                        session, ObjectSelector(euid=euid), {"json_addl": json_addl},
-                        actor=str(user.get("username") or ""), dry_run=not apply,
+                        session,
+                        ObjectSelector(euid=euid),
+                        {"json_addl": json_addl},
+                        actor=str(user.get("username") or ""),
+                        dry_run=not apply,
                         expected_revision=payload.get("expected_revision"),
                     )
             return jsonable_encoder(result)
@@ -2347,11 +2410,14 @@ def create_tapdb_gui_router(
     ):
         payload = await _read_optional_json_object(request)
         _reject_immutable_object_fields(payload)
-        _reject_unknown_payload_fields(payload, allowed={"apply", "bstatus", "expected_revision"})
+        _reject_unknown_payload_fields(
+            payload, allowed={"apply", "bstatus", "expected_revision"}
+        )
         apply = payload.get("apply") is True
         with get_db(resolved_config_path) as conn:
             conn.app_username = user.get("username")
             from daylily_tapdb.gui.integrity import authenticated_attribution
+
             conn.attribution = authenticated_attribution(user, conn) if apply else None
             with conn.session_scope(commit=apply) as session:
                 return jsonable_encoder(
@@ -2360,7 +2426,7 @@ def create_tapdb_gui_router(
                         euid=euid,
                         bstatus=str(payload.get("bstatus") or ""),
                         actor=str(user.get("username") or ""),
-                    expected_revision=payload.get("expected_revision"),
+                        expected_revision=payload.get("expected_revision"),
                         dry_run=not apply,
                     )
                 )
@@ -2372,15 +2438,23 @@ def create_tapdb_gui_router(
         user: dict[str, Any] = Depends(require_tapdb_gui_admin),
     ):
         payload = await _read_optional_json_object(request)
-        _reject_unknown_payload_fields(payload, allowed={
-            "related_euid", "expected_revision", "related_expected_revision",
-            "direction", "relationship_type", "v0_edge",
-        })
+        _reject_unknown_payload_fields(
+            payload,
+            allowed={
+                "related_euid",
+                "expected_revision",
+                "related_expected_revision",
+                "direction",
+                "relationship_type",
+                "v0_edge",
+            },
+        )
         if "v0_edge" in payload and not isinstance(payload["v0_edge"], dict):
             raise HTTPException(422, "v0_edge must be an object when supplied")
         with get_db(resolved_config_path) as conn:
             conn.app_username = user.get("username")
             from daylily_tapdb.gui.integrity import authenticated_attribution
+
             conn.attribution = authenticated_attribution(user, conn)
             with conn.session_scope(commit=True) as session:
                 return jsonable_encoder(
@@ -2389,7 +2463,9 @@ def create_tapdb_gui_router(
                         euid=euid,
                         related_euid=str(payload.get("related_euid") or ""),
                         expected_revision=payload.get("expected_revision"),
-                        related_expected_revision=payload.get("related_expected_revision"),
+                        related_expected_revision=payload.get(
+                            "related_expected_revision"
+                        ),
                         direction=payload.get("direction"),
                         relationship_type=payload.get("relationship_type"),
                         v0_edge=payload.get("v0_edge"),
@@ -2619,7 +2695,9 @@ def create_tapdb_gui_router(
             notice=notice,
             error=error,
             create_url=gui_url(request, "/api/admin/backups"),
-            verify_url_for=lambda ref: gui_url(request, f"/api/admin/backups/{ref}/verify"),
+            verify_url_for=lambda ref: gui_url(
+                request, f"/api/admin/backups/{ref}/verify"
+            ),
             rehearse_url_for=lambda ref: gui_url(
                 request, f"/api/admin/backups/{ref}/rehearse"
             ),
@@ -2885,13 +2963,23 @@ def create_tapdb_gui_router(
         )
 
     from daylily_tapdb.web.saved_queries import saved_queries_router
-    router.include_router(saved_queries_router(
-        config_path=resolved_config_path, require_user=require_tapdb_gui_user,
-        executors=saved_query_executors,
-    ))
+
+    router.include_router(
+        saved_queries_router(
+            config_path=resolved_config_path,
+            require_user=require_tapdb_gui_user,
+            executors=saved_query_executors,
+        )
+    )
     from daylily_tapdb.gui.integrity import integrity_router
-    router.include_router(integrity_router(config_path=resolved_config_path,
-        require_user=require_tapdb_gui_user, require_admin=require_tapdb_gui_admin))
+
+    router.include_router(
+        integrity_router(
+            config_path=resolved_config_path,
+            require_user=require_tapdb_gui_user,
+            require_admin=require_tapdb_gui_admin,
+        )
+    )
     return router
 
 
@@ -3052,15 +3140,17 @@ def create_tapdb_gui_app(
 def _example_template_pack(*, instance_prefix: str) -> dict[str, Any]:
     """Visible authoring starter; canonical mode requires an explicit prefix."""
     return {
-        "templates": [{
-            "name": "New Template",
-            "polymorphic_discriminator": "generic_template",
-            "category": "object",
-            "type": "generic",
-            "subtype": "generic",
-            "version": "1.0",
-            "instance_prefix": instance_prefix,
-            "instance_polymorphic_identity": "generic_instance",
-            "json_addl": {"properties": {}, "instantiation_layouts": []},
-        }],
+        "templates": [
+            {
+                "name": "New Template",
+                "polymorphic_discriminator": "generic_template",
+                "category": "object",
+                "type": "generic",
+                "subtype": "generic",
+                "version": "1.0",
+                "instance_prefix": instance_prefix,
+                "instance_polymorphic_identity": "generic_instance",
+                "json_addl": {"properties": {}, "instantiation_layouts": []},
+            }
+        ],
     }

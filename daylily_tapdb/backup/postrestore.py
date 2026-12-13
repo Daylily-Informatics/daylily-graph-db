@@ -506,7 +506,7 @@ def check_representative_objects(session: Any, manifest: BackupManifest) -> Chec
     Only samples from object-addressable tables are required to resolve; the
     rest are counted and reported, not failed.
     """
-    from daylily_tapdb.services.object_operations import get_object, ObjectSelector
+    from daylily_tapdb.services.object_operations import ObjectSelector, get_object
 
     samples = manifest.representative_objects[:SAMPLE_LIMIT]
     if not samples:
@@ -537,8 +537,16 @@ def check_representative_objects(session: Any, manifest: BackupManifest) -> Chec
             continue
         checked += 1
         try:
-            kind={'generic_template':'template','generic_instance':'instance','generic_instance_lineage':'lineage'}[sample['table']]
-            found = get_object(session,ObjectSelector(euid=euid,record_type=kind),include_deleted=True)
+            kind = {
+                "generic_template": "template",
+                "generic_instance": "instance",
+                "generic_instance_lineage": "lineage",
+            }[sample["table"]]
+            found = get_object(
+                session,
+                ObjectSelector(euid=euid, record_type=kind),
+                include_deleted=True,
+            )
         except Exception as exc:  # noqa: BLE001 - reported, not swallowed
             found = None
             if first_error is None:

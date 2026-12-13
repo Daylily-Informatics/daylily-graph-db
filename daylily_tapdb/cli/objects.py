@@ -4,14 +4,14 @@ from __future__ import annotations
 
 import getpass
 import json
-from typing import Any
 from pathlib import Path
-from daylily_tapdb.security_context import Attribution, invocation_attribution
+from typing import Any
 
 import typer
 
 from daylily_tapdb.cli.db import Environment, _tapdb_connection_for_env
 from daylily_tapdb.cli.db_config import get_db_config
+from daylily_tapdb.security_context import Attribution, invocation_attribution
 from daylily_tapdb.services.object_operations import (
     ObjectSelector,
     get_object,
@@ -142,17 +142,25 @@ def objects_update(
     uid: int | None = typer.Option(None, "--uid", min=1),
     record_type: str = typer.Option("", "--record-type"),
     expected_revision: int | None = typer.Option(None, "--expected-revision", min=0),
-    attribution: Path | None = typer.Option(None, "--attribution", exists=True, dir_okay=False),
+    attribution: Path | None = typer.Option(
+        None, "--attribution", exists=True, dir_okay=False
+    ),
     apply: bool = typer.Option(False, "--apply"),
     actor: str = typer.Option("", "--actor"),
 ) -> None:
     effective_apply = apply and not _dry_run_requested()
     selector = _selector_options(euid, machine_uuid, uid, record_type)
     effective_actor = _actor(actor)
-    ctx=Attribution(**json.loads(attribution.read_text())) if attribution else invocation_attribution()
+    ctx = (
+        Attribution(**json.loads(attribution.read_text()))
+        if attribution
+        else invocation_attribution()
+    )
     if effective_apply and ctx is None:
         raise typer.BadParameter("--attribution is required for writes")
-    with _tapdb_connection_for_env(Environment.target, app_username=effective_actor, attribution=ctx) as conn:
+    with _tapdb_connection_for_env(
+        Environment.target, app_username=effective_actor, attribution=ctx
+    ) as conn:
         with conn.session_scope(commit=effective_apply) as session:
             payload = update_object(
                 session,
@@ -207,17 +215,25 @@ def objects_delete(
     uid: int | None = typer.Option(None, "--uid", min=1),
     record_type: str = typer.Option("", "--record-type"),
     expected_revision: int | None = typer.Option(None, "--expected-revision", min=0),
-    attribution: Path | None = typer.Option(None, "--attribution", exists=True, dir_okay=False),
+    attribution: Path | None = typer.Option(
+        None, "--attribution", exists=True, dir_okay=False
+    ),
     apply: bool = typer.Option(False, "--apply"),
     actor: str = typer.Option("", "--actor"),
 ) -> None:
     effective_apply = apply and not _dry_run_requested()
     selector = _selector_options(euid, machine_uuid, uid, record_type)
     effective_actor = _actor(actor)
-    ctx=Attribution(**json.loads(attribution.read_text())) if attribution else invocation_attribution()
+    ctx = (
+        Attribution(**json.loads(attribution.read_text()))
+        if attribution
+        else invocation_attribution()
+    )
     if effective_apply and ctx is None:
         raise typer.BadParameter("--attribution is required for writes")
-    with _tapdb_connection_for_env(Environment.target, app_username=effective_actor, attribution=ctx) as conn:
+    with _tapdb_connection_for_env(
+        Environment.target, app_username=effective_actor, attribution=ctx
+    ) as conn:
         with conn.session_scope(commit=effective_apply) as session:
             payload = soft_delete_object(
                 session,
@@ -238,7 +254,10 @@ def scope_preview(
     receipt: str = typer.Option(..., "--receipt"),
 ) -> None:
     from daylily_tapdb.services.scope_corrections import (
-        load_scope_document, preview_scope_correction, validate_request, write_scope_document,
+        load_scope_document,
+        preview_scope_correction,
+        validate_request,
+        write_scope_document,
     )
 
     inputs = validate_request(load_scope_document(request))
@@ -258,11 +277,16 @@ def scope_apply(
     receipt: str = typer.Option(..., "--receipt"),
 ) -> None:
     from daylily_tapdb.services.scope_corrections import (
-        apply_scope_correction, load_scope_document, validate_request, write_scope_document,
+        apply_scope_correction,
+        load_scope_document,
+        validate_request,
+        write_scope_document,
     )
 
     if _dry_run_requested():
-        raise typer.BadParameter("scope-correct apply cannot run with global dry-run; use preview")
+        raise typer.BadParameter(
+            "scope-correct apply cannot run with global dry-run; use preview"
+        )
     document = load_scope_document(plan)
     inputs = validate_request(document["request"])
     with _tapdb_connection_for_env(
@@ -282,7 +306,10 @@ def scope_status(
     receipt: str = typer.Option(..., "--receipt"),
 ) -> None:
     from daylily_tapdb.services.scope_corrections import (
-        get_scope_correction_status, load_scope_document, validate_request, write_scope_document,
+        get_scope_correction_status,
+        load_scope_document,
+        validate_request,
+        write_scope_document,
     )
 
     document = load_scope_document(plan)
@@ -291,6 +318,8 @@ def scope_status(
         Environment.target, app_username=inputs["actor"], connection_role="operator"
     ) as conn:
         with conn.session_scope(commit=False) as session:
-            payload = get_scope_correction_status(session, document, expected_plan_sha256)
+            payload = get_scope_correction_status(
+                session, document, expected_plan_sha256
+            )
     write_scope_document(receipt, payload)
     _emit(payload)

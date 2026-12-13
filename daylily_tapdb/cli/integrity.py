@@ -1,14 +1,17 @@
 """Thin CLI for the shared native integrity operations."""
 
 from __future__ import annotations
+
 import json
 from pathlib import Path
+
 import typer
+
 from daylily_tapdb.cli.db import Environment, _tapdb_connection_for_env
 from daylily_tapdb.security_context import Attribution, invocation_attribution
 from daylily_tapdb.services.integrity_operations import (
-    execute_integrity_operation,
     WRITE_OPERATIONS,
+    execute_integrity_operation,
 )
 
 history_app = typer.Typer(
@@ -84,22 +87,28 @@ adoption_app = typer.Typer(
 @adoption_app.command("plan")
 def adoption_plan(
     output: Path = typer.Option(..., "--output"),
-    receipts_dir: Path = typer.Option(..., "--receipts-dir", exists=True, file_okay=False),
+    receipts_dir: Path = typer.Option(
+        ..., "--receipts-dir", exists=True, file_okay=False
+    ),
     recovery_family: Path | None = typer.Option(
         None, "--recovery-family", exists=True, dir_okay=False
     ),
 ):
     from daylily_tapdb.cli.db_config import get_db_config
-    from daylily_tapdb.runtime_principal import operator_session
     from daylily_tapdb.integrity_lifecycle import plan_adoption
+    from daylily_tapdb.runtime_principal import operator_session
 
     if not output.is_absolute() or output.exists():
         raise typer.BadParameter("--output must be a new absolute receipt path")
     cfg = get_db_config()
     with operator_session(cfg, isolation_level="REPEATABLE READ") as conn, conn.begin():
         plan = plan_adoption(
-            conn, cfg, receipts_dir=receipts_dir,
-            recovery_family=json.loads(recovery_family.read_text()) if recovery_family else None,
+            conn,
+            cfg,
+            receipts_dir=receipts_dir,
+            recovery_family=json.loads(recovery_family.read_text())
+            if recovery_family
+            else None,
         )
     with output.open("x") as f:
         json.dump(plan, f, indent=2, sort_keys=True, default=str)
@@ -118,6 +127,7 @@ def adoption_apply(
     apply: bool = typer.Option(False, "--apply"),
 ):
     from cli_core_yo.runtime import get_context
+
     from daylily_tapdb.cli.db_config import get_db_config
     from daylily_tapdb.integrity_lifecycle import adopt_integrity
 

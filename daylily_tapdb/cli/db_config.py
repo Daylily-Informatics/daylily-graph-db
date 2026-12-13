@@ -18,12 +18,12 @@ from daylily_tapdb.cli.context import (
     active_config_path,
     resolve_context,
 )
-from daylily_tapdb.issuance import IssuanceProfile
 from daylily_tapdb.governance import (
     GovernanceAuthorization,
     GovernanceContext,
     normalize_owner_repo_name,
 )
+from daylily_tapdb.issuance import IssuanceProfile
 
 DEFAULT_CONFIG_FILENAME = CONFIG_FILENAME
 DEFAULT_TAPDB_POSTGRES_PORT = "5533"
@@ -413,13 +413,16 @@ def _build_db_config_from_section(
 
     if "inventory_mode" in root:
         from daylily_tapdb.audit_inventory import validate_mode
+
         cfg["inventory_mode"] = validate_mode(root["inventory_mode"])
     if "inventory_limits" in root:
         from daylily_tapdb.identity_inventory import InventoryLimits
 
         if not isinstance(root["inventory_limits"], dict):
             raise RuntimeError("inventory_limits must be a mapping")
-        cfg["inventory_limits"] = InventoryLimits.parse(root["inventory_limits"]).as_mapping()
+        cfg["inventory_limits"] = InventoryLimits.parse(
+            root["inventory_limits"]
+        ).as_mapping()
 
     tenant_id = (_file_str("tenant_id") or "").strip()
     if tenant_id:
@@ -496,11 +499,19 @@ def _build_db_config_from_section(
     cfg["domain_registry_path"] = str(domain_registry_path)
     cfg["prefix_ownership_registry_path"] = str(prefix_ownership_registry_path)
     cfg["issuance_profile"] = issuance_profile.to_dict()
-    cfg["generic_template_euid_prefix"] = issuance_profile.identity_prefix("generic_template")
-    cfg["generic_instance_lineage_euid_prefix"] = issuance_profile.identity_prefix("generic_instance_lineage")
+    cfg["generic_template_euid_prefix"] = issuance_profile.identity_prefix(
+        "generic_template"
+    )
+    cfg["generic_instance_lineage_euid_prefix"] = issuance_profile.identity_prefix(
+        "generic_instance_lineage"
+    )
     cfg["audit_log_euid_prefix"] = issuance_profile.identity_prefix("audit_log")
-    cfg["system_user_euid_prefix"] = issuance_profile.identity_prefix("system_user_instance")
-    cfg["system_message_euid_prefix"] = issuance_profile.identity_prefix("system_message_instance")
+    cfg["system_user_euid_prefix"] = issuance_profile.identity_prefix(
+        "system_user_instance"
+    )
+    cfg["system_message_euid_prefix"] = issuance_profile.identity_prefix(
+        "system_message_instance"
+    )
     cfg["config_path"] = str(resolved_config_path)
 
     if engine_type == "aurora":

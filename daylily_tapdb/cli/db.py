@@ -9,6 +9,7 @@ from contextlib import ExitStack
 from datetime import UTC, datetime
 from enum import Enum
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 from typing import Annotated, Any, Mapping, Optional
 from urllib.parse import urlencode
 
@@ -53,7 +54,10 @@ from daylily_tapdb.schema_inventory import (
     schema_asset_files,
     schema_root_candidates,
 )
-from daylily_tapdb.security_context import assert_operator_role, operator_role_assertion_sql
+from daylily_tapdb.security_context import (
+    assert_operator_role,
+    operator_role_assertion_sql,
+)
 from daylily_tapdb.templates import (
     ConfigIssue as _ConfigIssue,
 )
@@ -136,16 +140,21 @@ def _required_identity_prefixes(env: "Environment") -> dict[str, str]:
 
 def _sync_identity_prefix_config(env: "Environment") -> None:
     """Persist required identity prefix config and ensure backing sequences."""
-    from daylily_tapdb.runtime_principal import grant_proven_runtime_sequences
     from daylily_tapdb.issuance import issuance_profile_binding_sql, profile_from_config
+    from daylily_tapdb.runtime_principal import grant_proven_runtime_sequences
 
     cfg = _get_db_config(env)
     profile = profile_from_config(cfg)
     prefixes = _required_identity_prefixes(env)
     owner = str(cfg["owner_repo_name"])
-    claims = [(prefix, profile.identity_prefix_owner(entity, owner)) for entity, prefix in prefixes.items()]
+    claims = [
+        (prefix, profile.identity_prefix_owner(entity, owner))
+        for entity, prefix in prefixes.items()
+    ]
     if profile.role_prefixes is not None:
-        claims.extend((prefix, owner) for prefix in sorted(profile.role_prefixes.prefixes()))
+        claims.extend(
+            (prefix, owner) for prefix in sorted(profile.role_prefixes.prefixes())
+        )
     elif profile.external_reference_prefix:
         claims.append((profile.external_reference_prefix, owner))
     for prefix, claim_owner in claims:
@@ -207,19 +216,31 @@ def _sync_identity_prefix_config(env: "Environment") -> None:
             connection.execute(text(sql))
             if profile.role_prefixes is not None:
                 from daylily_tapdb.sequences import ensure_instance_prefix_sequence
-                for token in sorted(profile.role_prefixes.prefixes() - set(prefixes.values())):
+
+                for token in sorted(
+                    profile.role_prefixes.prefixes() - set(prefixes.values())
+                ):
                     ensure_instance_prefix_sequence(connection, token)
             elif profile.external_reference_prefix:
                 from daylily_tapdb.sequences import ensure_instance_prefix_sequence
-                ensure_instance_prefix_sequence(connection, profile.external_reference_prefix)
+
+                ensure_instance_prefix_sequence(
+                    connection, profile.external_reference_prefix
+                )
             grant_proven_runtime_sequences(connection, cfg)
     except DBAPIError as exc:
         primary = getattr(getattr(exc.orig, "diag", None), "message_primary", None)
         conflict = "Existing TapDB identity prefix configuration conflicts with the required registry"
         # Only this exact operator-authored SQL error is safe to render. Other
         # driver messages may contain row values or connection details.
-        profile_conflict = "Existing native issuance profile conflicts with explicit configuration"
-        message = primary if primary in {conflict, profile_conflict} else "Database transaction failed"
+        profile_conflict = (
+            "Existing native issuance profile conflicts with explicit configuration"
+        )
+        message = (
+            primary
+            if primary in {conflict, profile_conflict}
+            else "Database transaction failed"
+        )
         raise RuntimeError(f"Failed to sync identity prefix config: {message}") from exc
 
 
@@ -1149,6 +1170,48 @@ def db_delete(
     ccyo_out.success(f"Database '{db_name}' deleted")
 
 
+def _apply_operator_bundle(env: Environment, bundle: str) -> tuple[bool, str]:
+    # psql reads the transaction from a private file. Linux bounds each argv
+    # entry independently of the total size permitted for the command line.
+    with NamedTemporaryFile(mode="w", suffix=".sql", encoding="utf-8") as script:
+        script.write(bundle)
+        script.flush()
+        return _run_psql(env, file=Path(script.name), connection_role="operator")
+
+
+@schema_app.command("install-object-reference-access")
+def install_object_reference_access() -> None:
+    """Install the optional object-reference policy on a provisioned TapDB schema."""
+    from daylily_tapdb.audit_storage import audit_writer_role
+    from daylily_tapdb.runtime_catalog_contract import security_assets
+
+    env = Environment.target
+    cfg = _get_db_config(env)
+    schema = str(cfg["schema_name"])
+    runtime = _quoted_sql_ident(str(cfg["user"]))
+    audit_writer = audit_writer_role(str(cfg["database"]), schema)
+    function = f"{_quoted_sql_ident(schema)}.tapdb_can_register_object_reference(jsonb)"
+    asset = security_assets()["object_reference_access.sql"]
+    # The owner-authenticated connection establishes its exact search path.
+    # Install the packaged capability and its audit-writer permission atomically.
+    bundle = "\n".join(
+        [
+            "BEGIN;",
+            asset,
+            f"REVOKE ALL ON TABLE {_quoted_sql_ident(schema)}.tapdb_object_reference_access FROM {runtime};",
+            f"GRANT EXECUTE ON FUNCTION {function} TO {_quoted_sql_ident(audit_writer)}, {runtime};",
+            "COMMIT;",
+        ]
+    )
+    ok, output = _apply_operator_bundle(env, bundle)
+    if not ok:
+        ccyo_out.error(f"Object-reference policy installation failed:\n{output}")
+        raise SystemExit(1)
+    ccyo_out.success(
+        "Installed the object-reference policy; enrollment is a separate runtime-principal operation"
+    )
+
+
 @schema_app.command("apply")
 def db_schema_apply(
     reinitialize: bool = typer.Option(
@@ -1157,9 +1220,13 @@ def db_schema_apply(
         "-r",
         help="Re-apply idempotent schema operations and refresh existing objects.",
     ),
-    claim_template_prefix: Annotated[bool, typer.Option(
-        "--claim-template-prefix", help="Register the configured template prefix to this explicit owner",
-    )] = False,
+    claim_template_prefix: Annotated[
+        bool,
+        typer.Option(
+            "--claim-template-prefix",
+            help="Register the configured template prefix to this explicit owner",
+        ),
+    ] = False,
 ):
     """Apply TAPDB schema to an existing database.
 
@@ -1225,7 +1292,15 @@ def db_schema_apply(
         raise SystemExit(1)
     identity_file = schema_file.parent / "runtime_identity_authorization.sql"
     if not identity_file.is_file():
-        ccyo_out.error(f"Required identity authorization asset not found: {identity_file}")
+        ccyo_out.error(
+            f"Required identity authorization asset not found: {identity_file}"
+        )
+        raise SystemExit(1)
+    reference_access_file = schema_file.parent / "object_reference_access.sql"
+    if not reference_access_file.is_file():
+        ccyo_out.error(
+            f"Required object-reference authorization asset not found: {reference_access_file}"
+        )
         raise SystemExit(1)
     schema_name = _get_schema_name(env)
     runtime_user = str(cfg["user"])
@@ -1248,6 +1323,7 @@ def db_schema_apply(
         ]
     )
     from daylily_tapdb.audit_storage import audit_writer_install_sql
+
     schema_bundle = (
         "BEGIN;\n"
         + operator_context
@@ -1257,6 +1333,8 @@ def db_schema_apply(
         + rls_file.read_text(encoding="utf-8")
         + "\n"
         + identity_file.read_text(encoding="utf-8")
+        + "\n"
+        + reference_access_file.read_text(encoding="utf-8")
         + "\n"
         + audit_writer_install_sql(str(cfg["database"]), schema_name, operator_user)
         + "\n"
@@ -1272,7 +1350,7 @@ def db_schema_apply(
         + ";\n"
         + "\nCOMMIT;\n"
     )
-    success, psql_out = _run_psql(env, sql=schema_bundle, connection_role="operator")
+    success, psql_out = _apply_operator_bundle(env, schema_bundle)
     if not success:
         ccyo_out.error(f"Schema apply failed:\n{psql_out}")
         _log_operation(env.value, "SCHEMA_APPLY_FAILED", psql_out[:200])
@@ -1700,8 +1778,10 @@ def db_migrate(
     ] = None,
 ):
     """Preflight or transactionally apply identity-preserving migrations."""
+
     def progress(message: str) -> None:
         typer.echo(f"Migration: {message}", err=True)
+
     env = Environment.target
     cfg = _get_db_config(env)
 
@@ -1781,7 +1861,9 @@ def db_migrate(
         "domain_code": cfg["domain_code"],
         "owner_repo_name": cfg["owner_repo_name"],
         **({"server_port": cfg["server_port"]} if "server_port" in cfg else {}),
-        **({"inventory_mode": cfg["inventory_mode"]} if "inventory_mode" in cfg else {}),
+        **(
+            {"inventory_mode": cfg["inventory_mode"]} if "inventory_mode" in cfg else {}
+        ),
         **(
             {"inventory_limits": cfg["inventory_limits"]}
             if "inventory_limits" in cfg
@@ -2515,10 +2597,10 @@ def db_seed(
         return
 
     ccyo_out.warning("\n► Seeding templates...")
-    from daylily_tapdb.runtime_principal import grant_proven_runtime_sequences
-
-    from daylily_tapdb.security_context import Attribution
     from uuid import uuid4
+
+    from daylily_tapdb.runtime_principal import grant_proven_runtime_sequences
+    from daylily_tapdb.security_context import Attribution
 
     overwrite = not skip_existing
     failed = 0
@@ -2527,7 +2609,14 @@ def db_seed(
             env,
             app_username="tapdb_template_seed",
             connection_role="operator",
-            attribution=Attribution("service", "daylily-tapdb", "template-seed", "tapdb-cli", str(uuid4()), "template-seed"),
+            attribution=Attribution(
+                "service",
+                "daylily-tapdb",
+                "template-seed",
+                "tapdb-cli",
+                str(uuid4()),
+                "template-seed",
+            ),
         ) as conn:
             # Select the snapshot before session_scope installs transaction
             # context with its first query. Do not change isolation mid-flight.
