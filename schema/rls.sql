@@ -548,8 +548,9 @@ CREATE POLICY generic_template_scope_isolation ON generic_template
         )
     );
 
--- Resolve immutable domain/owner bindings once per statement, not per row.
--- Tenant checks and write authority remain unchanged.
+-- Resolve immutable read scope once per statement. Cast the scalar subquery
+-- to a UUID array so ANY compares each row to the same tenant allowlist.
+-- Write predicates continue to check the proposed row.
 ALTER TABLE generic_instance ENABLE ROW LEVEL SECURITY;
 ALTER TABLE generic_instance FORCE ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS generic_instance_tenant_isolation ON generic_instance;
@@ -559,7 +560,7 @@ CREATE POLICY generic_instance_scope_isolation ON generic_instance
     USING (
         domain_code = (SELECT tapdb_current_domain_code())
         AND issuer_app_code = (SELECT tapdb_current_owner_repo_name())
-        AND (tenant_id IS NULL OR tenant_id = ANY(tapdb_allowed_tenant_ids()))
+        AND (tenant_id IS NULL OR tenant_id = ANY((SELECT tapdb_allowed_tenant_ids())::uuid[]))
     )
     WITH CHECK (
         domain_code = tapdb_current_domain_code()
@@ -581,7 +582,7 @@ CREATE POLICY generic_instance_lineage_scope_isolation ON generic_instance_linea
     USING (
         domain_code = (SELECT tapdb_current_domain_code())
         AND issuer_app_code = (SELECT tapdb_current_owner_repo_name())
-        AND (tenant_id IS NULL OR tenant_id = ANY(tapdb_allowed_tenant_ids()))
+        AND (tenant_id IS NULL OR tenant_id = ANY((SELECT tapdb_allowed_tenant_ids())::uuid[]))
     )
     WITH CHECK (
         domain_code = tapdb_current_domain_code()

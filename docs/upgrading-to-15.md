@@ -91,6 +91,12 @@ the authorized owner. Never correct a scan by guessing a nearby key.
    They project the original typed lineage state. Row security and the
    historical snapshot still govern which revision can be read. The
    additional columns count toward backup inventory limits.
+
+   The upgrade also updates row security on instances and lineage.
+   PostgreSQL resolves the domain, issuer and allowed tenant IDs once per
+   statement. Each row must still match the domain and issuer and be either
+   global or in the allowed tenants. Write checks remain unchanged. Prepare
+   the runtime binding against the upgraded policies.
 3. Keep all original keys, references, audit rows and sequence positions.
    The migration installs versioned allocation support. It does not switch
    profiles. Keep existing services on their explicit version 1 profiles until

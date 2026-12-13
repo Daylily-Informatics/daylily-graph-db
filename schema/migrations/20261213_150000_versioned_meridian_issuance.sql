@@ -91,6 +91,21 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_generic_instance_singleton_tenant
     WHERE is_singleton = TRUE AND tenant_id IS NOT NULL;
 DROP INDEX IF EXISTS idx_generic_instance_unique_singleton_key;
 
+-- Match the fresh schema's statement-local read scope. Keep the existing
+-- WITH CHECK predicates, policy roles and enforcement on both relations.
+ALTER POLICY generic_instance_scope_isolation ON generic_instance
+    USING (
+        domain_code = (SELECT tapdb_current_domain_code())
+        AND issuer_app_code = (SELECT tapdb_current_owner_repo_name())
+        AND (tenant_id IS NULL OR tenant_id = ANY((SELECT tapdb_allowed_tenant_ids())::uuid[]))
+    );
+ALTER POLICY generic_instance_lineage_scope_isolation ON generic_instance_lineage
+    USING (
+        domain_code = (SELECT tapdb_current_domain_code())
+        AND issuer_app_code = (SELECT tapdb_current_owner_repo_name())
+        AND (tenant_id IS NULL OR tenant_id = ANY((SELECT tapdb_allowed_tenant_ids())::uuid[]))
+    );
+
 -- tapdb-transformation: audit_log.lineage_parent_uid:generated_endpoint_v1
 -- tapdb-transformation: audit_log.lineage_child_uid:generated_endpoint_v1
 -- tapdb-transformation: tapdb_history_baseline.lineage_parent_uid:generated_endpoint_v1

@@ -69,7 +69,7 @@ def security_assets() -> dict[str, str]:
 def expression_tokens(expression: str) -> tuple[str, ...]:
     """Ignore whitespace only outside quoted values; retain every operator/parens."""
     token = re.compile(
-        r"'(?:''|[^'])*'|\"(?:\"\"|[^\"])*\"|[A-Za-z_][A-Za-z0-9_$]*|[0-9]+|::|>=|<=|<>|!=|[().=,+*/<>-]"
+        r"'(?:''|[^'])*'|\"(?:\"\"|[^\"])*\"|[A-Za-z_][A-Za-z0-9_$]*|[0-9]+|::|\[\]|>=|<=|<>|!=|[().=,+*/<>-]"
     )
     result = []
     offset = 0
@@ -114,8 +114,9 @@ def policy_expressions(schema_sql: str) -> dict[str, tuple[str, str]]:
         f"(domain_code = ( SELECT {s}.tapdb_current_domain_code() AS tapdb_current_domain_code))"
         f" AND (issuer_app_code = ( SELECT {s}.tapdb_current_owner_repo_name() AS tapdb_current_owner_repo_name))"
     )
+    read_allowlist = f"((tenant_id IS NULL) OR (tenant_id = ANY (( SELECT {s}.tapdb_allowed_tenant_ids() AS tapdb_allowed_tenant_ids)::uuid[])))"
     for name in ("generic_instance", "generic_instance_lineage"):
-        result[name] = (f"({read_scope} AND {read_tenant})", result[name][1])
+        result[name] = (f"({read_scope} AND {read_allowlist})", result[name][1])
     result["tapdb_history_epoch"] = ("true", "false")
     result["tapdb_identity_prefix_config"] = (f"({scope})", f"({scope})")
     result["tapdb_issuance_profile"] = (f"({scope})", f"({scope})")
