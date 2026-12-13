@@ -11,13 +11,17 @@ Never choose a codec by counting separators. See [Upgrading to TapDB 15](upgradi
 
 ## Complete operator environment
 
-Operator images have their own release lifecycle. Its build recipe is `docker/operator.Dockerfile`; the release
-publication records whether the image has actually been pushed and its digest.
+Operator images have their own release lifecycle. The TapDB source and PyPI
+release do not publish an image. The recipe in `docker/operator.Dockerfile`
+requires the exact numeric source tag as the `TAPDB_VERSION` build argument.
+The operator publication records the pushed image and its digest.
 
 - PostgreSQL 16.15 clients and their Debian Bookworm runtime dependencies come
   from one digest-pinned official PostgreSQL image.
 - Digest-pinned uv 0.11.16 installs Python 3.12.12 and the frozen TapDB lock file.
-- TapDB source is the exact 14.0.0 tagged revision; Meridian is exactly 1.0.0.
+- For TapDB 15.0.0 select the `15.0.0` source tag and set `TAPDB_VERSION=15.0.0`.
+  The lock file selects `meridian-euid==2.0.1`. The older 14.0.0 operator
+  belongs to its historical release.
 - The image records installed OS package versions in `/opt/operator-os-packages.txt`.
 - It starts the TapDB CLI as UID 1000. It does not start a PostgreSQL server.
 
