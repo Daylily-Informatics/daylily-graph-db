@@ -234,6 +234,29 @@ def test_manifest_validation_has_no_alias_or_v1_fallback(tmp_path) -> None:
     )
     payload = result.manifest.to_dict()
     assert validate_dag_v2_manifest(payload, expected_service_id="zebra-day") is None
+    reason = DagV2EligibilityReason
+    for bad, expected in [
+        (None, reason.MISSING_MANIFEST),
+        (dict(payload, eligible=False), reason.MOUNT_UNAVAILABLE),
+        (dict(payload, endpoints=[]), reason.VERSION_MISMATCH),
+        (
+            dict(payload, endpoints=payload["endpoints"][:1] * 3),
+            reason.VERSION_MISMATCH,
+        ),
+        (dict(payload, limits=None), reason.INVALID_LIMITS),
+        (dict(payload, limits={}), reason.INVALID_LIMITS),
+        (dict(payload, display_name=None), reason.VERSION_MISMATCH),
+        (dict(payload, display_name="not\nexact"), reason.VERSION_MISMATCH),
+        (dict(payload, features={}), reason.VERSION_MISMATCH),
+        (dict(payload, manifest_revision="changed"), reason.VERSION_MISMATCH),
+    ]:
+        assert (
+            validate_dag_v2_manifest(bad, expected_service_id="zebra-day") is expected
+        )
+    assert (
+        validate_dag_v2_manifest(payload, expected_service_id=" ")
+        is reason.SERVICE_IDENTITY_MISMATCH
+    )
     assert (
         validate_dag_v2_manifest(payload, expected_service_id="zebra_day")
         is DagV2EligibilityReason.SERVICE_IDENTITY_MISMATCH
@@ -243,6 +266,136 @@ def test_manifest_validation_has_no_alias_or_v1_fallback(tmp_path) -> None:
         validate_dag_v2_manifest(old_contract, expected_service_id="zebra-day")
         is DagV2EligibilityReason.VERSION_MISMATCH
     )
+
+
+def test_dag_mount_preserves_host_routes_and_rolls_back_partial_inclusion(
+    tmp_path, monkeypatch
+):
+    opts = dict(
+        config_path=str(_config(tmp_path)),
+        service_id="catalog",
+        display_name="Catalog",
+        auth_dependency=lambda: {"username": "host"},
+        limits=DagV2Limits(3, 25, 10),
+    )
+    app = FastAPI()
+    reason = DagV2EligibilityReason
+    for overrides, expected in [
+        ({"config_path": ""}, reason.MISSING_CONFIG),
+        ({"config_path": "relative.yaml"}, reason.MISSING_CONFIG),
+        ({"service_id": "bad service"}, reason.SERVICE_IDENTITY_MISMATCH),
+        ({"display_name": " "}, reason.SERVICE_IDENTITY_MISMATCH),
+        ({"limits": {}}, reason.INVALID_LIMITS),
+    ]:
+        assert mount_tapdb_dag_surfaces(app, **(opts | overrides)).reason is expected
+    for limits in [(True, 1, 1), (33, 1, 1), (1, 10001, 1), (1, 1, 101)]:
+        with pytest.raises(ValueError):
+            DagV2Limits(*limits)
+    host = FastAPI()
+    host.get("/api/dag/manifest")(lambda: {"owner": "host"})
+    assert mount_tapdb_dag_surfaces(host, **opts).reason is reason.MOUNT_UNAVAILABLE
+    assert TestClient(host).get("/api/dag/manifest").json() == {"owner": "host"}
+    previous = app.state.tapdb_dag_v2_advertisement = {"owner": "host"}
+    original_routes = list(app.routes)
+    include = app.include_router
+
+    def interrupted(router):
+        include(router)
+        app.state.tapdb_dag_v2_mount = "partial"
+        raise RuntimeError("host rejected mount")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(app, "include_router", interrupted)
+        assert mount_tapdb_dag_surfaces(app, **opts).reason is reason.MOUNT_UNAVAILABLE
+    assert app.routes == original_routes and not hasattr(
+        app.state, "tapdb_dag_v2_mount"
+    )
+    assert app.state.tapdb_dag_v2_advertisement is previous
+    mounted = mount_tapdb_dag_surfaces(app, **opts)
+    assert mounted.mounted and mount_tapdb_dag_surfaces(app, **opts) is mounted
+
+
+def test_graph_v2_refuses_invalid_layout_fields_and_scope():
+    from daylily_tapdb.services.graph_payloads import build_visible_graph_v2_payload
+
+    root = _instance(1, "root")
+    child = _instance(2, "child")
+    other = _instance(3, "neighbor")
+    link = _lineage(1, "first", root, child)
+    second = _lineage(2, "second", root, other)
+
+    def render(**kwargs):
+        opts = dict(service_id="catalog", record_type="instance", depth=1, max_nodes=4)
+        return build_graph_v2_payload(root, **(opts | kwargs))
+
+    fanout = dict(relationship_types=["contains"], max_degree=2, reason="layout")
+    for bad in (
+        "json",
+        {"role": " padded"},
+        {"extra": True},
+        {"expected_fanout": []},
+        {"expected_fanout": dict(fanout, relationship_types=[])},
+        {"expected_fanout": dict(fanout, max_degree=True)},
+        {"expected_fanout": dict(fanout, reason="")},
+    ):
+        root.json_addl = {"properties": {"graph_presentation": bad}}
+        result = render()
+        assert result["meta"]["node_errors"] == 1
+        assert "invalid_node_presentation" in json.dumps(result)
+    root.json_addl = {"properties": []}
+    assert render()["meta"]["node_errors"] == 1
+    root.json_addl = {"properties": {"auth_token": "private", "service_url": "local"}}
+    assert "private" not in json.dumps(render())
+    assert "max_edges" in render(max_edges=1)["meta"]["truncation_reason"]
+    for invalid in (
+        dict(depth=False),
+        dict(max_nodes=0),
+        dict(max_edges=-1),
+        dict(snapshot_at=datetime(2026, 1, 1)),
+    ):
+        with pytest.raises(ValueError):
+            render(**invalid)
+    link.issuer_app_code = "elsewhere"
+    with pytest.raises(DagV2GraphContractError, match="scope"):
+        render()
+    link.issuer_app_code = root.issuer_app_code
+    child.issuer_app_code = "elsewhere"
+    with pytest.raises(DagV2GraphContractError, match="cross-owner"):
+        render()
+    child.issuer_app_code = root.issuer_app_code
+
+    def visible(rows, **settings):
+        opts = dict(service_id="catalog", max_nodes=10, max_edges=1)
+        return build_visible_graph_v2_payload(rows, [second, link], **(opts | settings))
+
+    for invalid in (
+        dict(max_nodes=True),
+        dict(max_edges=0),
+        dict(snapshot_at=datetime(2026, 1, 1)),
+    ):
+        with pytest.raises(ValueError):
+            visible([root], **invalid)
+    with pytest.raises(DagV2GraphContractError, match="duplicate"):
+        visible([root, root])
+    with pytest.raises(DagV2GraphContractError, match="missing"):
+        visible([_instance(4, "")])
+    assert len(visible([root, other])["elements"]["edges"]) == 1
+    assert "max_edges" in visible([root, child, other])["meta"]["truncation_reason"]
+    link.child_instance = None
+    incomplete = visible([root, child, other])
+    assert (
+        incomplete["elements"]["edges"] == []
+        and incomplete["meta"]["blocked_relationships"] == 1
+    )
+    assert "unavailable_endpoint" in json.dumps(incomplete)
+    assert "unavailable_endpoint" in json.dumps(render())
+    link.child_instance = child
+    link.euid = ""
+    assert "invalid_relationship" in json.dumps(render())
+    assert "invalid_relationship" in json.dumps(visible([root, child]))
+    with pytest.raises(DagV2GraphContractError, match="domain/owner"):
+        root.domain_code = ""
+        render()
 
 
 def test_graph_v2_snapshot_presentation_and_truncation() -> None:
@@ -412,13 +565,32 @@ def test_v2_routes_are_authenticated_and_dispatch_exact_external_search(
     monkeypatch.setattr(
         "daylily_tapdb.web.runtime.get_db", lambda _path: _Connection(root)
     )
+    # Test the HTTP dispatch boundary. The native reader runs against
+    # PostgreSQL in test_graph_and_search_reuse_only_the_scoped_projection.
+    monkeypatch.setattr(
+        "daylily_tapdb.web.dag_v2.GraphLineageReader",
+        lambda session: SimpleNamespace(
+            prefetch=lambda *_: None,
+            neighbors=lambda _: (),
+            materialize=lambda *_: None,
+            outgoing={root.uid: []},
+        ),
+    )
     generic_calls = []
     external_calls = []
 
     def fake_search(_session, **kwargs):
         generic_calls.append(kwargs)
         return {
-            "items": [],
+            "items": [
+                {
+                    "euid": root.euid,
+                    "euid_spec_version": "1.0.1",
+                    "record_type": "instance",
+                    "system": "private",
+                    "href": "wrong",
+                }
+            ],
             "page": {"limit": kwargs["limit"], "returned": 0, "next_cursor": None},
             "filters": {},
         }
@@ -461,10 +633,34 @@ def test_v2_routes_are_authenticated_and_dispatch_exact_external_search(
         "/api/dag/v2/data?start_euid=persisted-root&depth=0", headers=headers
     )
     assert graph.status_code == 200
+    for option in ("depth=3", "max_nodes=21"):
+        assert (
+            client.get(
+                f"/api/dag/v2/data?start_euid=persisted-root&{option}", headers=headers
+            ).status_code
+            == 422
+        )
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            "daylily_tapdb.web.dag_v2.find_object_by_euid", lambda *_: (None, None)
+        )
+        assert (
+            client.get(
+                "/api/dag/v2/data?start_euid=persisted-root", headers=headers
+            ).status_code
+            == 404
+        )
+        assert (
+            client.get("/api/dag/v2/object/persisted-root", headers=headers).status_code
+            == 404
+        )
 
     generic = client.get("/api/dag/v2/search?record_type=instance", headers=headers)
     assert generic.status_code == 200, generic.text
     assert generic_calls[-1]["record_type"] == "instance"
+    item = generic.json()["items"][0]
+    assert item["href"] == f"/api/dag/v2/object/{root.euid}" and "system" not in item
+    assert item["euid_spec_version"] == "1.0.1"
     assert client.get("/api/dag/v2/search?limit=6", headers=headers).status_code == 422
 
     non_instance = client.get(

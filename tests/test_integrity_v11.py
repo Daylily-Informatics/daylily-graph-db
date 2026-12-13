@@ -342,6 +342,11 @@ def test_stale_correction_and_durable_retry(db):
             operation_id=attr.operation_id,
             reason=attr.correction_reason,
         )
+    with connection(db) as conn, conn.session_scope() as s:
+        with pytest.raises(HistoryError, match="attribution"):
+            HistoryService(s).apply_correction(plan)
+        with pytest.raises(HistoryError, match="invalid correction plan"):
+            HistoryService(s).apply_correction({**plan, "reason": "unreviewed"})
     with connection(db, attr) as conn:
         with pytest.raises(HistoryError, match="owner validator"):
             with conn.session_scope(commit=True) as s:
@@ -627,6 +632,91 @@ def test_historical_graph_keeps_cycle_and_is_local(db):
         assert graph["complete"] and not graph["external_expansion"]
         small = history.graph_at([identity], boundary=token, max_depth=0)
         assert len(small["nodes"]) == 1 and small["complete"] is False
+
+
+def test_history_frontier_obeys_snapshot_across_retirement_and_missing_seeds(db):
+    from daylily_tapdb.history import HistoryError, HistoryService
+    from daylily_tapdb.services.object_operations import (
+        ObjectSelector,
+        soft_delete_object,
+    )
+
+    with connection(db) as conn:
+        with conn.session_scope(commit=True) as s:
+            parent, child = create(s, "parent"), create(s, "child")
+            edge = InstanceFactory(TemplateManager(), domain_code="Z").link_instances(
+                s, parent, child
+            )
+            s.flush()
+            keys = [parent.euid, child.euid]
+            lineage_key, rev = edge.euid, edge.record_revision
+            with pytest.raises(HistoryError, match="preceding writes"):
+                HistoryService(s).capture_boundary()
+        with conn.session_scope() as s:
+            before = HistoryService(s).capture_boundary()
+        with conn.session_scope(commit=True) as s:
+            soft_delete_object(
+                s,
+                ObjectSelector(euid=lineage_key, record_type="lineage"),
+                actor="qualification",
+                dry_run=False,
+                expected_revision=rev,
+            )
+            later = create(s, "future seed").euid
+        with conn.session_scope() as s:
+            history = HistoryService(s)
+            after = history.capture_boundary()
+            prior = history.graph_at(keys[:1], boundary=before)
+            assert [row["euid"] for row in prior["edges"]] == [lineage_key]
+            graph = history.graph_at(keys[:1], boundary=after)
+            assert (
+                graph["edges"] == [] and len(graph["nodes"]) == 1 and graph["complete"]
+            )
+            partial = history.graph_at(keys[:1], boundary=before, max_nodes=1)
+            assert not partial["complete"] and len(partial["nodes"]) == 1
+            missing = history.graph_at([later], boundary=before)
+            assert missing["missing_seeds"] == [later] and not missing["complete"]
+            assert (
+                history.object_at(later, record_type="instance", boundary=before)[
+                    "state"
+                ]
+                is None
+            )
+            report = history.describe()
+            assert (
+                report["audit_evidence"]
+                and not report["time_filters_are_commit_boundaries"]
+            )
+            for query in (
+                {"revision": True},
+                {"revision": 99999},
+                {"boundary": after, "revision": rev},
+                {"boundary": before, "epoch": str(uuid4())},
+                {"boundary": "!invalid"},
+                {"boundary": 7},
+            ):
+                with pytest.raises(HistoryError):
+                    history.object_at(keys[0], record_type="instance", **query)
+            with pytest.raises(HistoryError, match="node limit"):
+                history.graph_at(keys, boundary=before, max_nodes=1)
+            with pytest.raises(HistoryError, match="bounded"):
+                history.graph_at([], boundary=before)
+            change = {
+                "euid": keys[0],
+                "record_type": "instance",
+                "fields": {"name": "reviewed"},
+            }
+            for invalid in (
+                [],
+                [change, change],
+                [{**change, "fields": {"euid": later}}],
+            ):
+                with pytest.raises(HistoryError):
+                    history.plan_correction(
+                        invalid, operation_id=str(uuid4()), reason="reviewed"
+                    )
+            with pytest.raises(HistoryError, match="invalid correction plan"):
+                history.apply_correction({"changes": [change]})
 
 
 def test_stale_object_write_fails_without_lost_change(db):

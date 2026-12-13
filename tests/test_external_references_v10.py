@@ -15,6 +15,7 @@ from daylily_tapdb.connection import TAPDBConnection
 from daylily_tapdb.external_references import (
     ExternalIdentifierTarget,
     ExternalLinkSpec,
+    ExternalLinkWrite,
     ExternalReferenceContractError,
     ExternalReferenceService,
     TapDBObjectTarget,
@@ -164,14 +165,21 @@ def test_attach_detach_reactivate_reverse_lookup_and_guards(
             )
             service = ExternalReferenceService(session)
 
-            created = service.attach(source, _spec(target))
+            created = service.attach(
+                source, _spec(target), expected_source_revision=source.record_revision
+            )
             assert created.status == "created"
             assert created.reference is not None
             assert created.lineage is not None
             lineage_euid = created.lineage.euid
             reference_uid = created.reference.uid
 
-            replay = service.attach(source, _spec(target))
+            replay = service.attach(
+                source,
+                _spec(target),
+                expected_source_revision=source.record_revision,
+                expected_lineage_revision=created.lineage.record_revision,
+            )
             assert replay.status == "existing"
             assert replay.reference.uid == reference_uid
             assert replay.lineage.euid == lineage_euid
@@ -197,6 +205,7 @@ def test_attach_detach_reactivate_reverse_lookup_and_guards(
                     selector,
                     {"name": "Forbidden update"},
                     actor="pytest",
+                    expected_revision=created.reference.record_revision,
                     dry_run=False,
                 )
             with pytest.raises(PermissionError, match="ExternalReferenceService"):
@@ -204,6 +213,7 @@ def test_attach_detach_reactivate_reverse_lookup_and_guards(
                     session,
                     selector,
                     actor="pytest",
+                    expected_revision=created.reference.record_revision,
                     dry_run=False,
                 )
 
@@ -211,6 +221,8 @@ def test_attach_detach_reactivate_reverse_lookup_and_guards(
                 source,
                 target,
                 relationship_type="references",
+                expected_source_revision=source.record_revision,
+                expected_lineage_revision=created.lineage.record_revision,
                 assertion_authority="tests.lifecycle",
                 deactivated_at=datetime(2026, 9, 4, 7, tzinfo=UTC),
                 deactivation_provenance="pytest deactivation",
@@ -224,13 +236,20 @@ def test_attach_detach_reactivate_reverse_lookup_and_guards(
                 source,
                 target,
                 relationship_type="references",
+                expected_source_revision=source.record_revision,
+                expected_lineage_revision=created.lineage.record_revision,
                 assertion_authority="tests.lifecycle",
                 deactivated_at=datetime(2026, 9, 4, 8, tzinfo=UTC),
                 deactivation_provenance="pytest repeated deactivation",
             )
             assert repeated.status == "already_inactive"
 
-            reactivated = service.attach(source, _spec(target, offset=180))
+            reactivated = service.attach(
+                source,
+                _spec(target, offset=180),
+                expected_source_revision=source.record_revision,
+                expected_lineage_revision=deactivated.lineage.record_revision,
+            )
             assert reactivated.status == "reactivated"
             assert reactivated.lineage.euid == lineage_euid
             assert reactivated.reference.uid == reference_uid
@@ -254,10 +273,14 @@ def test_shared_target_authority_conflict_and_reconcile_isolation(
             service = ExternalReferenceService(session)
 
             first = service.attach(
-                first_source, _spec(first_target, authority="tests.owner-a")
+                first_source,
+                _spec(first_target, authority="tests.owner-a"),
+                expected_source_revision=first_source.record_revision,
             )
             shared = service.attach(
-                second_source, _spec(first_target, authority="tests.owner-a")
+                second_source,
+                _spec(first_target, authority="tests.owner-a"),
+                expected_source_revision=second_source.record_revision,
             )
             assert first.reference.uid == shared.reference.uid
             assert first.lineage.uid != shared.lineage.uid
@@ -268,16 +291,23 @@ def test_shared_target_authority_conflict_and_reconcile_isolation(
                 service.attach(
                     first_source,
                     _spec(first_target, authority="tests.owner-b"),
+                    expected_source_revision=first_source.record_revision,
+                    expected_lineage_revision=first.lineage.record_revision,
                 )
 
             service.attach(
                 first_source,
                 _spec(second_target, authority="tests.owner-b"),
+                expected_source_revision=first_source.record_revision,
             )
             outcomes = service.reconcile(
                 first_source,
                 "tests.owner-a",
                 [],
+                expected_source_revision=first_source.record_revision,
+                expected_lineage_revisions={
+                    first.lineage.euid: first.lineage.record_revision
+                },
                 deactivated_at=datetime(2026, 9, 4, 9, tzinfo=UTC),
                 deactivation_provenance="pytest reconcile",
             )
@@ -287,6 +317,101 @@ def test_shared_target_authority_conflict_and_reconcile_isolation(
             assert active["items"][0]["assertion_authority"] == "tests.owner-b"
             historical = service.list_for_source(first_source, include_inactive=True)
             assert historical["page"]["returned"] == 2
+
+
+def test_batch_preserves_one_claim_per_target_and_atomically_rejects_conflicts(
+    pg_instance, attributed_write
+):
+    from daylily_tapdb.revisions import RevisionConflict
+
+    with (
+        _connection(pg_instance, "pytest:batch") as conn,
+        conn.session_scope(commit=False) as session,
+    ):
+        service = ExternalReferenceService(session)
+        assert service.attach_many([]) == ()
+        source = _create_instance(session, "Batch source")
+        second = _create_instance(session, "Second batch source")
+        target = ExternalIdentifierTarget(
+            "testing", "case", str(uuid.uuid4()), "public_global"
+        )
+        other = ExternalIdentifierTarget(
+            "testing", "case", str(uuid.uuid4()), "public_global"
+        )
+        write = ExternalLinkWrite(source, _spec(target), source.record_revision)
+        duplicate = ExternalLinkWrite(second, _spec(target), second.record_revision)
+        distinct = ExternalLinkWrite(source, _spec(other), source.record_revision)
+
+        with pytest.raises(RevisionConflict):
+            service.attach_many(
+                [
+                    write,
+                    ExternalLinkWrite(second, _spec(other), second.record_revision + 1),
+                ]
+            )
+        assert service.resolve(target) is None and service.resolve(other) is None
+        with pytest.raises(RevisionConflict, match="does not exist"):
+            service.attach_many(
+                [ExternalLinkWrite(source, _spec(target), source.record_revision, 1)]
+            )
+        with pytest.raises(ExternalReferenceContractError, match="divergent"):
+            service.attach_many(
+                [
+                    write,
+                    ExternalLinkWrite(
+                        source, _spec(target, offset=1), source.record_revision
+                    ),
+                ]
+            )
+        assert service.resolve(target) is None
+        with pytest.raises(ValueError, match="tenant"):
+            tenant_target = ExternalIdentifierTarget(
+                "testing", "case", "private", "tenant", uuid.uuid4()
+            )
+            service.attach_many(
+                [
+                    ExternalLinkWrite(
+                        source, _spec(tenant_target), source.record_revision
+                    )
+                ]
+            )
+
+        observed = []
+        results = service.attach_many(
+            [write, duplicate, distinct, write],
+            owner_validator=lambda _, src, ref, spec: observed.append(
+                (src.uid, ref.uid)
+            ),
+        )
+        assert [r.status for r in results] == [
+            "created",
+            "created",
+            "created",
+            "existing",
+        ]
+        assert (
+            results[0].reference.uid
+            == results[1].reference.uid
+            != results[2].reference.uid
+        )
+        assert results[0].lineage.euid == results[3].lineage.euid
+        assert len(observed) == 4 and observed[0] == observed[-1]
+        edge = results[0].lineage
+        replay = ExternalLinkWrite(
+            source, _spec(target), source.record_revision, edge.record_revision
+        )
+        assert service.attach_many([replay])[0].status == "existing"
+        with pytest.raises(RevisionConflict):
+            service.attach_many(
+                [
+                    ExternalLinkWrite(
+                        source,
+                        _spec(target),
+                        source.record_revision,
+                        edge.record_revision + 1,
+                    )
+                ]
+            )
 
 
 def test_public_opaque_projection_is_visible_and_non_federated(
@@ -303,7 +428,11 @@ def test_public_opaque_projection_is_visible_and_non_federated(
                 canonical_uri="https://pubmed.ncbi.nlm.nih.gov/12345678/",
             )
             service = ExternalReferenceService(session)
-            result = service.attach(source, _spec(target, authority="tests.public-id"))
+            result = service.attach(
+                source,
+                _spec(target, authority="tests.public-id"),
+                expected_source_revision=source.record_revision,
+            )
             assert result.status == "created"
             projected = external_references._project_outbound_external_references(
                 source
@@ -311,6 +440,25 @@ def test_public_opaque_projection_is_visible_and_non_federated(
             assert projected["external_refs"] == []
             assert projected["external_identifiers"][0]["namespace"] == "pmid"
             assert "target_service_id" not in projected["external_identifiers"][0]
+            from daylily_tapdb.services.graph_payloads import (
+                GraphLineageReader,
+                build_graph_v2_payload,
+            )
+
+            rendered = build_graph_v2_payload(
+                source,
+                record_type="instance",
+                depth=0,
+                max_nodes=1,
+                service_id="catalog",
+                lineage_reader=GraphLineageReader(session),
+            )
+            (node,) = rendered["elements"]["nodes"]
+            assert rendered["elements"]["edges"] == []
+            assert (
+                node["data"]["external_identifiers"]
+                == projected["external_identifiers"]
+            )
 
 
 def test_outer_transaction_rollback_removes_link_and_xrf(pg_instance, attributed_write):
@@ -321,7 +469,9 @@ def test_outer_transaction_rollback_removes_link_and_xrf(pg_instance, attributed
             target = TapDBObjectTarget(
                 "rollback-remote", remote_receipt.euid, target_euid_spec_version="1.0.1"
             )
-            result = ExternalReferenceService(session).attach(source, _spec(target))
+            result = ExternalReferenceService(session).attach(
+                source, _spec(target), expected_source_revision=source.record_revision
+            )
             identity_key = result.reference.identity_key
             assert result.status == "created"
 
@@ -359,6 +509,7 @@ def test_exact_reverse_search_paginates_active_sources_without_gaps(
                 service.attach(
                     source,
                     _spec(target, authority="tests.search-page"),
+                    expected_source_revision=source.record_revision,
                 )
 
             first = search_external_reference_sources(
@@ -437,16 +588,18 @@ class _ExternalSearchSession:
         ({}, "one complete external target filter group"),
         (
             {
-                "external_service_id": "remote",
-                "external_object_euid": "<persisted-target-euid>",
+                "external_namespace": "doi",
+                "external_kind": "article",
+                "external_value": "10.1/example",
                 "limit": True,
             },
             "integer from 1 through 100",
         ),
         (
             {
-                "external_service_id": "remote",
-                "external_object_euid": "<persisted-target-euid>",
+                "external_namespace": "doi",
+                "external_kind": "article",
+                "external_value": "10.1/example",
                 "external_relationship_type": " references ",
             },
             "must be exact",
@@ -479,6 +632,7 @@ def test_exact_reverse_search_builds_typed_opaque_query_and_relationship_filter(
     assert response["filters"] == {
         "external_service_id": "",
         "external_object_euid": "",
+        "external_euid_spec_version": "",
         "external_namespace": "doi",
         "external_kind": "article",
         "external_value": "10.1/example",
@@ -784,12 +938,14 @@ def test_lifecycle_input_guards_do_not_require_a_database(monkeypatch):
     )
     spec = _spec(target)
     with pytest.raises(ValueError, match="ExternalLinkSpec"):
-        service.attach(incomplete, object())
+        service.attach(incomplete, object(), expected_source_revision=1)
     with pytest.raises(ValueError, match="sequence"):
         service.reconcile(
             incomplete,
             "tests.contract",
             "not-a-sequence",
+            expected_source_revision=1,
+            expected_lineage_revisions={},
             deactivated_at=datetime.now(UTC),
             deactivation_provenance="receipt",
         )
@@ -798,16 +954,19 @@ def test_lifecycle_input_guards_do_not_require_a_database(monkeypatch):
             incomplete,
             "tests.contract",
             [spec] * 501,
+            expected_source_revision=1,
+            expected_lineage_revisions={},
             deactivated_at=datetime.now(UTC),
             deactivation_provenance="receipt",
         )
 
-    monkeypatch.setattr(service, "_lock_source", lambda source: source)
     with pytest.raises(ValueError, match="only ExternalLinkSpec"):
         service.reconcile(
             incomplete,
             "tests.contract",
             [object()],
+            expected_source_revision=1,
+            expected_lineage_revisions={},
             deactivated_at=datetime.now(UTC),
             deactivation_provenance="receipt",
         )
@@ -817,19 +976,18 @@ def test_lifecycle_input_guards_do_not_require_a_database(monkeypatch):
             incomplete,
             "tests.contract",
             [other_authority],
+            expected_source_revision=1,
+            expected_lineage_revisions={},
             deactivated_at=datetime.now(UTC),
             deactivation_provenance="receipt",
         )
-    monkeypatch.setattr(
-        service,
-        "_attach_locked",
-        lambda *_args: external_references.ExternalLinkOutcome("existing", None, None),
-    )
     with pytest.raises(ValueError, match="duplicate"):
         service.reconcile(
             incomplete,
             "tests.lifecycle",
             [spec, spec],
+            expected_source_revision=1,
+            expected_lineage_revisions={},
             deactivated_at=datetime.now(UTC),
             deactivation_provenance="receipt",
         )

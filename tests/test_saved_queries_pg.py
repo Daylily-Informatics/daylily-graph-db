@@ -268,6 +268,39 @@ def test_graph_and_search_reuse_only_the_scoped_projection(definitions):
         row["euid"] for row in variants
     ]
     assert next_page["page"]["next_cursor"] is None
+    scoped = dict(
+        service_name=service.owner, tenant_id=str(service.principal.tenant_id)
+    )
+    matched = search_objects(
+        session,
+        **scoped,
+        record_type="instance",
+        q="copy",
+        category="query",
+        type_name="saved",
+        subtype="generic",
+        euid_like=variants[1]["euid"],
+    )
+    assert [row["euid"] for row in matched["items"]] == [variants[1]["euid"]]
+    edges = search_objects(
+        session, **scoped, relationship_type="saved_query_variant_of", limit=2
+    )
+    assert len(edges["items"]) == 2 and all(
+        row["record_type"] == "lineage" for row in edges["items"]
+    )
+    others = search_objects(
+        session,
+        **scoped,
+        relationship_type="saved_query_variant_of",
+        cursor=edges["page"]["next_cursor"],
+    )
+    assert len(others["items"]) == 2 and not others["page"]["next_cursor"]
+    with pytest.raises(ValueError, match="record_type"):
+        search_objects(session, **scoped, record_type="untyped")
+    with pytest.raises(ValueError, match="cursor"):
+        search_objects(session, **scoped, cursor="broken")
+    with pytest.raises(ValueError, match="limit"):
+        search_objects(session, **scoped, limit=True)
     assert (
         search_objects(session, service_name=service.owner, euid=key)["page"][
             "returned"

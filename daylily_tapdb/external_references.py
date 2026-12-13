@@ -714,19 +714,6 @@ class ExternalReferenceService:
             raise ValueError("source must be a persisted active TapDB instance")
         _native_euid(source, "source.euid")
 
-    def _lock_source(self, source: generic_instance) -> generic_instance:
-        self._require_source(source)
-        locked = (
-            self.session.query(generic_instance)
-            .filter_by(uid=source.uid, is_deleted=False)
-            .with_for_update()
-            .populate_existing()
-            .one_or_none()
-        )
-        if locked is None or locked.euid != source.euid:
-            raise LookupError("source is not visible in the caller's transaction")
-        return locked
-
     def _claim_reference(
         self,
         source: generic_instance,
@@ -964,6 +951,8 @@ class ExternalReferenceService:
             require_revision,
         )
 
+        if not isinstance(spec, ExternalLinkSpec):
+            raise ValueError("spec must be an ExternalLinkSpec")
         self._require_source(source)
         reference = self._claim_reference(source, spec.target, prepare_only=True)
         lock_records(self.session, [source, reference])
@@ -1319,6 +1308,18 @@ class ExternalReferenceService:
             raise ValueError("desired must be a sequence of ExternalLinkSpec values")
         if len(desired) > 500:
             raise ValueError("desired may contain at most 500 links")
+        desired_keys: set[tuple[str, str]] = set()
+        for spec in desired:
+            if not isinstance(spec, ExternalLinkSpec):
+                raise ValueError("desired must contain only ExternalLinkSpec values")
+            if spec.assertion_authority != assertion_authority:
+                raise ValueError(
+                    "every desired link must match reconcile assertion_authority"
+                )
+            key = (spec.target.identity_key, spec.relationship_type)
+            if key in desired_keys:
+                raise ValueError("desired contains a duplicate target/relationship")
+            desired_keys.add(key)
         from daylily_tapdb.revisions import (
             RevisionConflict,
             lock_records,
@@ -1353,19 +1354,8 @@ class ExternalReferenceService:
         }
         if current != expected_lineage_revisions:
             raise RevisionConflict("authority-owned association set changed")
-        desired_keys: set[tuple[str, str]] = set()
         outcomes: list[ExternalLinkOutcome] = []
         for spec in desired:
-            if not isinstance(spec, ExternalLinkSpec):
-                raise ValueError("desired must contain only ExternalLinkSpec values")
-            if spec.assertion_authority != assertion_authority:
-                raise ValueError(
-                    "every desired link must match reconcile assertion_authority"
-                )
-            key = (spec.target.identity_key, spec.relationship_type)
-            if key in desired_keys:
-                raise ValueError("desired contains a duplicate target/relationship")
-            desired_keys.add(key)
             outcomes.append(self._attach_locked(locked, spec))
 
         active_lineages = (

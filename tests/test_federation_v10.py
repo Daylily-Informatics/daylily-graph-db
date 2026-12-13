@@ -511,6 +511,38 @@ async def test_manifest_search_and_owner_failure_contracts():
         await client.resolve_owner("persisted-unowned-object")
 
 
+def test_global_cycle_detection_handles_long_paths_and_convergent_branches():
+    from daylily_tapdb import federation
+
+    nodes = {str(i): {} for i in range(2500)}
+    edges = {
+        str(i): {"data": {"source": str(i), "target": str(i + 1)}} for i in range(2499)
+    }
+    edges["shortcut"] = {"data": {"source": "0", "target": "2499"}}
+    federation._assert_global_acyclic(nodes, edges)
+    edges["back"] = {"data": {"source": "2499", "target": "1"}}
+    with pytest.raises(FederationContractError, match="cycle"):
+        federation._assert_global_acyclic(nodes, edges)
+    with pytest.raises(FederationContractError, match="malformed"):
+        federation._assert_global_acyclic(nodes, {"invalid": {}})
+
+
+def test_owner_boundary_must_withhold_properties_and_external_links():
+    from daylily_tapdb.services.graph_errors import stop_node
+
+    client, _ = _client("catalog")
+    data = stop_node(_node("catalog", "boundary")["data"], "invalid_node_contract")
+    client._validate_boundary(data)
+    for changes in (
+        {"properties": {"private": True}},
+        {"expandable": True},
+        {"external_refs": [{}]},
+        {"presentation": {"role": "invalid"}},
+    ):
+        with pytest.raises(FederationContractError, match="node-error"):
+            client._validate_boundary({**data, **changes})
+
+
 def test_object_graph_and_cycle_payload_validation_is_strict():
     client, _ = _client("atlas")
     with pytest.raises(FederationContractError, match="identity"):

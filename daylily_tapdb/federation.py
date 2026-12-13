@@ -13,6 +13,7 @@ import hashlib
 import json
 import re
 from dataclasses import asdict, dataclass
+from graphlib import CycleError, TopologicalSorter
 from typing import Any, Mapping, Protocol, Sequence, runtime_checkable
 from urllib.parse import urlsplit
 
@@ -218,31 +219,19 @@ def _assert_global_acyclic(
     nodes: Mapping[str, Mapping[str, Any]],
     edges: Mapping[str, Mapping[str, Any]],
 ) -> None:
-    adjacency: dict[str, list[str]] = {node_id: [] for node_id in nodes}
+    graph: TopologicalSorter[str] = TopologicalSorter()
     for edge in edges.values():
         data = edge.get("data")
         if not isinstance(data, Mapping):
             raise FederationContractError("federated edge data is malformed")
         source = str(data.get("source") or "")
         target = str(data.get("target") or "")
-        if source in adjacency and target in adjacency:
-            adjacency[source].append(target)
-    visiting: set[str] = set()
-    visited: set[str] = set()
-
-    def visit(node_id: str) -> None:
-        if node_id in visiting:
-            raise FederationContractError("cycle detected in federated DAG")
-        if node_id in visited:
-            return
-        visiting.add(node_id)
-        for target in sorted(adjacency[node_id]):
-            visit(target)
-        visiting.remove(node_id)
-        visited.add(node_id)
-
-    for node_id in sorted(nodes):
-        visit(node_id)
+        if source in nodes and target in nodes:
+            graph.add(target, source)
+    try:
+        graph.prepare()
+    except CycleError as exc:
+        raise FederationContractError("cycle detected in federated DAG") from exc
 
 
 class DagV2FederationClient:

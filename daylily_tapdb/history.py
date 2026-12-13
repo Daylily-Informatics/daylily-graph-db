@@ -18,6 +18,7 @@ from uuid import UUID
 from sqlalchemy import text
 
 from daylily_tapdb.advisory_locks import acquire_transaction_advisory_lock
+from daylily_tapdb.euid import exact_euid_key
 from daylily_tapdb.external_references import _is_xrf_coordinates
 from daylily_tapdb.factory import IdentityScope, InstanceFactory
 from daylily_tapdb.models.instance import generic_instance
@@ -114,6 +115,8 @@ class HistoryService:
         if (
             not isinstance(value, dict)
             or value.get("format") != "tapdb.history-boundary/v1"
+            or not isinstance(value.get("snapshot"), str)
+            or not value["snapshot"]
             or any(value.get(k) != v for k, v in scope.items())
         ):
             raise HistoryError(
@@ -127,7 +130,7 @@ class HistoryService:
 
     def _states(
         self,
-        boundary: str,
+        token: dict[str, Any],
         *,
         record_table: str,
         euids: list[str] | None = None,
@@ -135,7 +138,6 @@ class HistoryService:
         uids: list[int] | None = None,
         endpoints: list[int] | None = None,
     ) -> list[dict[str, Any]]:
-        token = self._boundary(boundary)
         params = {
             "table": record_table,
             "epoch": token["epoch"],
@@ -225,11 +227,15 @@ class HistoryService:
             raise HistoryError(
                 "supply a record type and exactly one boundary or revision"
             )
+        euid = exact_euid_key(euid)
         if boundary is not None:
             if epoch is not None:
                 raise HistoryError("boundary already identifies its epoch")
             found = self._states(
-                boundary, record_table=_TABLES[record_type], euids=[euid], limit=2
+                self._boundary(boundary),
+                record_table=_TABLES[record_type],
+                euids=[euid],
+                limit=2,
             )
             if len(found) > 1:
                 raise HistoryError("ambiguous historical object identity")
@@ -294,8 +300,12 @@ class HistoryService:
     ) -> dict[str, Any]:
         if not seeds or not 0 <= max_depth <= 32 or not 1 <= max_nodes <= 10000:
             raise HistoryError("explicit seeds and bounded depth/node limits required")
+        # Validate the declared snapshot once for this call. All frontier
+        # and projection queries still use the same RLS-scoped session.
+        token = self._boundary(boundary)
+        seeds = [exact_euid_key(euid) for euid in seeds]
         initial = self._states(
-            boundary, record_table="generic_instance", euids=seeds, limit=max_nodes + 1
+            token, record_table="generic_instance", euids=seeds, limit=max_nodes + 1
         )
         if len(initial) > max_nodes:
             raise HistoryError("seeds exceed node limit")
@@ -308,7 +318,7 @@ class HistoryService:
             if not frontier:
                 break
             adjacent = self._states(
-                boundary,
+                token,
                 record_table="generic_instance_lineage",
                 endpoints=sorted(frontier),
                 limit=10001,
@@ -330,7 +340,7 @@ class HistoryService:
                 break
             candidates = (
                 self._states(
-                    boundary,
+                    token,
                     record_table="generic_instance",
                     uids=sorted(neighbors),
                     limit=max_nodes + 1,
