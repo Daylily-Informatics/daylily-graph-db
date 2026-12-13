@@ -384,7 +384,7 @@ class CatalogConnection(Connection):
                 "force_rls": name != "_tapdb_migrations",
                 "acl": None,
             }
-            for i, name in enumerate(sorted(rp._WRITABLE | rp._READABLE | {rp._SCOPE}))
+            for i, name in enumerate(sorted(rp._WRITABLE | rp._READABLE | rp._PRIVATE))
         ] + [
             {
                 "oid": 200,
@@ -417,7 +417,7 @@ class CatalogConnection(Connection):
             if row["rls"]
             for name in (
                 ["tapdb_operator_access"]
-                if row["name"] == rp._SCOPE
+                if row["name"] in rp._PRIVATE
                 else ["tapdb_operator_access", row["name"] + "_scope_isolation"]
             )
         ]

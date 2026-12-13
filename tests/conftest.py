@@ -9,6 +9,7 @@ import subprocess
 import time
 from pathlib import Path
 from urllib.parse import quote
+from uuid import uuid4
 
 import pytest
 import yaml
@@ -99,6 +100,30 @@ def _wait_for_pg(port: int, timeout: float = 15.0) -> bool:
             pass
         time.sleep(0.3)
     return False
+
+
+@pytest.fixture
+def attributed_write(request):
+    """Explicit service identity for cases that write audited fixture rows."""
+    from daylily_tapdb.security_context import (
+        Attribution,
+        reset_invocation_attribution,
+        set_invocation_attribution,
+    )
+
+    actor = Attribution(
+        actor_kind="service",
+        actor_issuer="pytest",
+        actor_subject=request.module.__name__,
+        service_identity="tapdb-tests",
+        request_id=uuid4().hex,
+        operation_id=request.node.name,
+    )
+    token = set_invocation_attribution(actor)
+    try:
+        yield actor
+    finally:
+        reset_invocation_attribution(token)
 
 
 @pytest.fixture(scope="session")

@@ -549,10 +549,30 @@ def _parse_schema_file(path: Path, inventory: TapdbSchemaInventory) -> None:
         inventory.remove_index(match.group(1))
 
 
+def _table_definitions(block: str) -> list[str]:
+    """Split the bundled CREATE TABLE body at top-level commas only.
+
+    CHECK expressions can span lines. Their boolean operators are part of
+    the constraint, and commas inside literals or nested lists are data.
+    """
+    definitions = []
+    start = depth = 0
+    for match in re.finditer(r"""'(?:''|[^'])*'|"(?:""|[^"])*"|[(),\[\]]""", block):
+        token = match.group()
+        if token in ("(", "["):
+            depth += 1
+        elif token in (")", "]"):
+            depth -= 1
+        elif token == "," and depth == 0:
+            definitions.append(block[start : match.start()].strip())
+            start = match.end()
+    definitions.append(block[start:].strip())
+    return definitions
+
+
 def _parse_table_columns(block: str) -> list[str]:
     columns: list[str] = []
-    for raw_line in block.splitlines():
-        line = raw_line.strip().rstrip(",")
+    for line in _table_definitions(block):
         if not line:
             continue
         token = line.split(None, 1)[0].strip('"')
@@ -572,8 +592,7 @@ def _add_constraint_backed_indexes(
     normalized_table = _normalize_identifier(table_name)
     has_primary_key = False
 
-    for raw_line in block.splitlines():
-        line = raw_line.strip().rstrip(",")
+    for line in _table_definitions(block):
         if not line:
             continue
 

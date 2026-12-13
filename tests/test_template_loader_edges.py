@@ -6,7 +6,10 @@ from types import SimpleNamespace
 
 import pytest
 
+from daylily_tapdb.issuance import IssuanceProfile
 from daylily_tapdb.templates import loader
+
+CANONICAL = IssuanceProfile(version=1, mode="canonical")
 
 
 def _write_pack(path: Path, payload) -> Path:
@@ -312,12 +315,15 @@ def test_validate_template_configs_missing_dirs_and_empty_input(tmp_path: Path):
 def test_prepare_seed_templates_rejects_bad_prefixes(tmp_path: Path):
     with pytest.raises(ValueError, match="must declare an instance_prefix"):
         loader._prepare_seed_templates(
-            [_template(instance_prefix="")], core_config_dir=tmp_path
+            [_template(instance_prefix="")],
+            core_config_dir=tmp_path,
+            issuance_profile=CANONICAL,
         )
 
     prepared = loader._prepare_seed_templates(
         [_template(category="container", type="tube", instance_prefix="SMP")],
         core_config_dir=tmp_path,
+        issuance_profile=CANONICAL,
     )
     assert prepared[0]["category"] == "container"
     assert prepared[0]["instance_prefix"] == "SMP"
@@ -326,6 +332,7 @@ def test_prepare_seed_templates_rejects_bad_prefixes(tmp_path: Path):
         loader._prepare_seed_templates(
             [_template(category="container", instance_prefix="ABCDE")],
             core_config_dir=tmp_path,
+            issuance_profile=CANONICAL,
         )
 
 
@@ -347,6 +354,7 @@ def test_prepare_seed_templates_rejects_every_reserved_tapdb_prefix(
                 )
             ],
             core_config_dir=tmp_path,
+            issuance_profile=CANONICAL,
         )
 
 
@@ -357,13 +365,16 @@ def test_prepare_seed_templates_rejects_reserved_prefix_source_path_spoof() -> N
     spoof["name"] = "Client-authored reserved template"
 
     with pytest.raises(ValueError, match="reserved TapDB operational prefix"):
-        loader._prepare_seed_templates([spoof], core_config_dir=core_dir)
+        loader._prepare_seed_templates(
+            [spoof], core_config_dir=core_dir, issuance_profile=CANONICAL
+        )
 
 
 def test_prepare_seed_templates_allows_client_owned_prefix(tmp_path: Path):
     prepared = loader._prepare_seed_templates(
         [_template(category="container", type="tube", instance_prefix="SMP")],
         core_config_dir=tmp_path,
+        issuance_profile=CANONICAL,
     )
     assert prepared[0]["instance_prefix"] == "SMP"
 
@@ -380,6 +391,7 @@ def test_prepare_seed_templates_rejects_prefix_as_category(tmp_path: Path):
                 )
             ],
             core_config_dir=tmp_path,
+            issuance_profile=CANONICAL,
         )
 
 
@@ -426,6 +438,7 @@ def test_validate_seed_ownership_rejects_missing_prefix(tmp_path: Path):
             domain_code="Z",
             owner_repo_name="daylily-tapdb",
             core_config_dir=tmp_path / "core",
+            issuance_profile=CANONICAL,
             domain_registry_path=domain_registry,
             prefix_registry_path=prefix_registry,
         )
@@ -438,6 +451,7 @@ def test_seed_templates_rejects_missing_domain_and_owner(tmp_path: Path):
             [],
             overwrite=False,
             core_config_dir=tmp_path,
+            issuance_profile=CANONICAL,
             domain_code="",
             owner_repo_name="daylily-tapdb",
             domain_registry_path=tmp_path / "domain.json",
@@ -582,7 +596,9 @@ def test_seed_templates_counts_outcomes_and_governance_hook(
     monkeypatch.setattr(
         loader,
         "ensure_core_governance_objects",
-        lambda session, *, domain_code: governance_calls.append(domain_code),
+        lambda session, *, domain_code, owner_repo_name, issuance_profile: (
+            governance_calls.append((domain_code, owner_repo_name, issuance_profile))
+        ),
     )
 
     summary = loader.seed_templates(
@@ -610,6 +626,7 @@ def test_seed_templates_counts_outcomes_and_governance_hook(
         ],
         overwrite=True,
         core_config_dir=tmp_path / "core",
+        issuance_profile=CANONICAL,
         domain_code="z",
         owner_repo_name="daylily-tapdb",
         domain_registry_path=tmp_path / "domain.json",
@@ -620,15 +637,16 @@ def test_seed_templates_counts_outcomes_and_governance_hook(
     assert summary.inserted == 1
     assert summary.updated == 1
     assert summary.skipped == 1
-    assert summary.prefixes_ensured == 2
-    assert ensured_prefixes == ["GVR", "SMP"]
-    assert governance_calls == ["Z"]
+    assert summary.prefixes_ensured == 3
+    assert ensured_prefixes == ["GVR", "SMP", "TPX"]
+    assert governance_calls == [("Z", "daylily-tapdb", CANONICAL)]
     with pytest.raises(ValueError, match="owner_repo_name is required"):
         loader.seed_templates(
             object(),
             [],
             overwrite=False,
             core_config_dir=tmp_path,
+            issuance_profile=CANONICAL,
             domain_code="Z",
             owner_repo_name="",
             domain_registry_path=tmp_path / "domain.json",

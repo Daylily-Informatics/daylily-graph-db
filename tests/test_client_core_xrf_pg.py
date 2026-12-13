@@ -36,7 +36,7 @@ runner = CliRunner()
 
 
 def test_client_runtime_uses_operator_seeded_core_for_xrf_and_user(
-    pg_instance, tmp_path, request
+    pg_instance, tmp_path, request, attributed_write
 ):
     clear_cli_context()
     request.addfinalizer(clear_cli_context)
