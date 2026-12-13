@@ -268,6 +268,92 @@ def test_framework_reports_unavailable_user_store(tmp_path, monkeypatch, capsys)
     assert "user store offline" in capsys.readouterr().err
 
 
+def test_integrity_cli_requires_a_separate_reviewed_apply(
+    tmp_path, monkeypatch, capsys
+):
+    from contextlib import nullcontext
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    from daylily_tapdb import integrity_lifecycle, runtime_principal
+    from daylily_tapdb.cli import db_config
+
+    config = tmp_path / "target.yaml"
+    control = tmp_path / "control.yaml"
+    for path in (config, control):
+        path.write_text("target: {}\n")
+    target_cfg = {"database": "target"}
+    control_cfg = {"database": "control"}
+
+    def get_config(*, config_path=None):
+        if config_path is None:
+            return target_cfg
+        assert config_path == str(control)
+        return control_cfg
+
+    monkeypatch.setattr(db_config, "get_db_config", get_config)
+    connection = SimpleNamespace(begin=nullcontext)
+    operator = Mock(return_value=nullcontext(connection))
+    monkeypatch.setattr(runtime_principal, "operator_session", operator)
+    plan = {"sha256": "reviewed-digest", "operations": ["adopt"]}
+    planner = Mock(return_value=plan)
+    apply = Mock(return_value={"status": "committed"})
+    monkeypatch.setattr(integrity_lifecycle, "plan_adoption", planner)
+    monkeypatch.setattr(integrity_lifecycle, "adopt_integrity", apply)
+    output, receipt = tmp_path / "plan.json", tmp_path / "result.json"
+    family, provider = tmp_path / "family.json", tmp_path / "provider.json"
+    family.write_text('{"family": "reviewed"}')
+    provider.write_text('{"provider": "local"}')
+    root = ["--config", str(config), "--json", "integrity-adopt"]
+    journals = ["--receipts-dir", str(tmp_path)]
+    prepare = [
+        *root,
+        "plan",
+        *journals,
+        "--output",
+        str(output),
+        "--recovery-family",
+        str(family),
+    ]
+    assert run(spec, prepare) == 0
+    assert json.loads(capsys.readouterr().out) == {
+        "plan": str(output),
+        "sha256": plan["sha256"],
+    }
+    operator.assert_called_once_with(target_cfg, isolation_level="REPEATABLE READ")
+    planner.assert_called_once_with(
+        connection,
+        target_cfg,
+        receipts_dir=tmp_path,
+        recovery_family={"family": "reviewed"},
+    )
+    execute = [
+        *root,
+        "apply",
+        *journals,
+        "--plan",
+        str(output),
+        "--control-config",
+        str(control),
+        "--receipt",
+        str(receipt),
+        "--provider-contract",
+        str(provider),
+    ]
+    assert run(spec, execute) != 0
+    assert "explicit --apply" in unstyle(capsys.readouterr().err)
+    apply.assert_not_called()
+    assert run(spec, [*execute, "--apply"]) == 0
+    assert json.loads(capsys.readouterr().out) == {"status": "committed"}
+    apply.assert_called_once_with(
+        target_cfg,
+        control_cfg,
+        plan=plan,
+        receipts_dir=tmp_path,
+        provider_contract={"provider": "local"},
+    )
+
+
 def test_framework_info_is_shared_runtime_payload_with_local_or_global_json(
     tmp_path: Path,
 ) -> None:

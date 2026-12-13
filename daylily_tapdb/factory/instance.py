@@ -229,6 +229,33 @@ def materialize_actions(
     return action_groups
 
 
+@dataclass
+class _SiblingTemplates:
+    """Resolve a repeated child and its imports only within its creation scope."""
+
+    manager: Any
+    tenant_id: uuid.UUID | None
+    resolved: dict[tuple, generic_template]
+
+    def get_template(self, session: Session, template_code: str, **scope: Any):
+        transaction = session.get_nested_transaction() or session.get_transaction()
+        if transaction is None:
+            return self.manager.get_template(session, template_code, **scope)
+        key = (
+            transaction,
+            owner_for_session(session),
+            scope.get("domain_code"),
+            self.tenant_id,
+            template_code,
+        )
+        if key in self.resolved:
+            return self.resolved[key]
+        template = self.manager.get_template(session, template_code, **scope)
+        if template is not None:
+            self.resolved[key] = template
+        return template
+
+
 class InstanceFactory:
     """
     Factory for creating instances from templates.
@@ -346,33 +373,16 @@ class InstanceFactory:
             )
         _visited.add(template_code)
 
-        # A repeated layout resolves the same immutable template once. No
-        # identifier, row, or negative result survives this sibling group.
-        key = None
-        template = None
+        # Only template lookups are shared. Every child gets independent
+        # action arguments and execution history, including nested parameters.
+        manager = self.template_manager
         if sibling_templates is not None:
-            transaction = session.get_nested_transaction() or session.get_transaction()
-            if transaction is not None:
-                key = (
-                    transaction,
-                    owner_for_session(session),
-                    self.domain_code,
-                    tenant_id,
-                    template_code,
-                )
-                template = sibling_templates.get(key)
-        if template is None:
-            template = self.template_manager.get_template(
-                session, template_code, **self._scope_kwargs
-            )
+            manager = _SiblingTemplates(manager, tenant_id, sibling_templates)
+        template = manager.get_template(session, template_code, **self._scope_kwargs)
         if not template:
             raise ValueError(f"Template not found: {template_code}")
         _require_generic_template_write_allowed(template)
-        if sibling_templates is not None and key is not None:
-            sibling_templates[key] = template
-
-        # Build json_addl
-        json_addl = self._build_json_addl(session, template, properties)
+        json_addl = self._build_json_addl(session, template, properties, manager)
         self._normalize_system_user_json_addl(template, json_addl)
 
         # Create instance
@@ -394,7 +404,7 @@ class InstanceFactory:
         session.flush()  # Get ID/EUID assigned
 
         # Create children if requested
-        if create_children:
+        if create_children and "instantiation_layouts" in template.json_addl:
             self._create_children(session, instance, template, _depth, _visited.copy())
 
         return instance
@@ -463,7 +473,9 @@ class InstanceFactory:
         if existing is not None:
             return InstanceIdentityClaim(existing, IdentityClaimOutcome.EXISTING)
 
-        json_addl = self._build_json_addl(session, template, properties)
+        json_addl = self._build_json_addl(
+            session, template, properties, self.template_manager
+        )
         self._normalize_system_user_json_addl(template, json_addl)
         json_addl["identity_claim"] = {
             "scope": scope.value,
@@ -598,7 +610,8 @@ class InstanceFactory:
         self,
         session: Session,
         template: generic_template,
-        properties: Optional[Dict[str, Any]] = None,
+        properties: Optional[Dict[str, Any]],
+        template_manager: Any,
     ) -> Dict[str, Any]:
         """
         Build json_addl for a new instance.
@@ -608,6 +621,7 @@ class InstanceFactory:
         Args:
             template: Source template.
             properties: Custom properties to merge.
+            template_manager: Resolver scoped to the current operation.
 
         Returns:
             Complete json_addl dictionary.
@@ -615,7 +629,7 @@ class InstanceFactory:
         json_addl = {
             "properties": copy.deepcopy(template.json_addl.get("properties", {})),
             "action_groups": materialize_actions(
-                session, template, self.template_manager, **self._scope_kwargs
+                session, template, template_manager, **self._scope_kwargs
             ),
             "audit_log": [],
         }
@@ -892,7 +906,9 @@ class InstanceFactory:
         existing = current()
         if existing is not None:
             return existing
-        payload = self._build_json_addl(session, template, properties)
+        payload = self._build_json_addl(
+            session, template, properties, self.template_manager
+        )
         self._normalize_system_user_json_addl(template, payload)
         model = _instance_model_for_template(template)
         claim = (

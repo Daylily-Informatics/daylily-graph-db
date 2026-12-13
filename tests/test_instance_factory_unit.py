@@ -464,7 +464,7 @@ def test_create_children_supports_96_well_plate_layout():
             ]
         }
     )
-    from unittest.mock import Mock
+    from unittest.mock import Mock, call
 
     from daylily_tapdb.models.instance import generic_instance
 
@@ -477,31 +477,48 @@ def test_create_children_supports_96_well_plate_layout():
         type="container",
         subtype="well",
         version="1.0",
-        json_addl={"properties": {}, "action_imports": {}},
+        json_addl={
+            "properties": {},
+            "action_imports": {"note": "action/core/create-note/1.0"},
+        },
+    )
+    action_template = SimpleNamespace(
+        uid=uuid.uuid4(),
+        euid="stored action label",
+        type="core",
+        json_addl={"action_definition": {"arguments": {"amount": 4}}},
     )
     transaction = object()
     sess.get_transaction = lambda: transaction
     sess.get_nested_transaction = lambda: None
     sess.info = {"tapdb.issuance_owner": "fixture-owner"}
     manager = Mock()
-    manager.get_template.return_value = child_template
+    manager.get_template.side_effect = [child_template, action_template] * 2
     factory = InstanceFactory(template_manager=manager, domain_code="Z")
     factory._create_children(sess, parent=parent, template=tmpl, depth=0, visited=set())
 
-    manager.get_template.assert_called_once_with(
-        sess, "WEL/container/well/1.0", domain_code="Z"
-    )
+    expected = [
+        call(sess, "WEL/container/well/1.0", domain_code="Z"),
+        call(sess, "action/core/create-note/1.0", domain_code="Z"),
+    ]
+    assert manager.get_template.call_args_list == expected
     created = [item for item in sess.added if isinstance(item, generic_instance)]
     assert len(created) == 96
     assert created[0].name == "codex evidence plate_well_1"
     assert created[-1].name == "codex evidence plate_well_96"
     assert all(item.template_uid == child_template.uid for item in created)
+    first = created[0].json_addl["action_groups"]["core_actions"]["note"]
+    second = created[1].json_addl["action_groups"]["core_actions"]["note"]
+    first["arguments"]["amount"] = 0
+    first["executed_datetime"].append("completed")
+    assert second["arguments"] == {"amount": 4}
+    assert second["executed_datetime"] == []
     assert all(isinstance(item, generic_instance_lineage) for item in sess.added[1::2])
     assert len(sess.added) == 192
 
     # A later sibling group must resolve in its own scope.
     factory._create_children(sess, parent=parent, template=tmpl, depth=0, visited=set())
-    assert manager.get_template.call_count == 2
+    assert manager.get_template.call_args_list == expected * 2
 
 
 def test_create_children_uses_override_name_and_json_payload(monkeypatch):

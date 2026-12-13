@@ -1,12 +1,15 @@
 """Native prefix discovery on archived targets and retained allocator journals."""
 
+import json
 from uuid import uuid4
 
 import pytest
+from cli_core_yo.app import run
 
 from daylily_tapdb.backup.receipts import write_receipt
 from daylily_tapdb.backup.recovery import build_recovery_family
 from daylily_tapdb.backup.source_contract import source_contract_from_capture
+from daylily_tapdb.cli.spec import spec
 from daylily_tapdb.identity_inventory import (
     LEGACY_INVENTORY_VERSION,
     IdentityInventoryError,
@@ -81,6 +84,33 @@ def archive(tmp_path):
         recovery_family_path=tmp_path / "family.json",
         prefix="LX",
     )
+
+
+def test_offline_cli_projects_the_supplied_recovery_family(archive, tmp_path, capsys):
+    args = [
+        "--json",
+        "db",
+        "identity",
+        "prefix-from-evidence",
+        "--evidence-kind",
+        archive["evidence_kind"],
+        "--prefix",
+        archive["prefix"],
+        "--receipt",
+        str(tmp_path / "projected.json"),
+    ]
+    for key in ("evidence", "archive_result", "recovery_family"):
+        path = archive[f"{key}_path"]
+        path.write_text(json.dumps(archive[key]), encoding="utf-8")
+        args.extend(["--" + key.replace("_", "-"), str(path)])
+    assert run(spec, args) == 0
+    report = json.loads(capsys.readouterr().out)
+    assert report["has_database_use"]
+    assert report["native_sequences"][0]["name"] == "lx_instance_seq"
+    assert run(spec, args) == 2
+    failure = capsys.readouterr()
+    assert not failure.out
+    assert "absolute new file" in json.loads(failure.err)["error"]["message"]
 
 
 def test_archived_projection_separates_database_use_and_retained_copy_reservations(
