@@ -43,7 +43,7 @@ from daylily_tapdb.migration_identity import (
 from daylily_tapdb.runtime_principal import (
     operator_connection,
     operator_session,
-    runtime_schema_grants_sql,
+    runtime_schema_permission_phases,
 )
 from daylily_tapdb.schema_inventory import (
     diff_schema_inventory,
@@ -138,8 +138,10 @@ def _required_identity_prefixes(env: "Environment") -> dict[str, str]:
     return profile_from_config(_get_db_config(env)).identity_prefixes()
 
 
-def _sync_identity_prefix_config(cfg: Mapping[str, Any]) -> None:
-    """Install issuer, scope and runtime grants in one operator transaction."""
+def _sync_identity_prefix_config(
+    cfg: Mapping[str, Any], *, schema_ddl: str = ""
+) -> None:
+    """Commit schema, fresh baseline, issuer and grants in one operator transaction."""
     from daylily_tapdb.issuance import issuance_profile_binding_sql, profile_from_config
     from daylily_tapdb.runtime_principal import grant_proven_runtime_sequences
 
@@ -192,9 +194,19 @@ def _sync_identity_prefix_config(cfg: Mapping[str, Any]) -> None:
     {sequences_sql}
 
     """
+    defaults, grants = runtime_schema_permission_phases(
+        schema_name, runtime_user, operator_user=str(cfg["operator_user"])
+    )
     try:
         with operator_connection(cfg, isolation_level="REPEATABLE READ") as connection:
             connection.execute(text(_set_operator_context_sql(schema_name, cfg)))
+            # Defaults are applied when each object is created. A later REVOKE
+            # of the defaults cannot remove access already inherited by objects.
+            connection.execute(text(defaults))
+            if schema_ddl:
+                connection.exec_driver_sql(
+                    schema_ddl, execution_options={"no_parameters": True}
+                )
             connection.execute(text(issuance_sql))
             connection.execute(text(sql))
             if profile.role_prefixes is not None:
@@ -218,11 +230,7 @@ def _sync_identity_prefix_config(cfg: Mapping[str, Any]) -> None:
                     + ";\n"
                     + f"GRANT CONNECT ON DATABASE {_quoted_sql_ident(str(cfg['database']))} "
                     + f"TO {_quoted_sql_ident(runtime_user)};\n"
-                    + runtime_schema_grants_sql(
-                        schema_name,
-                        runtime_user,
-                        operator_user=str(cfg["operator_user"]),
-                    )
+                    + grants
                 )
             )
             grant_proven_runtime_sequences(connection, cfg)
@@ -234,12 +242,15 @@ def _sync_identity_prefix_config(cfg: Mapping[str, Any]) -> None:
         profile_conflict = (
             "Existing native issuance profile conflicts with explicit configuration"
         )
-        message = (
-            primary
-            if primary in {conflict, profile_conflict}
-            else "Database transaction failed"
-        )
-        raise RuntimeError(f"Failed to sync identity prefix config: {message}") from exc
+        public_errors = {
+            conflict,
+            profile_conflict,
+            "Global or PUBLIC default privileges conflict with constrained runtime binding",
+            "TapDB 11 requires reviewed integrity-adopt; schema apply cannot adopt existing history",
+        }
+        message = primary if primary in public_errors else "Database transaction failed"
+        action = "provision schema" if schema_ddl else "sync identity prefix config"
+        raise RuntimeError(f"Failed to {action}: {message}") from exc
 
 
 def _ensure_instance_prefix_sequence(env: "Environment", prefix: str) -> None:
@@ -257,44 +268,15 @@ def _ensure_instance_prefix_sequence(env: "Environment", prefix: str) -> None:
         grant_proven_runtime_sequences(connection, cfg)
 
 
-def _write_migration_baseline(env: "Environment") -> None:
-    """Write a migration baseline so fresh installs never re-apply prior migrations."""
-    try:
-        schema_root = _find_schema_root(required_subpath=Path("migrations"))
-    except FileNotFoundError:
-        return
-    migrations_dir = schema_root / "migrations"
-
-    migration_files = sorted(migrations_dir.glob("*.sql"))
-    if not migration_files:
-        return
-
-    # Ensure tracking table exists (also created by base schema on fresh installs)
-    ok, out = _run_psql(
-        env,
-        sql="""
-        CREATE TABLE IF NOT EXISTS _tapdb_migrations (
-            filename TEXT PRIMARY KEY,
-            applied_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP
-        );
-        """,
-        connection_role="operator",
-    )
-    if not ok:
-        raise RuntimeError(out)
-
-    for mf in migration_files:
-        filename = mf.name.replace("'", "''")
-        ok, out = _run_psql(
-            env,
-            sql=(
-                "INSERT INTO _tapdb_migrations (filename) "
-                f"VALUES ('{filename}') ON CONFLICT (filename) DO NOTHING"
-            ),
-            connection_role="operator",
+def _migration_baseline_sql(schema_root: Path) -> str:
+    """Record only the migrations packaged with the schema being created."""
+    migrations = sorted((schema_root / "migrations").glob("*.sql"))
+    if not migrations:
+        raise FileNotFoundError(
+            f"No packaged SQL migrations in {schema_root / 'migrations'}"
         )
-        if not ok:
-            raise RuntimeError(out)
+    values = ", ".join(f"({_quoted_sql_literal(path.name)})" for path in migrations)
+    return f"INSERT INTO _tapdb_migrations (filename) VALUES {values};"
 
 
 def _find_config_dir() -> Path:
@@ -1303,29 +1285,21 @@ def db_schema_apply(
     schema_name = _get_schema_name(env)
     runtime_user = str(cfg["user"])
     operator_user = str(_auth_for_connection_role(cfg, "operator")["user"])
-    operator_context = "\n".join(
-        [
-            f"SET LOCAL search_path TO {_quoted_sql_ident(schema_name)};",
-            "SELECT set_config('session.current_config_identity', "
-            f"{_quoted_sql_literal(str(cfg['config_path']))}, true);",
-            "SELECT set_config('session.current_schema_name', "
-            f"{_quoted_sql_literal(schema_name)}, true);",
-            "SELECT set_config('session.current_domain_code', "
-            f"{_quoted_sql_literal(str(cfg['domain_code']))}, true);",
-            "SELECT set_config('session.current_owner_repo_name', "
-            f"{_quoted_sql_literal(str(cfg['owner_repo_name']))}, true);",
-            "SELECT set_config('session.current_tenant_id', '', true);",
-            "SELECT set_config('session.current_username', "
-            "'migration:schema-apply', true);",
-            "SELECT set_config('session.allow_global_rows', 'true', true);",
-        ]
-    )
     from daylily_tapdb.audit_storage import audit_writer_install_sql
 
+    try:
+        baseline = (
+            "" if schema_preexisted else _migration_baseline_sql(schema_file.parent)
+        )
+    except FileNotFoundError as exc:
+        ccyo_out.error(str(exc))
+        raise SystemExit(1) from exc
     schema_bundle = (
-        "BEGIN;\n"
-        + operator_context
-        + "\nDO $v11_adoption_guard$ BEGIN IF to_regclass('generic_instance') IS NOT NULL AND to_regclass('tapdb_history_epoch') IS NULL THEN RAISE EXCEPTION 'TapDB 11 requires reviewed integrity-adopt; schema apply cannot adopt existing history'; END IF; END $v11_adoption_guard$;\n"
+        "SELECT set_config('session.current_username', 'migration:schema-apply', true);\n"
+        "DO $v11_adoption_guard$ BEGIN IF to_regclass('generic_instance') IS NOT NULL "
+        "AND to_regclass('tapdb_history_epoch') IS NULL THEN RAISE EXCEPTION "
+        "'TapDB 11 requires reviewed integrity-adopt; schema apply cannot adopt existing history'; "
+        "END IF; END $v11_adoption_guard$;\n"
         + schema_file.read_text(encoding="utf-8")
         + "\n"
         + rls_file.read_text(encoding="utf-8")
@@ -1338,28 +1312,16 @@ def db_schema_apply(
         + "\n"
         + _runtime_schema_create_guard_sql(schema_name, runtime_user)
         + ";\n"
-        + "\nCOMMIT;\n"
+        + baseline
     )
-    success, psql_out = _apply_operator_bundle(env, schema_bundle)
-    if not success:
-        ccyo_out.error(f"Schema apply failed:\n{psql_out}")
-        _log_operation(env.value, "SCHEMA_APPLY_FAILED", psql_out[:200])
-        raise SystemExit(1)
-
-    ccyo_out.warning("► Installing issuer and runtime grants...")
     try:
-        _sync_identity_prefix_config(cfg)
-    except (ValueError, RuntimeError) as e:
-        _log_operation(env.value, "SCHEMA_APPLY_FAILED", "Runtime binding failed")
-        ccyo_out.error(f"{e}")
-        raise SystemExit(1)
-
-    if not schema_preexisted:
-        try:
-            _write_migration_baseline(env)
-        except Exception as e:
-            ccyo_out.error(f"Failed to write migration baseline: {e}")
-            raise SystemExit(1)
+        _sync_identity_prefix_config(cfg, schema_ddl=schema_bundle)
+    except (ValueError, RuntimeError) as exc:
+        _log_operation(
+            env.value, "SCHEMA_APPLY_FAILED", "Schema or runtime binding failed"
+        )
+        ccyo_out.error(f"Schema apply failed: {exc}")
+        raise SystemExit(1) from exc
 
     _log_operation(env.value, "SCHEMA_APPLY", f"Schema applied from {schema_file}")
     ccyo_out.success("Schema, identity prefixes and runtime grants applied")

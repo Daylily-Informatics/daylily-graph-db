@@ -64,7 +64,14 @@ the authorized owner. Never correct a scan by guessing a nearby key.
    receipts with the recovery set. Check the constraints in
    [service readiness](service-readiness.md) for the selected database path.
 2. For an empty database use `db create`, `db schema apply` and `db data seed`
-   against the selected configuration. For an existing database use the
+   against the selected configuration. Schema application sets the operator's
+   default privileges before it creates tables and sequences. It commits the
+   objects, initial migration records, issuer binding and runtime grants in
+   one transaction. If binding fails, correct the reported configuration or
+   grant and repeat schema application on the same empty target. Reapplication
+   never stamps missing migration records on an existing installation.
+
+   For an existing database use the
    [operator migration procedure](operator-migrations.md) with the existing
    writer fence, preflight, receipts and recovery authority. Older supported
    databases first reach the pre-adoption boundary using the packaged

@@ -621,12 +621,28 @@ def runtime_schema_grants_sql(
     implicit runtime authority. Sequence privileges require the shared catalog
     classifier in ``grant_proven_runtime_sequences`` after explicit provisioning.
     """
+    return ";\n".join(
+        runtime_schema_permission_phases(
+            schema_name, runtime_user, operator_user=operator_user
+        )
+    )
+
+
+def runtime_schema_permission_phases(
+    schema_name: str, runtime_user: str, *, operator_user: str
+) -> tuple[str, str]:
+    """Return default privileges for before DDL, then explicit grants for after binding."""
     schema, runtime = _ident(schema_name), _ident(runtime_user)
     _ident(operator_user)
     if runtime_user == operator_user:
         raise RuntimePrincipalError("Operator/runtime role collision")
+    defaults = ";\n".join(
+        (
+            _default_acl_guard_sql(schema_name, runtime_user, operator_user),
+            _default_acl_sql(schema_name, runtime_user, operator_user),
+        )
+    )
     statements = [
-        _default_acl_guard_sql(schema_name, runtime_user, operator_user),
         f"GRANT USAGE ON SCHEMA {schema} TO {runtime}",
         f"GRANT EXECUTE ON FUNCTION {schema}.tapdb_can_register_object_reference(jsonb) TO {runtime}",
     ]
@@ -642,8 +658,7 @@ def runtime_schema_grants_sql(
         f"GRANT SELECT ON TABLE {schema}.{_ident(name)} TO {runtime}"
         for name in sorted(_READABLE)
     )
-    statements.append(_default_acl_sql(schema_name, runtime_user, operator_user))
-    return ";\n".join(statements)
+    return defaults, ";\n".join(statements)
 
 
 def _managed_sequence_bindings(

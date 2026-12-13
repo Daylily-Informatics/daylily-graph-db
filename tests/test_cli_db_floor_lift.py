@@ -359,20 +359,18 @@ def test_db_schema_apply_uses_explicit_target(
         db_mod, "_ensure_schema_exists", lambda env: calls.append(("ensure", env))
     )
     monkeypatch.setattr(db_mod, "_seed_operator_schema_exists", lambda env: False)
-    psql_calls: list[dict[str, object]] = []
-
-    def _run_psql(env, **kwargs):
-        assert kwargs["connection_role"] == "operator"
-        psql_calls.append({"sql": kwargs["file"].read_text()})
-        return True, ""
-
-    monkeypatch.setattr(db_mod, "_run_psql", _run_psql)
+    (tmp_path / "migrations").mkdir()
+    (tmp_path / "migrations" / "boot.sql").write_text("SELECT 4;")
     monkeypatch.setattr(db_mod, "_log_operation", lambda *args, **kwargs: None)
     statements = []
 
     class Operator:
         def execute(self, statement):
             statements.append(str(statement))
+
+        def exec_driver_sql(self, statement, *, execution_options):
+            assert execution_options == {"no_parameters": True}
+            statements.append(statement)
 
     @contextmanager
     def transaction(cfg, *, isolation_level):
@@ -385,19 +383,19 @@ def test_db_schema_apply_uses_explicit_target(
         "daylily_tapdb.runtime_principal.grant_proven_runtime_sequences",
         lambda connection, cfg: statements.append("grant_sequences"),
     )
-    monkeypatch.setattr(
-        db_mod, "_write_migration_baseline", lambda env: calls.append(("baseline", env))
-    )
-
     db_mod.db_schema_apply(reinitialize=False)
 
     assert calls == [
         ("ensure", db_mod.Environment.target),
         ("sync", str(_explicit_target)),
-        ("baseline", db_mod.Environment.target),
     ]
-    schema_sql = str(psql_calls[0]["sql"])
-    assert str(_explicit_target) in schema_sql
+    context, defaults, schema_sql = statements[:3]
+    assert str(_explicit_target) in context
+    assert "Global or PUBLIC default privileges conflict" in defaults
+    assert "REVOKE ALL ON TABLES" in defaults
+    assert "REVOKE ALL ON SEQUENCES" in defaults
+    assert "INSERT INTO _tapdb_migrations (filename) VALUES ('boot.sql')" in schema_sql
+    assert "COMMIT;" not in schema_sql
     scope_sql = "INSERT INTO tapdb_runtime_principal_scope"
     connect_sql = 'GRANT CONNECT ON DATABASE "tapdb_shared" TO "tapdb"'
     assert scope_sql not in schema_sql and connect_sql not in schema_sql

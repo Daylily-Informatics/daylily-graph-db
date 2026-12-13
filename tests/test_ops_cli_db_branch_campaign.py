@@ -350,35 +350,20 @@ def test_directory_logging_and_loader_adapters(
     assert db._resolve_seed_config_dirs(tmp_path) == [tmp_path]
 
 
-def test_migration_baseline_absent_empty_success_and_failure(
-    configured: dict[str, str], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+def test_migration_baseline_requires_packaged_assets_and_quotes_names(
+    tmp_path: Path,
 ) -> None:
-    monkeypatch.setattr(
-        db,
-        "_find_schema_root",
-        lambda **_kwargs: (_ for _ in ()).throw(FileNotFoundError()),
+    migrations = tmp_path / "migrations"
+    with pytest.raises(FileNotFoundError, match="No packaged SQL migrations"):
+        db._migration_baseline_sql(tmp_path)
+    migrations.mkdir()
+    with pytest.raises(FileNotFoundError, match="No packaged SQL migrations"):
+        db._migration_baseline_sql(tmp_path)
+    (migrations / "b.sql").write_text("SELECT 1")
+    (migrations / "a'b.sql").write_text("SELECT 2")
+    assert db._migration_baseline_sql(tmp_path) == (
+        "INSERT INTO _tapdb_migrations (filename) VALUES ('a''b.sql'), ('b.sql');"
     )
-    db._write_migration_baseline(db.Environment.target)
-
-    root = tmp_path / "schema"
-    migrations = root / "migrations"
-    migrations.mkdir(parents=True)
-    monkeypatch.setattr(db, "_find_schema_root", lambda **_kwargs: root)
-    db._write_migration_baseline(db.Environment.target)
-    (migrations / "a'b.sql").write_text("SELECT 1", encoding="utf-8")
-
-    calls: list[str] = []
-    monkeypatch.setattr(
-        db,
-        "_run_psql",
-        lambda _env, sql, **_kwargs: calls.append(sql) or (True, ""),
-    )
-    db._write_migration_baseline(db.Environment.target)
-    assert "a''b.sql" in calls[-1]
-
-    monkeypatch.setattr(db, "_run_psql", lambda *_args, **_kwargs: (False, "boom"))
-    with pytest.raises(RuntimeError, match="boom"):
-        db._write_migration_baseline(db.Environment.target)
 
 
 def test_db_create_and_delete_paths(
@@ -439,20 +424,24 @@ def test_schema_apply_success_and_refusal_paths(
     monkeypatch.setattr(db, "_find_schema_file", lambda: schema)
     monkeypatch.setattr(db, "_ensure_schema_exists", lambda *_args: None)
     monkeypatch.setattr(db, "_seed_operator_schema_exists", lambda *_args: False)
-    monkeypatch.setattr(db, "_run_psql", lambda *_args, **_kwargs: (True, ""))
-    monkeypatch.setattr(
-        db, "_sync_identity_prefix_config", lambda *_args: events.append("sync")
-    )
-    monkeypatch.setattr(
-        db, "_write_migration_baseline", lambda *_args: events.append("baseline")
-    )
+
+    def sync(_config, *, schema_ddl):
+        events.append(schema_ddl)
+
+    monkeypatch.setattr(db, "_sync_identity_prefix_config", sync)
     monkeypatch.setattr(db, "_log_operation", lambda *_args, **_kwargs: None)
+    with pytest.raises(SystemExit):
+        db.db_schema_apply(reinitialize=False)
+    assert events == ["dirs"]
+    (tmp_path / "migrations").mkdir()
+    (tmp_path / "migrations" / "fresh.sql").write_text("SELECT 1;")
     db.db_schema_apply(reinitialize=False)
-    assert events[-2:] == ["sync", "baseline"]
+    assert "INSERT INTO _tapdb_migrations (filename) VALUES ('fresh.sql')" in events[-1]
 
     monkeypatch.setattr(db, "_seed_operator_schema_exists", lambda *_args: True)
-    db.db_schema_apply(reinitialize=False)
-    db.db_schema_apply(reinitialize=True)
+    for refresh in (False, True):
+        db.db_schema_apply(reinitialize=refresh)
+        assert "INSERT INTO _tapdb_migrations" not in events[-1]
 
     monkeypatch.setattr(
         db,
@@ -935,15 +924,6 @@ def test_setup_local_aurora_and_recreate_paths(
 def test_remaining_database_refusal_branches(
     configured: dict[str, str], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    migrations = tmp_path / "migrations"
-    migrations.mkdir()
-    (migrations / "one.sql").write_text("SELECT 1", encoding="utf-8")
-    monkeypatch.setattr(db, "_find_schema_root", lambda **_kwargs: tmp_path)
-    responses = iter([(True, ""), (False, "insert failed")])
-    monkeypatch.setattr(db, "_run_psql", lambda *_args, **_kwargs: next(responses))
-    with pytest.raises(RuntimeError, match="insert failed"):
-        db._write_migration_baseline(db.Environment.target)
-
     @contextmanager
     def failed_sequence_connection(*args, **kwargs):
         raise RuntimeError("sequence failed")
@@ -1043,15 +1023,12 @@ def test_backup_default_path_password_and_schema_apply_failures(
     monkeypatch.setattr(db, "_find_schema_file", lambda: schema)
     monkeypatch.setattr(db, "_ensure_schema_exists", lambda *_args: None)
     monkeypatch.setattr(db, "_seed_operator_schema_exists", lambda *_args: True)
-    monkeypatch.setattr(db, "_run_psql", lambda *_args, **_kwargs: (False, "apply"))
-    with pytest.raises(SystemExit):
-        db.db_schema_apply(False)
+    for error in (RuntimeError("apply"), ValueError("prefix")):
 
-    monkeypatch.setattr(db, "_run_psql", lambda *_args, **_kwargs: (True, ""))
-    monkeypatch.setattr(
-        db,
-        "_sync_identity_prefix_config",
-        lambda *_args: (_ for _ in ()).throw(ValueError("prefix")),
-    )
-    with pytest.raises(SystemExit):
-        db.db_schema_apply(False)
+        def reject(_cfg, *, schema_ddl, failure=error):
+            raise failure
+
+        monkeypatch.setattr(db, "_sync_identity_prefix_config", reject)
+        with pytest.raises(SystemExit) as result:
+            db.db_schema_apply(False)
+        assert result.value.__cause__ is error

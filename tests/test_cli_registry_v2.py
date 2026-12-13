@@ -9,9 +9,9 @@ from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
-from click import unstyle
 from cli_core_yo import runtime
 from cli_core_yo.app import run
+from click import unstyle
 from typer.testing import CliRunner
 
 from daylily_tapdb.cli import framework_app, spec
