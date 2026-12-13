@@ -1,11 +1,11 @@
 # External References, Discoverability, and Federation
 
-TapDB 11: [attribution, revisions, independent registration, annotations, and
-adoption contract](tapdb-11-integrity.md). Existing write signatures require
-explicit revision preconditions; the new contract supersedes older examples.
+TapDB 15 retains the [attribution, revision and adoption requirements](tapdb-11-integrity.md).
+The [upgrade guide](upgrading-to-15.md) covers exact historical and current
+identifier declarations. Writes require explicit revision preconditions.
 
-This guide is the TapDB 10.0 contract for linking a local object to something
-owned elsewhere and for composing discoverable graphs across a known fleet.
+This guide describes how to link a local object to something
+owned elsewhere and compose discoverable graphs across a known fleet.
 It is written for application developers, visualizer authors, and database
 operators.
 
@@ -501,7 +501,7 @@ Use a verified backup and the audit output as preconditions.
 
 ## Removed concepts
 
-TapDB 10 has no:
+These features remain outside the TapDB 15 contract.
 
 - `tapdb.dag_v1` router or manifest;
 - outbound graph proxy;

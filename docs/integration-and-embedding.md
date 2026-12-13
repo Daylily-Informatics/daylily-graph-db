@@ -1,6 +1,6 @@
 # Integration and Embedding
 
-TapDB 10 has one web implementation, `daylily_tapdb.gui`. The same factory
+TapDB 15 has one web implementation, `daylily_tapdb.gui`. The same factory
 powers the standalone `tapdb ui` process and a GUI mounted inside a FastAPI
 service. There is no separate `admin.main` application.
 
@@ -223,7 +223,7 @@ work.
 
 ## Removed integration paths
 
-TapDB 10 deliberately omits:
+These retired paths remain unavailable in TapDB 15.
 
 - `admin.main` and its templates/static application;
 - `create_tapdb_web_app`;
