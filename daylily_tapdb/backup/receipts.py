@@ -279,7 +279,10 @@ def journal_publication(directory: Path):
     if not base.is_dir():
         yield
         return
-    with (base / ".receipt.lock").open("a") as lock:
+    # Lock the directory inode. Read-only inspection of a retained journal
+    # must neither create sidecar files nor require write access to it.
+    lock = os.open(base, os.O_RDONLY)
+    try:
         fcntl.flock(lock, fcntl.LOCK_EX)
         pending = base / _PENDING_RECEIPT
         if pending.exists():
@@ -303,6 +306,8 @@ def journal_publication(directory: Path):
             pending.unlink()
             _sync_directory(base)
         yield
+    finally:
+        os.close(lock)
 
 
 def _sync_directory(base: Path) -> None:

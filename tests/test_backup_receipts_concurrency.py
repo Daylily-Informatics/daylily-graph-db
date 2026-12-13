@@ -177,6 +177,51 @@ def test_interrupted_head_resumes_from_the_published_receipt(tmp_path, monkeypat
     assert _write(tmp_path, 1).prev_receipt_sha256 == published.checksum()
 
 
+def test_interrupted_link_is_resumed_before_the_next_append(tmp_path, monkeypatch):
+    def stop_before_link(*_):
+        raise InterruptedError("interrupted before publication")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(receipts_mod.os, "link", stop_before_link)
+        with pytest.raises(InterruptedError):
+            _write(tmp_path, 1)
+    second = _write(tmp_path, 2)
+    first, published = read_receipts(tmp_path)
+    assert first.backup_id == "full-1"
+    assert published.receipt_id == second.receipt_id
+    assert second.prev_receipt_sha256 == first.checksum()
+
+
+@pytest.mark.parametrize(
+    "conflict",
+    ["unreadable", "occupied", "stale", "anchored_missing", "head_unavailable"],
+)
+def test_ambiguous_pending_receipt_never_replaces_history(
+    tmp_path, monkeypatch, conflict
+):
+    from daylily_tapdb.backup.errors import BackupVerificationError
+
+    pending = tmp_path / receipts_mod._PENDING_RECEIPT
+    original = _write(tmp_path)
+    if conflict == "unreadable":
+        pending.write_bytes(b"{")
+    elif conflict == "occupied":
+        pending.write_bytes(original.path.read_bytes())
+    elif conflict == "stale":
+        _write(tmp_path, 1)
+        os.link(original.path, pending)
+    elif conflict == "anchored_missing":
+        original.path.rename(pending)
+    else:
+        os.link(original.path, pending)
+        monkeypatch.setattr(receipts_mod, "_write_head", lambda *_: False)
+    head = receipts_mod.read_head(tmp_path)
+    with pytest.raises(BackupVerificationError):
+        _write(tmp_path, 2)
+    assert receipts_mod.read_head(tmp_path) == head
+    assert pending.exists()
+
+
 def test_interrupted_head_does_not_reuse_a_previously_anchored_number(tmp_path):
     _write(tmp_path)
     newest = _write(tmp_path, 1)

@@ -150,3 +150,56 @@ def test_source_family_is_preserved_in_descriptor(captures, tmp_path):
     )
     validate_source_contract(result)
     assert source_contract_descriptor(result)["recovery_family"] == family
+
+
+@pytest.mark.parametrize(
+    ("change", "expected"),
+    [
+        (None, None),
+        ("scope", "scope"),
+        ("revoked", "issuance_profile"),
+        ("missing_registry", "issuance_profile"),
+        ("missing_site", "LX"),
+        ("unknown_format", "TPX"),
+    ],
+)
+def test_versioned_restore_authorizes_current_roles_without_reissuing_history(
+    versioned_issuance_config, change, expected
+):
+    from types import SimpleNamespace
+
+    from daylily_tapdb.backup import service, verify
+
+    cfg = versioned_issuance_config
+    governance = service._governance_block(cfg)
+    assert governance["issuance_profile"]["registry_revision"] == "approved-revision"
+    historic = {"euid_prefix": "TPX", "euid_spec_version": "1.0.1"}
+    current = {
+        "euid_prefix": "LX",
+        "euid_spec_version": "2.0.0",
+        "euid_site": "LAB",
+        "euid_registry_revision": "original-revision",
+    }
+    manifest = SimpleNamespace(
+        governance=governance,
+        representative_objects=[historic, current],
+    )
+    if change == "scope":
+        governance["domain_code"] = "T"
+    elif change == "revoked":
+        cfg["governance_authorization"] = {}
+    elif change == "missing_registry":
+        del cfg["prefix_ownership_registry_path"]
+    elif change == "missing_site":
+        del current["euid_site"]
+    elif change == "unknown_format":
+        historic["euid_spec_version"] = None
+
+    check = verify._check_prefix_claimability(cfg, manifest)
+    if expected is None:
+        assert check.status == "pass", check.detail
+    else:
+        assert check.failed and expected in check.data["unclaimable"]
+        assert verify._check_prefix_claimability(
+            cfg, manifest, allow_unclaimable=True
+        ).failed

@@ -402,8 +402,9 @@ def _check_prefix_claimability(
             detail="backup records no EUID prefixes",
         )
 
+    profile = profile_from_config(cfg)
     registry_path = cfg.get("prefix_ownership_registry_path")
-    if not registry_path:
+    if not registry_path and profile.version == 1:
         return CheckResult(
             id="governance.prefixes",
             status=STATUS_WARN,
@@ -413,11 +414,14 @@ def _check_prefix_claimability(
     domain_code = str(cfg.get("domain_code") or "")
     owner = str(cfg.get("owner_repo_name") or "")
     unclaimable: dict[str, str] = {}
-    profile = profile_from_config(cfg)
     if profile.version == 2:
         # Historical bindings survive changes of assignment. Only the active
         # role policy authorizes new issuance on the restored database.
         try:
+            if not registry_path or not cfg.get("domain_registry_path"):
+                raise ValueError(
+                    "Versioned issuance requires both explicit registry paths"
+                )
             governance = GovernanceContext.for_config(cfg, profile)
             governance.require_profile(profile)
         except (OSError, ValueError, RuntimeError) as exc:
@@ -457,7 +461,11 @@ def _check_prefix_claimability(
         status=(
             STATUS_PASS
             if not unclaimable
-            else (STATUS_WARN if allow_unclaimable else STATUS_FAIL)
+            else (
+                STATUS_WARN
+                if profile.version == 1 and allow_unclaimable
+                else STATUS_FAIL
+            )
         ),
         detail=(
             f"all {len(prefixes)} prefix(es) claimable by {domain_code}/{owner}"

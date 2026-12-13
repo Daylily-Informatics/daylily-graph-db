@@ -212,24 +212,15 @@ def test_current_tapdb_inventory_contains_only_owner_minted_euids(pg_instance):
             templates = evidence["tables"]["generic_template"]["rows"]
             # The session-scoped database may contain other tests' legitimate
             # templates; every persisted row must still be inventoried.
-            assert (
-                templates
-                and len(templates)
-                == connection.execute(
-                    text(
-                        f'SELECT count(*) FROM "{target["schema_name"]}".generic_template'
-                    )
-                ).scalar_one()
-            )
-            for row in templates.values():
-                identity = row["identity"]
-                persisted = connection.execute(
-                    text(
-                        f'SELECT euid FROM "{target["schema_name"]}".generic_template WHERE uid=:uid'
-                    ),
-                    {"uid": identity["uid"]},
-                ).scalar_one()
-                assert identity["euid"] == persisted
+            persisted = connection.execute(
+                text(
+                    f'SELECT uid, euid FROM "{target["schema_name"]}".generic_template'
+                )
+            ).all()
+            assert templates and {
+                (row["identity"]["uid"], row["identity"]["euid"])
+                for row in templates.values()
+            } == set(persisted)
     finally:
         engine.dispose()
 

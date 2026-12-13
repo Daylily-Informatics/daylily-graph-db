@@ -152,7 +152,10 @@ def prepare_run(
                     tuple(argv[: len(prefix)]) == prefix for prefix in NATIVE[kind]
                 ):
                     raise ValueError(f"{kind} must invoke its native TapDB command")
-                if "--config" in argv or "--attribution" in argv:
+                if any(
+                    arg.partition("=")[0] in {"--config", "--attribution"}
+                    for arg in argv
+                ):
                     raise ValueError(
                         "Native config/attribution come from the explicit prepared fields"
                     )
@@ -373,7 +376,12 @@ def run_migration(
                         sys.stderr.write(line.decode("utf-8", errors="replace"))
                         sys.stderr.flush()
                     returncode = process.wait()
-                phase = "succeeded" if returncode == 0 else "failed"
+                # A signal reports process termination, with no owning-command
+                # result for a possible commit. It needs explicit reconciliation.
+                if returncode < 0:
+                    phase = "unknown"
+                else:
+                    phase = "succeeded" if returncode == 0 else "failed"
                 # Retain the native outcome before publishing the stable alias.
                 # A failed link is resumable without another command launch.
                 write_receipt(

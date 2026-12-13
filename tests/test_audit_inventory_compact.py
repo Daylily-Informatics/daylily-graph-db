@@ -4,12 +4,14 @@ import json
 from copy import deepcopy
 from dataclasses import asdict
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 from daylily_tapdb import audit_inventory as audit
 from daylily_tapdb.identity_inventory import (
     IdentityInventoryError,
+    InventoryLimitExceededError,
     InventoryLimits,
     canonical_json,
     seal_receipt,
@@ -187,6 +189,30 @@ def test_compact_usage_and_evidence_shape_are_checked():
             verify_identity_inventory(original, altered)
 
 
+def test_compact_receipts_require_an_explicit_version_limits_and_audit_table():
+    before = receipt(table(rows()))
+    missing = dict(before)
+    del missing["limits"]
+    with pytest.raises(IdentityInventoryError, match="lacks limits"):
+        verify_identity_inventory(before, seal_receipt(missing))
+    other = deepcopy(before)
+    other["tables"]["history"] = other["tables"]["audit_log"]
+    with pytest.raises(IdentityInventoryError, match="Only audit_log"):
+        verify_identity_inventory(before, seal_receipt(other))
+    small = deepcopy(before)
+    small["limits"]["max_row_bytes"] = 1
+    small = seal_receipt(small)
+    with pytest.raises(IdentityInventoryError, match="row limit"):
+        verify_identity_inventory(small, small)
+    wrong = dict(before, inventory_mode="unknown")
+    with pytest.raises(IdentityInventoryError, match="Unknown explicit"):
+        verify_identity_inventory(wrong, wrong)
+    with pytest.raises(IdentityInventoryError, match="Invalid compact"):
+        with_inventory_limits({}, wrong)
+    with pytest.raises(IdentityInventoryError, match="mode differs"):
+        with_inventory_limits({"inventory_mode": audit.MODE}, {})
+
+
 def test_only_exact_reviewed_expanded_asset_closure_is_admitted():
     assets = _migration_assets(
         Path(__file__).resolve().parents[1] / "schema/migrations", pre_adoption=True
@@ -199,6 +225,119 @@ def test_only_exact_reviewed_expanded_asset_closure_is_admitted():
     pending[0]["sha256"] = "0" * 64
     with pytest.raises(IdentityInventoryError):
         audit.validate_pending(pending)
+
+
+def test_compact_mode_allows_only_the_reviewed_unchanged_asset_sets():
+    pending = [
+        {"filename": name, "sha256": digest}
+        for name, digest in (
+            audit.AUDIT_UNCHANGED_RLS_CLOSURE | audit.UNCHANGED_AUDIT_ASSETS
+        ).items()
+    ]
+    assert not audit.validate_pending(pending)
+    with pytest.raises(IdentityInventoryError, match="Duplicate"):
+        audit.validate_pending([*pending, pending[-1]])
+    pending[-1]["sha256"] = "changed"
+    with pytest.raises(IdentityInventoryError, match="exact reviewed source"):
+        audit.validate_pending(pending)
+
+
+def test_numeric_json_retains_postgres_scale_and_type_across_digest_versions():
+    def raw_hash(token, legacy=False):
+        digest = audit.AuditDigest(legacy=legacy)
+        digest.add('{"uid":1,"payload":[' + token + "]}", False)
+        return digest.finish()["raw_sha256"]
+
+    assert len({raw_hash(token) for token in ("1.50", "1.5", '"1.50"')}) == 3
+    assert raw_hash("1.50", legacy=True) == raw_hash('"1.50"', legacy=True)
+    assert raw_hash("1.50", legacy=True) != raw_hash("1.50")
+    with pytest.raises(IdentityInventoryError, match="SQL boolean"):
+        audit.AuditDigest().add('{"uid":1}', 1)
+
+
+@pytest.mark.parametrize(
+    ("field", "value", "error"),
+    [
+        ("transformation", "unreviewed", "algorithm"),
+        ("transformed_rows", False, "counter"),
+        ("source_bytes", -1, "counter"),
+        ("expected_sha256", "invalid", "digest"),
+        ("raw_sha256", "A" * 64, "digest"),
+        ("max_source_bytes", 1, "Inconsistent"),
+    ],
+)
+def test_malformed_digest_is_rejected_before_catalog_comparison(field, value, error):
+    source = table(rows())
+    source["audit_digest"][field] = value
+    with pytest.raises(IdentityInventoryError, match=error):
+        audit.validate_summary(source)
+
+
+def test_compact_catalog_and_counter_preservation_require_the_exact_contract():
+    original = table(rows())
+    altered = deepcopy(original)
+    altered["owner"] = "other"
+    with pytest.raises(IdentityInventoryError, match="catalog changed"):
+        audit.compare(original, altered, schema="source_schema", transform=False)
+    altered = deepcopy(original)
+    altered["policies"] = [{"name": "unknown"}]
+    with pytest.raises(IdentityInventoryError, match="original audit policies"):
+        audit.compare(
+            altered,
+            table(transformed(rows()), final=True),
+            schema="source_schema",
+            transform=True,
+        )
+    archived = transformed(rows())
+    archived[0]["is_deleted"] = True
+    with pytest.raises(IdentityInventoryError, match="preservation counters"):
+        audit.compare(
+            original,
+            table(archived, final=True),
+            schema="source_schema",
+            transform=True,
+        )
+
+
+@pytest.mark.parametrize(
+    "limit", [None, "max_rows", "max_row_bytes", "max_audit_source_bytes"]
+)
+def test_compact_capture_closes_stream_at_success_and_exact_limit(limit):
+    source = rows()[:2]
+    raw = [json.dumps(row) for row in source]
+    entry = table(source)
+    entry["columns"].extend(
+        {"name": field} for field in ("domain_code", "issuer_app_code", "is_deleted")
+    )
+    closed = []
+
+    def stream():
+        try:
+            yield from ((value, True) for value in raw)
+        finally:
+            closed.append(True)
+
+    connection = SimpleNamespace(execute=lambda *args, **kwargs: stream())
+    config = {
+        "schema": "source_schema",
+        "entry": entry,
+        "processed_rows": 3,
+        "receipt_bytes": 99,
+        "limits": InventoryLimits.parse({limit: 1} if limit else None),
+    }
+    if limit:
+        with pytest.raises(InventoryLimitExceededError) as caught:
+            audit.capture(connection, **config)
+        assert caught.value.diagnostics["limit_name"] == limit
+        assert caught.value.diagnostics["processed_rows"] == 3
+        assert caught.value.diagnostics["accumulated_bytes"] == 99
+        assert "payload" not in str(caught.value)
+    else:
+        assert audit.capture(connection, **config) == entry["audit_digest"]
+    assert closed == [True]
+    entry["is_partition"] = True
+    with pytest.raises(IdentityInventoryError, match="Unsupported audit catalog"):
+        audit.capture(connection, **config)
 
 
 def test_cli_source_current_postflight_and_recovery_keep_explicit_mode(

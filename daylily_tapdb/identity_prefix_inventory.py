@@ -15,7 +15,6 @@ from typing import Any
 
 from sqlalchemy import text
 
-from daylily_tapdb.sequences import validate_allocator_prefix
 from daylily_tapdb.identity_inventory import (
     INVENTORY_VERSION,
     LEGACY_INVENTORY_VERSION,
@@ -27,6 +26,7 @@ from daylily_tapdb.identity_inventory import (
     quote_identifier,
     validate_target,
 )
+from daylily_tapdb.sequences import validate_allocator_prefix
 
 
 def project_source_contract_prefix(
@@ -588,7 +588,15 @@ def capture_prefix_usage(
                     {"kind": "identity", "table": name, **dict(row)} for row in rows
                 )
             if "rel_table_euid_fk" in columns:
-                if not {"rel_table_name", "rel_table_uid_fk", "domain_code", "issuer_app_code"} <= columns:
+                if (
+                    not {
+                        "rel_table_name",
+                        "rel_table_uid_fk",
+                        "domain_code",
+                        "issuer_app_code",
+                    }
+                    <= columns
+                ):
                     raise IdentityInventoryError(
                         f"Prefix discovery requires scoped reference columns in {name}"
                     )
