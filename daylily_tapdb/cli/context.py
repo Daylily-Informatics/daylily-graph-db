@@ -10,6 +10,9 @@ import hashlib
 import os
 import re
 import tempfile
+from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
@@ -20,6 +23,19 @@ _KEY_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 _ACTIVE_CLIENT_ID: Optional[str] = None
 _ACTIVE_DATABASE_NAME: Optional[str] = None
 _ACTIVE_CONFIG_PATH: Optional[Path] = None
+_REQUEST_CONFIG_PATH: ContextVar[Path | None] = ContextVar(
+    "tapdb_request_config_path", default=None
+)
+
+
+@contextmanager
+def request_config_path(path: Path) -> Iterator[None]:
+    """Pin implicit admin and auth lookups to the owning ASGI request."""
+    token = _REQUEST_CONFIG_PATH.set(path)
+    try:
+        yield
+    finally:
+        _REQUEST_CONFIG_PATH.reset(token)
 
 
 def _runtime_context():
@@ -149,11 +165,16 @@ def active_config_path() -> Optional[Path]:
     from click import get_current_context
 
     invocation = get_current_context(silent=True)
+    tapdb_command = False
     if invocation is not None:
         root = invocation.find_root()
-        if getattr(root.meta.get("cli_core_yo_spec"), "prog_name", None) == "tapdb":
+        framework = getattr(root.meta.get("cli_core_yo_spec"), "prog_name", None)
+        tapdb_command = framework == "tapdb" or root.command.name == "tapdb"
+        if framework == "tapdb":
             if explicit := root.params.get("config"):
                 return Path(explicit).expanduser().resolve()
+    if not tapdb_command and (request_path := _REQUEST_CONFIG_PATH.get()) is not None:
+        return request_path
 
     if _ACTIVE_CONFIG_PATH is not None:
         return _ACTIVE_CONFIG_PATH

@@ -2809,7 +2809,9 @@ def health_report(
     try:
         receipts_dir = receipts_directory(settings)
         journal = read_journal(receipts_dir)
-        create_receipts = sum(1 for r in journal.receipts if r.operation == OPERATION_CREATE)
+        create_receipts = sum(
+            1 for r in journal.receipts if r.operation == OPERATION_CREATE
+        )
         checks.extend(_health_receipt_checks(journal, settings=settings, now=now))
     except Exception as exc:  # noqa: BLE001
         unavailable.append(SOURCE_RECEIPTS)

@@ -708,7 +708,9 @@ def test_full_snapshot_selects_the_route_before_export_and_never_resolves_again(
     answers = iter(["203.0.113.9"])
 
     def exporting_session(cfg, **options):
-        captured["route"] = service.connection_config_for_role(cfg, options["connection_role"])
+        captured["route"] = service.connection_config_for_role(
+            cfg, options["connection_role"]
+        )
         raise RuntimeError("export session selected")
 
     def dump(cmd, env=None):
@@ -719,19 +721,34 @@ def test_full_snapshot_selects_the_route_before_export_and_never_resolves_again(
     monkeypatch.setattr(service, "_client_resolved_address", lambda host: next(answers))
     monkeypatch.setattr(service.engine, "run_command", dump)
     cfg = dict(
-        LOCAL_CFG, engine_type="aurora", host="db.example", region="us-east-1",
-        operator_configured=True, operator_user="operator", operator_password="secret",
+        LOCAL_CFG,
+        engine_type="aurora",
+        host="db.example",
+        region="us-east-1",
+        operator_configured=True,
+        operator_user="operator",
+        operator_password="secret",
     )
     with pytest.raises(RuntimeError, match="export session selected"):
         service._capture(
-            cfg, {}, backup_class="full", backup_id="route", staging=tmp_path,
-            allow_drift=False, note=None, now=datetime.now(UTC), storage=None,
+            cfg,
+            {},
+            backup_class="full",
+            backup_id="route",
+            staging=tmp_path,
+            allow_drift=False,
+            note=None,
+            now=datetime.now(UTC),
+            storage=None,
         )
     assert captured["route"]["hostaddr"] == "203.0.113.9"
     with pytest.raises(RuntimeError, match="dump session selected"):
         service._run_dump(
-            captured["route"], schema_name="s", artifact=tmp_path / "a.dump",
-            snapshot="00000008-00000B84-1", transaction_context=_backup_context(),
+            captured["route"],
+            schema_name="s",
+            artifact=tmp_path / "a.dump",
+            snapshot="00000008-00000B84-1",
+            transaction_context=_backup_context(),
             operator_visibility_verified=True,
         )
     assert captured["address"] == captured["route"]["hostaddr"]

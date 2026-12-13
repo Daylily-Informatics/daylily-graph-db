@@ -162,7 +162,8 @@ with connection.session_scope(commit=True) as session:
         source, spec, expected_source_revision=source.record_revision,
         expected_lineage_revision=None,
     )
-    assert result.status in {"created", "existing", "reactivated"}
+    # This call declares there is no prior edge.
+    assert result.status == "created"
 ~~~
 
 `attach` locks the source, atomically claims or reuses the XRF, and creates,
@@ -196,17 +197,31 @@ tenant_identifier = ExternalIdentifierTarget(
 The source tenant must match a tenant-scoped target. Public-global identifiers
 have no tenant.
 
+### Revisions and batches
+
+Supply the observed `expected_source_revision`. For a replay or reactivation,
+also pass the persisted edge's `expected_lineage_revision`. An explicit
+`None` declares that no edge exists, including inactive edges.
+
+For multiple writes in one caller-owned transaction, use `attach_many`
+with a sequence of `ExternalLinkWrite(source, spec, expected_source_revision,
+expected_lineage_revision)` values. All revisions refer to the state before
+the batch. Results follow input order. Matching duplicates share one lineage.
+A revision, provenance or ownership conflict rolls back the batch to its
+savepoint. The caller decides whether to commit other work.
+
 ### Detach
 
 `detach(source, target, ...)` soft-deletes only the exact lineage owned by the
-specified assertion authority. It records the deactivation time and
+specified assertion authority. Supply both observed revisions. It records the deactivation time and
 provenance, never deletes the shared XRF, and returns `deactivated` or
 `already_inactive`. There is no automatic XRF garbage collection.
 
 ### Reconcile
 
 `reconcile(source, assertion_authority, desired, ...)` applies one authority's
-exact desired set. It locks the source, accepts at most 500 link specs, rejects
+exact desired set. Pass the observed source revision and a map of active owned
+lineage keys to revisions as `expected_lineage_revisions`. It locks the source, accepts at most 500 link specs, rejects
 duplicates, and leaves every other authority's links untouched. A conflicting
 authority for the same source, target, and relationship fails instead of
 silently taking ownership.

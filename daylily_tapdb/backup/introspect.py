@@ -205,7 +205,9 @@ def snapshot_transaction(connection_manager: Any) -> Iterator[tuple[Any, str]]:
         transaction = connection.begin()
         try:
             connection_manager.install_transaction_context(connection)
-            snapshot = connection.execute(text("SELECT pg_export_snapshot()")).scalar_one()
+            snapshot = connection.execute(
+                text("SELECT pg_export_snapshot()")
+            ).scalar_one()
             yield connection, snapshot
         finally:
             transaction.rollback()

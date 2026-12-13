@@ -132,7 +132,10 @@ def test_export_failure_closes_original_transaction_without_a_replacement():
 
 def test_backend_identity_distinguishes_a_unix_socket_from_a_query_failure():
     socket = _SequenceSession(_Rows(first_value=(None, None)))
-    assert introspect.resolved_backend_address(socket) == {"address": None, "port": None}
+    assert introspect.resolved_backend_address(socket) == {
+        "address": None,
+        "port": None,
+    }
     with pytest.raises(RuntimeError, match="snapshot unavailable"):
         introspect.resolved_backend_address(_SnapshotConnection())
 

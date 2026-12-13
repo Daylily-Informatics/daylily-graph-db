@@ -16,6 +16,7 @@ from fastapi import APIRouter, Query, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
 from jinja2 import Environment
 
+from admin import auth as native_auth
 from admin.auth import (
     authenticate_with_cognito,
     change_cognito_password,
@@ -228,6 +229,7 @@ def _start_password_challenge(
         raise RuntimeError("Missing Cognito challenge session. Please sign in again.")
     request.session.clear()
     request.session.update(
+        tapdb_target=native_auth.native_session_target(),
         cognito_challenge="NEW_PASSWORD_REQUIRED",
         cognito_challenge_session=challenge,
         cognito_username=username,
@@ -238,6 +240,8 @@ def _start_password_challenge(
 
 async def _password_form_context(request: Request) -> dict[str, Any] | None:
     if request.session.get("cognito_challenge") == "NEW_PASSWORD_REQUIRED":
+        if not native_auth.native_session_matches(request):
+            return None
         # Used only to render and submit this particular form.
         return {
             "username": request.session["cognito_username"],
@@ -265,6 +269,7 @@ def _start_authenticated_session(
     update_last_login(user["uid"])
     request.session.clear()
     request.session.update(
+        tapdb_target=native_auth.native_session_target(),
         user_uid=user["uid"],
         cognito_username=username,
         cognito_access_token=access_token,
@@ -307,6 +312,8 @@ def create_tapdb_gui_auth_router(*, templates: Environment) -> APIRouter:
                 error=f"OAuth login is not configured: {exc}",
             )
         state = secrets.token_urlsafe(32)
+        request.session.clear()
+        request.session["tapdb_target"] = native_auth.native_session_target()
         request.session["oauth_state"] = state
         request.session["oauth_next"] = _safe_next_path(request, next)
         return RedirectResponse(
@@ -332,6 +339,7 @@ def create_tapdb_gui_auth_router(*, templates: Environment) -> APIRouter:
         if (
             not expected_state
             or not state
+            or not native_auth.native_session_matches(request)
             or not secrets.compare_digest(state, expected_state)
         ):
             return _render_auth(

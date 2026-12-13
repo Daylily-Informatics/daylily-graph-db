@@ -53,6 +53,8 @@ async def test_get_current_user_marks_password_change_requirement(
         lambda user_uid: {"uid": int(user_uid), "username": "user@example.com"},
     )
     request = _request()
+    monkeypatch.setattr(auth, "native_session_target", lambda: "local")
+    request.session["tapdb_target"] = "local"
     request.session["user_uid"] = 44
     request.session["cognito_challenge"] = "NEW_PASSWORD_REQUIRED"
 

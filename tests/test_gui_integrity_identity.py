@@ -87,7 +87,7 @@ def test_write_uses_host_identity_and_carries_correction_intent(api):
     request = {"operation_id": "correct-label", "reason": "Verified source correction"}
     response = client.post("/api/integrity/write/apply-correction", json=request)
     assert response.status_code == 200
-    (username, commit, actor), = events
+    ((username, commit, actor),) = events
     assert (username, commit) == ("operator", True)
     assert (actor.actor_issuer, actor.actor_subject) == ("trusted-host", "caller")
     assert actor.correction_reason == request["reason"]
@@ -140,7 +140,9 @@ def test_read_and_write_operations_are_disjoint(api):
         (ValueError("invalid payload"), 422),
     ],
 )
-def test_native_failure_is_translated_to_the_matching_response(api, monkeypatch, error, status):
+def test_native_failure_is_translated_to_the_matching_response(
+    api, monkeypatch, error, status
+):
     client, events, *_ = api
 
     def fail(*args, **kwargs):

@@ -596,7 +596,7 @@ requires-dist = [
     { name = "psycopg2-binary", specifier = ">=2.9" },
     { name = "pydantic" },
     { name = "pytest", marker = "extra == 'dev'", specifier = ">=7.0" },
-    { name = "pytest-cov", marker = "extra == 'dev'", specifier = ">=4.0" },
+    { name = "pytest-cov", marker = "extra == 'dev'", specifier = ">=7.0" },
     { name = "python-multipart", marker = "extra == 'dev'" },
     { name = "python-multipart", marker = "extra == 'gui'" },
     { name = "pyyaml" },

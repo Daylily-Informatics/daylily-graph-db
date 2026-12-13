@@ -920,7 +920,9 @@ class InstanceFactory:
             inserted = session.execute(claim).scalar_one_or_none()
             instance = current()
             if instance is None:
-                raise RuntimeError("The singleton claim is not visible in this transaction")
+                raise RuntimeError(
+                    "The singleton claim is not visible in this transaction"
+                )
             if inserted is not None and create_children:
                 self._create_children(session, instance, template, 0, {code})
             return instance

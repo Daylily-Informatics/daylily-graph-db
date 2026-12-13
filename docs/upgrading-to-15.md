@@ -146,6 +146,15 @@ The native graph routes open a read-only repeatable-read transaction before
 lookup. A caller supplying a session owns its isolation and lifetime. Keep
 the snapshot short and materialize the result before releasing it.
 
+## Embedded applications
+
+Native GUI sign-ins, OAuth state and password challenges bind to the selected
+target. Users with pre-15 cookies must sign in again. Changing the database,
+schema, owner, tenant, issuance policy or Cognito pool/client also requires
+a fresh sign-in. Rotating a password alone does not select a new target.
+Host applications keep their own sign-in flow. Provide an active host
+identity with access to the configured tenant.
+
 ## Outbox workers
 
 `dispatch_batch` returns a claim count. Zero means an idle poll. A failed

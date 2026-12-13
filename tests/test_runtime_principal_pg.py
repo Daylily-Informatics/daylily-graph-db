@@ -1707,7 +1707,9 @@ def test_singleton_race_has_one_lifetime_winner_per_tenant_and_global_scope(
         engine.dispose()
 
 
-def test_template_manager_tracks_owner_and_retirement_in_one_session(principal_database):
+def test_template_manager_tracks_owner_and_retirement_in_one_session(
+    principal_database,
+):
     from dataclasses import replace
 
     from sqlalchemy.orm import Session
@@ -1726,11 +1728,15 @@ def test_template_manager_tracks_owner_and_retirement_in_one_session(principal_d
         assert original.name == "row-2"
 
         apply_transaction_context(
-            connection, replace(context, owner_repo_name="another-owner"),
+            connection,
+            replace(context, owner_repo_name="another-owner"),
             assert_runtime_role=False,
         )
         assert manager.get_template(session, code, domain_code="Z") is None
-        assert manager.get_template_by_euid(session, original.euid, domain_code="Z") is None
+        assert (
+            manager.get_template_by_euid(session, original.euid, domain_code="Z")
+            is None
+        )
         connection.execute(
             text("""
                 INSERT INTO generic_template
@@ -1743,17 +1749,26 @@ def test_template_manager_tracks_owner_and_retirement_in_one_session(principal_d
         other = manager.get_template(session, code, domain_code="Z")
         assert other.uid != original.uid
         assert other.name == "Other owner"
-        assert manager.get_template_by_euid(session, other.euid, domain_code="Z") is other
+        assert (
+            manager.get_template_by_euid(session, other.euid, domain_code="Z") is other
+        )
         connection.execute(
             text("UPDATE generic_template SET is_deleted=true WHERE uid=:uid"),
             {"uid": other.uid},
         )
         assert manager.get_template(session, code, domain_code="Z") is None
-        assert manager.get_template_by_euid(session, other.euid, domain_code="Z") is None
-        assert manager.list_templates(
-            session, category="set", type_="scope-2", domain_code="Z"
-        ) == []
-        assert other in manager.list_templates(session, include_deleted=True, domain_code="Z")
+        assert (
+            manager.get_template_by_euid(session, other.euid, domain_code="Z") is None
+        )
+        assert (
+            manager.list_templates(
+                session, category="set", type_="scope-2", domain_code="Z"
+            )
+            == []
+        )
+        assert other in manager.list_templates(
+            session, include_deleted=True, domain_code="Z"
+        )
         assert other.is_deleted
         apply_transaction_context(connection, context, assert_runtime_role=False)
         assert manager.get_template(session, code, domain_code="Z") is original
@@ -1791,11 +1806,18 @@ def test_failed_child_layout_keeps_other_work_without_partially_claimed_identity
                 {
                     "subtype": subtype,
                     "singleton": subtype == "singleton",
-                    "layout": json.dumps({
-                        "instantiation_layouts": [{
-                            "child_templates": [child_code, "set/layout/absent/1.0"]
-                        }]
-                    }),
+                    "layout": json.dumps(
+                        {
+                            "instantiation_layouts": [
+                                {
+                                    "child_templates": [
+                                        child_code,
+                                        "set/layout/absent/1.0",
+                                    ]
+                                }
+                            ]
+                        }
+                    ),
                 },
             )
     receipt = tmp_path / "layout.json"
@@ -1807,8 +1829,12 @@ def test_failed_child_layout_keeps_other_work_without_partially_claimed_identity
     try:
         with Session(engine) as session, session.begin():
             apply_transaction_context(session, context)
-            kept = factory.create_instance(session, child_code, "caller work", tenant_id=tenant)
-            with pytest.raises(ValueError, match="Template not found: set/layout/absent"):
+            kept = factory.create_instance(
+                session, child_code, "caller work", tenant_id=tenant
+            )
+            with pytest.raises(
+                ValueError, match="Template not found: set/layout/absent"
+            ):
                 factory.claim_instance_by_identity(
                     session,
                     template_code="set/layout/natural/1.0",
@@ -1818,14 +1844,23 @@ def test_failed_child_layout_keeps_other_work_without_partially_claimed_identity
                     name="natural parent",
                     create_children=True,
                 )
-            with pytest.raises(ValueError, match="Template not found: set/layout/absent"):
+            with pytest.raises(
+                ValueError, match="Template not found: set/layout/absent"
+            ):
                 factory.get_or_create_singleton_instance(
                     session,
                     "set/layout/singleton/1.0",
                     "singleton parent",
                     tenant_id=tenant,
                 )
-            assert session.execute(text("SELECT uid FROM generic_instance")).scalars().all() == [kept.uid]
-            assert session.execute(text("SELECT count(*) FROM generic_instance_lineage")).scalar_one() == 0
+            assert session.execute(
+                text("SELECT uid FROM generic_instance")
+            ).scalars().all() == [kept.uid]
+            assert (
+                session.execute(
+                    text("SELECT count(*) FROM generic_instance_lineage")
+                ).scalar_one()
+                == 0
+            )
     finally:
         engine.dispose()

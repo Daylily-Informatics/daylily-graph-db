@@ -117,8 +117,12 @@ def test_list_templates_applies_filters_and_returns_all(include_deleted):
     from daylily_tapdb.templates.manager import TemplateManager
 
     tm = TemplateManager()
-    t1 = _FakeTemplate(uid="u1", euid="active", is_deleted=False, category="a", type="t")
-    t2 = _FakeTemplate(uid="u2", euid="retired", is_deleted=True, category="a", type="t")
+    t1 = _FakeTemplate(
+        uid="u1", euid="active", is_deleted=False, category="a", type="t"
+    )
+    t2 = _FakeTemplate(
+        uid="u2", euid="retired", is_deleted=True, category="a", type="t"
+    )
     rows = [t1, t2] if include_deleted else [t1]
     sess = _FakeSession(query_all=rows)
     got = tm.list_templates(
@@ -126,9 +130,7 @@ def test_list_templates_applies_filters_and_returns_all(include_deleted):
     )
     assert got == rows
     conditions = " ".join(
-        str(clause)
-        for clauses, _ in sess.last_query.filters
-        for clause in clauses
+        str(clause) for clauses, _ in sess.last_query.filters for clause in clauses
     )
     assert (".is_deleted IS false" in conditions) is not include_deleted
     for field in ("category", "type", "domain_code", "issuer_app_code"):

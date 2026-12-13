@@ -84,9 +84,17 @@ def test_inventory_splits_table_entries_without_inventing_constraint_columns(tmp
         encoding="utf-8",
     )
     inventory = load_expected_schema_inventory([asset], dynamic_sequence_name="")
-    assert inventory.columns["allocation"] == {"version", "label", "counter", "parent", "child"}
+    assert inventory.columns["allocation"] == {
+        "version",
+        "label",
+        "counter",
+        "parent",
+        "child",
+    }
     assert inventory.indexes["allocation"] == {
-        "unique_counter", "allocation_child_key", "unique_pair"
+        "unique_counter",
+        "allocation_child_key",
+        "unique_pair",
     }
 
 

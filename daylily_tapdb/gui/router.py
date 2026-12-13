@@ -43,7 +43,7 @@ from admin.domain_access import (
     validate_allowed_origins,
 )
 from daylily_tapdb import InstanceFactory, TemplateManager, __version__
-from daylily_tapdb.cli.context import set_cli_context
+from daylily_tapdb.cli.context import request_config_path
 from daylily_tapdb.cli.db_config import get_admin_settings, get_db_config
 from daylily_tapdb.euid import parse_euid
 from daylily_tapdb.external_references import (
@@ -239,13 +239,14 @@ async def require_tapdb_gui_user(request: Request) -> dict[str, Any]:
     """Require a host-injected or TapDB-authenticated GUI user."""
 
     host_user = request.scope.get("tapdb_host_user")
-    if isinstance(host_user, dict) and host_user.get("username"):
-        request.state.user = host_user
-        return host_user
+    if host_user is not None:
+        if not isinstance(host_user, dict) or not host_user.get("username"):
+            raise HTTPException(status_code=401, detail="host_session_required")
+        user = host_user
+    else:
+        from admin.auth import get_current_user
 
-    from admin.auth import get_current_user
-
-    user = await get_current_user(request)
+        user = await get_current_user(request)
     if not user:
         path = str(request.scope.get("path") or "")
         if path == "/api" or path.startswith("/api/"):
@@ -256,6 +257,14 @@ async def require_tapdb_gui_user(request: Request) -> dict[str, Any]:
             next_path += f"?{query_string.decode('utf-8')}"
         location = gui_url_with_query(request, "/login", next=next_path or "/")
         raise HTTPException(status_code=302, headers={"Location": location})
+    if user.get("is_active", True) is not True:
+        raise HTTPException(status_code=403, detail="tapdb_gui_inactive_user")
+    tenant = user.get("tenant_id")
+    if tenant is not None:
+        cfg = get_db_config()
+        allowed = (cfg.get("tenant_id"), *cfg.get("additional_tenant_ids", ()))
+        if not isinstance(tenant, str) or not tenant or tenant not in allowed:
+            raise HTTPException(status_code=403, detail="tapdb_gui_tenant_denied")
     if user.get("require_password_change"):
         path = str(request.scope.get("path") or "")
         if path == "/api" or path.startswith("/api/"):
@@ -1277,7 +1286,14 @@ def create_tapdb_gui_router(
     if not resolved_config_path:
         raise ValueError("config_path is required for TapDB GUI")
     templates = _build_templates(host_bridge)
-    router = APIRouter()
+    target = Path(resolved_config_path).expanduser().resolve()
+
+    async def select_target():
+        # Direct router inclusion has no enclosing TapDB app middleware.
+        with request_config_path(target):
+            yield
+
+    router = APIRouter(dependencies=[Depends(select_target)])
 
     @router.get("/static/tapdb-gui.css")
     async def gui_css():
@@ -3016,8 +3032,8 @@ def create_tapdb_gui_app(
 ):
     """Build TapDB's single standalone and embeddable ASGI application."""
 
-    resolved_config_path = str(Path(config_path).expanduser().resolve())
-    set_cli_context(config_path=resolved_config_path)
+    target = Path(config_path).expanduser().resolve()
+    resolved_config_path = str(target)
     settings = get_admin_settings(config_path=resolved_config_path)
     target_name = str(settings.get("target_name") or "target").strip().lower()
     production_like = (
@@ -3076,7 +3092,8 @@ def create_tapdb_gui_app(
         token_path = request_path_var.set(request.url.path)
         token_method = request_method_var.set(request.method)
         try:
-            return await call_next(request)
+            with request_config_path(target):
+                return await call_next(request)
         finally:
             request_path_var.reset(token_path)
             request_method_var.reset(token_method)

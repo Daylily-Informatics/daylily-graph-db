@@ -39,7 +39,7 @@ dependencies = [
 dev = [
     "cli-core-yo==2.1.1",
     "pytest>=7.0",
-    "pytest-cov>=4.0",
+    "pytest-cov>=7.0",
     "playwright>=1.45",
     "black>=23.0",
     "ruff>=0.1",
@@ -124,6 +124,9 @@ testpaths = ["tests"]
 addopts = "-v --tb=short"
 
 [tool.coverage.run]
+# CLI and recovery tests exercise the installed entry point in child Python
+# processes. Include their lines and branches in the same suite measurement.
+patch = ["subprocess"]
 source = ["daylily_tapdb", "admin"]
 branch = true
 

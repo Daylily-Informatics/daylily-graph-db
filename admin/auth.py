@@ -4,6 +4,7 @@ TAPDB Admin Authentication.
 Session-based authentication with role-based access control.
 """
 
+import hashlib
 import json
 from base64 import b64decode
 from functools import wraps
@@ -30,6 +31,40 @@ from daylily_tapdb.web.bridge import normalize_host_user
 # Session cookie settings
 SESSION_COOKIE_NAME = "tapdb_session"
 SESSION_MAX_AGE = 86400  # 24 hours
+
+
+def native_session_target() -> str:
+    """Opaque audience for a signed native session, excluding credentials."""
+    from daylily_tapdb.cli.db_config import get_db_config
+
+    cfg = get_db_config()
+    fields = (
+        "config_path", "client_id", "database_name", "engine_type", "host", "port",
+        "database", "schema_name", "user", "domain_code", "owner_repo_name",
+        "tenant_id", "additional_tenant_ids", "allow_global_claims",
+        "issuance_profile", "cognito_user_pool_id", "cognito_app_client_id",
+        "cognito_region",
+    )
+    scope = {key: cfg[key] for key in fields}
+    return hashlib.sha256(json.dumps(scope, sort_keys=True).encode()).hexdigest()
+
+
+def _discard_native_session(request: Request) -> None:
+    for key in (
+        "tapdb_target", "user_uid", "cognito_username", "cognito_access_token",
+        "cognito_challenge", "cognito_challenge_session",
+        "cognito_challenge_display_name", "oauth_state", "oauth_next",
+    ):
+        request.session.pop(key, None)
+
+
+def native_session_matches(request: Request) -> bool:
+    """A local user UID or pending challenge has meaning only on its issuer."""
+    target = request.session.get("tapdb_target")
+    if target and target == native_session_target():
+        return True
+    _discard_native_session(request)
+    return False
 
 
 def _admin_settings() -> dict[str, Any]:
@@ -161,10 +196,11 @@ def _resolve_shared_auth_user(request: Request) -> Optional[dict]:
             ),
         )
 
+    # The shared host owns authentication. Never promote its projection to a
+    # native login if a previous local session existed in this browser.
+    _discard_native_session(request)
     request.session["user_uid"] = user["uid"]
     request.session["cognito_username"] = email
-    request.session.pop("cognito_challenge", None)
-    request.session.pop("cognito_challenge_session", None)
     return user
 
 
@@ -344,7 +380,7 @@ async def get_current_user(request: Request) -> Optional[dict]:
     """Get current user from session."""
     host_user = normalize_host_user(request.scope.get("tapdb_host_user"))
     if host_user:
-        return host_user
+        return host_user if host_user["is_active"] else None
 
     if _auth_disabled():
         return _disabled_auth_user()
@@ -354,7 +390,7 @@ async def get_current_user(request: Request) -> Optional[dict]:
         return shared_user
 
     user_uid = request.session.get("user_uid")
-    if not user_uid:
+    if not user_uid or not native_session_matches(request):
         return None
     user = get_user_by_uid(user_uid)
     if not user:

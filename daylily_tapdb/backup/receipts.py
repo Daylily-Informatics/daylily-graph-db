@@ -224,6 +224,18 @@ def _receipt_paths(directory: Path) -> list[Path]:
     return sorted(base.glob("*.json"), key=_sequence_from_name)
 
 
+def _parse_receipts(paths: list[Path]) -> tuple[list[Receipt], list[str]]:
+    receipts, unreadable = [], []
+    for path in paths:
+        receipt = _try_parse(path)
+        if receipt is None:
+            unreadable.append(path.name)
+        else:
+            receipts.append(receipt)
+    receipts.sort(key=lambda item: item.sequence)
+    return receipts, unreadable
+
+
 def read_receipts(directory: Path) -> list[Receipt]:
     """Read every receipt in order. Unparseable files are skipped.
 
@@ -231,27 +243,30 @@ def read_receipts(directory: Path) -> list[Receipt]:
     listing genuinely need. The write path deliberately does not use it -- see
     ``last_receipt``.
     """
-    receipts = [
-        receipt
-        for receipt in (_try_parse(path) for path in _receipt_paths(directory))
-        if receipt is not None
-    ]
-    receipts.sort(key=lambda item: item.sequence)
-    return receipts
+    return _parse_receipts(_receipt_paths(directory))[0]
 
 
-def _next_sequence(directory: Path) -> int:
-    """Return the next unclaimed sequence number, from filenames alone.
+@dataclass(frozen=True)
+class JournalSnapshot:
+    """One publication state, including any unreadable receipt files."""
 
-    Unparseable files still occupy their number, so this looks at names rather
-    than content -- a damaged receipt costs one skipped sequence instead of
-    wedging the write path.
-    """
-    highest = max(
-        (_sequence_from_name(path) for path in _receipt_paths(directory)),
-        default=0,
-    )
-    return max(highest, 0) + 1
+    receipts: list[Receipt]
+    head: dict[str, Any] | None
+    unreadable: list[str]
+    numbered_files: int
+
+
+def read_journal(directory: Path) -> JournalSnapshot:
+    """Read numbered entries and their head together under the writer lock."""
+    with journal_publication(directory):
+        paths = _receipt_paths(directory)
+        receipts, unreadable = _parse_receipts(paths)
+        return JournalSnapshot(
+            receipts=receipts,
+            head=read_head(directory),
+            unreadable=unreadable,
+            numbered_files=sum(path.name[0] in "0123456789" for path in paths),
+        )
 
 
 def last_receipt(directory: Path) -> Optional[Receipt]:
@@ -262,7 +277,11 @@ def last_receipt(directory: Path) -> Optional[Receipt]:
     keeps appending a receipt O(1) in parses rather than O(n), so a long-lived
     receipt directory does not make every backup progressively slower.
     """
-    for path in reversed(_receipt_paths(directory)):
+    return _last_receipt(_receipt_paths(directory))
+
+
+def _last_receipt(paths: list[Path]) -> Optional[Receipt]:
+    for path in reversed(paths):
         receipt = _try_parse(path)
         if receipt is not None:
             return receipt
@@ -375,10 +394,10 @@ def _append_receipt(
         # number instead leaves the damage visible to verify_receipt_chain
         # rather than silently blocking backups.
         anchor = read_head(base)
-        sequence = max(
-            _next_sequence(base), int(anchor["sequence"]) + 1 if anchor else 1
-        )
-        previous = last_receipt(base)
+        paths = _receipt_paths(base)
+        highest = _sequence_from_name(paths[-1]) if paths else 0
+        sequence = max(0, highest, int(anchor["sequence"]) if anchor else 0) + 1
+        previous = _last_receipt(paths)
         prev_hash = previous.checksum() if previous else None
 
         receipt = Receipt(

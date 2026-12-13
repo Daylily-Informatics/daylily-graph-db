@@ -1687,9 +1687,15 @@ def test_v2_mixed_repository_preserves_retained_rows_without_granting_historical
         replay = import_repository_pack(
             source, pack, execution=execution, dry_run=False, **destination
         )
-        assert (replay.skipped, replay.inserted, replay.prefixes_validated) == (2, 0, ("GX",))
+        assert (replay.skipped, replay.inserted, replay.prefixes_validated) == (
+            2,
+            0,
+            ("GX",),
+        )
         with pytest.raises(ValueError, match="Template APP differs"):
-            import_repository_pack(_Session({}), pack, execution=execution, **destination)
+            import_repository_pack(
+                _Session({}), pack, execution=execution, **destination
+            )
     retained.name = "Conflict"
     with pytest.raises(ValueError, match="conflicts with stored identity"):
         import_repository_pack(source, pack, execution="runtime", **destination)
@@ -1697,7 +1703,9 @@ def test_v2_mixed_repository_preserves_retained_rows_without_granting_historical
 
 def test_repository_import_requires_issuer_app_code_claim(tmp_path):
     domain, prefix = _registries(tmp_path)
-    prefix.write_text(json.dumps({"ownership": {"Z": {"ASY": {"repo_name": "example-owner"}}}}))
+    prefix.write_text(
+        json.dumps({"ownership": {"Z": {"ASY": {"repo_name": "example-owner"}}}})
+    )
     with pytest.raises(ValueError, match="is claimed by"):
         repository._validate_import_claims(
             {"templates": [{"instance_prefix": "ASY"}]},

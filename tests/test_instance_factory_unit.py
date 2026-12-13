@@ -697,10 +697,16 @@ def test_singleton_requires_a_singleton_template(missing):
 
 
 @pytest.mark.parametrize("winner_visible", [False, True])
-def test_global_identity_replay_after_concurrent_insert_preserves_transaction(winner_visible):
+def test_global_identity_replay_after_concurrent_insert_preserves_transaction(
+    winner_visible,
+):
     from unittest.mock import MagicMock
 
-    from daylily_tapdb.factory.instance import IdentityClaimOutcome, IdentityScope, InstanceFactory
+    from daylily_tapdb.factory.instance import (
+        IdentityClaimOutcome,
+        IdentityScope,
+        InstanceFactory,
+    )
 
     session = MagicMock()
     session.get_bind.return_value.dialect.name = "postgresql"
@@ -717,7 +723,9 @@ def test_global_identity_replay_after_concurrent_insert_preserves_transaction(wi
     )
     winner = SimpleNamespace(uid=91)
     session.execute.return_value.scalar_one_or_none.side_effect = [
-        None, None, winner if winner_visible else None
+        None,
+        None,
+        winner if winner_visible else None,
     ]
     factory = InstanceFactory(manager, domain_code="T")
 
@@ -753,7 +761,9 @@ def test_unresolved_discriminator_is_rejected_before_any_instance_is_added():
     )
     manager = SimpleNamespace(get_template=lambda *_a, **_kw: template)
     session = _FakeSession()
-    with pytest.raises(ValueError, match="Unknown native instance polymorphic identity"):
+    with pytest.raises(
+        ValueError, match="Unknown native instance polymorphic identity"
+    ):
         InstanceFactory(manager, domain_code="T").create_instance(
             session, "generic/container/rack/1.0/", "Rack"
         )

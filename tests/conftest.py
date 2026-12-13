@@ -54,10 +54,8 @@ def resolve_tapdb_test_dsn(pytestconfig) -> str:
     if not config_path:
         pytest.skip("Set --tapdb-config to run Postgres integration tests")
 
-    from daylily_tapdb.cli.context import set_cli_context
     from daylily_tapdb.cli.db_config import get_db_config
 
-    set_cli_context(config_path=config_path)
     cfg = get_db_config(config_path=config_path)
     user = str(cfg.get("user") or "postgres")
     password = str(cfg.get("password") or "")

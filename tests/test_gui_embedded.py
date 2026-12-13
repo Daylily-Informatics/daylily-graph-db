@@ -245,10 +245,6 @@ def _repair_template():
 
 def _patch_gui_app_startup(monkeypatch):
     monkeypatch.setattr(
-        "daylily_tapdb.gui.router.set_cli_context",
-        lambda **_kwargs: None,
-    )
-    monkeypatch.setattr(
         "daylily_tapdb.gui.router.get_admin_settings",
         lambda **_kwargs: {
             "target_name": "test",
@@ -1486,3 +1482,45 @@ def test_retired_form_posts_cannot_mutate_records(monkeypatch):
         response = client.post(f"/object/unit-row/{endpoint}", data={"apply": "true"})
         assert response.status_code in {404, 405}
     assert not session.added
+
+
+def test_host_bridge_rejects_foreign_or_inactive_actor_before_opening_a_session(monkeypatch):
+    _patch_gui_app_startup(monkeypatch)
+    tenant = "00000000-0000-0000-0000-000000000001"
+    additional = "00000000-0000-0000-0000-000000000002"
+    identity = {"username": "host-account", "role": "admin"}
+    cfg = {
+        "tenant_id": tenant,
+        "additional_tenant_ids": [additional],
+        "client_id": "fixture",
+    }
+    monkeypatch.setattr("daylily_tapdb.gui.router.get_db_config", lambda **kw: cfg)
+    opened = []
+
+    def open_session(path):
+        opened.append(path)
+        raise AssertionError("A rejected request must not open a session")
+
+    monkeypatch.setattr("daylily_tapdb.gui.router.get_db", open_session)
+    bridge = TapdbHostBridge(
+        auth_mode="host_session", resolve_user=lambda request: identity
+    )
+    app = create_tapdb_gui_app(config_path="/fixture.yaml", host_bridge=bridge)
+    with TestClient(app, base_url="https://localhost") as client:
+        for value in (False, "false", 0):
+            identity["is_active"] = value
+            response = client.get("/api/search")
+            assert response.status_code == 403
+            assert response.json()["detail"] == "tapdb_gui_inactive_user"
+        identity["is_active"] = True
+        for value in ("", "invalid", "00000000-0000-0000-0000-000000000003"):
+            identity["tenant_id"] = value
+            response = client.get("/api/search")
+            assert response.status_code == 403
+            assert response.json()["detail"] == "tapdb_gui_tenant_denied"
+        for allowed in (tenant, additional):
+            identity.update(tenant_id=allowed, require_password_change=True)
+            response = client.get("/api/search")
+            assert response.status_code == 403
+            assert response.json()["detail"] == "tapdb_gui_password_change_required"
+    assert not opened

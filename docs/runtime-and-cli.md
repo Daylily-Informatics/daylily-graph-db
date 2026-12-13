@@ -128,6 +128,7 @@ tapdb --config <path> db-config init \
   --client-id <client-id> \
   --database-name <database-name> \
   --owner-repo-name <repo-name> \
+  --issuance-profile-json '{"version":1,"mode":"canonical"}' \
   --domain-code <domain-code> \
   --domain-registry-path /abs/path/to/domain_code_registry.json \
   --prefix-ownership-registry-path /abs/path/to/prefix_ownership_registry.json \
@@ -142,6 +143,7 @@ tapdb --config <path> db-config init \
 
 tapdb --config <path> pg init
 tapdb --config <path> pg start-local
+tapdb --config <path> db create
 tapdb --config <path> db config validate
 tapdb --config <path> db schema apply
 tapdb --config <path> db data seed
@@ -175,20 +177,16 @@ For local single-repo runs, TAPDB also ships packaged example registry fixtures
 under [`daylily_tapdb/etc`](../daylily_tapdb/etc). They are useful for docs
 examples, tests, and isolated TapDB-only bootstrap flows.
 
-Public Meridian domain-code allocation now lives in
-[`lsmc-bio/meridian-registry`](https://github.com/lsmc-bio/meridian-registry).
-TapDB depends on `meridian-euid==1.0.0`, which pins `meridian-registry` at
-`0.1.1` and provides the explicit checker:
+This example uses the historical canonical issuance policy explicitly.
+TapDB 15 pins `meridian-euid==2.0.1`. The new Base23 contract has
+specification version `2.0.0`. A package install does not change the active
+issuer. See [Upgrading to TapDB 15](upgrading-to-15.md) for the policy inputs,
+registry revision, role assignments and the reviewed transition.
 
-```bash
-meridian-euid domain-check <DOMAIN> \
-  --registry-index /abs/path/to/meridian-registry/registry/generated/domains.json
-```
-
-Domain and prefix requests, including reserved namespaces, require authorized
-PRs to `main` in the public registry. Hosted prefix grants remain holder-governed
-and are supplied to TapDB through the explicit
-`meta.prefix_ownership_registry_path` config key.
+The [Meridian registry](https://github.com/lsmc-bio/meridian-registry) owns
+allocations. TapDB consumes the selected local policy and assigned grants.
+Keep owner, access, tenant and deployment identity explicit in configuration.
+A prefix never selects an actor, database or service.
 
 ### Schema and Seed Flow
 

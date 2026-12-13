@@ -231,7 +231,8 @@ async def test_admin_auth_current_user_and_admin_redirect_branches(monkeypatch):
     monkeypatch.setattr(auth, "_resolve_shared_auth_user", lambda _request: None)
     assert await auth.get_current_user(_request()) is None
 
-    request = _request(session={"user_uid": 10})
+    monkeypatch.setattr(auth, "native_session_target", lambda: "local")
+    request = _request(session={"user_uid": 10, "tapdb_target": "local"})
     monkeypatch.setattr(auth, "get_user_by_uid", lambda _uid: None)
     assert await auth.get_current_user(request) is None
 
@@ -377,7 +378,9 @@ def test_admin_domain_access_rejects_an_unusable_parsed_host(monkeypatch):
     )
 
 
-def test_admin_clients_and_verifiers_follow_selected_target_and_credential_rotation(monkeypatch):
+def test_admin_clients_and_verifiers_follow_selected_target_and_credential_rotation(
+    monkeypatch,
+):
     cfg = {
         "cognito_user_pool_id": "pool-first",
         "cognito_app_client_id": "client-first",
@@ -387,7 +390,9 @@ def test_admin_clients_and_verifiers_follow_selected_target_and_credential_rotat
         "config_path": "/tmp/first.yaml",
     }
     monkeypatch.setattr(cognito, "get_db_config", lambda: cfg)
-    monkeypatch.setattr("daylily_auth_cognito.admin.client.CognitoAdminClient", SimpleNamespace)
+    monkeypatch.setattr(
+        "daylily_auth_cognito.admin.client.CognitoAdminClient", SimpleNamespace
+    )
     monkeypatch.setattr("daylily_auth_cognito.CognitoTokenVerifier", SimpleNamespace)
     try:
         first = cognito.get_cognito_admin_client()

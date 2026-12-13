@@ -680,7 +680,9 @@ def test_v2_core_projection_replays_retained_declarations_and_rejects_spoofs(
     )[0]
     spoof = dict(canonical, name="Untrusted author")
     with pytest.raises(ValueError, match="exact bundled definition"):
-        loader._prepare_seed_templates([spoof], core_config_dir=core, issuance_profile=profile)
+        loader._prepare_seed_templates(
+            [spoof], core_config_dir=core, issuance_profile=profile
+        )
     existing = SimpleNamespace(
         **prepared,
         domain_code=cfg["domain_code"],

@@ -301,7 +301,7 @@ def _load_registry_claims(
 
 def _current_declaration(row: Any, profile: IssuanceProfile) -> bool:
     """Current SITE grants cannot describe a retained declaration's provenance."""
-    return profile.version == 1 or (
+    return profile.version == 1 or bool(
         row.euid_spec_version == profile.spec_version
         and row.euid_site == profile.site
         and row.euid_registry_revision == profile.registry_revision

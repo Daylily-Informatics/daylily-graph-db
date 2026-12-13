@@ -64,17 +64,37 @@ def test_write_parses_only_the_tail_not_every_receipt(tmp_path: Path, monkeypatc
         _write(tmp_path, index)
 
     parsed: list[str] = []
+    listings: list[Path] = []
     real_parse = receipts_mod._try_parse
+    real_list = receipts_mod._receipt_paths
 
     def _counting_parse(path: Path):
         parsed.append(path.name)
         return real_parse(path)
 
+    def _counting_list(path: Path):
+        listings.append(path)
+        return real_list(path)
+
     monkeypatch.setattr(receipts_mod, "_try_parse", _counting_parse)
+    monkeypatch.setattr(receipts_mod, "_receipt_paths", _counting_list)
     _write(tmp_path, 6)
 
     # The whole point: appending must not re-parse the history.
     assert parsed == ["000006.json"]
+    assert listings == [tmp_path]
+
+
+def test_health_uses_the_captured_anchor_if_another_writer_appends(tmp_path):
+    from daylily_tapdb.backup.service import _health_receipt_checks
+
+    _write(tmp_path)
+    snapshot = receipts_mod.read_journal(tmp_path)
+    _write(tmp_path, 1)
+    checks = _health_receipt_checks(snapshot, settings={}, now=BASE)
+    chain = next(item for item in checks if item.id == "health.receipt_chain")
+    assert chain.status == "pass"
+    assert chain.data == {"count": 1}
 
 
 def test_sequence_ordering_survives_padding_overflow(tmp_path: Path):

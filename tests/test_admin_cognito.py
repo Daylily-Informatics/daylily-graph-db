@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 
 import pytest
+from fastapi import Request
 
 from admin.cognito import resolve_tapdb_pool_config
 from daylily_tapdb.cli.context import clear_cli_context, set_cli_context
@@ -134,3 +135,150 @@ def test_resolve_tapdb_pool_config_requires_tapdb_client_name(tmp_path: Path):
     set_cli_context(config_path=cfg_path)
     with pytest.raises(RuntimeError, match="cognito_client_name"):
         resolve_tapdb_pool_config()
+
+
+def test_mounted_guis_resolve_auth_for_their_own_target_during_concurrent_requests(
+    tmp_path, monkeypatch
+):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    from fastapi import Depends, FastAPI
+    from fastapi.testclient import TestClient
+
+    from admin import auth
+    from daylily_tapdb.cli.context import active_config_path
+    from daylily_tapdb.gui import router
+
+    selected = tmp_path / "caller.yaml"
+    set_cli_context(config_path=selected)
+    rendezvous = Barrier(2)
+
+    def make_app(label):
+        directory = tmp_path / label
+        directory.mkdir()
+        path = _write_config(
+            directory,
+            f"  cognito_user_pool_id: {label}\n"
+            f"  cognito_app_client_id: client-{label}\n"
+            "  cognito_client_name: tapdb\n"
+            "  cognito_region: us-east-1\n",
+        )
+        app = router.create_tapdb_gui_app(config_path=str(path))
+
+        @app.get("/active-pool")
+        def active_pool():
+            rendezvous.wait(timeout=5)
+            return resolve_tapdb_pool_config().pool_id
+
+        return app, path
+
+    first, first_path = make_app("first")
+    second, _ = make_app("second")
+    assert active_config_path() == selected
+    with (
+        TestClient(first, base_url="https://localhost") as left,
+        TestClient(second, base_url="https://localhost") as right,
+        ThreadPoolExecutor(max_workers=2) as workers,
+    ):
+        def read_pool(client):
+            return client.get("/active-pool").json()
+
+        assert list(workers.map(read_pool, [left, right])) == ["first", "second"]
+
+    async def resolve_account(_request):
+        return {"username": resolve_tapdb_pool_config().pool_id}
+
+    monkeypatch.setattr(auth, "get_current_user", resolve_account)
+    direct = router.create_tapdb_gui_router(config_path=str(first_path))
+
+    @direct.get("/active-actor")
+    def active_actor(user=Depends(router.require_tapdb_gui_user)):
+        return user["username"]
+
+    host = FastAPI()
+    host.include_router(direct)
+    with TestClient(host) as client:
+        assert client.get("/active-actor").json() == "first"
+    assert active_config_path() == selected
+
+
+def test_request_config_restores_parent_after_failure_and_isolates_explicit_cli(tmp_path):
+    import click
+
+    from daylily_tapdb.cli.context import active_config_path, request_config_path
+
+    caller = tmp_path / "cli.yaml"
+    request = tmp_path / "ui.yaml"
+    nested = tmp_path / "nested.yaml"
+    selected = tmp_path / "explicit.yaml"
+    set_cli_context(config_path=caller)
+    with request_config_path(request):
+        with pytest.raises(RuntimeError, match="request failed"):
+            with request_config_path(nested):
+                assert active_config_path() == nested
+                raise RuntimeError("request failed")
+        assert active_config_path() == request
+        with click.Context(click.Command("uvicorn")):
+            assert active_config_path() == request
+        with click.Context(click.Command("tapdb")) as command:
+            assert active_config_path() == caller
+            command.meta["cli_core_yo_spec"] = command.command
+            command.command.prog_name = "tapdb"
+            command.params["config"] = selected
+            assert active_config_path() == selected
+        assert active_config_path() == request
+    assert active_config_path() == caller
+
+
+def test_native_signed_cookie_requires_same_target_before_resolving_local_uid(
+    tmp_path, monkeypatch
+):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from starlette.middleware.sessions import SessionMiddleware
+
+    from admin import auth
+    from daylily_tapdb.gui import auth_routes
+
+    cfg = _write_config(tmp_path, "  cognito_user_pool_id: first\n")
+    set_cli_context(config_path=cfg)
+    monkeypatch.setattr(auth_routes, "update_last_login", lambda uid: None)
+    monkeypatch.setattr(auth, "_auth_disabled", lambda: False)
+    monkeypatch.setattr(auth, "_resolve_shared_auth_user", lambda req: None)
+    lookups = []
+
+    def resolve(uid):
+        lookups.append(uid)
+        return {"uid": uid, "username": "current"}
+
+    monkeypatch.setattr(auth, "get_user_by_uid", resolve)
+    app = FastAPI()
+    app.add_middleware(SessionMiddleware, secret_key="same-fixture-signing-key")
+
+    @app.post("/login")
+    async def issue(request: Request, bound: bool = True):
+        if bound:
+            auth_routes._start_authenticated_session(request, {"uid": 54}, "current", "token")
+        else:
+            request.session.update(user_uid=54, cognito_access_token="old")
+        request.session["host_setting"] = "retained"
+
+    @app.get("/who")
+    async def who(request: Request):
+        user = await auth.get_current_user(request)
+        return {"user": user, "keys": sorted(request.session)}
+
+    with TestClient(app) as client:
+        client.post("/login?bound=false")
+        denied = {"user": None, "keys": ["host_setting"]}
+        assert client.get("/who").json() == denied
+        assert not lookups
+        client.post("/login")
+        assert client.get("/who").json()["user"]["uid"] == 54
+        _write_config(tmp_path, "  cognito_user_pool_id: second\n")
+        assert client.get("/who").json() == denied
+        client.post("/login")
+        _write_config(tmp_path, "  cognito_user_pool_id: second\n  tenant_id: 00000000-0000-0000-0000-000000000003\n")
+        assert client.get("/who").json() == denied
+        assert lookups == [54]

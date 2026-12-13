@@ -275,7 +275,10 @@ def test_embedded_invocation_returns_to_parent_target_on_success_and_failure(
     outer = runner.invoke(framework_app, ["--config", str(parent), "--json", "version"])
     assert outer.exit_code == 0, outer.output
     parent_runtime = runtime.get_context()
-    for command, success in ((["version"], True), (["config", "update", "--clear", "invalid"], False)):
+    for command, success in (
+        (["version"], True),
+        (["config", "update", "--clear", "invalid"], False),
+    ):
         inner = runner.invoke(app, ["--config", str(child), *command])
         assert (inner.exit_code == 0) is success
         assert context.active_config_path() == parent
