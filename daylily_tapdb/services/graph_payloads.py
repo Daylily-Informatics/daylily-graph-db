@@ -8,7 +8,7 @@ from collections import deque
 from datetime import datetime, timezone
 from typing import Any
 
-from sqlalchemy import or_, tuple_
+from sqlalchemy import BigInteger, column, or_, select, true, tuple_, values
 from sqlalchemy.orm import joinedload, load_only, selectinload
 
 from daylily_tapdb.euid import binding_spec_version
@@ -148,19 +148,48 @@ class GraphLineageReader:
             endpoint.version,
         ]
         key = model.euid.collate("C")
-        query = self.session.query(model).filter(
-            model.is_deleted.is_(False),
-            or_(
-                model.parent_instance_uid.in_(uids), model.child_instance_uid.in_(uids)
-            ),
-        )
-        if cursor is not None:
-            query = query.filter(tuple_(key, model.uid) > cursor)
+        active = [model.is_deleted.is_(False)]
         if self._retained is not None:
-            query = query.filter(
-                model.parent_instance_uid.in_(self._retained),
-                model.child_instance_uid.in_(self._retained),
+            active.extend(
+                [
+                    model.parent_instance_uid.in_(self._retained),
+                    model.child_instance_uid.in_(self._retained),
+                ]
             )
+        query = self.session.query(model)
+        if len(uids) == 1:
+            query = query.filter(
+                *active,
+                or_(
+                    model.parent_instance_uid == uids[0],
+                    model.child_instance_uid == uids[0],
+                ),
+            )
+            if cursor is not None:
+                query = query.filter(tuple_(key, model.uid) > cursor)
+            query = query.order_by(key, model.uid).limit(self.batch_size + 1)
+        else:
+            # A shared LIMIT says nothing about which endpoints have more edges.
+            # Each endpoint gets its own ordered page and one lookahead row.
+            roots = values(column("root_uid", BigInteger), name="roots").data(
+                [(uid,) for uid in uids]
+            )
+            first = (
+                select(model.uid)
+                .where(
+                    *active,
+                    or_(
+                        model.parent_instance_uid == roots.c.root_uid,
+                        model.child_instance_uid == roots.c.root_uid,
+                    ),
+                )
+                .order_by(key, model.uid)
+                .limit(self.batch_size + 1)
+                .correlate(roots)
+                .lateral("first_edges")
+            )
+            ids = select(first.c.uid).select_from(roots.join(first, true()))
+            query = query.filter(model.uid.in_(ids)).order_by(key, model.uid)
         return list(
             query.options(
                 load_only(
@@ -176,10 +205,7 @@ class GraphLineageReader:
                 ),
                 joinedload(model.parent_instance).load_only(*endpoint_fields),
                 joinedload(model.child_instance).load_only(*endpoint_fields),
-            )
-            .order_by(key, model.uid)
-            .limit(self.batch_size)
-            .all()
+            ).all()
         )
 
     def prefetch(self, objects: list[Any]) -> None:
@@ -194,11 +220,10 @@ class GraphLineageReader:
                 for uid in selected.intersection(
                     (edge.parent_instance_uid, edge.child_instance_uid)
                 ):
-                    self._pending[uid].append(edge)
-            if len(page) == self.batch_size:
-                # An endpoint may have no rows on the shared page. Resume
-                # that endpoint independently, including its first edge.
-                self._more.update(uids)
+                    if len(self._pending[uid]) < self.batch_size:
+                        self._pending[uid].append(edge)
+                    else:
+                        self._more.add(uid)
 
     def neighbors(self, uid: int):
         page = self._pending.pop(uid)
@@ -218,7 +243,8 @@ class GraphLineageReader:
                 return
             cursor = (page[-1].euid, page[-1].uid) if page else None
             page = self._page([uid], cursor)
-            more = len(page) == self.batch_size
+            more = len(page) > self.batch_size
+            page = page[: self.batch_size]
 
     def materialize(self, nodes: list[Any], edges: list[Any]) -> None:
         """Hydrate retained payloads without decoding every boundary neighbor.
