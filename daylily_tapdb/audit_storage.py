@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 from typing import Any
+
 from sqlalchemy import text
 
 
@@ -47,7 +48,16 @@ GRANT {role} TO {admin};
 GRANT USAGE, CREATE ON SCHEMA {ns} TO {role};
 REVOKE ALL ON TABLE {ns}.audit_log FROM PUBLIC;
 GRANT INSERT ON TABLE {ns}.audit_log TO {role};
-GRANT EXECUTE ON FUNCTION {ns}.tapdb_can_register_object_reference(jsonb) TO {role};
+-- A restore must use the capabilities present in the backed-up schema.
+DO $audit_reference$
+BEGIN
+    IF pg_catalog.to_regprocedure(
+        pg_catalog.format('%I.tapdb_can_register_object_reference(jsonb)', {_literal(schema)})
+    ) IS NOT NULL THEN
+        GRANT EXECUTE ON FUNCTION {ns}.tapdb_can_register_object_reference(jsonb) TO {role};
+    END IF;
+END;
+$audit_reference$;
 GRANT SELECT ON TABLE {ns}.generic_template, {ns}.tapdb_history_epoch, {ns}.tapdb_identity_prefix_config, {ns}.tapdb_issuance_profile TO {role};
 ALTER FUNCTION {ns}.record_insert() OWNER TO {role};
 ALTER FUNCTION {ns}.record_update() OWNER TO {role};

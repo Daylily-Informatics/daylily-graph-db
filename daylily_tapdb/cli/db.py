@@ -54,7 +54,10 @@ from daylily_tapdb.schema_inventory import (
     schema_asset_files,
     schema_root_candidates,
 )
-from daylily_tapdb.security_context import assert_operator_role, operator_role_assertion_sql
+from daylily_tapdb.security_context import (
+    assert_operator_role,
+    operator_role_assertion_sql,
+)
 from daylily_tapdb.templates import (
     ConfigIssue as _ConfigIssue,
 )
@@ -137,8 +140,8 @@ def _required_identity_prefixes(env: "Environment") -> dict[str, str]:
 
 def _sync_identity_prefix_config(env: "Environment") -> None:
     """Persist required identity prefix config and ensure backing sequences."""
-    from daylily_tapdb.runtime_principal import grant_proven_runtime_sequences
     from daylily_tapdb.issuance import issuance_profile_binding_sql, profile_from_config
+    from daylily_tapdb.runtime_principal import grant_proven_runtime_sequences
 
     cfg = _get_db_config(env)
     profile = profile_from_config(cfg)
@@ -1177,7 +1180,6 @@ def install_object_reference_access() -> None:
     bundle = "\n".join([
         "BEGIN;", asset,
         f"REVOKE ALL ON TABLE {_quoted_sql_ident(schema)}.tapdb_object_reference_access FROM {runtime};",
-        f"REVOKE EXECUTE ON FUNCTION {function} FROM PUBLIC;",
         f"GRANT EXECUTE ON FUNCTION {function} TO {_quoted_sql_ident(audit_writer)}, {runtime};",
         "COMMIT;",
     ])
@@ -2560,10 +2562,10 @@ def db_seed(
         return
 
     ccyo_out.warning("\n► Seeding templates...")
-    from daylily_tapdb.runtime_principal import grant_proven_runtime_sequences
-
-    from daylily_tapdb.security_context import Attribution
     from uuid import uuid4
+
+    from daylily_tapdb.runtime_principal import grant_proven_runtime_sequences
+    from daylily_tapdb.security_context import Attribution
 
     overwrite = not skip_existing
     failed = 0

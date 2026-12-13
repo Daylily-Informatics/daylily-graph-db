@@ -7,22 +7,32 @@ They do not allocate business IDs or alter identity generator state.
 
 from __future__ import annotations
 
-from daylily_tapdb.issuance import issuance_profile_binding_sql, profile_from_config
-
 import hashlib
 import json
 from pathlib import Path
 from typing import Any, Mapping
 from uuid import uuid4
+
 from sqlalchemy import text
+
+from daylily_tapdb.adoption_allocators import (
+    allocation_paths,
+    build_adoption_allocator_inputs,
+    capture_allocation_surface,
+    require_adoption_history,
+    require_bounded_allocation_surface,
+)
 from daylily_tapdb.audit_storage import (
     audit_writer_install_sql,
-    grant_audit_sequences,
     enforce_audit_read_grants,
+    grant_audit_sequences,
 )
 from daylily_tapdb.audit_uid_sequence_denial import (
-    apply_audit_uid_sequence_denial, plan_audit_uid_sequence_denial,
+    apply_audit_uid_sequence_denial,
+    plan_audit_uid_sequence_denial,
 )
+from daylily_tapdb.identity_inventory import seal_receipt, validate_receipt
+from daylily_tapdb.issuance import issuance_profile_binding_sql, profile_from_config
 from daylily_tapdb.runtime_catalog_contract import security_assets
 from daylily_tapdb.runtime_principal import (
     runtime_schema_grants_sql,
@@ -35,11 +45,6 @@ from daylily_tapdb.security_context import (
     assert_operator_role,
 )
 from daylily_tapdb.sequences import capture_sequence_inventory, validate_writer_fence
-from daylily_tapdb.identity_inventory import seal_receipt, validate_receipt
-from daylily_tapdb.adoption_allocators import (
-    allocation_paths, build_adoption_allocator_inputs, capture_allocation_surface,
-    require_adoption_history, require_bounded_allocation_surface,
-)
 
 _DOMAIN = ("generic_template", "generic_instance", "generic_instance_lineage")
 
@@ -245,8 +250,10 @@ def apply_adoption(
 ) -> dict[str, Any]:
     """Apply the combined native plan in the caller's one transaction."""
     from daylily_tapdb.sequences import (
-        apply_sequence_advance_plan, build_sequence_advance_plan,
-        build_sequence_allocation_reservation, finalize_sequence_allocation,
+        apply_sequence_advance_plan,
+        build_sequence_advance_plan,
+        build_sequence_allocation_reservation,
+        finalize_sequence_allocation,
     )
 
     validate_receipt(plan, "tapdb.integrity-adoption/v2")
@@ -340,11 +347,13 @@ def apply_adoption(
     catalog_proof = require_bounded_allocation_surface(connection, cfg)
     # Install only these two exact bundled definitions, using the native loader.
     # Their new identities are issued normally; no old identity or floor changes.
-    from sqlalchemy.orm import Session
     from dataclasses import asdict
+
+    from sqlalchemy.orm import Session
+
     from daylily_tapdb.templates.loader import (
-        seed_templates,
         find_tapdb_core_config_dir,
+        seed_templates,
     )
 
     with Session(bind=connection) as session:
@@ -401,8 +410,8 @@ def adopt_integrity(
     from daylily_tapdb.runtime_principal import operator_session
     from daylily_tapdb.sequences import (
         acquire_database_writer_fence,
-        release_database_writer_fence,
         record_sequence_advance_outcome,
+        release_database_writer_fence,
     )
 
     if control_cfg["database"] == cfg["database"]:

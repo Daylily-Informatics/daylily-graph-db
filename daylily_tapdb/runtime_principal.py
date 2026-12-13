@@ -19,7 +19,6 @@ from pathlib import Path
 from typing import Any
 
 from sqlalchemy import create_engine, text
-from daylily_tapdb.issuance import install_engine_profile, profile_from_config
 from sqlalchemy.engine import URL, Connection, Engine
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import Session
@@ -27,8 +26,10 @@ from sqlalchemy.pool import NullPool
 
 from daylily_tapdb.audit_storage import audit_writer_role, grant_audit_sequences
 from daylily_tapdb.audit_uid_sequence_denial import (
-    apply_audit_uid_sequence_denial, plan_audit_uid_sequence_denial,
+    apply_audit_uid_sequence_denial,
+    plan_audit_uid_sequence_denial,
 )
+from daylily_tapdb.issuance import install_engine_profile, profile_from_config
 from daylily_tapdb.runtime_catalog_contract import (
     RuntimeCatalogContractError,
     canonical_security_contract,
@@ -619,6 +620,7 @@ def runtime_schema_grants_sql(
     statements = [
         _default_acl_guard_sql(schema_name, runtime_user, operator_user),
         f"GRANT USAGE ON SCHEMA {schema} TO {runtime}",
+        f"GRANT EXECUTE ON FUNCTION {schema}.tapdb_can_register_object_reference(jsonb) TO {runtime}",
     ]
     statements.extend(
         f"REVOKE ALL ON TABLE {schema}.{_ident(name)} FROM {runtime}"

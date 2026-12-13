@@ -53,6 +53,18 @@ SET search_path FROM CURRENT AS $$
        AND payload - 'properties' = '{"action_groups":{},"audit_log":[],"identity_claim":{"scope":"global","tenant_id":null,"create_children":false,"command_evidence":{"contract":"tapdb.external-references/v2"}}}'::jsonb
        AND properties ?& ARRAY['target_service_id','target_object_euid','target_object_kind','target_tenant_id']
        AND properties - ARRAY['target_service_id','target_object_euid','target_object_kind','target_tenant_id'] = '{}'::jsonb
+       AND jsonb_typeof(properties -> 'target_service_id') = 'string'
+       AND (
+           properties -> 'target_tenant_id' = 'null'::jsonb
+           OR (jsonb_typeof(properties -> 'target_tenant_id') = 'string'
+               AND (properties ->> 'target_tenant_id') ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$')
+       )
+       AND (
+           properties -> 'target_object_kind' = 'null'::jsonb
+           OR (jsonb_typeof(properties -> 'target_object_kind') = 'string'
+               AND length(properties ->> 'target_object_kind') BETWEEN 1 AND 128
+               AND (properties ->> 'target_object_kind') !~ '^[[:space:]]|[[:space:]]$|[[:cntrl:]]')
+       )
        AND jsonb_typeof(properties -> 'target_object_euid') = 'string'
        AND length(properties ->> 'target_object_euid') BETWEEN 1 AND 255
        AND (properties ->> 'target_service_id') ~ '^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$'
@@ -81,6 +93,31 @@ BEGIN
     END LOOP;
 END;
 $tapdb_pin_reference_search_path$;
+
+-- RLS evaluates the predicate for every bound writer, even on ordinary inserts.
+-- EXECUTE alone cannot enroll a login for reference creation.
+REVOKE EXECUTE ON FUNCTION tapdb_can_register_object_reference(jsonb) FROM PUBLIC;
+DO $tapdb_reference_bound_roles$
+DECLARE
+    bound_role NAME;
+BEGIN
+    FOR bound_role IN
+        SELECT scope.role_name FROM tapdb_runtime_principal_scope scope
+        JOIN pg_catalog.pg_roles login_role ON login_role.rolname = scope.role_name
+        WHERE scope.schema_name = current_schema()
+        UNION
+        -- Upgrades retain the dedicated owner of the native insert trigger.
+        SELECT pg_catalog.pg_get_userbyid(p.proowner)
+        FROM pg_catalog.pg_proc p
+        WHERE p.oid = pg_catalog.format('%I.record_insert()', current_schema())::regprocedure
+    LOOP
+        EXECUTE pg_catalog.format(
+            'GRANT EXECUTE ON FUNCTION %I.tapdb_can_register_object_reference(jsonb) TO %I',
+            current_schema(), bound_role
+        );
+    END LOOP;
+END;
+$tapdb_reference_bound_roles$;
 
 DROP POLICY IF EXISTS tapdb_object_reference_insert ON generic_instance;
 CREATE POLICY tapdb_object_reference_insert ON generic_instance FOR INSERT
