@@ -71,10 +71,13 @@ def resolve_tapdb_pool_config(env_name: Optional[str] = None) -> TapdbPoolConfig
     )
 
 
-@lru_cache(maxsize=8)
 def get_cognito_admin_client(env_name: Optional[str] = None):
     """Use the pinned native admin boundary for password and account operations."""
-    pool_cfg = resolve_tapdb_pool_config(env_name)
+    return _admin_client(resolve_tapdb_pool_config(env_name))
+
+
+@lru_cache(maxsize=8)
+def _admin_client(pool_cfg: TapdbPoolConfig):
     from daylily_auth_cognito.admin.client import CognitoAdminClient
 
     return CognitoAdminClient(
@@ -86,12 +89,15 @@ def get_cognito_admin_client(env_name: Optional[str] = None):
     )
 
 
-@lru_cache(maxsize=8)
 def get_cognito_token_verifier(env_name: Optional[str] = None):
     """Build the pinned native verifier for Cognito access tokens."""
+    return _token_verifier(resolve_tapdb_pool_config(env_name))
+
+
+@lru_cache(maxsize=8)
+def _token_verifier(pool_cfg: TapdbPoolConfig):
     from daylily_auth_cognito import CognitoTokenVerifier
 
-    pool_cfg = resolve_tapdb_pool_config(env_name)
     return CognitoTokenVerifier(
         region=pool_cfg.region,
         user_pool_id=pool_cfg.pool_id,
@@ -101,5 +107,5 @@ def get_cognito_token_verifier(env_name: Optional[str] = None):
 
 def clear_cognito_auth_cache() -> None:
     """Clear cached native admin clients and token verifiers."""
-    get_cognito_admin_client.cache_clear()
-    get_cognito_token_verifier.cache_clear()
+    _admin_client.cache_clear()
+    _token_verifier.cache_clear()

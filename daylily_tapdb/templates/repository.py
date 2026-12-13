@@ -180,7 +180,9 @@ def _active_owned_templates(
         generic_template.issuer_app_code == str(issuer_app_code),
         generic_template.is_deleted.is_(False),
     )
-    if template_euid:
+    if template_euid is not None:
+        if not template_euid or template_euid != template_euid.strip():
+            raise ValueError("template_euid must be an exact nonempty selector")
         stmt = stmt.where(generic_template.euid == template_euid)
     rows = list(session.execute(stmt).scalars())
     if not rows:
@@ -297,6 +299,15 @@ def _load_registry_claims(
     )
 
 
+def _current_declaration(row: Any, profile: IssuanceProfile) -> bool:
+    """Current SITE grants cannot describe a retained declaration's provenance."""
+    return profile.version == 1 or (
+        row.euid_spec_version == profile.spec_version
+        and row.euid_site == profile.site
+        and row.euid_registry_revision == profile.registry_revision
+    )
+
+
 def export_repository_pack(
     session: Any,
     pack_path: str | Path,
@@ -326,7 +337,11 @@ def export_repository_pack(
     pack = build_repository_pack(rows)
     pack_bytes = canonical_json_bytes(pack)
     checksum = hashlib.sha256(pack_bytes).hexdigest()
-    prefixes = [str(item["instance_prefix"]).upper() for item in pack["templates"]]
+    prefixes = [
+        str(row.instance_prefix)
+        for row in rows
+        if _current_declaration(row, issuance_profile)
+    ]
     registry_checksum, registry_version, claims = _load_registry_claims(
         prefix_registry_path,
         domain_code=issuance_profile.site
@@ -355,6 +370,7 @@ def export_repository_pack(
                 "euid_spec_version": row.euid_spec_version,
                 "euid_site": row.euid_site,
                 "euid_registry_revision": row.euid_registry_revision,
+                "instance_prefix": row.instance_prefix,
                 "template_key": list(template_key(serialize_template(row))),
                 "created_dt": (
                     row.created_dt.isoformat()
@@ -500,12 +516,7 @@ def _validate_import_claims(
         prefix_registry_path, domain_code=str(domain_code), prefixes=prefixes
     )
     for prefix, claim in claims.items():
-        claimant = str(
-            claim.get("issuer_app_code")
-            or claim.get("owner_repo_name")
-            or claim.get("repo_name")
-            or ""
-        )
+        claimant = str(claim.get("issuer_app_code") or "")
         if claimant != str(owner_repo_name):
             raise ValueError(
                 f"prefix {prefix!r} is claimed by {claimant!r}, not {owner_repo_name!r}"
@@ -556,16 +567,7 @@ def import_repository_pack(
         )
         if issuance_profile.version == 2:
             governance.require_profile(issuance_profile)
-    if issuance_profile.version == 2:
-        for item in payload["templates"]:
-            if not issuance_profile.accepts_template_prefix(
-                item["instance_prefix"], coordinate=template_key(item)[:3]
-            ):
-                raise ValueError("Template APP differs from its configured role")
-        prefixes = tuple(
-            sorted({item["instance_prefix"] for item in payload["templates"]})
-        )
-    else:
+    if issuance_profile.version == 1:
         prefixes = _validate_import_claims(
             payload,
             domain_code=domain_code,
@@ -576,6 +578,7 @@ def import_repository_pack(
         )
     requested_keys = [template_key(item) for item in payload["templates"]]
     existing_by_key = {}
+    retained = set()
     for row in session.execute(
         select(generic_template).where(
             generic_template.domain_code == str(domain_code),
@@ -592,6 +595,8 @@ def import_repository_pack(
         # identities this pack can import, preserving all checks on those rows.
         stored = serialize_template(row)
         existing_by_key[template_key(stored)] = stored
+        if not _current_declaration(row, issuance_profile):
+            retained.add(template_key(stored))
     skipped = 0
     pending: list[dict[str, Any]] = []
     for item in payload["templates"]:
@@ -605,6 +610,20 @@ def import_repository_pack(
                 "repository template conflicts with stored identity: "
                 + "/".join(template_key(item))
             )
+    if issuance_profile.version == 2:
+        # Only a byte-equivalent stored definition can be a retained replay.
+        # A receipt alone can never authorize an insertion or a role change.
+        current_prefixes = set()
+        for item in payload["templates"]:
+            key = template_key(item)
+            if key in retained:
+                continue
+            if not issuance_profile.accepts_template_prefix(
+                item["instance_prefix"], coordinate=key[:3]
+            ):
+                raise ValueError("Template APP differs from its configured role")
+            current_prefixes.add(item["instance_prefix"])
+        prefixes = tuple(sorted(current_prefixes))
     inserted = 0
     if not dry_run and pending:
         if execution == "runtime":

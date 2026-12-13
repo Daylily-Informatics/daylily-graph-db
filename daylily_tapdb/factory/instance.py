@@ -5,6 +5,7 @@ import logging
 import re
 import unicodedata
 import uuid
+from contextlib import nullcontext
 from dataclasses import dataclass
 from enum import Enum
 from typing import Any, Dict, Optional
@@ -213,15 +214,13 @@ def materialize_actions(
         if group_name not in action_groups:
             action_groups[group_name] = {}
 
-        # Copy action definition with runtime tracking fields.
-        # Phase 2 moonshot: carry action template identity through materialization
-        # so ActionDispatcher can persist action_instance rows against the action
-        # template (ensuring XX prefix), not against the target instance template.
+        # Runtime identity comes from the resolved template. Each instance
+        # owns its mutable action parameters and execution history.
         action_groups[group_name][action_key] = {
+            **copy.deepcopy(definition),
             "action_template_uid": action_tmpl.uid,
             "action_template_euid": action_tmpl.euid,
             "action_template_code": template_code,
-            **definition,
             "action_executed": "0",
             "executed_datetime": [],
             "action_enabled": "1",
@@ -520,14 +519,15 @@ class InstanceFactory:
         )
         with session.begin_nested():
             inserted_uid = session.execute(statement).scalar_one_or_none()
-
-        if inserted_uid is not None:
-            instance = session.execute(
-                select(generic_instance).where(generic_instance.uid == inserted_uid)
-            ).scalar_one()
-            if create_children:
-                self._create_children(session, instance, template, 0, set())
-            return InstanceIdentityClaim(instance, IdentityClaimOutcome.CREATED)
+            if inserted_uid is not None:
+                instance = session.execute(
+                    select(generic_instance).where(generic_instance.uid == inserted_uid)
+                ).scalar_one()
+                if create_children:
+                    self._create_children(
+                        session, instance, template, 0, {normalized_template_code}
+                    )
+                return InstanceIdentityClaim(instance, IdentityClaimOutcome.CREATED)
 
         instance = session.execute(lookup).scalar_one_or_none()
         if instance is None:
@@ -622,7 +622,7 @@ class InstanceFactory:
 
         # Merge custom properties
         if properties:
-            json_addl["properties"].update(properties)
+            json_addl["properties"].update(copy.deepcopy(properties))
 
         return json_addl
 
@@ -753,11 +753,13 @@ class InstanceFactory:
         if version != "*":
             query = query.filter(generic_template.version == version)
 
-        matches = query.order_by(generic_template.version.desc()).all()
+        # A second match already proves ambiguity. Do not collect or sort
+        # an entire catalog to decide whether a wildcard is usable.
+        matches = query.limit(2).all()
         if len(matches) != 1:
             raise ValueError(
                 "Template pattern must resolve to exactly one seeded template: "
-                f"{template_code!r} -> {len(matches)} matches"
+                f"{template_code!r} -> {'multiple' if matches else 'no'} matches"
             )
 
         match = matches[0]
@@ -911,10 +913,14 @@ class InstanceFactory:
             .on_conflict_do_nothing(index_elements=key, index_where=predicate)
             .returning(generic_instance.uid)
         )
-        inserted = session.execute(claim).scalar_one_or_none()
-        instance = current()
-        if instance is None:
-            raise RuntimeError("The singleton claim is not visible in this transaction")
-        if inserted is not None and create_children:
-            self._create_children(session, instance, template, 0, {code})
-        return instance
+        # A failed layout must not leave a lifetime singleton with only some
+        # children when a caller catches the error and commits unrelated work.
+        has_layout = create_children and "instantiation_layouts" in template.json_addl
+        with session.begin_nested() if has_layout else nullcontext():
+            inserted = session.execute(claim).scalar_one_or_none()
+            instance = current()
+            if instance is None:
+                raise RuntimeError("The singleton claim is not visible in this transaction")
+            if inserted is not None and create_children:
+                self._create_children(session, instance, template, 0, {code})
+            return instance

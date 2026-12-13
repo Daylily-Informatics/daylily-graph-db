@@ -333,6 +333,7 @@ def test_general_campaign_context_paths_and_socket_fallback(
 ) -> None:
     implicit = context.TapdbContext("alpha", "beta")
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    monkeypatch.delenv("XDG_STATE_HOME", raising=False)
     assert implicit.config_dir() == tmp_path / ".config/tapdb/alpha/beta"
     assert implicit.config_path().name == context.CONFIG_FILENAME
     short = context.TapdbContext("alpha", "beta", Path("/tmp/tapdb-config.yaml"))

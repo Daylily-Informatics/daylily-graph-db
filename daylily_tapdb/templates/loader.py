@@ -158,12 +158,7 @@ def _assert_prefix_claimed(
             f"Prefix {prefix!r} is not registered for domain {domain_code!r} in {source}"
         )
 
-    registered_owner = str(
-        claim.get("issuer_app_code")
-        or claim.get("owner_repo_name")
-        or claim.get("repo_name")
-        or ""
-    ).strip()
+    registered_owner = str(claim.get("issuer_app_code") or "")
     if not registered_owner:
         raise ValueError(
             f"Prefix {prefix!r} registered for domain {domain_code!r} in {source} "
@@ -812,6 +807,7 @@ def _upsert_template(
     domain_code: str,
     owner_repo_name: str,
     overwrite: bool,
+    bundled_projection: tuple[IssuanceProfile, str] | None = None,
 ) -> tuple[str, generic_template]:
     owner = str(owner_repo_name or "").strip()
     if not owner:
@@ -880,6 +876,12 @@ def _upsert_template(
         "json_addl_schema": template.get("json_addl_schema"),
         "is_singleton": bool(template.get("is_singleton", False)),
     }
+    if bundled_projection is not None:
+        profile, declared_prefix = bundled_projection
+        if profile.accepts_stored_core_prefix(existing, declared_prefix):
+            # Changing allocator policy cannot rename a historical template.
+            # Compare all remaining fields to the authenticated core definition.
+            target_values["instance_prefix"] = existing.instance_prefix
     changed_fields = [
         key
         for key, value in target_values.items()
@@ -1097,12 +1099,12 @@ def seed_templates(
     )
     # Authenticate bundled source and prefix ownership before projection. A
     # shared prefix never grants an application definition native core status.
-    prepared_templates = [
-        issuance_profile.project_core_template(template)
-        if _is_exact_bundled_core_template(template, core_config_dir)
-        else template
-        for template in prepared_templates
-    ]
+    projections = {}
+    for index, template in enumerate(prepared_templates):
+        if _is_exact_bundled_core_template(template, core_config_dir):
+            if issuance_profile.version == 2:
+                projections[index] = (issuance_profile, template["instance_prefix"])
+            prepared_templates[index] = issuance_profile.project_core_template(template)
     prefixes = sorted(
         {issuance_profile.identity_prefix("generic_template")}
         | {
@@ -1113,7 +1115,6 @@ def seed_templates(
     )
 
     inserted = 0
-    updated = 0
     skipped = 0
 
     with allow_template_mutations():
@@ -1125,18 +1126,17 @@ def seed_templates(
         for prefix in prefixes:
             ensure_instance_prefix_sequence(session, prefix)
 
-        for template in prepared_templates:
+        for index, template in enumerate(prepared_templates):
             outcome, _ = _upsert_template(
                 session,
                 template,
                 domain_code=resolved_domain,
                 owner_repo_name=resolved_owner,
                 overwrite=overwrite,
+                bundled_projection=projections.get(index),
             )
             if outcome == "inserted":
                 inserted += 1
-            elif outcome == "updated":
-                updated += 1
             else:
                 skipped += 1
 
@@ -1162,7 +1162,7 @@ def seed_templates(
     return SeedSummary(
         templates_loaded=len(prepared_templates),
         inserted=inserted,
-        updated=updated,
+        updated=0,
         skipped=skipped,
         prefixes_ensured=len(prefixes),
     )

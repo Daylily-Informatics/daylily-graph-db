@@ -1643,3 +1643,66 @@ def test_object_cli_commands_use_exact_selectors_and_dry_run_defaults(
             repair_json="[]",
             apply=False,
         )
+
+
+def test_v2_mixed_repository_preserves_retained_rows_without_granting_historical_apps(
+    tmp_path, versioned_issuance_config
+):
+    cfg = versioned_issuance_config
+    profile = IssuanceProfile.from_mapping(cfg["issuance_profile"])
+    retained = _template("retained label")
+    retained.issuer_app_code = cfg["owner_repo_name"]
+    current = _template("current label")
+    current.issuer_app_code = cfg["owner_repo_name"]
+    current.euid_spec_version = profile.spec_version
+    current.euid_site = profile.site
+    current.euid_registry_revision = profile.registry_revision
+    current.version = "2.0"
+    current.instance_prefix = "GX"
+    pack = tmp_path / "mixed.json"
+    source = _Session({generic_template: [retained, current]})
+    common = dict(
+        issuance_profile=profile,
+        domain_code=cfg["domain_code"],
+        prefix_registry_path=cfg["prefix_ownership_registry_path"],
+    )
+    export = dict(actor="operator", issuer_app_code=cfg["owner_repo_name"], **common)
+    with pytest.raises(ValueError, match="exact nonempty selector"):
+        export_repository_pack(source, pack, template_euid="", **export)
+    receipt = export_repository_pack(source, pack, **export)
+    assert set(receipt["prefix_registry"]["claims"]) == {"GX"}
+    original, new = receipt["templates"]
+    assert original["instance_prefix"] == "ASY"
+    assert original["euid_spec_version"] is None
+    assert new["instance_prefix"] == "GX"
+    assert new["euid_spec_version"] == profile.spec_version
+    assert new["euid_registry_revision"] == profile.registry_revision
+    destination = dict(
+        owner_repo_name=cfg["owner_repo_name"],
+        domain_registry_path=cfg["domain_registry_path"],
+        governance_authorization=cfg["governance_authorization"],
+        **common,
+    )
+    for execution in ("runtime", "operator"):
+        replay = import_repository_pack(
+            source, pack, execution=execution, dry_run=False, **destination
+        )
+        assert (replay.skipped, replay.inserted, replay.prefixes_validated) == (2, 0, ("GX",))
+        with pytest.raises(ValueError, match="Template APP differs"):
+            import_repository_pack(_Session({}), pack, execution=execution, **destination)
+    retained.name = "Conflict"
+    with pytest.raises(ValueError, match="conflicts with stored identity"):
+        import_repository_pack(source, pack, execution="runtime", **destination)
+
+
+def test_repository_import_requires_issuer_app_code_claim(tmp_path):
+    domain, prefix = _registries(tmp_path)
+    prefix.write_text(json.dumps({"ownership": {"Z": {"ASY": {"repo_name": "example-owner"}}}}))
+    with pytest.raises(ValueError, match="is claimed by"):
+        repository._validate_import_claims(
+            {"templates": [{"instance_prefix": "ASY"}]},
+            domain_code="Z",
+            owner_repo_name="example-owner",
+            domain_registry_path=domain,
+            prefix_registry_path=prefix,
+        )

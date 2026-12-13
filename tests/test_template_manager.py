@@ -102,31 +102,37 @@ def test_reused_manager_never_selects_an_unrelated_local_uid(by_code):
     assert lookup(destination, selector, domain_code="T") is None
 
 
-def test_get_template_missing_domain_raises():
+@pytest.mark.parametrize("domain", [None, "", "  "])
+def test_get_template_missing_domain_raises(domain):
     from daylily_tapdb.templates.manager import TemplateManager
 
     tm = TemplateManager()
 
     with pytest.raises(ValueError, match="domain_code is required"):
-        tm.get_template(_FakeSession(), "actor/user/system/1.0/")
+        tm.get_template(_FakeSession(), "actor/user/system/1.0/", domain_code=domain)
 
 
-def test_list_templates_applies_filters_and_returns_all():
+@pytest.mark.parametrize("include_deleted", [True, False])
+def test_list_templates_applies_filters_and_returns_all(include_deleted):
     from daylily_tapdb.templates.manager import TemplateManager
 
     tm = TemplateManager()
-    t1 = _FakeTemplate(uid="u1", euid="GT1", is_deleted=False, category="a", type="t")
-    t2 = _FakeTemplate(uid="u2", euid="GT2", is_deleted=True, category="a", type="t")
-
-    sess = _FakeSession(query_all=[t1, t2])
+    t1 = _FakeTemplate(uid="u1", euid="active", is_deleted=False, category="a", type="t")
+    t2 = _FakeTemplate(uid="u2", euid="retired", is_deleted=True, category="a", type="t")
+    rows = [t1, t2] if include_deleted else [t1]
+    sess = _FakeSession(query_all=rows)
     got = tm.list_templates(
-        sess, category="a", type_="t", include_deleted=False, domain_code="T"
+        sess, category="a", type_="t", include_deleted=include_deleted, domain_code="T"
     )
-
-    assert got == [t1, t2]
-    # Scope, deletion, category and type filters are all applied.
-    assert sess.last_query is not None
-    assert len(sess.last_query.filters) == 4
+    assert got == rows
+    conditions = " ".join(
+        str(clause)
+        for clauses, _ in sess.last_query.filters
+        for clause in clauses
+    )
+    assert (".is_deleted IS false" in conditions) is not include_deleted
+    for field in ("category", "type", "domain_code", "issuer_app_code"):
+        assert "." + field in conditions
 
 
 def test_template_code_from_template_formats_code():

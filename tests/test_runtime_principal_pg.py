@@ -1705,3 +1705,127 @@ def test_singleton_race_has_one_lifetime_winner_per_tenant_and_global_scope(
             assert claim(session, None) == shared
     finally:
         engine.dispose()
+
+
+def test_template_manager_tracks_owner_and_retirement_in_one_session(principal_database):
+    from dataclasses import replace
+
+    from sqlalchemy.orm import Session
+
+    from daylily_tapdb.templates import TemplateManager
+
+    cfg = principal_database
+    rp.bootstrap_runtime_principal(cfg, apply=True)
+    _install_schema(cfg)
+    manager = TemplateManager()
+    code = "set/scope-2/generic/1.0/"
+    context = replace(_context(cfg), tenant_id=None, allow_global_rows=True)
+    with rp.operator_connection(cfg) as connection, Session(connection) as session:
+        apply_transaction_context(connection, context, assert_runtime_role=False)
+        original = manager.get_template(session, code, domain_code="Z")
+        assert original.name == "row-2"
+
+        apply_transaction_context(
+            connection, replace(context, owner_repo_name="another-owner"),
+            assert_runtime_role=False,
+        )
+        assert manager.get_template(session, code, domain_code="Z") is None
+        assert manager.get_template_by_euid(session, original.euid, domain_code="Z") is None
+        connection.execute(
+            text("""
+                INSERT INTO generic_template
+                    (name, category, type, subtype, version, polymorphic_discriminator,
+                     instance_prefix, bstatus, is_singleton)
+                VALUES ('Other owner', 'set', 'scope-2', 'generic', '1.0',
+                        'generic_template', 'GSE', 'active', false)
+            """)
+        )
+        other = manager.get_template(session, code, domain_code="Z")
+        assert other.uid != original.uid
+        assert other.name == "Other owner"
+        assert manager.get_template_by_euid(session, other.euid, domain_code="Z") is other
+        connection.execute(
+            text("UPDATE generic_template SET is_deleted=true WHERE uid=:uid"),
+            {"uid": other.uid},
+        )
+        assert manager.get_template(session, code, domain_code="Z") is None
+        assert manager.get_template_by_euid(session, other.euid, domain_code="Z") is None
+        assert manager.list_templates(
+            session, category="set", type_="scope-2", domain_code="Z"
+        ) == []
+        assert other in manager.list_templates(session, include_deleted=True, domain_code="Z")
+        assert other.is_deleted
+        apply_transaction_context(connection, context, assert_runtime_role=False)
+        assert manager.get_template(session, code, domain_code="Z") is original
+
+
+def test_failed_child_layout_keeps_other_work_without_partially_claimed_identity(
+    principal_database, tmp_path
+):
+    from dataclasses import replace
+
+    from sqlalchemy.orm import Session
+
+    from daylily_tapdb.factory import InstanceFactory
+    from daylily_tapdb.factory.instance import IdentityScope
+    from daylily_tapdb.templates import TemplateManager
+
+    cfg = {**principal_database, "allow_global_claims": True}
+    context = replace(_context(cfg), allow_global_rows=True)
+    rp.bootstrap_runtime_principal(cfg, apply=True)
+    _install_schema(cfg)
+    child_code = "set/scope-2/generic/1.0"
+    with rp.operator_connection(cfg) as connection:
+        apply_transaction_context(
+            connection, replace(context, tenant_id=None), assert_runtime_role=False
+        )
+        for subtype in ("natural", "singleton"):
+            connection.execute(
+                text("""
+                    INSERT INTO generic_template
+                        (name, category, type, subtype, version, polymorphic_discriminator,
+                         instance_prefix, bstatus, is_singleton, json_addl)
+                    VALUES (:subtype, 'set', 'layout', :subtype, '1.0',
+                            'generic_template', 'GSE', 'active', :singleton, CAST(:layout AS jsonb))
+                """),
+                {
+                    "subtype": subtype,
+                    "singleton": subtype == "singleton",
+                    "layout": json.dumps({
+                        "instantiation_layouts": [{
+                            "child_templates": [child_code, "set/layout/absent/1.0"]
+                        }]
+                    }),
+                },
+            )
+    receipt = tmp_path / "layout.json"
+    rp.bind_runtime_principal(cfg, receipt_path=receipt)
+    rp.bind_runtime_principal(cfg, receipt_path=receipt, apply=True)
+    engine = _runtime_engine(cfg)
+    tenant = uuid.UUID(TENANT_A)
+    factory = InstanceFactory(TemplateManager(), domain_code="Z")
+    try:
+        with Session(engine) as session, session.begin():
+            apply_transaction_context(session, context)
+            kept = factory.create_instance(session, child_code, "caller work", tenant_id=tenant)
+            with pytest.raises(ValueError, match="Template not found: set/layout/absent"):
+                factory.claim_instance_by_identity(
+                    session,
+                    template_code="set/layout/natural/1.0",
+                    identity_key="layout:claim",
+                    scope=IdentityScope.TENANT,
+                    tenant_id=tenant,
+                    name="natural parent",
+                    create_children=True,
+                )
+            with pytest.raises(ValueError, match="Template not found: set/layout/absent"):
+                factory.get_or_create_singleton_instance(
+                    session,
+                    "set/layout/singleton/1.0",
+                    "singleton parent",
+                    tenant_id=tenant,
+                )
+            assert session.execute(text("SELECT uid FROM generic_instance")).scalars().all() == [kept.uid]
+            assert session.execute(text("SELECT count(*) FROM generic_instance_lineage")).scalar_one() == 0
+    finally:
+        engine.dispose()

@@ -375,3 +375,48 @@ def test_admin_domain_access_rejects_an_unusable_parsed_host(monkeypatch):
         domain_access.is_allowed_origin("https://api.dyly.bio", allow_local=False)
         is False
     )
+
+
+def test_admin_clients_and_verifiers_follow_selected_target_and_credential_rotation(monkeypatch):
+    cfg = {
+        "cognito_user_pool_id": "pool-first",
+        "cognito_app_client_id": "client-first",
+        "cognito_region": "us-west-2",
+        "cognito_client_name": cognito.REQUIRED_COGNITO_CLIENT_NAME,
+        "aws_profile": "first",
+        "config_path": "/tmp/first.yaml",
+    }
+    monkeypatch.setattr(cognito, "get_db_config", lambda: cfg)
+    monkeypatch.setattr("daylily_auth_cognito.admin.client.CognitoAdminClient", SimpleNamespace)
+    monkeypatch.setattr("daylily_auth_cognito.CognitoTokenVerifier", SimpleNamespace)
+    try:
+        first = cognito.get_cognito_admin_client()
+        verifier = cognito.get_cognito_token_verifier()
+        assert verifier is cognito.get_cognito_token_verifier()
+        cfg.update(
+            cognito_user_pool_id="pool-second",
+            cognito_app_client_id="client-second",
+            cognito_region="us-east-2",
+            aws_profile="second",
+            config_path="/tmp/second.yaml",
+        )
+        second = cognito.get_cognito_admin_client()
+        second_verifier = cognito.get_cognito_token_verifier()
+        assert first is not second
+        assert verifier is not second_verifier
+        assert second.aws_profile == "second"
+        for item in (second, second_verifier):
+            assert item.region == "us-east-2"
+            assert item.user_pool_id == "pool-second"
+            assert item.app_client_id == "client-second"
+        cfg["cognito_app_client_secret"] = "new-fixture-secret"
+        rotated = cognito.get_cognito_admin_client()
+        assert rotated is not second
+        assert rotated.app_client_secret == "new-fixture-secret"
+        cfg.pop("cognito_user_pool_id")
+        with pytest.raises(RuntimeError, match="user_pool_id"):
+            cognito.get_cognito_token_verifier()
+        with pytest.raises(RuntimeError, match="user_pool_id"):
+            cognito.get_cognito_admin_client()
+    finally:
+        cognito.clear_cognito_auth_cache()

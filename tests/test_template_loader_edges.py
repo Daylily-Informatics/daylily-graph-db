@@ -566,7 +566,7 @@ def test_upsert_inserts_once_and_requires_new_version_for_changes():
 def test_seed_templates_counts_outcomes_and_governance_hook(
     tmp_path: Path, monkeypatch
 ):
-    outcomes = iter(["inserted", "updated", "skipped"])
+    outcomes = iter(["inserted", "skipped", "skipped"])
     ensured_prefixes = []
     governance_calls = []
 
@@ -588,7 +588,7 @@ def test_seed_templates_counts_outcomes_and_governance_hook(
     monkeypatch.setattr(
         loader,
         "_upsert_template",
-        lambda session, template, *, domain_code, owner_repo_name, overwrite: (
+        lambda session, template, *, domain_code, owner_repo_name, overwrite, bundled_projection: (
             next(outcomes),
             SimpleNamespace(),
         ),
@@ -635,8 +635,8 @@ def test_seed_templates_counts_outcomes_and_governance_hook(
 
     assert summary.templates_loaded == 3
     assert summary.inserted == 1
-    assert summary.updated == 1
-    assert summary.skipped == 1
+    assert summary.updated == 0
+    assert summary.skipped == 2
     assert summary.prefixes_ensured == 3
     assert ensured_prefixes == ["GVR", "SMP", "TPX"]
     assert governance_calls == [("Z", "daylily-tapdb", CANONICAL)]
@@ -651,4 +651,71 @@ def test_seed_templates_counts_outcomes_and_governance_hook(
             owner_repo_name="",
             domain_registry_path=tmp_path / "domain.json",
             prefix_registry_path=tmp_path / "prefix.json",
+        )
+
+
+def test_seed_requires_exact_issuer_not_alias():
+    for claim in ({"owner_repo_name": "issuer"}, {"repo_name": "issuer"}):
+        with pytest.raises(ValueError, match="missing an owner"):
+            loader._assert_prefix_claimed(
+                domain_code="Z",
+                prefix="SMP",
+                owner_repo_name="issuer",
+                prefix_registry={"ownership": {"Z": {"SMP": claim}}},
+                source="fixture",
+            )
+
+
+def test_v2_core_projection_replays_retained_declarations_and_rejects_spoofs(
+    versioned_issuance_config, monkeypatch
+):
+    from unittest.mock import MagicMock
+
+    cfg = versioned_issuance_config
+    profile = IssuanceProfile.from_mapping(cfg["issuance_profile"])
+    core = loader.find_tapdb_core_config_dir()
+    canonical = loader.load_template_configs(core)[0]
+    prepared = loader._prepare_seed_templates(
+        [canonical], core_config_dir=core, issuance_profile=profile
+    )[0]
+    spoof = dict(canonical, name="Untrusted author")
+    with pytest.raises(ValueError, match="exact bundled definition"):
+        loader._prepare_seed_templates([spoof], core_config_dir=core, issuance_profile=profile)
+    existing = SimpleNamespace(
+        **prepared,
+        domain_code=cfg["domain_code"],
+        euid_spec_version=None,
+        euid_site=None,
+        euid_registry_revision=None,
+    )
+    existing.is_singleton = bool(prepared.get("is_singleton", False))
+    session = MagicMock()
+    session.execute.return_value.scalar_one_or_none.return_value = existing
+    monkeypatch.setattr(loader, "ensure_instance_prefix_sequence", lambda *args: None)
+    settings = dict(
+        overwrite=True,
+        core_config_dir=core,
+        domain_code=cfg["domain_code"],
+        owner_repo_name=cfg["owner_repo_name"],
+        domain_registry_path=Path(cfg["domain_registry_path"]),
+        prefix_registry_path=Path(cfg["prefix_ownership_registry_path"]),
+        issuance_profile=profile,
+        governance_authorization=cfg["governance_authorization"],
+        create_governance_objects=False,
+    )
+    result = loader.seed_templates(session, [canonical], **settings)
+    assert result.skipped == 1
+    assert existing.instance_prefix == canonical["instance_prefix"]
+    session.add.assert_not_called()
+    existing.name = "Unexpected change"
+    with pytest.raises(ValueError, match="publish a new template version"):
+        loader.seed_templates(session, [canonical], **settings)
+    with pytest.raises(ValueError, match="assigned to its configured role"):
+        loader.seed_templates(session, [_template(instance_prefix="TX")], **settings)
+    with pytest.raises(ValueError, match="governance context"):
+        loader.seed_templates(
+            session,
+            [canonical],
+            governance=SimpleNamespace(domain_code="Z", owner_repo_name="different"),
+            **settings,
         )
