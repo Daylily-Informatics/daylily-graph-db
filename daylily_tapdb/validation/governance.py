@@ -193,8 +193,12 @@ def ensure_core_governance_objects(
             )
         if template is None:
             continue
-        if template.instance_prefix != issuance_profile.declared_core_prefix("governance_instance"):
-            raise ValueError("Seeded governance template does not match the explicit issuance profile")
+        if template.instance_prefix != issuance_profile.declared_core_prefix(
+            "governance_instance"
+        ):
+            raise ValueError(
+                "Seeded governance template does not match the explicit issuance profile"
+            )
 
         with session.no_autoflush:
             existing = (

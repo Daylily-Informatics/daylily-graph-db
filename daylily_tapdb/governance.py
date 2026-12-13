@@ -58,9 +58,7 @@ class GovernanceAuthorization:
     def __post_init__(self) -> None:
         for name in ("reserved_for", "deployment_environment"):
             value = getattr(self, name)
-            if value is not None and (
-                not isinstance(value, str) or not value.strip()
-            ):
+            if value is not None and (not isinstance(value, str) or not value.strip()):
                 raise ValueError(
                     f"governance_authorization.{name} must be a nonempty string"
                 )
@@ -132,7 +130,9 @@ def assert_registered_domain(
     registry: frozenset[str] | None = None,
     registry_metadata: Mapping[str, Mapping[str, object]] | None = None,
     path: str | Path | None = None,
-    governance_authorization: GovernanceAuthorization | Mapping[str, object] | None = None,
+    governance_authorization: GovernanceAuthorization
+    | Mapping[str, object]
+    | None = None,
 ) -> str:
     authorization = GovernanceAuthorization.from_value(governance_authorization)
     authorization_kwargs = authorization.to_dict() if authorization is not None else {}
@@ -224,7 +224,9 @@ class GovernanceContext:
         owner_repo_name: str,
         domain_registry_path: str | Path,
         prefix_ownership_registry_path: str | Path,
-        governance_authorization: GovernanceAuthorization | Mapping[str, object] | None = None,
+        governance_authorization: GovernanceAuthorization
+        | Mapping[str, object]
+        | None = None,
     ) -> "GovernanceContext":
         authorization = GovernanceAuthorization.from_value(governance_authorization)
         resolved_domain_registry_path = _resolved_path(domain_registry_path)

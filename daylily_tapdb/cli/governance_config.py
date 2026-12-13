@@ -22,8 +22,13 @@ from daylily_tapdb.governance import GovernanceAuthorization
 def _metadata_node(raw: str) -> yaml.MappingNode:
     # Rewriting an anchored metadata object could also change an unrelated
     # alias. Ambiguous YAML is rejected rather than normalized or expanded.
-    if any(isinstance(token, (yaml.AnchorToken, yaml.AliasToken)) for token in yaml.scan(raw)):
-        raise ValueError("Governance config updates require YAML without anchors or aliases")
+    if any(
+        isinstance(token, (yaml.AnchorToken, yaml.AliasToken))
+        for token in yaml.scan(raw)
+    ):
+        raise ValueError(
+            "Governance config updates require YAML without anchors or aliases"
+        )
     root = yaml.compose(raw, Loader=yaml.SafeLoader)
     if not isinstance(root, yaml.MappingNode):
         raise ValueError("TapDB config must be an object")
@@ -41,15 +46,30 @@ def _with_authorization(raw: str, authorization: GovernanceAuthorization) -> str
     meta = _metadata_node(raw)
     encoded = json.dumps(authorization.to_dict(), ensure_ascii=True)
     newline = "\r\n" if "\r\n" in raw else "\n"
-    current = [(key, value) for key, value in meta.value if key.value == "governance_authorization"]
+    current = [
+        (key, value)
+        for key, value in meta.value
+        if key.value == "governance_authorization"
+    ]
     if current:
         key, value = current[0]
-        if isinstance(value, (yaml.MappingNode, yaml.SequenceNode)) and not value.flow_style:
+        if (
+            isinstance(value, (yaml.MappingNode, yaml.SequenceNode))
+            and not value.flow_style
+        ):
             # The collection's end mark includes comments/whitespace before the
             # next key. Stop at the last value so those unrelated bytes survive.
             leaf = value
-            while isinstance(leaf, (yaml.MappingNode, yaml.SequenceNode)) and not leaf.flow_style and leaf.value:
-                leaf = leaf.value[-1][1] if isinstance(leaf, yaml.MappingNode) else leaf.value[-1]
+            while (
+                isinstance(leaf, (yaml.MappingNode, yaml.SequenceNode))
+                and not leaf.flow_style
+                and leaf.value
+            ):
+                leaf = (
+                    leaf.value[-1][1]
+                    if isinstance(leaf, yaml.MappingNode)
+                    else leaf.value[-1]
+                )
             end = leaf.end_mark.index
             separator = ""
             if isinstance(leaf, yaml.ScalarNode) and leaf.style in ("|", ">"):
@@ -58,13 +78,15 @@ def _with_authorization(raw: str, authorization: GovernanceAuthorization) -> str
                 elif raw.endswith("\n"):
                     separator = newline
             replacement = "governance_authorization: " + encoded + separator
-            return raw[:key.start_mark.index] + replacement + raw[end:]
-        return raw[:value.start_mark.index] + encoded + raw[value.end_mark.index:]
+            return raw[: key.start_mark.index] + replacement + raw[end:]
+        return raw[: value.start_mark.index] + encoded + raw[value.end_mark.index :]
     if meta.flow_style:
         offset = meta.end_mark.index - 1
         if raw[offset] != "}":
             raise ValueError("Cannot locate the explicit meta mapping boundary")
-        separator = ", " if meta.value and not raw[:offset].rstrip().endswith(",") else ""
+        separator = (
+            ", " if meta.value and not raw[:offset].rstrip().endswith(",") else ""
+        )
         addition = separator + '"governance_authorization": ' + encoded
         return raw[:offset] + addition + raw[offset:]
     if not meta.value:
@@ -79,7 +101,11 @@ def _with_authorization(raw: str, authorization: GovernanceAuthorization) -> str
 def _without_authorization(root: dict) -> dict:
     return {
         **root,
-        "meta": {key: value for key, value in root["meta"].items() if key != "governance_authorization"},
+        "meta": {
+            key: value
+            for key, value in root["meta"].items()
+            if key != "governance_authorization"
+        },
     }
 
 
@@ -111,27 +137,46 @@ def set_governance_authorization(
     if not isinstance(target, dict) or not target:
         raise ValueError("TapDB config requires an explicit target object")
     _build_db_config_from_section(
-        ctx=ctx, root=root, resolved_config_path=path, file_cfg=target,
-        section_name="target", target_name="target",
+        ctx=ctx,
+        root=root,
+        resolved_config_path=path,
+        file_cfg=target,
+        section_name="target",
+        target_name="target",
     )
-    descriptor, temporary = tempfile.mkstemp(prefix=".tapdb-governance-", dir=path.parent)
+    descriptor, temporary = tempfile.mkstemp(
+        prefix=".tapdb-governance-", dir=path.parent
+    )
     temporary_path = Path(temporary)
     try:
         with os.fdopen(descriptor, "wb") as stream:
             stream.write(rendered.encode("utf-8"))
             stream.flush()
             temporary_stat = os.fstat(stream.fileno())
-            if (temporary_stat.st_uid, temporary_stat.st_gid) != (original_stat.st_uid, original_stat.st_gid):
+            if (temporary_stat.st_uid, temporary_stat.st_gid) != (
+                original_stat.st_uid,
+                original_stat.st_gid,
+            ):
                 os.fchown(stream.fileno(), original_stat.st_uid, original_stat.st_gid)
             os.fchmod(stream.fileno(), stat.S_IMODE(original_stat.st_mode))
             os.fsync(stream.fileno())
         current_stat = path.stat()
-        stat_fields = ("st_dev", "st_ino", "st_mode", "st_uid", "st_gid", "st_mtime_ns", "st_ctime_ns")
+        stat_fields = (
+            "st_dev",
+            "st_ino",
+            "st_mode",
+            "st_uid",
+            "st_gid",
+            "st_mtime_ns",
+            "st_ctime_ns",
+        )
         if path.read_bytes() != original or any(
             getattr(current_stat, name) != getattr(original_stat, name)
             for name in stat_fields
         ):
-            raise RuntimeError("TapDB config changed during governance authorization update")
+            raise RuntimeError(
+                "TapDB config changed during governance authorization update"
+            )
         os.replace(temporary_path, path)
     finally:
         temporary_path.unlink(missing_ok=True)

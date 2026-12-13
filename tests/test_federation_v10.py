@@ -652,20 +652,46 @@ async def test_graph_input_start_failure_local_edges_and_hard_bounds():
 
 @pytest.mark.anyio
 @pytest.mark.parametrize("service", ["ursa", "bloom", "dewey"])
-async def test_unsupported_reference_is_reported_while_valid_external_jump_continues(service):
+async def test_unsupported_reference_is_reported_while_valid_external_jump_continues(
+    service,
+):
     client, transport = _client(service, "atlas")
     boundary = _node(service, "old-reference-label")
-    boundary["data"].update(category="reference", type="external_identifier", subtype="tapdb_object",
-        version="1.0", properties={}, expandable=False, traversal_boundary={
-            "code": "unsupported_external_reference", "status": "not_traversed",
-            "reference_version": "1.0", "supported_version": "2.0",
+    boundary["data"].update(
+        category="reference",
+        type="external_identifier",
+        subtype="tapdb_object",
+        version="1.0",
+        properties={},
+        expandable=False,
+        traversal_boundary={
+            "code": "unsupported_external_reference",
+            "status": "not_traversed",
+            "reference_version": "1.0",
+            "supported_version": "2.0",
             "message": "External reference version 1.0 is unsupported; not traversed.",
-        })
-    root = _node(service, "root-label", refs=[_ref("atlas", "valid-remote-label", "valid-edge-label")])
-    local_edge = {"data": {"id": "old-reference-edge-label", "euid": "old-reference-edge-label",
-        "service_id": service, "source": "root-label", "target": "old-reference-label"}}
-    transport.graphs[(service, "root-label")] = _graph(service, [root, boundary], [local_edge])
-    transport.graphs[("atlas", "valid-remote-label")] = _graph("atlas", [_node("atlas", "valid-remote-label")])
+        },
+    )
+    root = _node(
+        service,
+        "root-label",
+        refs=[_ref("atlas", "valid-remote-label", "valid-edge-label")],
+    )
+    local_edge = {
+        "data": {
+            "id": "old-reference-edge-label",
+            "euid": "old-reference-edge-label",
+            "service_id": service,
+            "source": "root-label",
+            "target": "old-reference-label",
+        }
+    }
+    transport.graphs[(service, "root-label")] = _graph(
+        service, [root, boundary], [local_edge]
+    )
+    transport.graphs[("atlas", "valid-remote-label")] = _graph(
+        "atlas", [_node("atlas", "valid-remote-label")]
+    )
     result = await client.graph(FederatedObjectKey(service, "root-label"))
     assert result["meta"]["external_jumps"] == 1
     assert result["meta"]["unsupported_external_references"] == 1
@@ -673,42 +699,76 @@ async def test_unsupported_reference_is_reported_while_valid_external_jump_conti
     assert result["warnings"][0]["euid"] == "old-reference-label"
     assert len([c for c in transport.calls if c[0] == "graph"]) == 2
 
-    boundary["data"]["external_refs"] = [_ref("atlas", "forbidden-target-label", "forbidden-edge-label")]
-    transport.graphs[(service, "root-label")] = _graph(service, [root, boundary], [local_edge])
+    boundary["data"]["external_refs"] = [
+        _ref("atlas", "forbidden-target-label", "forbidden-edge-label")
+    ]
+    transport.graphs[(service, "root-label")] = _graph(
+        service, [root, boundary], [local_edge]
+    )
     result = await client.graph(FederatedObjectKey(service, "root-label"))
     assert result["meta"]["node_errors"] == 1
     assert result["meta"]["external_jumps"] == 1
-    assert not any(c[0] == "graph" and c[2] == "forbidden-target-label" for c in transport.calls)
+    assert not any(
+        c[0] == "graph" and c[2] == "forbidden-target-label" for c in transport.calls
+    )
 
 
 def _local_edge(service, label, source, target):
-    return {"data": {"id": label, "euid": label, "service_id": service,
-                     "source": source, "target": target}}
+    return {
+        "data": {
+            "id": label,
+            "euid": label,
+            "service_id": service,
+            "source": source,
+            "target": target,
+        }
+    }
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize("malformed", [
-    {"external_refs": {}},
-    {"external_refs": ["private-malformed-value"]},
-    {"external_refs": [{"target_service_id": [], "target_object_euid": "private-target"}]},
-    {"properties": "private-malformed-value"},
-    {"presentation": []},
-    {"graph_issues": [{"code": []}]},
-    {"traversal_boundary": {"code": []}},
-])
+@pytest.mark.parametrize(
+    "malformed",
+    [
+        {"external_refs": {}},
+        {"external_refs": ["private-malformed-value"]},
+        {
+            "external_refs": [
+                {"target_service_id": [], "target_object_euid": "private-target"}
+            ]
+        },
+        {"properties": "private-malformed-value"},
+        {"presentation": []},
+        {"graph_issues": [{"code": []}]},
+        {"traversal_boundary": {"code": []}},
+    ],
+)
 async def test_malformed_node_stops_only_its_branch(malformed):
     client, transport = _client("ursa", "dewey")
-    root = _node("ursa", "root-label", refs=[_ref("dewey", "valid-remote-label", "remote-link-label")])
+    root = _node(
+        "ursa",
+        "root-label",
+        refs=[_ref("dewey", "valid-remote-label", "remote-link-label")],
+    )
     bad = _node("ursa", "bad-label")
     bad["data"].update(malformed)
-    transport.graphs[("ursa", "root-label")] = _graph("ursa", [root, bad, _node("ursa", "hidden-label")], [
-        _local_edge("ursa", "root-bad-label", "root-label", "bad-label"),
-        _local_edge("ursa", "bad-hidden-label", "bad-label", "hidden-label"),
-    ])
-    transport.graphs[("dewey", "valid-remote-label")] = _graph("dewey", [_node("dewey", "valid-remote-label")])
+    transport.graphs[("ursa", "root-label")] = _graph(
+        "ursa",
+        [root, bad, _node("ursa", "hidden-label")],
+        [
+            _local_edge("ursa", "root-bad-label", "root-label", "bad-label"),
+            _local_edge("ursa", "bad-hidden-label", "bad-label", "hidden-label"),
+        ],
+    )
+    transport.graphs[("dewey", "valid-remote-label")] = _graph(
+        "dewey", [_node("dewey", "valid-remote-label")]
+    )
     result = await client.graph(FederatedObjectKey("ursa", "root-label"))
     nodes = {n["data"]["id"]: n["data"] for n in result["elements"]["nodes"]}
-    assert set(nodes) == {"ursa::root-label", "ursa::bad-label", "dewey::valid-remote-label"}
+    assert set(nodes) == {
+        "ursa::root-label",
+        "ursa::bad-label",
+        "dewey::valid-remote-label",
+    }
     assert nodes["ursa::bad-label"]["traversal_boundary"]["status"] == "not_traversed"
     assert nodes["ursa::bad-label"]["properties"] == {}
     assert result["meta"]["node_errors"] == 1
@@ -717,12 +777,23 @@ async def test_malformed_node_stops_only_its_branch(malformed):
     assert "private-target" not in repr(result)
 
 
-@pytest.mark.parametrize("source,target", [
-    ("missing-label", "root-label"), ([], "root-label"), ("root-label", {}),
-])
+@pytest.mark.parametrize(
+    "source,target",
+    [
+        ("missing-label", "root-label"),
+        ([], "root-label"),
+        ("root-label", {}),
+    ],
+)
 def test_invalid_edge_endpoint_is_omitted_without_losing_known_nodes(source, target):
-    nodes, edges = DagV2FederationClient._validate_graph(_graph("ursa", [_node("ursa", "root-label")],
-        [_local_edge("ursa", "bad-edge-label", source, target)]), service_id="ursa")
+    nodes, edges = DagV2FederationClient._validate_graph(
+        _graph(
+            "ursa",
+            [_node("ursa", "root-label")],
+            [_local_edge("ursa", "bad-edge-label", source, target)],
+        ),
+        service_id="ursa",
+    )
     assert edges == []
     assert nodes[0]["data"]["graph_issues"][0]["code"] == "unavailable_endpoint"
 
@@ -735,15 +806,23 @@ async def test_conflicting_duplicate_node_is_a_boundary_not_an_arbitrary_winner(
     transport.graphs[("ursa", "root-label")] = _graph("ursa", [first, second])
     result = await client.graph(FederatedObjectKey("ursa", "root-label"))
     assert result["meta"]["node_errors"] == 1
-    assert result["elements"]["nodes"][0]["data"]["traversal_boundary"]["code"] == "conflicting_node_response"
+    assert (
+        result["elements"]["nodes"][0]["data"]["traversal_boundary"]["code"]
+        == "conflicting_node_response"
+    )
     assert "conflicting-private-data" not in repr(result)
 
 
 @pytest.mark.anyio
 async def test_deadline_retains_root_and_marks_unavailable_remote_branch():
     import asyncio
-    client, transport = _client("ursa", "dewey", limits=FederationLimits(deadline_seconds=0.02))
-    root = _node("ursa", "root-label", refs=[_ref("dewey", "remote-label", "remote-link-label")])
+
+    client, transport = _client(
+        "ursa", "dewey", limits=FederationLimits(deadline_seconds=0.02)
+    )
+    root = _node(
+        "ursa", "root-label", refs=[_ref("dewey", "remote-label", "remote-link-label")]
+    )
     transport.graphs[("ursa", "root-label")] = _graph("ursa", [root])
     original = transport.graph
 
@@ -756,5 +835,10 @@ async def test_deadline_retains_root_and_marks_unavailable_remote_branch():
     result = await client.graph(FederatedObjectKey("ursa", "root-label"))
     assert result["meta"]["truncation_reason"] == "deadline"
     assert result["meta"]["partial"] is True
-    assert any(n["data"]["id"] == "ursa::root-label" for n in result["elements"]["nodes"])
-    assert any(n["data"].get("reason") == "graph_deadline_exceeded" for n in result["elements"]["nodes"])
+    assert any(
+        n["data"]["id"] == "ursa::root-label" for n in result["elements"]["nodes"]
+    )
+    assert any(
+        n["data"].get("reason") == "graph_deadline_exceeded"
+        for n in result["elements"]["nodes"]
+    )

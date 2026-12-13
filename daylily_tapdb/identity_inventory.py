@@ -168,12 +168,15 @@ def with_inventory_limits(
     Limits are resource policy, not part of the physical database identity.
     """
     from daylily_tapdb.audit_inventory import MODE, VERSION
+
     mode = inventory.get("inventory_mode")
     if mode is not None:
         if mode != MODE or inventory.get("schema_version") != VERSION:
             raise IdentityInventoryError("Invalid compact inventory format")
         if target.get("inventory_mode", mode) != mode:
-            raise IdentityInventoryError("Configured inventory_mode differs from receipt")
+            raise IdentityInventoryError(
+                "Configured inventory_mode differs from receipt"
+            )
         target = dict(target, inventory_mode=mode)
     elif "inventory_mode" in target:
         raise IdentityInventoryError("Inventory mode differs from reviewed receipt")
@@ -496,10 +499,13 @@ def _capture_identity_inventory(
 ) -> dict[str, Any]:
     """Capture all physical table rows, identities, and catalog dependencies."""
     from daylily_tapdb import audit_inventory as audit
+
     mode = target.get("inventory_mode")
     if mode is not None:
         audit.validate_mode(mode)
-    explicit_limits = mode is not None or limits is not None or "inventory_limits" in target
+    explicit_limits = (
+        mode is not None or limits is not None or "inventory_limits" in target
+    )
     policy = InventoryLimits.parse(
         limits if limits is not None else target.get("inventory_limits")
     )
@@ -520,23 +526,37 @@ def _capture_identity_inventory(
             progress(f"Capturing identity inventory: {schema_name}.{name}")
         entry = _metadata(connection, table)
         if mode is not None and name == "audit_log":
-            policy_roles = connection.execute(text(
-                "SELECT polname, ARRAY(SELECT CASE WHEN r=0 THEN 'PUBLIC' "
-                "ELSE pg_get_userbyid(r)::text END FROM unnest(polroles) r ORDER BY r) roles "
-                "FROM pg_policy WHERE polrelid=:oid ORDER BY polname"
-            ), {"oid": table["oid"]}).mappings()
+            policy_roles = connection.execute(
+                text(
+                    "SELECT polname, ARRAY(SELECT CASE WHEN r=0 THEN 'PUBLIC' "
+                    "ELSE pg_get_userbyid(r)::text END FROM unnest(polroles) r ORDER BY r) roles "
+                    "FROM pg_policy WHERE polrelid=:oid ORDER BY polname"
+                ),
+                {"oid": table["oid"]},
+            ).mappings()
             roles = {row["polname"]: row["roles"] for row in policy_roles}
             for item in entry["policies"]:
                 item["roles"] = roles[item["name"]]
-            summary = audit.capture(connection, schema=schema_name, entry=entry,
-                                    limits=policy, processed_rows=total_rows,
-                                    receipt_bytes=receipt_bytes)
+            summary = audit.capture(
+                connection,
+                schema=schema_name,
+                entry=entry,
+                limits=policy,
+                processed_rows=total_rows,
+                receipt_bytes=receipt_bytes,
+            )
             total_rows += summary["row_count"]
-            largest_source_row_bytes = max(largest_source_row_bytes, summary["largest_source_row_bytes"])
+            largest_source_row_bytes = max(
+                largest_source_row_bytes, summary["largest_source_row_bytes"]
+            )
             receipt_bytes += len(canonical_json(summary).encode("utf-8"))
             if receipt_bytes > policy.max_receipt_bytes:
                 raise IdentityInventoryError("Compact inventory receipt limit exceeded")
-            entry.update(audit_digest=summary, row_count=summary["row_count"], content_sha256=summary["raw_sha256"])
+            entry.update(
+                audit_digest=summary,
+                row_count=summary["row_count"],
+                content_sha256=summary["raw_sha256"],
+            )
             tables[name] = entry
             continue
         rows: dict[str, Any] = {}
@@ -665,7 +685,11 @@ def capture_identity_inventory(
     """Capture all physical tables in a stable read-only catalog context."""
     with catalog_capture_context(connection, schema_name=schema_name):
         return _capture_identity_inventory(
-            connection, schema_name=schema_name, target=target, limits=limits, progress=progress
+            connection,
+            schema_name=schema_name,
+            target=target,
+            limits=limits,
+            progress=progress,
         )
 
 
@@ -862,6 +886,7 @@ def verify_identity_inventory(
 ) -> dict[str, Any]:
     """Compare exhaustive rows; explicit conversions never waive immutable identity."""
     from daylily_tapdb import audit_inventory as audit
+
     mode = before.get("inventory_mode")
     if mode is not None:
         audit.validate_mode(mode)
@@ -873,13 +898,19 @@ def verify_identity_inventory(
     if mode is not None:
         for inventory in (before, after):
             if "limits" not in inventory or "audit_log" not in inventory["tables"]:
-                raise IdentityInventoryError("Compact inventory lacks limits/audit evidence")
-            audit_limit = InventoryLimits.parse(inventory["limits"]).max_audit_source_bytes
+                raise IdentityInventoryError(
+                    "Compact inventory lacks limits/audit evidence"
+                )
+            audit_limit = InventoryLimits.parse(
+                inventory["limits"]
+            ).max_audit_source_bytes
             for name, table in inventory["tables"].items():
                 if name == "audit_log":
                     audit.validate_summary(table, max_source_bytes=audit_limit)
                 elif "audit_digest" in table:
-                    raise IdentityInventoryError("Only audit_log supports compact evidence")
+                    raise IdentityInventoryError(
+                        "Only audit_log supports compact evidence"
+                    )
     if InventoryLimits.parse(before.get("limits")) != InventoryLimits.parse(
         after.get("limits")
     ):
@@ -959,8 +990,12 @@ def verify_identity_inventory(
         if mode is not None and name == "audit_log":
             if contract not in ({}, {"audit_contract": audit.TRANSFORMATION}):
                 raise IdentityInventoryError("Unsupported compact audit conversion")
-            audit.compare(original, current, schema=before["schema_name"],
-                          transform=bool(contract))
+            audit.compare(
+                original,
+                current,
+                schema=before["schema_name"],
+                transform=bool(contract),
+            )
             continue
         if set(contract) - {
             "added_rows",

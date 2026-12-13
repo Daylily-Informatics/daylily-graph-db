@@ -38,7 +38,9 @@ def capture_source_contract(
     if not re.fullmatch(
         r"\d+\.\d+\.\d+(?:(?:a|b|rc)\d+|[.-][A-Za-z0-9.-]+)?", source_version
     ):
-        raise BackupVerificationError("source_version must be an explicit exact version")
+        raise BackupVerificationError(
+            "source_version must be an explicit exact version"
+        )
     return source_contract_from_capture(
         identity_inventory=capture_identity_inventory(
             connection, schema_name=schema_name, target=target

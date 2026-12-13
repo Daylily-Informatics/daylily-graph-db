@@ -386,7 +386,9 @@ def reconcile(
         ) as control:
             if observe_original_acl_restoration:
                 if fence_intent_receipt_id is None or family is None:
-                    raise ValueError("Exact takeover intent and recovery family are required")
+                    raise ValueError(
+                        "Exact takeover intent and recovery family are required"
+                    )
                 payload = reconcile_original_acl_restoration(
                     control,
                     target_connection_factory=lambda: operator_session(

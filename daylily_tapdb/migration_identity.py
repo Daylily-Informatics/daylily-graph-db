@@ -414,12 +414,15 @@ def _migration_tables(identity: Mapping[str, Any]) -> dict[str, Any]:
     for name, table in identity["tables"].items():
         if "audit_digest" in table:
             from daylily_tapdb.audit_inventory import validate_summary
+
             validate_summary(table)
-            tables[name] = {"columns": [c["name"] for c in table["columns"]],
-                            "primary_key": table["primary_key"],
-                            "row_count": table["row_count"],
-                            "immutable_columns": table["immutable_columns"],
-                            "audit_digest": table["audit_digest"]}
+            tables[name] = {
+                "columns": [c["name"] for c in table["columns"]],
+                "primary_key": table["primary_key"],
+                "row_count": table["row_count"],
+                "immutable_columns": table["immutable_columns"],
+                "audit_digest": table["audit_digest"],
+            }
             continue
         rows = []
         for key, row in table["rows"].items():
@@ -464,7 +467,9 @@ def _validate_scope_and_sequences(
     for table_name, table in snapshot["tables"].items():
         if "audit_digest" in table:
             if table["audit_digest"]["invalid_scope_rows"]:
-                raise MigrationPreflightError("audit_log has missing domain/owner scope")
+                raise MigrationPreflightError(
+                    "audit_log has missing domain/owner scope"
+                )
             continue
         for row in table["rows"]:
             for column in ("domain_code", "issuer_app_code"):
@@ -507,7 +512,9 @@ def build_migration_preflight(
     journal_roots = (
         recovery_family["receipts_dirs"]
         if recovery_family is not None
-        else [str(receipts_dir)] if receipts_dir is not None else []
+        else [str(receipts_dir)]
+        if receipts_dir is not None
+        else []
     )
     journal_starts: dict[str, tuple[Any, list[str]]] = {}
     for root in journal_roots:
@@ -548,6 +555,7 @@ def build_migration_preflight(
         target = with_inventory_limits(target, source_contract["identity_inventory"])
     if target.get("inventory_mode") is not None:
         from daylily_tapdb.audit_inventory import validate_mode, validate_pending
+
         validate_mode(target["inventory_mode"])
         validate_pending(pending)
     identity_inventory = capture_identity_inventory(
@@ -618,7 +626,9 @@ def build_migration_preflight(
             recovery_family=recovery_family,
         )
         if progress is not None:
-            progress("Comparing source contract using this snapshot's captured inventory")
+            progress(
+                "Comparing source contract using this snapshot's captured inventory"
+            )
         verify_source_contract(source_contract, actual)
     tables = _migration_tables(identity_inventory)
 
@@ -667,7 +677,9 @@ def build_migration_preflight(
     for root, (start_head, start_ids) in journal_starts.items():
         history, head = read_fence_history(Path(root))
         if head != start_head or [item.receipt_id for item in history] != start_ids:
-            raise MigrationPreflightError("recovery journal changed during migration preflight")
+            raise MigrationPreflightError(
+                "recovery journal changed during migration preflight"
+            )
     if progress is not None:
         progress("Serializing migration preflight evidence")
     snapshot["evidence_sha256"] = _sha256(snapshot)
@@ -1052,6 +1064,7 @@ def _verify_physical_preservation(
     for name, table in before["tables"].items():
         if "audit_digest" in table:
             from daylily_tapdb.audit_inventory import TRANSFORMATION, validate_pending
+
             transform = validate_pending(preflight["pending_migrations"])
             declarations[name] = {"audit_contract": TRANSFORMATION} if transform else {}
             continue
