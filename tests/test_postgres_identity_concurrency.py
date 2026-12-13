@@ -1441,6 +1441,8 @@ def test_cli_migration_preflight_apply_and_second_run_noop(pg_instance, tmp_path
     dry = runner.invoke(
         app,
         [
+            "--config",
+            str(pg_instance["config_path"]),
             "db",
             "schema",
             "migrate",
@@ -1458,6 +1460,8 @@ def test_cli_migration_preflight_apply_and_second_run_noop(pg_instance, tmp_path
     applied = runner.invoke(
         app,
         [
+            "--config",
+            str(pg_instance["config_path"]),
             "db",
             "schema",
             "migrate",
@@ -1524,6 +1528,8 @@ def test_cli_migration_preflight_apply_and_second_run_noop(pg_instance, tmp_path
         runner.invoke(
             app,
             [
+                "--config",
+                str(pg_instance["config_path"]),
                 "db",
                 "schema",
                 "migrate",
@@ -1538,6 +1544,8 @@ def test_cli_migration_preflight_apply_and_second_run_noop(pg_instance, tmp_path
     replay = runner.invoke(
         app,
         [
+            "--config",
+            str(pg_instance["config_path"]),
             "db",
             "schema",
             "migrate",
@@ -1689,6 +1697,8 @@ def test_legacy_outbox_conversion_preserves_event_identity_and_mapping(
     dry = runner.invoke(
         app,
         [
+            "--config",
+            str(pg_instance["config_path"]),
             "db",
             "schema",
             "migrate",
@@ -1702,6 +1712,8 @@ def test_legacy_outbox_conversion_preserves_event_identity_and_mapping(
     applied = runner.invoke(
         app,
         [
+            "--config",
+            str(pg_instance["config_path"]),
             "db",
             "schema",
             "migrate",

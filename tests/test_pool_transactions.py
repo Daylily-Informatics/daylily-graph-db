@@ -124,13 +124,11 @@ def test_pool_never_reuses_request_identity_or_leaks_a_failed_session(
         if failure == "begin":
             session.begin.side_effect = RuntimeError("cannot begin")
 
-        def install(statement, params=None):
-            if params is not None:
-                observed.append(dict(json.loads(params["settings"])))
-            else:
-                assert str(statement) == "SELECT tapdb_assert_runtime_role()"
-                if failure == "role":
-                    raise RuntimeError("unauthorized principal")
+        def install(statement, params):
+            observed.append(dict(json.loads(params["settings"])))
+            assert '"test_scope".tapdb_assert_runtime_role()' in str(statement)
+            if failure == "role":
+                raise RuntimeError("unauthorized principal")
 
         session.execute.side_effect = install
         return session
@@ -196,7 +194,7 @@ def test_pool_never_reuses_request_identity_or_leaks_a_failed_session(
         if failure == "begin":
             active.execute.assert_not_called()
             continue
-        assert active.execute.call_count == 2
+        assert active.execute.call_count == 1
         assert observed[-1]["session.current_username"] == actor
         assert observed[-1]["session.current_tenant_id"] == target["tenant_id"]
         assert (

@@ -57,15 +57,18 @@ def test_context_is_atomic_explicit_and_transaction_local():
         execute=lambda sql, params=None: calls.append((str(sql), params)),
     )
     apply_transaction_context(session, context())
-    assert len(calls) == 2
+    assert len(calls) == 1
     settings = dict(json.loads(calls[0][1]["settings"]))
     assert settings["session.current_config_identity"] == "/explicit path/target.yaml"
     assert settings["session.current_tenant_id"] == ""
     assert settings["session.additional_tenant_ids"] == "{}"
     assert settings["session.allow_global_rows"] == "false"
-    assert "pg_catalog.set_config(setting->>0, setting->>1, true)" in calls[0][0]
-    assert "ORDER BY ordinal" in calls[0][0]
-    assert calls[-1][0] == "SELECT tapdb_assert_runtime_role()"
+    sql = calls[0][0]
+    assert "pg_catalog.set_config(" in sql
+    assert "ORDER BY ordinal" in sql
+    assert "AS MATERIALIZED" in sql
+    assert "pg_catalog.count(installed.applied)" in sql
+    assert '"target_schema".tapdb_assert_runtime_role()' in sql
     calls.clear()
     apply_transaction_context(
         session,
@@ -74,10 +77,27 @@ def test_context_is_atomic_explicit_and_transaction_local():
         ),
         assert_runtime_role=False,
     )
-    assert all("tapdb_assert_runtime_role" not in sql for sql, _ in calls)
+    assert len(calls) == 1
+    assert "tapdb_assert_runtime_role" not in calls[0][0]
     apply_transaction_context(
         SimpleNamespace(dialect=SimpleNamespace(name="sqlite")), context()
     )
+
+
+def test_runtime_assertion_uses_one_quoted_schema_and_fresh_request_bindings():
+    calls = []
+    session = SimpleNamespace(
+        dialect=SimpleNamespace(name="postgresql"),
+        execute=lambda sql, params: calls.append((str(sql), params)),
+    )
+    for schema, actor in (('other"schema', "first-actor"), ("scope", "next-actor")):
+        apply_transaction_context(session, context(schema_name=schema, actor=actor))
+        sql, params = calls[-1]
+        assert actor not in sql
+        assert dict(json.loads(params["settings"]))["session.current_username"] == actor
+    assert len(calls) == 2
+    assert '"other""schema".tapdb_assert_runtime_role()' in calls[0][0]
+    assert '"scope".tapdb_assert_runtime_role()' in calls[1][0]
 
 
 def test_pgoptions_escape_spaces_and_install_explicit_global_scope():

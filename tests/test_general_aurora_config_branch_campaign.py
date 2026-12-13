@@ -6,6 +6,7 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
+from cli_core_yo.runtime import service_settings
 
 from daylily_tapdb import euid, governance
 from daylily_tapdb.aurora import cfn_template
@@ -17,6 +18,7 @@ from daylily_tapdb.aurora.stack_manager import (
     _cfn_events_summary,
 )
 from daylily_tapdb.cli import context, db_config
+from daylily_tapdb.cli.spec import spec
 
 
 def test_general_campaign_cfn_default_and_explicit_tags_and_output(
@@ -363,7 +365,7 @@ def test_general_campaign_context_config_metadata_failures(
     monkeypatch.setattr(
         context,
         "_runtime_context",
-        lambda: SimpleNamespace(config_path=""),
+        lambda: SimpleNamespace(settings=service_settings(spec)),
     )
     assert context.active_config_path() is None
 

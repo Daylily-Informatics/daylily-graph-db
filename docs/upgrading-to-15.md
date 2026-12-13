@@ -177,8 +177,10 @@ the normal read scope for reads. Provide an explicit issuance profile and
 attribution for native writes. Do not retain an ORM session, actor or template
 row across requests or targets. The web runtime owns pooled engines and
 disposes them at shutdown. IAM authentication resolves credentials when a
-physical connection opens. Transaction-local settings are installed together
-before a separate runtime role assertion. An error aborts the transaction.
+physical connection opens. Runtime transactions install the ordered local settings and check the
+runtime role in one statement. The query consumes all settings before
+calling the schema-qualified role assertion. Any failure aborts the
+transaction. Operators retain a separate authority check.
 
 An exact natural-identity replay returns the original winner. A lifetime
 singleton that has been retired raises `SingletonRetiredError` with the

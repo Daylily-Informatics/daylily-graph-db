@@ -44,6 +44,15 @@ def test_additional_tenant_allowlist_is_bound_and_cannot_be_widened(
     rp.bind_runtime_principal(cfg, apply=True, receipt_path=receipt)
     engine = _runtime_engine(cfg)
     try:
+        # Both installations use the same transaction. An assertion evaluated
+        # before its settings would see the earlier, authorized allowlist.
+        with pytest.raises(Exception, match="does not match immutable"):
+            with engine.begin() as connection:
+                connection.execute(text("SET LOCAL search_path TO pg_catalog"))
+                apply_transaction_context(connection, _context(cfg))
+                apply_transaction_context(
+                    connection, _context({**cfg, "additional_tenant_ids": []})
+                )
         with engine.begin() as connection:
             apply_transaction_context(connection, _context(cfg))
             assert connection.execute(

@@ -283,7 +283,11 @@ def test_graph_and_search_reuse_only_the_scoped_projection(definitions):
     )
     assert [row["euid"] for row in matched["items"]] == [variants[1]["euid"]]
     edges = search_objects(
-        session, **scoped, relationship_type="saved_query_variant_of", limit=2
+        session,
+        **scoped,
+        q="VaRiAnT",
+        relationship_type="saved_query_variant_of",
+        limit=2,
     )
     assert len(edges["items"]) == 2 and all(
         row["record_type"] == "lineage" for row in edges["items"]
@@ -291,6 +295,7 @@ def test_graph_and_search_reuse_only_the_scoped_projection(definitions):
     others = search_objects(
         session,
         **scoped,
+        q="VaRiAnT",
         relationship_type="saved_query_variant_of",
         cursor=edges["page"]["next_cursor"],
     )
@@ -320,6 +325,42 @@ def test_graph_and_search_reuse_only_the_scoped_projection(definitions):
             service_name=service.owner,
             cursor=results["page"]["next_cursor"],
         )
+
+
+def test_object_search_preserves_native_field_and_pattern_matching(definitions):
+    service = definitions
+    keys = [
+        service.create("query", name=name, description="", definition=_query())["euid"]
+        for name in ("TaRgEt-focus 100%_done", r"École \ target-focus", "ends-at-field")
+    ]
+
+    def search(term, **options):
+        return search_objects(
+            service.session,
+            service_name=service.owner,
+            tenant_id=str(service.principal.tenant_id),
+            record_type="instance",
+            q=term,
+            **options,
+        )
+
+    page = search("target-fOCUS", limit=1)
+    assert [row["euid"] for row in page["items"]] == keys[:1]
+    second = search("target-fOCUS", limit=1, cursor=page["page"]["next_cursor"])
+    assert [row["euid"] for row in second["items"]] == keys[1:2]
+    assert second["page"]["next_cursor"] is None
+    for term, matches in (
+        ("qUeRy", keys),
+        ("TaR%ocus", keys[:2]),
+        ("100__done", keys[:1]),
+        (r"100\%\_done", keys[:1]),
+        (r"\\ target", keys[1:2]),
+        ("ÉCOLE", keys[1:2]),
+        ("ends-at-fieldquery", []),
+        ("ends-at-field%query", []),
+        ("ends-at-field\x1fquery", []),
+    ):
+        assert [row["euid"] for row in search(term)["items"]] == matches, term
 
 
 def test_authoring_rejects_ambiguous_untrusted_or_invalid_inputs(definitions):

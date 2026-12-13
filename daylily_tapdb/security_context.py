@@ -9,7 +9,7 @@ from contextvars import ContextVar
 from dataclasses import asdict, dataclass
 from typing import Any
 
-from sqlalchemy import text
+from sqlalchemy import String, func, literal_column, select, text
 
 
 def _exact(value: Any, field: str, *, allow_empty: bool = False) -> str:
@@ -222,6 +222,28 @@ def transaction_context_pgoptions(context: TapdbTransactionContext) -> str:
     return " ".join(f"-c{name}={escaped(value)}" for name, value in settings)
 
 
+# Parsing precedes installation of the target search path. Resolve every
+# built-in in pg_catalog, even on a connection with an unrelated search path.
+_INSTALL_CONTEXT = text("""
+    SELECT pg_catalog.set_config(
+        setting OPERATOR(pg_catalog.->>) 0,
+        setting OPERATOR(pg_catalog.->>) 1,
+        true
+    ) AS applied
+    FROM pg_catalog.jsonb_array_elements(CAST(:settings AS pg_catalog.jsonb))
+         WITH ORDINALITY AS entries(setting, ordinal)
+    ORDER BY ordinal
+""")
+_INSTALLED = (
+    _INSTALL_CONTEXT.columns(applied=String)
+    .cte("installed")
+    .prefix_with("MATERIALIZED")
+)
+# A materialized CTE alone can be read lazily. The aggregate must consume
+# every setting before its single output row evaluates the role assertion.
+_RUNTIME_CONTEXT = select(func.pg_catalog.count(_INSTALLED.c.applied))
+
+
 def apply_transaction_context(
     session: Any,
     context: TapdbTransactionContext,
@@ -232,20 +254,15 @@ def apply_transaction_context(
 
     if not is_postgresql_session(session):
         return
-    # Keep the ordered settings in one server statement. The role assertion
-    # must be parsed separately, after search_path and the complete actor scope
-    # take effect. Any error still aborts the owning transaction.
-    session.execute(
-        text("""
-            SELECT pg_catalog.set_config(setting->>0, setting->>1, true)
-            FROM pg_catalog.jsonb_array_elements(CAST(:settings AS jsonb))
-                 WITH ORDINALITY AS entries(setting, ordinal)
-            ORDER BY ordinal
-        """),
-        {"settings": json.dumps(_transaction_settings(context))},
-    )
+    params = {"settings": json.dumps(_transaction_settings(context))}
     if assert_runtime_role:
-        session.execute(text("SELECT tapdb_assert_runtime_role()"))
+        # Qualify the assertion against the explicit schema. A quoted identifier
+        # is the only dynamic SQL. Keep all request data in execution parameters.
+        schema = context.schema_name.replace('"', '""')
+        assertion = literal_column(f'"{schema}".tapdb_assert_runtime_role()')
+        session.execute(_RUNTIME_CONTEXT.add_columns(assertion), params)
+    else:
+        session.execute(_INSTALL_CONTEXT, params)
 
 
 def operator_role_assertion_sql(

@@ -136,7 +136,8 @@ def test_admin_session_scope_sets_search_path(monkeypatch):
 
     settings = dict(json.loads(session.statements[0][1]["settings"]))
     assert settings["search_path"] == "tapdb_dev"
-    assert session.statements[1][0] == "SELECT tapdb_assert_runtime_role()"
+    assert len(session.statements) == 1
+    assert '"tapdb_dev".tapdb_assert_runtime_role()' in session.statements[0][0]
 
 
 def test_attach_aurora_password_provider_refreshes_iam_token(monkeypatch):

@@ -132,14 +132,14 @@ def test_session_scope_commit_true_commits(monkeypatch):
     assert s.trans.committed is True
     assert s.trans.rolled_back is False
     assert s.closed is True
-    assert len(s.statements) == 2
+    assert len(s.statements) == 1
     settings = dict(json.loads(s.statements[0][1]["settings"]))
     assert settings["TimeZone"] == "UTC"
     assert settings["session.current_domain_code"] == "Z"
     assert settings["session.current_owner_repo_name"] == "daylily-tapdb"
     assert settings["session.current_username"] == "pytest"
     assert settings["search_path"] == "tapdb_unit"
-    assert s.statements[1][0] == "SELECT tapdb_assert_runtime_role()"
+    assert '"tapdb_unit".tapdb_assert_runtime_role()' in s.statements[0][0]
 
 
 def test_session_scope_commit_false_rolls_back(monkeypatch):

@@ -1042,8 +1042,10 @@ class _SearchSession:
     def __init__(self, mapping):
         self.mapping = mapping
         self.calls = []
+        self.models = []
 
     def query(self, model):
+        self.models.append(model)
         return _Query(self.mapping.get(model, []), self.calls)
 
 
@@ -1109,7 +1111,6 @@ def test_search_covers_all_sql_filters_record_types_and_cursor_guards():
         type_name="sequencing",
         subtype="short_read",
         tenant_id="tenant-one",
-        relationship_type="contains",
         limit=10,
     )
     assert {item["record_type"] for item in page["items"]} == {
@@ -1121,7 +1122,11 @@ def test_search_covers_all_sql_filters_record_types_and_cursor_guards():
     assert page["items"][2]["relationship_type"] == "contains"
     assert page["filters"]["name_like"] == "sample"
     assert page["filters"]["euid_like"] == "object"
-    assert len(session.calls) >= 25
+    assert session.models == [
+        generic_template,
+        generic_instance,
+        generic_instance_lineage,
+    ]
 
     template_cursor = search_objects(
         _SearchSession(
@@ -1131,11 +1136,33 @@ def test_search_covers_all_sql_filters_record_types_and_cursor_guards():
         record_type="template",
         limit=1,
     )["page"]["next_cursor"]
+    edge_session = _SearchSession(session.mapping)
+    edges = search_objects(
+        edge_session,
+        service_name="example-service",
+        relationship_type="contains",
+        cursor=template_cursor,
+    )
+    assert edge_session.models == [generic_instance_lineage]
+    assert [row["uid"] for row in edges["items"]] == [lineage.uid]
+    assert edges["filters"]["record_type"] == "all"
+    assert edges["filters"]["relationship_type"] == "contains"
+
+    incompatible = _SearchSession(session.mapping)
+    empty = search_objects(
+        incompatible,
+        service_name="example-service",
+        record_type="instance",
+        relationship_type="contains",
+    )
+    assert empty["page"] == {"limit": 25, "returned": 0, "next_cursor": None}
+    assert not incompatible.models
     with pytest.raises(ValueError, match="selected record_type"):
         search_objects(
-            session,
+            incompatible,
             service_name="example-service",
             record_type="instance",
+            relationship_type="contains",
             cursor=template_cursor,
         )
     invalid_kind = base64.urlsafe_b64encode(
@@ -1176,19 +1203,19 @@ def test_search_cursor_skips_completed_kinds_and_stops_after_full_page():
     )
     assert [item["uid"] for item in resumed["items"]] == [3]
 
-    full_first_kind = search_objects(
-        _SearchSession(
-            {
-                generic_template: [
-                    template,
-                    SimpleNamespace(**{**template.__dict__, "uid": 4}),
-                ],
-                generic_instance: [instance],
-            }
-        ),
-        service_name="example-service",
-        limit=1,
+    first_page = _SearchSession(
+        {
+            generic_template: [
+                template,
+                SimpleNamespace(**{**template.__dict__, "uid": 4}),
+            ],
+            generic_instance: [instance],
+        }
     )
+    full_first_kind = search_objects(
+        first_page, service_name="example-service", limit=1
+    )
+    assert first_page.models == [generic_template]
     assert full_first_kind["page"]["returned"] == 1
     assert full_first_kind["page"]["next_cursor"]
 

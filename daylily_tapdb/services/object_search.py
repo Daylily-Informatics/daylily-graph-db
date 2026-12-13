@@ -6,7 +6,7 @@ import base64
 import json
 from typing import Any
 
-from sqlalchemy import String, cast, or_
+from sqlalchemy import String, cast, func, or_
 from sqlalchemy.orm import aliased, load_only
 
 from daylily_tapdb.euid import binding_spec_version, exact_euid_key
@@ -134,8 +134,6 @@ def _apply_filters(
     if tenant_id:
         query = query.filter(cast(model.tenant_id, String) == tenant_id)
     if relationship_type:
-        if model is not generic_instance_lineage:
-            return query.filter(False)
         query = query.filter(model.relationship_type == relationship_type)
     if q:
         pattern = f"%{q}%"
@@ -150,6 +148,14 @@ def _apply_filters(
         ]
         if model is generic_instance_lineage:
             columns.append(model.relationship_type)
+        # PostgreSQL can reject a literal miss with one ILIKE before evaluating
+        # each field. concat_ws skips NULLs. A non-word control separator keeps
+        # case conversion local to each field and cannot occur in this pattern.
+        # Leave escapes, wildcards and Unicode patterns to the original search.
+        if q.isascii() and q.isprintable() and not any(c in q for c in "%_\\"):
+            candidate = func.concat_ws("\x1f", *columns, type_=String)
+            query = query.filter(candidate.ilike(pattern))
+        # Match the individual fields even when the candidate filter is used.
         query = query.filter(
             or_(*(cast(column, String).ilike(pattern) for column in columns))
         )
@@ -203,6 +209,13 @@ def search_objects(
 
     found: list[tuple[str, Any]] = []
     for kind in selected:
+        remaining = normalized_limit + 1 - len(found)
+        if remaining <= 0:
+            break
+        # A relationship filter can only match lineage. Keep the caller's
+        # selected kinds for cursor validation and the returned filter echo.
+        if filters["relationship_type"] and kind != "lineage":
+            continue
         kind_index = _KINDS.index(kind)
         if decoded and kind_index < cursor_kind_index:
             continue
@@ -243,9 +256,6 @@ def search_objects(
         )
         if decoded and kind_index == cursor_kind_index:
             query = query.filter(model.uid > cursor_uid)
-        remaining = normalized_limit + 1 - len(found)
-        if remaining <= 0:
-            break
         rows = query.order_by(model.uid.asc()).limit(remaining).all()
         found.extend((kind, row) for row in rows)
 

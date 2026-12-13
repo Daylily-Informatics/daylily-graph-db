@@ -490,8 +490,8 @@ def test_branch_campaign_context_install_only_runs_in_postgresql():
     assert sqlite.calls == []
     postgres = _Session("postgresql")
     runtime.apply_transaction_context(postgres, context)
-    assert len(postgres.calls) == 2
-    assert postgres.calls[-1][0] == "SELECT tapdb_assert_runtime_role()"
+    assert len(postgres.calls) == 1
+    assert '"unit".tapdb_assert_runtime_role()' in postgres.calls[0][0]
 
 
 def test_branch_campaign_runtime_connection_context_manager_returns_self():
