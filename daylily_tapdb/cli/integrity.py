@@ -1,14 +1,17 @@
 """Thin CLI for the shared native integrity operations."""
 
 from __future__ import annotations
+
 import json
 from pathlib import Path
+
 import typer
+
 from daylily_tapdb.cli.db import Environment, _tapdb_connection_for_env
 from daylily_tapdb.security_context import Attribution, invocation_attribution
 from daylily_tapdb.services.integrity_operations import (
-    execute_integrity_operation,
     WRITE_OPERATIONS,
+    execute_integrity_operation,
 )
 
 history_app = typer.Typer(
@@ -90,8 +93,8 @@ def adoption_plan(
     ),
 ):
     from daylily_tapdb.cli.db_config import get_db_config
-    from daylily_tapdb.runtime_principal import operator_session
     from daylily_tapdb.integrity_lifecycle import plan_adoption
+    from daylily_tapdb.runtime_principal import operator_session
 
     if not output.is_absolute() or output.exists():
         raise typer.BadParameter("--output must be a new absolute receipt path")
@@ -118,6 +121,7 @@ def adoption_apply(
     apply: bool = typer.Option(False, "--apply"),
 ):
     from cli_core_yo.runtime import get_context
+
     from daylily_tapdb.cli.db_config import get_db_config
     from daylily_tapdb.integrity_lifecycle import adopt_integrity
 

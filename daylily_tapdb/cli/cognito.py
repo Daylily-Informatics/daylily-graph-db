@@ -411,7 +411,7 @@ def cognito_setup(
     ),
 ) -> None:
     """Create/reuse Cognito pool via daycog and bind pool ID into tapdb config."""
-    cfg = get_db_config()
+    get_db_config()
     if not region or not profile:
         raise RuntimeError("--region and --profile are required for TAPDB Cognito setup")
     configured_port, _ = _resolve_expected_ui_port()
@@ -572,7 +572,7 @@ def cognito_setup_with_google(
     ),
 ) -> None:
     """Create/reuse Cognito pool+app and configure Google IdP; bind pool ID."""
-    cfg = get_db_config()
+    get_db_config()
     if not region or not profile:
         raise RuntimeError("--region and --profile are required for TAPDB Cognito setup")
     configured_port, _ = _resolve_expected_ui_port()

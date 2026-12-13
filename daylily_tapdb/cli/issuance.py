@@ -22,7 +22,11 @@ def claim_external_reference_prefix(
     prefix: str = typer.Option(..., "--prefix", help="Exact prefix granted by this domain holder"),
 ) -> None:
     """Register the exact issuer in the configured writable Meridian holder registry."""
-    from daylily_tapdb.issuance import IssuanceProfile, claim_issuer_prefix, profile_from_config
+    from daylily_tapdb.issuance import (
+        IssuanceProfile,
+        claim_issuer_prefix,
+        profile_from_config,
+    )
 
     try:
         actor = invocation_attribution()

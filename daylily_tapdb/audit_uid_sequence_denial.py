@@ -9,7 +9,11 @@ from typing import Any, Mapping, Sequence
 
 from sqlalchemy import text
 
-from daylily_tapdb.identity_inventory import quote_identifier, seal_receipt, validate_receipt
+from daylily_tapdb.identity_inventory import (
+    quote_identifier,
+    seal_receipt,
+    validate_receipt,
+)
 
 VERSION = "tapdb-audit-uid-sequence-denial/v1"
 

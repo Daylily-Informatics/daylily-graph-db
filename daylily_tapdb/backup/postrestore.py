@@ -506,7 +506,7 @@ def check_representative_objects(session: Any, manifest: BackupManifest) -> Chec
     Only samples from object-addressable tables are required to resolve; the
     rest are counted and reported, not failed.
     """
-    from daylily_tapdb.services.object_operations import get_object, ObjectSelector
+    from daylily_tapdb.services.object_operations import ObjectSelector, get_object
 
     samples = manifest.representative_objects[:SAMPLE_LIMIT]
     if not samples:

@@ -812,6 +812,7 @@ def finalize_sequence_allocation(
     linkage for recovery readers while recording the actual final inventory.
     """
     from uuid import UUID
+
     from daylily_tapdb.backup.receipts import Actor, write_receipt
     from daylily_tapdb.sequence_fence import read_fence_history
 

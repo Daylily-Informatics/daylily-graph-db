@@ -16,8 +16,8 @@ import uuid
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from functools import lru_cache
-from itertools import batched
 from importlib.resources import files
+from itertools import batched
 from typing import Any, Literal, Sequence, TypeAlias, cast
 from urllib.parse import urlsplit
 
@@ -331,6 +331,7 @@ def _canonical_template_definition(subtype: str) -> dict[str, Any]:
 
 def _is_exact_xrf_template(template: Any, subtype: str) -> bool:
     from sqlalchemy.orm import object_session
+
     from daylily_tapdb.issuance import profile_for_session
 
     profile = profile_for_session(object_session(template))
@@ -893,7 +894,11 @@ class ExternalReferenceService:
         Consumers may validate their own binding cardinality under these locks.
         TapDB does not impose tube-specific cardinalities on generic references.
         """
-        from daylily_tapdb.revisions import lock_records, require_revision, RevisionConflict
+        from daylily_tapdb.revisions import (
+            RevisionConflict,
+            lock_records,
+            require_revision,
+        )
         self._require_source(source)
         reference=self._claim_reference(source,spec.target,prepare_only=True)
         lock_records(self.session,[source,reference])
@@ -1044,7 +1049,9 @@ class ExternalReferenceService:
         representation of the remotely owned physical object.
         """
         from hashlib import sha256
+
         from sqlalchemy import text
+
         from daylily_tapdb.revisions import lock_records, require_revision
         domain, tenant, attribution = self.session.execute(text(
             "SELECT tapdb_current_domain_code(), tapdb_current_tenant_id(), tapdb_current_attribution()"
@@ -1112,7 +1119,11 @@ class ExternalReferenceService:
             "deactivation_provenance",
             max_length=2048,
         )
-        from daylily_tapdb.revisions import lock_records, require_revision, RevisionConflict
+        from daylily_tapdb.revisions import (
+            RevisionConflict,
+            lock_records,
+            require_revision,
+        )
         reference = self._find_reference(target)
         lock_records(self.session, [source,reference] if reference is not None else [source])
         require_revision(source,expected_source_revision)
@@ -1171,7 +1182,11 @@ class ExternalReferenceService:
             raise ValueError("desired must be a sequence of ExternalLinkSpec values")
         if len(desired) > 500:
             raise ValueError("desired may contain at most 500 links")
-        from daylily_tapdb.revisions import lock_records, require_revision, RevisionConflict
+        from daylily_tapdb.revisions import (
+            RevisionConflict,
+            lock_records,
+            require_revision,
+        )
         self._require_source(source)
         references=[self._claim_reference(source,spec.target,prepare_only=True) for spec in desired]
         existing=self.session.query(generic_instance_lineage).filter_by(parent_instance_uid=source.uid,is_deleted=False).all()

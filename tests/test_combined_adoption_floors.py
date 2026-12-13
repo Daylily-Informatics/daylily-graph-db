@@ -5,10 +5,10 @@ from types import SimpleNamespace
 
 import pytest
 
-from daylily_tapdb.identity_inventory import seal_receipt
 from daylily_tapdb import adoption_allocators, integrity_lifecycle, sequences
 from daylily_tapdb.backup.receipts import Actor, read_receipts, write_receipt
 from daylily_tapdb.backup.recovery import retained_recovery_state
+from daylily_tapdb.identity_inventory import seal_receipt
 
 
 def inventory(*, last=8, called=False, assigned=None, cache=1, maximum=101):
@@ -297,9 +297,10 @@ def test_adoption_commits_once_before_outcome_and_never_releases_failure(monkeyp
                         lambda *_, **__: events.append("acquire") or {"sha256": "b" * 64})
     monkeypatch.setattr(sequences, "record_sequence_advance_outcome", record)
     monkeypatch.setattr(sequences, "release_database_writer_fence", lambda *_, **__: events.append("release"))
-    invoke = lambda: integrity_lifecycle.adopt_integrity(
-        {"database": "fixture", "operator_user": "operator"}, {"database": "control"},
-        plan=plan, receipts_dir=tmp_path)
+    def invoke():
+        return integrity_lifecycle.adopt_integrity(
+            {"database": "fixture", "operator_user": "operator"}, {"database": "control"},
+            plan=plan, receipts_dir=tmp_path)
     if failure:
         with pytest.raises((RuntimeError, OSError)):
             invoke()

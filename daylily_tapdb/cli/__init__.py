@@ -322,7 +322,11 @@ def build_app():
             _reset()
         except Exception:
             pass
-        from daylily_tapdb.security_context import Attribution, set_invocation_attribution, reset_invocation_attribution
+        from daylily_tapdb.security_context import (
+            Attribution,
+            reset_invocation_attribution,
+            set_invocation_attribution,
+        )
         envelope = Attribution(**json.loads(attribution.read_text())) if attribution else None
         attribution_token = set_invocation_attribution(envelope)
         ctx.call_on_close(lambda: reset_invocation_attribution(attribution_token))
@@ -358,7 +362,7 @@ def build_app():
     app.add_typer(cognito_app, name="cognito")
     app.add_typer(templates_app, name="templates")
     app.add_typer(objects_app, name="objects")
-    from daylily_tapdb.cli.integrity import history_app, references_app, adoption_app
+    from daylily_tapdb.cli.integrity import adoption_app, history_app, references_app
     app.add_typer(history_app, name="history")
     app.add_typer(references_app, name="references")
     app.add_typer(adoption_app, name="integrity-adopt")

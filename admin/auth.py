@@ -134,6 +134,7 @@ def _resolve_shared_auth_user(request: Request) -> Optional[dict]:
     user = get_user_by_username(email)
     if not user:
         from uuid import uuid4
+
         from daylily_tapdb.cli.db_config import get_db_config
         from daylily_tapdb.security_context import Attribution
         if not bloom_user.get("actor_issuer") or not bloom_user.get("actor_subject"):
@@ -277,7 +278,9 @@ def respond_to_new_password_challenge(
     username_or_email: str, new_password: str, challenge_session: str
 ) -> dict:
     """Complete Cognito NEW_PASSWORD_REQUIRED challenge."""
-    from daylily_auth_cognito.admin.passwords import respond_to_new_password_challenge as respond
+    from daylily_auth_cognito.admin.passwords import (
+        respond_to_new_password_challenge as respond,
+    )
 
     return respond(
         get_cognito_admin_client(),

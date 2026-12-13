@@ -6,8 +6,6 @@ no commit, identity allocation repair, scope inference, or application fallback 
 
 from __future__ import annotations
 
-from daylily_tapdb.issuance import profile_for_session
-
 import hashlib
 import json
 import os
@@ -23,7 +21,12 @@ from sqlalchemy import select, text
 
 from daylily_tapdb.euid import validate_euid
 from daylily_tapdb.external_references import ExternalReferenceService
-from daylily_tapdb.factory.instance import IdentityClaimOutcome, IdentityScope, InstanceFactory
+from daylily_tapdb.factory.instance import (
+    IdentityClaimOutcome,
+    IdentityScope,
+    InstanceFactory,
+)
+from daylily_tapdb.issuance import profile_for_session
 from daylily_tapdb.models.instance import generic_instance
 from daylily_tapdb.models.lineage import generic_instance_lineage
 from daylily_tapdb.models.template import generic_template

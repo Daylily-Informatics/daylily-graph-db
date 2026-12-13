@@ -54,16 +54,16 @@ def test_takeover_plan_seals_mode_and_apply_restores_it_before_mutation(
     assert plan.get("inventory_mode") == (MODE if compact else None)
     assert plan["inventory_limits"] == target["inventory_limits"]
 
-    class BeforeMutation(Exception):
+    class BeforeMutationError(Exception):
         pass
 
     def replan(*args, **kwargs):
         assert kwargs["target"].get("inventory_mode") == (MODE if compact else None)
         assert kwargs["target"]["inventory_limits"] == target["inventory_limits"]
-        raise BeforeMutation
+        raise BeforeMutationError
 
     monkeypatch.setattr(fence, "build_writer_fence_takeover_plan", replan)
-    with pytest.raises(BeforeMutation):
+    with pytest.raises(BeforeMutationError):
         fence.apply_writer_fence_takeover(
             control, plan, receipts_dir=tmp_path,
             target_connection_factory=lambda: pytest.fail("No target connection allowed"),

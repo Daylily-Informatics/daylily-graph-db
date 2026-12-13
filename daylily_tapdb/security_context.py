@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
-import uuid
 import json
+import uuid
 from collections.abc import Mapping
 from contextvars import ContextVar
-from dataclasses import dataclass, asdict
+from dataclasses import asdict, dataclass
 from typing import Any
 
 from sqlalchemy import text
@@ -92,7 +92,7 @@ def invocation_attribution() -> Attribution | None:
     explicit = _invocation_attribution.get()
     if explicit is not None:
         return explicit
-    from cli_core_yo.runtime import get_context, ContextNotInitializedError
+    from cli_core_yo.runtime import ContextNotInitializedError, get_context
     try:
         runtime = get_context()
     except ContextNotInitializedError:

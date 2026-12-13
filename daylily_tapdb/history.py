@@ -22,7 +22,7 @@ from daylily_tapdb.external_references import _is_xrf_coordinates
 from daylily_tapdb.factory import IdentityScope, InstanceFactory
 from daylily_tapdb.models.instance import generic_instance
 from daylily_tapdb.models.lineage import generic_instance_lineage
-from daylily_tapdb.revisions import lock_records, require_revision, apply_guarded_fields
+from daylily_tapdb.revisions import apply_guarded_fields, lock_records, require_revision
 from daylily_tapdb.services.object_operations import ObjectSelector, resolve_object
 from daylily_tapdb.templates.manager import TemplateManager
 

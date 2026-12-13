@@ -9,7 +9,11 @@ import pytest
 
 from daylily_tapdb.security_context import configured_graph_tenant_scope
 from daylily_tapdb.services.scope_corrections import (
-    CONTRACT, _sha, _validate_inventory, _validate_plan, validate_request,
+    CONTRACT,
+    _sha,
+    _validate_inventory,
+    _validate_plan,
+    validate_request,
 )
 
 

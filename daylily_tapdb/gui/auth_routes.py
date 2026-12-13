@@ -201,8 +201,9 @@ def _resolve_oauth_user_profile(
 
 def _cognito_attribution(subject: str):
     from uuid import uuid4
-    from daylily_tapdb.security_context import Attribution
+
     from daylily_tapdb.cli.db_config import get_db_config
+    from daylily_tapdb.security_context import Attribution
     pool=resolve_tapdb_pool_config()
     cfg=get_db_config()
     return Attribution("human", f"cognito:{pool.pool_id}", subject,

@@ -16,12 +16,20 @@ from daylily_tapdb.governance import GovernanceContext
 from daylily_tapdb.identity_inventory import physical_target
 from daylily_tapdb.issuance import IssuanceProfile, profile_from_config
 from daylily_tapdb.runtime_principal import (
-    RuntimePrincipalError, _ident, _seal, _target, _write_receipt,
-    grant_proven_runtime_sequences, operator_connection,
+    RuntimePrincipalError,
+    _ident,
+    _seal,
+    _target,
+    _write_receipt,
+    grant_proven_runtime_sequences,
+    operator_connection,
 )
 from daylily_tapdb.schema_inventory import find_schema_root
 from daylily_tapdb.security_context import (
-    Attribution, TapdbTransactionContext, apply_transaction_context, assert_operator_role,
+    Attribution,
+    TapdbTransactionContext,
+    apply_transaction_context,
+    assert_operator_role,
 )
 from daylily_tapdb.sequences import ensure_instance_prefix_sequence
 

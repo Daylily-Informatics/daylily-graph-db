@@ -8,8 +8,8 @@ nextval, provisions a generator, changes an owner, or reads object properties.
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
 from collections import defaultdict
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 

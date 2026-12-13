@@ -3,17 +3,18 @@
 from __future__ import annotations
 
 from uuid import uuid4
+
 import pytest
 from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
 from typer.testing import CliRunner
 
-from daylily_tapdb.cli import app
-from daylily_tapdb.cli.context import set_cli_context, clear_cli_context
-from daylily_tapdb.connection import TAPDBConnection
-from daylily_tapdb.security_context import Attribution
 from daylily_tapdb.audit import query_audit_trail
+from daylily_tapdb.cli import app
+from daylily_tapdb.cli.context import clear_cli_context, set_cli_context
+from daylily_tapdb.connection import TAPDBConnection
 from daylily_tapdb.factory import InstanceFactory
+from daylily_tapdb.security_context import Attribution
 from daylily_tapdb.templates.manager import TemplateManager
 
 
@@ -148,8 +149,8 @@ def test_history_boundaries_and_rollback(db):
 
 def test_stale_correction_and_durable_retry(db):
     from dataclasses import replace
-    from daylily_tapdb.history import HistoryService, HistoryError
-    from daylily_tapdb.models.instance import generic_instance
+
+    from daylily_tapdb.history import HistoryError, HistoryService
 
     attr = replace(context(), correction_reason="Qualification correction")
     with connection(db) as conn, conn.session_scope(commit=True) as s:
@@ -183,8 +184,8 @@ def test_stale_correction_and_durable_retry(db):
 
 def test_independent_reference_and_annotation(db):
     from daylily_tapdb.external_references import (
-        ExternalReferenceService,
         ExternalIdentifierTarget,
+        ExternalReferenceService,
     )
 
     target = ExternalIdentifierTarget(
@@ -291,12 +292,13 @@ def test_uid_collisions_resolve_correct_table(db):
 def test_api_cli_python_read_parity(db):
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
+
+    from daylily_tapdb.external_references import (
+        ExternalIdentifierTarget,
+        ExternalReferenceService,
+    )
     from daylily_tapdb.gui.integrity import integrity_router
     from daylily_tapdb.web.runtime import _bundles
-    from daylily_tapdb.external_references import (
-        ExternalReferenceService,
-        ExternalIdentifierTarget,
-    )
 
     value = str(uuid4())
     payload = {
@@ -345,8 +347,8 @@ def test_api_cli_python_read_parity(db):
 
 def test_repeated_adoption_is_rejected(db, tmp_path):
     from daylily_tapdb.cli.db_config import get_db_config
-    from daylily_tapdb.runtime_principal import operator_session
     from daylily_tapdb.integrity_lifecycle import plan_adoption
+    from daylily_tapdb.runtime_principal import operator_session
 
     cfg = get_db_config(config_path=str(db["config_path"]))
     with operator_session(cfg) as conn:
@@ -357,11 +359,12 @@ def test_repeated_adoption_is_rejected(db, tmp_path):
 
 def test_reference_claims_serialize_and_edges_reject_stale(db):
     from concurrent.futures import ThreadPoolExecutor
-    from datetime import datetime, UTC
+    from datetime import UTC, datetime
+
     from daylily_tapdb.external_references import (
-        ExternalReferenceService,
         ExternalIdentifierTarget,
         ExternalLinkSpec,
+        ExternalReferenceService,
     )
     from daylily_tapdb.models.instance import generic_instance
     from daylily_tapdb.revisions import RevisionConflict
@@ -454,8 +457,8 @@ def test_historical_graph_keeps_cycle_and_is_local(db):
 
 
 def test_stale_object_write_fails_without_lost_change(db):
-    from daylily_tapdb.services.object_operations import update_object, ObjectSelector
     from daylily_tapdb.revisions import RevisionConflict
+    from daylily_tapdb.services.object_operations import ObjectSelector, update_object
 
     with connection(db) as conn, conn.session_scope(commit=True) as s:
         obj = create(s)
@@ -486,7 +489,7 @@ def test_stale_object_write_fails_without_lost_change(db):
 
 def test_real_backup_restore_preserves_history_and_changes_epoch(db, tmp_path):
     from daylily_tapdb.backup import service, verify
-    from daylily_tapdb.cli.db_config import get_db_config, get_backup_settings
+    from daylily_tapdb.cli.db_config import get_backup_settings, get_db_config
     from daylily_tapdb.runtime_principal import operator_session
 
     cfg = dict(get_db_config(config_path=str(db["config_path"])))
@@ -494,7 +497,7 @@ def test_real_backup_restore_preserves_history_and_changes_epoch(db, tmp_path):
     settings.update(
         config_dir=str(tmp_path), storage_uri=f'file://{tmp_path / "store"}'
     )
-    from daylily_tapdb.history import HistoryService, HistoryError
+    from daylily_tapdb.history import HistoryError, HistoryService
 
     with connection(db) as runtime, runtime.session_scope(commit=True) as session:
         history_identity = create(session, "restored historical object").euid
@@ -533,6 +536,7 @@ def test_real_backup_restore_preserves_history_and_changes_epoch(db, tmp_path):
         ).scalar_one()
         assert new_epoch != old_epoch
         from sqlalchemy.orm import Session
+
         from daylily_tapdb.integrity_lifecycle import _context
 
         _context(conn, restored, "inspect-restored-history")
@@ -575,17 +579,20 @@ def test_real_backup_restore_preserves_history_and_changes_epoch(db, tmp_path):
 
 
 def test_exact_10111_adoption_preserves_original_evidence(db, tmp_path):
-    import json, hashlib
+    import hashlib
+    import json
     from pathlib import Path
+
     from sqlalchemy import create_engine
     from sqlalchemy.pool import NullPool
+
     from daylily_tapdb.cli.db_config import get_db_config
-    from daylily_tapdb.runtime_principal import operator_session
     from daylily_tapdb.integrity_lifecycle import (
-        plan_adoption,
-        adopt_integrity,
         _context,
+        adopt_integrity,
+        plan_adoption,
     )
+    from daylily_tapdb.runtime_principal import operator_session
 
     assets = Path(__file__).parent / "fixtures" / "integrity_10111"
     manifest = json.loads((assets / "manifest.json").read_text())
@@ -732,9 +739,9 @@ def test_exact_10111_adoption_preserves_original_evidence(db, tmp_path):
 
 
 def test_inherited_audit_privileges_and_role_assumption_are_rejected(db):
+    from daylily_tapdb.audit_storage import audit_writer_role, enforce_audit_read_grants
     from daylily_tapdb.cli.db_config import get_db_config
     from daylily_tapdb.runtime_principal import operator_session
-    from daylily_tapdb.audit_storage import audit_writer_role, enforce_audit_read_grants
 
     cfg = get_db_config(config_path=str(db["config_path"]))
     schema = cfg["schema_name"]
@@ -803,10 +810,10 @@ def test_receipt_bound_legacy_audit_uid_revoke_preserves_trigger_audit(db, tmp_p
 
 
 def test_mandatory_audit_failure_rolls_back_domain_change(db):
-    from daylily_tapdb.cli.db_config import get_db_config
-    from daylily_tapdb.runtime_principal import operator_session
     from daylily_tapdb.audit_storage import audit_writer_role
+    from daylily_tapdb.cli.db_config import get_db_config
     from daylily_tapdb.models.instance import generic_instance
+    from daylily_tapdb.runtime_principal import operator_session
 
     cfg = get_db_config(config_path=str(db["config_path"]))
     schema = cfg["schema_name"]
@@ -832,6 +839,7 @@ def test_mandatory_audit_failure_rolls_back_domain_change(db):
 
 def test_correction_stale_plan_and_unrelated_work(db):
     from dataclasses import replace
+
     from daylily_tapdb.history import HistoryService
     from daylily_tapdb.models.instance import generic_instance
     from daylily_tapdb.revisions import RevisionConflict
@@ -880,12 +888,12 @@ def test_correction_stale_plan_and_unrelated_work(db):
 
 def test_tenant_references_history_and_scope_cannot_leak(db, tmp_path):
     from daylily_tapdb.cli.db_config import get_db_config
-    from daylily_tapdb.runtime_principal import operator_session, bind_runtime_principal
     from daylily_tapdb.external_references import (
-        ExternalReferenceService,
         ExternalIdentifierTarget,
+        ExternalReferenceService,
     )
     from daylily_tapdb.history import HistoryService
+    from daylily_tapdb.runtime_principal import bind_runtime_principal, operator_session
 
     configs = []
     for i in range(2):
@@ -957,12 +965,13 @@ def test_tenant_references_history_and_scope_cannot_leak(db, tmp_path):
 
 def test_competing_owner_bindings_are_serialized(db):
     from concurrent.futures import ThreadPoolExecutor
-    from datetime import datetime, UTC
+    from datetime import UTC, datetime
+
     from daylily_tapdb.external_references import (
-        ExternalReferenceService,
         ExternalIdentifierTarget,
-        TapDBObjectTarget,
         ExternalLinkSpec,
+        ExternalReferenceService,
+        TapDBObjectTarget,
     )
     from daylily_tapdb.models.instance import generic_instance
     from daylily_tapdb.models.lineage import generic_instance_lineage
@@ -1025,8 +1034,10 @@ def test_competing_owner_bindings_are_serialized(db):
 def test_cli_api_writes_and_read_only_counts(db, tmp_path):
     import json
     from dataclasses import asdict
+
     from fastapi import FastAPI, HTTPException
     from fastapi.testclient import TestClient
+
     from daylily_tapdb.gui.integrity import integrity_router
     from daylily_tapdb.web.runtime import _bundles
 
@@ -1086,7 +1097,8 @@ def test_cli_api_writes_and_read_only_counts(db, tmp_path):
     payload.write_text(json.dumps(target))
     attr = tmp_path / "attribution.json"
     attr.write_text(json.dumps(asdict(context())))
-    import subprocess, sys
+    import subprocess
+    import sys
 
     result = subprocess.run(
         [
@@ -1142,8 +1154,8 @@ def test_runtime_cannot_disable_protections_or_truncate_domain(db):
 def test_catalog_drift_rejects_disabled_audit_trigger(db, tmp_path):
     from daylily_tapdb.cli.db_config import get_db_config
     from daylily_tapdb.runtime_principal import (
-        operator_session,
         build_runtime_principal_binding_plan,
+        operator_session,
     )
 
     cfg = get_db_config(config_path=str(db["config_path"]))
@@ -1158,9 +1170,11 @@ def test_catalog_drift_rejects_disabled_audit_trigger(db, tmp_path):
 
 
 def test_attribution_envelope_and_malformed_boundary_fail_explicitly(db):
+    import base64
+    import json
     from dataclasses import asdict
-    from daylily_tapdb.history import HistoryService, HistoryError
-    import base64, json
+
+    from daylily_tapdb.history import HistoryError, HistoryService
 
     for fields in [
         {"version": True},
@@ -1230,9 +1244,10 @@ def test_read_only_audit_pagination_and_attribution_filter(db):
 
 def test_host_identity_is_not_inferred_from_foreign_uid(db):
     from types import SimpleNamespace
+
+    from daylily_tapdb.cli.db_config import get_db_config
     from daylily_tapdb.gui.integrity import authenticated_attribution
     from daylily_tapdb.web.bridge import normalize_host_user
-    from daylily_tapdb.cli.db_config import get_db_config
 
     conn = SimpleNamespace(
         _bundle=SimpleNamespace(cfg=get_db_config(config_path=str(db["config_path"])))
@@ -1257,11 +1272,12 @@ def test_host_identity_is_not_inferred_from_foreign_uid(db):
 
 
 def test_reference_reconcile_retains_identity_and_authority(db):
-    from datetime import datetime, UTC
+    from datetime import UTC, datetime
+
     from daylily_tapdb.external_references import (
-        ExternalReferenceService,
         ExternalIdentifierTarget,
         ExternalLinkSpec,
+        ExternalReferenceService,
     )
     from daylily_tapdb.revisions import RevisionConflict
 
@@ -1316,12 +1332,13 @@ def test_reference_reconcile_retains_identity_and_authority(db):
 
 def test_annotation_authority_and_revision_are_enforced(db):
     from dataclasses import replace
+
     from daylily_tapdb.external_references import (
-        ExternalReferenceService,
         ExternalIdentifierTarget,
+        ExternalReferenceService,
     )
-    from daylily_tapdb.revisions import RevisionConflict
     from daylily_tapdb.models.instance import generic_instance
+    from daylily_tapdb.revisions import RevisionConflict
 
     target = ExternalIdentifierTarget(
         namespace="qualification",
@@ -1383,6 +1400,7 @@ def test_historical_missing_seed_is_not_claimed_complete(db):
 def test_authenticated_api_correction_and_conflict_parity(db):
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
+
     from daylily_tapdb.gui.integrity import integrity_router
     from daylily_tapdb.web.runtime import _bundles
 
@@ -1465,16 +1483,17 @@ def test_offline_reads_do_not_load_correction_plugins(db, monkeypatch):
 
 
 def test_lineage_correction_rejects_intervening_endpoint_change(db):
-    from daylily_tapdb.models.instance import generic_instance
     from dataclasses import replace
-    from datetime import datetime, UTC
-    from daylily_tapdb.history import HistoryService
-    from daylily_tapdb.revisions import RevisionConflict
+    from datetime import UTC, datetime
+
     from daylily_tapdb.external_references import (
-        ExternalReferenceService,
         ExternalIdentifierTarget,
         ExternalLinkSpec,
+        ExternalReferenceService,
     )
+    from daylily_tapdb.history import HistoryService
+    from daylily_tapdb.models.instance import generic_instance
+    from daylily_tapdb.revisions import RevisionConflict
 
     target = ExternalIdentifierTarget(
         namespace="qualification",

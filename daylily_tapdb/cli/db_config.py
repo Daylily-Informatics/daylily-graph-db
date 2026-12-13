@@ -18,12 +18,12 @@ from daylily_tapdb.cli.context import (
     active_config_path,
     resolve_context,
 )
-from daylily_tapdb.issuance import IssuanceProfile
 from daylily_tapdb.governance import (
     GovernanceAuthorization,
     GovernanceContext,
     normalize_owner_repo_name,
 )
+from daylily_tapdb.issuance import IssuanceProfile
 
 DEFAULT_CONFIG_FILENAME = CONFIG_FILENAME
 DEFAULT_TAPDB_POSTGRES_PORT = "5533"

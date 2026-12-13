@@ -2,25 +2,32 @@
 
 from __future__ import annotations
 
+import re
 from collections import Counter
 from pathlib import Path
-import re
-from typing import Any, Mapping
+from typing import Any
 
 from sqlalchemy import text
-from daylily_tapdb.issuance import profile_from_config
 
 from daylily_tapdb.backup.receipts import validate_receipts_directory
 from daylily_tapdb.backup.recovery import (
-    recovery_family_state, require_family_member, require_retained_definitions,
-    retained_recovery_state, validate_recovery_family,
+    recovery_family_state,
+    require_family_member,
+    require_retained_definitions,
+    retained_recovery_state,
+    validate_recovery_family,
 )
 from daylily_tapdb.identity_inventory import (
-    catalog_capture_context, catalog_columns, quote_identifier, seal_receipt,
+    catalog_capture_context,
+    catalog_columns,
+    quote_identifier,
+    seal_receipt,
 )
+from daylily_tapdb.issuance import profile_from_config
 from daylily_tapdb.sequence_fence import active_epoch, read_fence_history
 from daylily_tapdb.sequences import (
-    SequenceProtectionError, build_sequence_advance_plan,
+    SequenceProtectionError,
+    build_sequence_advance_plan,
     build_sequence_allocation_reservation,
 )
 

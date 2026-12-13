@@ -7,12 +7,25 @@ from typing import Any, Mapping, Sequence
 
 from daylily_tapdb.backup.receipts import OPERATION_CREATE, read_receipts
 from daylily_tapdb.backup.recovery import (
-    inventory_floors, recovery_family_state, require_family_member, validate_recovery_family,
+    inventory_floors,
+    recovery_family_state,
+    require_family_member,
+    validate_recovery_family,
 )
 from daylily_tapdb.backup.source_contract import validate_source_contract
-from daylily_tapdb.identity_inventory import content_hash, seal_receipt, validate_receipt, validate_target
+from daylily_tapdb.identity_inventory import (
+    content_hash,
+    seal_receipt,
+    validate_receipt,
+    validate_target,
+)
 from daylily_tapdb.sequence_fence import (
-    FENCE_VERSION, TAKEOVER_VERSION, active_epoch, journal, read_fence_history, retained_floors,
+    FENCE_VERSION,
+    TAKEOVER_VERSION,
+    active_epoch,
+    journal,
+    read_fence_history,
+    retained_floors,
 )
 
 VERSION = "tapdb-retained-archive/v1"

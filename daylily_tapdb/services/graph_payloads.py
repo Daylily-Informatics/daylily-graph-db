@@ -11,20 +11,22 @@ from typing import Any
 from sqlalchemy import or_
 from sqlalchemy.orm import joinedload, load_only, selectinload
 
-from daylily_tapdb.models.instance import generic_instance
-from daylily_tapdb.models.lineage import generic_instance_lineage
-from daylily_tapdb.services.graph_errors import (
-    add_issue, prune_stopped_branches, relationship_error,
-    retain_acyclic_edges, stop_node,
-)
-
 from daylily_tapdb.external_references import (
-    ExternalReferenceContractError,
     OPAQUE_IDENTIFIER_TEMPLATE_CODE,
     TAPDB_OBJECT_TEMPLATE_CODE,
+    ExternalReferenceContractError,
     _is_xrf_coordinates,
     _project_outbound_external_references,
     _target_from_reference,
+)
+from daylily_tapdb.models.instance import generic_instance
+from daylily_tapdb.models.lineage import generic_instance_lineage
+from daylily_tapdb.services.graph_errors import (
+    add_issue,
+    prune_stopped_branches,
+    relationship_error,
+    retain_acyclic_edges,
+    stop_node,
 )
 
 

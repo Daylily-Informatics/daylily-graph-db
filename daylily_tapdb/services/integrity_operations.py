@@ -1,6 +1,7 @@
 """Shared typed operations for Python, CLI and authenticated HTTP adapters."""
 
 from __future__ import annotations
+
 from dataclasses import asdict
 from datetime import datetime
 from typing import Any
@@ -8,10 +9,10 @@ from uuid import UUID
 
 from daylily_tapdb.audit import query_audit_trail
 from daylily_tapdb.external_references import (
-    ExternalReferenceService,
     ExternalIdentifierTarget,
-    TapDBObjectTarget,
     ExternalLinkSpec,
+    ExternalReferenceService,
+    TapDBObjectTarget,
 )
 from daylily_tapdb.history import HistoryService
 from daylily_tapdb.services.object_operations import ObjectSelector, resolve_object

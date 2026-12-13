@@ -18,7 +18,11 @@ from typing import Any, Iterable, Literal, Mapping
 
 from sqlalchemy import select, tuple_
 
-from daylily_tapdb.governance import GovernanceAuthorization, GovernanceContext, assert_registered_domain
+from daylily_tapdb.governance import (
+    GovernanceAuthorization,
+    GovernanceContext,
+    assert_registered_domain,
+)
 from daylily_tapdb.issuance import IssuanceProfile
 from daylily_tapdb.models.template import generic_template
 from daylily_tapdb.templates.loader import find_tapdb_core_config_dir, seed_templates

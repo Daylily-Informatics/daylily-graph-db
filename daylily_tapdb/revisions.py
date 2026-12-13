@@ -1,13 +1,14 @@
 """Shared row locks and compare-and-set preconditions for native writers."""
 
 from __future__ import annotations
+
 from typing import Any
 
 from daylily_tapdb.models.instance import generic_instance
 from daylily_tapdb.models.lineage import generic_instance_lineage
 
 
-class RevisionConflict(ValueError):
+class RevisionConflict(ValueError):  # noqa: N818 - published exception caught by client applications
     """The caller must reread and explicitly reconcile its stale proposal."""
 
 

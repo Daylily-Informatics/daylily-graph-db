@@ -86,7 +86,10 @@ class AuditDigest:
 
 
 def capture(connection, *, schema: str, entry: dict, limits, processed_rows: int, receipt_bytes: int) -> dict:
-    from daylily_tapdb.identity_inventory import InventoryLimitExceededError, quote_identifier
+    from daylily_tapdb.identity_inventory import (
+        InventoryLimitExceededError,
+        quote_identifier,
+    )
     columns = {c['name']: c for c in entry['columns']}
     if (entry['kind'] != 'r' or entry['is_partition'] or entry['primary_key'] != ['uid']
             or columns.get('uid', {}).get('data_type') != 'bigint'

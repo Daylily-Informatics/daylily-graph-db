@@ -22,7 +22,6 @@ from daylily_tapdb.governance import (
 )
 from daylily_tapdb.templates import loader, repository
 
-
 DOMAIN_METADATA = {
     "M": {
         "name": "LSMC",

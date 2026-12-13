@@ -1,17 +1,25 @@
 """Small pure contract checks; no database, network or container dependency."""
+import json
 from copy import deepcopy
 from dataclasses import asdict
-import json
 from pathlib import Path
 
 import pytest
 
 from daylily_tapdb import audit_inventory as audit
 from daylily_tapdb.identity_inventory import (
-    IdentityInventoryError, InventoryLimits, canonical_json,
-    seal_receipt, verify_identity_inventory, with_inventory_limits,
+    IdentityInventoryError,
+    InventoryLimits,
+    canonical_json,
+    seal_receipt,
+    verify_identity_inventory,
+    with_inventory_limits,
 )
-from daylily_tapdb.migration_identity import _migration_assets, _migration_tables, _validate_scope_and_sequences
+from daylily_tapdb.migration_identity import (
+    _migration_assets,
+    _migration_tables,
+    _validate_scope_and_sequences,
+)
 
 
 def table(rows, *, final=False):
@@ -141,10 +149,14 @@ def test_only_exact_reviewed_expanded_asset_closure_is_admitted():
 def test_cli_source_current_postflight_and_recovery_keep_explicit_mode(monkeypatch, tmp_path):
     """Exercise real receipt plumbing; substitute only database/journal IO."""
     from types import SimpleNamespace
-    from daylily_tapdb import identity_inventory as identity, migration_identity as migration, sequences
+
+    from daylily_tapdb import identity_inventory as identity
+    from daylily_tapdb import migration_identity as migration
+    from daylily_tapdb import sequences
     from daylily_tapdb.backup import recovery, source_contract
     from daylily_tapdb.cli import identity as cli
-    from tests.test_recovery_floor import TARGET, inventory as sequence_fixture
+    from tests.test_recovery_floor import TARGET
+    from tests.test_recovery_floor import inventory as sequence_fixture
 
     seq = sequence_fixture()
     before = receipt(table(rows()))

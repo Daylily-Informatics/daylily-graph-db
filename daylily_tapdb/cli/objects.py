@@ -4,14 +4,14 @@ from __future__ import annotations
 
 import getpass
 import json
-from typing import Any
 from pathlib import Path
-from daylily_tapdb.security_context import Attribution, invocation_attribution
+from typing import Any
 
 import typer
 
 from daylily_tapdb.cli.db import Environment, _tapdb_connection_for_env
 from daylily_tapdb.cli.db_config import get_db_config
+from daylily_tapdb.security_context import Attribution, invocation_attribution
 from daylily_tapdb.services.object_operations import (
     ObjectSelector,
     get_object,
@@ -238,7 +238,10 @@ def scope_preview(
     receipt: str = typer.Option(..., "--receipt"),
 ) -> None:
     from daylily_tapdb.services.scope_corrections import (
-        load_scope_document, preview_scope_correction, validate_request, write_scope_document,
+        load_scope_document,
+        preview_scope_correction,
+        validate_request,
+        write_scope_document,
     )
 
     inputs = validate_request(load_scope_document(request))
@@ -258,7 +261,10 @@ def scope_apply(
     receipt: str = typer.Option(..., "--receipt"),
 ) -> None:
     from daylily_tapdb.services.scope_corrections import (
-        apply_scope_correction, load_scope_document, validate_request, write_scope_document,
+        apply_scope_correction,
+        load_scope_document,
+        validate_request,
+        write_scope_document,
     )
 
     if _dry_run_requested():
@@ -282,7 +288,10 @@ def scope_status(
     receipt: str = typer.Option(..., "--receipt"),
 ) -> None:
     from daylily_tapdb.services.scope_corrections import (
-        get_scope_correction_status, load_scope_document, validate_request, write_scope_document,
+        get_scope_correction_status,
+        load_scope_document,
+        validate_request,
+        write_scope_document,
     )
 
     document = load_scope_document(plan)

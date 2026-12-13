@@ -120,7 +120,11 @@ class AdminDBConnection:
         trans = session.begin()
         token = db_username_var.set(_audit_username_for_session(self.app_username))
         try:
-            from daylily_tapdb.security_context import TapdbTransactionContext, apply_transaction_context, invocation_attribution
+            from daylily_tapdb.security_context import (
+                TapdbTransactionContext,
+                apply_transaction_context,
+                invocation_attribution,
+            )
             cfg=self._bundle.cfg
             apply_transaction_context(session, TapdbTransactionContext(
                 config_identity=str(cfg["config_path"]), schema_name=self._bundle.schema_name,

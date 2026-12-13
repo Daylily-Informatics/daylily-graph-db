@@ -14,12 +14,12 @@ from daylily_tapdb.gui.integrity import authenticated_attribution
 from daylily_tapdb.revisions import RevisionConflict
 from daylily_tapdb.security_context import canonical_additional_tenant_ids
 from daylily_tapdb.services.saved_queries import (
+    VIEW_DEFINITION_CONTRACT,
     DefinitionModel,
     QueryDefinition,
     QueryExecutor,
     SavedQueryPrincipal,
     SavedQueryService,
-    VIEW_DEFINITION_CONTRACT,
     ViewDefinition,
     query_executors,
 )

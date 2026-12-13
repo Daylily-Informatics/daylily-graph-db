@@ -4,13 +4,13 @@ from __future__ import annotations
 
 import json
 import secrets
-from contextlib import asynccontextmanager
 from collections.abc import Mapping
+from contextlib import asynccontextmanager
 from dataclasses import asdict
 from pathlib import Path
 from typing import Any
-from uuid import UUID
 from urllib.parse import parse_qs, urlencode
+from uuid import UUID
 
 from fastapi import APIRouter, Depends, FastAPI, HTTPException, Query, Request
 from fastapi.encoders import jsonable_encoder
@@ -18,7 +18,6 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import (
     HTMLResponse,
     PlainTextResponse,
-    RedirectResponse,
     Response,
 )
 from jinja2 import ChoiceLoader, Environment, FileSystemLoader, select_autoescape
@@ -46,7 +45,6 @@ from daylily_tapdb import InstanceFactory, TemplateManager, __version__
 from daylily_tapdb.cli.context import set_cli_context
 from daylily_tapdb.cli.db_config import get_admin_settings, get_db_config
 from daylily_tapdb.euid import validate_euid
-from daylily_tapdb.factory.instance import _instance_model_for_template
 from daylily_tapdb.external_references import (
     OPAQUE_IDENTIFIER_TEMPLATE_CODE,
     TAPDB_OBJECT_TEMPLATE_CODE,
@@ -54,18 +52,19 @@ from daylily_tapdb.external_references import (
     _is_xrf_coordinates,
     _project_outbound_external_references,
 )
+from daylily_tapdb.factory.instance import _instance_model_for_template
 from daylily_tapdb.governance import GovernanceContext
-from daylily_tapdb.issuance import profile_from_config
 from daylily_tapdb.graph_contracts import (
     attach_v0_edge_metadata,
     describe_lineage_contract,
     is_strict_canonical_edge_type,
 )
-from daylily_tapdb.revisions import RevisionConflict, lock_records, require_revision
+from daylily_tapdb.issuance import profile_from_config
 from daylily_tapdb.models.audit import audit_log
 from daylily_tapdb.models.instance import generic_instance
 from daylily_tapdb.models.lineage import generic_instance_lineage
 from daylily_tapdb.models.template import generic_template
+from daylily_tapdb.revisions import RevisionConflict, lock_records, require_revision
 from daylily_tapdb.security_context import configured_graph_tenant_scope
 from daylily_tapdb.services.graph_payloads import (
     GraphLineageReader,
@@ -82,14 +81,16 @@ from daylily_tapdb.services.object_operations import (
 from daylily_tapdb.services.object_search import search_objects
 from daylily_tapdb.services.saved_queries import QueryExecutor, is_saved_definition
 from daylily_tapdb.templates.loader import ConfigIssue
-from daylily_tapdb.templates.runtime import (
-    RuntimeTemplatePack, TemplateExistsError, author_templates,
-)
 from daylily_tapdb.templates.repository import (
     export_repository_pack,
     import_repository_pack,
     repository_inventory,
     repository_pack_bytes,
+)
+from daylily_tapdb.templates.runtime import (
+    RuntimeTemplatePack,
+    TemplateExistsError,
+    author_templates,
 )
 from daylily_tapdb.validation.governance import (
     assess_evidence,

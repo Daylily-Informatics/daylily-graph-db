@@ -27,9 +27,9 @@ def fence_for_archive(
     try:
         from daylily_tapdb.backup.source_contract import validate_source_contract
         from daylily_tapdb.cli.db_config import get_db_config
+        from daylily_tapdb.identity_inventory import validate_target
         from daylily_tapdb.runtime_principal import operator_session
         from daylily_tapdb.sequence_fence import acquire_database_writer_fence
-        from daylily_tapdb.identity_inventory import validate_target
 
         cfg, target = _resolve()
         source = _read(source_contract)

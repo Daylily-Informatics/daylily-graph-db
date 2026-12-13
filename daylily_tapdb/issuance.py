@@ -215,7 +215,9 @@ def claim_issuer_prefix(cfg: Mapping[str, Any], prefix: str) -> None:
     from tempfile import NamedTemporaryFile
 
     from daylily_tapdb.governance import (
-        assert_registered_domain, load_prefix_ownership_registry, normalize_owner_repo_name,
+        assert_registered_domain,
+        load_prefix_ownership_registry,
+        normalize_owner_repo_name,
     )
 
     if not isinstance(prefix, str) or normalize_prefix(prefix) != prefix:
