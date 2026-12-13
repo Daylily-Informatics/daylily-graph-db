@@ -24,7 +24,7 @@
 Read [Upgrading to TapDB 15](docs/upgrading-to-15.md) before changing a dependency.
 This breaking release separates Meridian issuance policy from database ownership
 and tenant access. Read exact stored keys under their original declarations.
-The new dependency is `meridian-euid==2.0.1`. Its wire specification is `2.0.0`.
+The new dependency is `meridian-euid==2.0.2`. Its wire specification is `2.0.0`.
 Existing allocation profiles remain explicit. Installing the package never
 activates a new issuer or migrates a database.
 
@@ -124,8 +124,9 @@ Runnable examples live in the repository:
   an object through the public Python API and prints the EUID that TapDB
   actually persisted.
 
-The public [Meridian registry](https://github.com/lsmc-bio/meridian-registry)
-describes allocation policy. A public site entry alone cannot authorize an
+Meridian 2.0.2 references the public
+[registry release 0.3.0](https://github.com/lsmc-bio/meridian-registry/releases/tag/0.3.0).
+It describes allocation policy. A public site entry alone cannot authorize an
 application. Use the approved local snapshots and holder-granted assignments
 documented in the [upgrade guide](docs/upgrading-to-15.md).
 

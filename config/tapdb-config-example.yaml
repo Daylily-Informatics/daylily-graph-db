@@ -14,8 +14,8 @@ meta:
   issuance_profile:
     version: 1
     mode: canonical
-  # Local runtime registry fixture. Public domain-code allocation is governed by
-  # meridian-registry 0.1.1 through meridian-euid 1.0.0.
+  # The Meridian 2.0.2 registry reference is 0.3.0. Keep the approved local
+  # policy and ownership snapshots selected for this issuance profile.
   domain_registry_path: ~/.config/tapdb/domain_code_registry.json
   # Prefix claims remain domain-holder governed and are not centralized in
   # meridian-registry.

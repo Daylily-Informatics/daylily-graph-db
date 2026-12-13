@@ -1,12 +1,19 @@
 # Upgrading to TapDB 15
 
 TapDB 15.0.0 is a breaking Python and operator release for Python 3.12 or newer.
-It requires `meridian-euid==2.0.1`. That package implements specification
-`2.0.0`. Neither number is a registry revision. Installing the package alone
-leaves the database, allocation policy and every persisted identifier unchanged.
+It requires `meridian-euid==2.0.2`. The [package release](https://github.com/lsmc-bio/meridian-euid/releases/tag/2.0.2)
+updates the [registry reference to 0.3.0](https://github.com/lsmc-bio/meridian-registry/releases/tag/0.3.0).
+The codec, checksum and identifier grammar still follow specification `2.0.0`.
+Keep `spec_version` at `2.0.0` for that contract.
 
-The [2.0.1 migration guide](https://github.com/lsmc-bio/meridian-euid/blob/2.0.1/reference-implementations/python/README.md#moving-from-1x)
-and [2.0.0 Base23 vectors](https://github.com/lsmc-bio/meridian-euid/blob/2.0.1/test-vectors/base23-2.0.0.json)
+Keep the selected registry revision, local holder policy, assigned grants and
+existing issuance profiles. A reference update neither selects a snapshot
+nor activates reserved prefixes. The allocator SQL retains its original
+implementation reference. This dependency patch requires no database change
+and leaves persisted identifiers unchanged.
+
+The [2.0.2 migration guide](https://github.com/lsmc-bio/meridian-euid/blob/2.0.2/reference-implementations/python/README.md#moving-from-1x)
+and [2.0.0 Base23 vectors](https://github.com/lsmc-bio/meridian-euid/blob/2.0.2/test-vectors/base23-2.0.0.json)
 are the implementation references. Historical vector-set numbers describe
 test collections. They do not select the wire contract for an object.
 
@@ -51,7 +58,7 @@ RANGE and CHECK errors separately from lookup, denial and availability.
 
 Treat the check letter as a transcription aid. In historical v3 a swap of the
 last body symbol and the check can pass. With the hyphens fixed, the
-[2.0.0 checksum](https://github.com/lsmc-bio/meridian-euid/blob/2.0.1/SPEC.md)
+[2.0.0 checksum](https://github.com/lsmc-bio/meridian-euid/blob/2.0.2/SPEC.md)
 detects every swap of unequal letters through 24 printed bytes. At the
 25-byte maximum the first SITE letter and CHECK have equal weight and can
 trade places undetected. Always resolve the complete, unchanged text against

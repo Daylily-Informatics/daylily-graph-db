@@ -1232,7 +1232,7 @@ def test_runtime_payload_is_shared_shape_and_never_exposes_secrets(tmp_path: Pat
     assert payload["format"] == "tapdb.runtime-info/v1"
     assert payload["package"]["version"]
     assert payload["python"]["version"]
-    assert payload["meridian"]["version"] == "2.0.1"
+    assert payload["meridian"]["version"] == "2.0.2"
     assert set(payload) == {
         "format",
         "package",

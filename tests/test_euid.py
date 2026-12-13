@@ -90,7 +90,7 @@ def test_historical_declaration_is_reserved_for_native_bindings():
     with pytest.raises(ValueError, match="VERSION"):
         parse_euid(" malformed ", spec_version=None)
     with pytest.raises(ValueError, match="VERSION"):
-        format_euid(site="bad", app="bad", x=0, spec_version="2.0.1")
+        format_euid(site="bad", app="bad", x=0, spec_version="2.0.2")
 
 
 @pytest.mark.parametrize("version", ["1.0.1", "2.0.0"])

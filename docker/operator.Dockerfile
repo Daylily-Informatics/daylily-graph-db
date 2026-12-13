@@ -26,7 +26,7 @@ RUN SETUPTOOLS_SCM_PRETEND_VERSION_FOR_DAYLILY_TAPDB="${TAPDB_VERSION:?supply th
 
 LABEL org.opencontainers.image.source="https://github.com/Daylily-Informatics/daylily-tapdb" \
       org.opencontainers.image.version="${TAPDB_VERSION}" \
-      org.opencontainers.image.description="TapDB operator with Python 3.12.12, PostgreSQL 16.15 and meridian-euid 2.0.1"
+      org.opencontainers.image.description="TapDB operator with Python 3.12.12, PostgreSQL 16.15 and meridian-euid 2.0.2"
 
 USER tapdb-operator
 WORKDIR /home/tapdb-operator
