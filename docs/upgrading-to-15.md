@@ -188,6 +188,18 @@ runtime role in one statement. The query consumes all settings before
 calling the schema-qualified role assertion. Any failure aborts the
 transaction. Operators retain a separate authority check.
 
+Use the exact `euid` parameter of `search_objects` for a known key. A free-text
+`q` still searches within each eligible field and can visit every visible row.
+For printable ASCII terms without wildcards or escapes, PostgreSQL first
+tests the combined text and then checks the original fields on candidates.
+The field boundary, wildcard behavior and keyset cursor are preserved.
+Only lineage can match a relationship type.
+
+Repeated layout children share successful template and imported action
+lookups within the same transaction, owner, domain, tenant and sibling group.
+Each child still gets independent properties, action parameters, execution
+history, lineage and audit records. Creation and issuance order are unchanged.
+
 An exact natural-identity replay returns the original winner. A lifetime
 singleton that has been retired raises `SingletonRetiredError` with the
 original instance. Do not allocate a replacement on retry. Resolve an
@@ -248,6 +260,11 @@ result. The execution row records the winning outcome. Consumers still need
 idempotent handling for a repeated external delivery.
 
 ## Recovery and publication
+
+Inventory capture reuses canonical field encodings and processes ordered
+receipt hashes a row at a time. Restore shares repeated immutable text.
+The full evidence document still occupies memory. The existing receipt
+format, exact numeric evidence and configured inventory limits still apply.
 
 Continue using the native backup and restore procedures and the original
 receipt journal. A refused backup provides no restore point. Preserve the

@@ -1347,6 +1347,10 @@ def test_cli_migration_preflight_apply_and_second_run_noop(pg_instance, tmp_path
     import traceback
 
     from daylily_tapdb.cli import framework_app as app
+    from daylily_tapdb.runtime_catalog_contract import (
+        expression_tokens,
+        policy_expressions,
+    )
 
     engine = _migration_test_engine(
         pg_instance["operator_dsn"],
@@ -1394,6 +1398,15 @@ def test_cli_migration_preflight_apply_and_second_run_noop(pg_instance, tmp_path
         _set_operator_context(
             connection, pg_instance["schema_name"], "migration:test-preflight"
         )
+        # Reproduce 14.2.9's per-row tenant lookup. A fresh schema already
+        # has the optimized predicate and would hide a missing upgrade.
+        for table in ("generic_instance", "generic_instance_lineage"):
+            connection.exec_driver_sql(
+                f"ALTER POLICY {table}_scope_isolation ON {table} USING ("
+                "domain_code = (SELECT tapdb_current_domain_code()) AND "
+                "issuer_app_code = (SELECT tapdb_current_owner_repo_name()) AND "
+                "(tenant_id IS NULL OR tenant_id = ANY(tapdb_allowed_tenant_ids())))"
+            )
         # The released pre-15 schema has the audit history and no derived
         # endpoint columns. Keep the original revision intact through DDL.
         for table in ("audit_log", "tapdb_history_baseline"):
@@ -1503,6 +1516,23 @@ def test_cli_migration_preflight_apply_and_second_run_noop(pg_instance, tmp_path
                 "ORDER BY uid"
             )
         ).all()
+        connection.exec_driver_sql("SET LOCAL search_path TO pg_catalog")
+        expected = policy_expressions(pg_instance["schema_name"])
+        for table in ("generic_instance", "generic_instance_lineage"):
+            actual = connection.execute(
+                text(
+                    "SELECT qual, with_check FROM pg_policies "
+                    "WHERE schemaname=:schema AND tablename=:table AND policyname=:name"
+                ),
+                {
+                    "schema": pg_instance["schema_name"],
+                    "table": table,
+                    "name": f"{table}_scope_isolation",
+                },
+            ).one()
+            assert tuple(map(expression_tokens, actual)) == tuple(
+                map(expression_tokens, expected[table])
+            )
     assert after == before
     with engine.begin() as connection:
         _set_operator_context(
