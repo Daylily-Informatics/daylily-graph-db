@@ -29,6 +29,7 @@ def cfg(tmp_path: Path) -> dict[str, Any]:
         "schema_name": "tapdb_beta",
         "domain_code": "Z",
         "owner_repo_name": "daylily-tapdb",
+        "issuance_profile": {"version": 1, "mode": "canonical"},
         "config_path": str(tmp_path / "tapdb-config.yaml"),
         "domain_registry_path": str(tmp_path / "domains.json"),
         "prefix_ownership_registry_path": str(tmp_path / "prefixes.json"),

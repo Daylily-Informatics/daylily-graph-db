@@ -224,6 +224,7 @@ def offline_binding(tmp_path, monkeypatch):
         "database_name": "qualification",
         "domain_code": "Z",
         "owner_repo_name": "daylily-tapdb",
+        "issuance_profile": {"version": 1, "mode": "canonical"},
         "tenant_id": "",
         "allow_global_claims": False,
     }

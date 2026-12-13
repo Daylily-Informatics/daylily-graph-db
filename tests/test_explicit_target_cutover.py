@@ -48,6 +48,8 @@ def _init_explicit_config(tmp_path: Path) -> Path:
             str(cfg_path),
             "config",
             "init",
+            "--issuance-profile-json",
+            '{"version":1,"mode":"canonical"}',
             "--client-id",
             "alpha",
             "--database-name",

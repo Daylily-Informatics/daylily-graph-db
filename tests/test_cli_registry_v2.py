@@ -38,6 +38,7 @@ def _write_config(path: Path) -> Path:
     path.write_text(
         "meta:\n"
         "  config_version: 4\n"
+        "  issuance_profile: {version: 1, mode: canonical}\n"
         "  client_id: alpha\n"
         "  database_name: beta\n"
         "  owner_repo_name: daylily-tapdb\n"
@@ -133,6 +134,7 @@ def test_cli_spec_uses_platform_v2_context_contract() -> None:
     assert spec.policy.profile == "platform-v2"
     assert spec.context is not None
     assert [option.name for option in spec.context.options] == [
+        "attribution",
         "client_id",
         "database_name",
     ]
@@ -280,6 +282,8 @@ def test_json_rejected_for_non_json_command(tmp_path: Path) -> None:
             str(cfg_path),
             "db-config",
             "init",
+            "--issuance-profile-json",
+            '{"version":1,"mode":"canonical"}',
             "--client-id",
             "alpha",
             "--database-name",

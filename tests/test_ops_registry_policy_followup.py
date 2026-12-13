@@ -76,6 +76,7 @@ def test_framework_dry_run_vetoes_explicit_apply_for_new_mutation_commands(
         lambda: {
             "domain_code": "Z",
             "owner_repo_name": "owner",
+            "issuance_profile": {"version": 1, "mode": "canonical"},
             "domain_registry_path": "/abs/domains.json",
             "prefix_ownership_registry_path": "/abs/prefixes.json",
         },

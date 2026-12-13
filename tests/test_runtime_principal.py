@@ -35,6 +35,7 @@ def cfg(tmp_path):
         "database_name": "test",
         "domain_code": "Z",
         "owner_repo_name": "daylily-tapdb",
+        "issuance_profile": {"version": 1, "mode": "canonical"},
         "tenant_id": "",
         "allow_global_claims": True,
     }

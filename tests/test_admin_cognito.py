@@ -49,6 +49,7 @@ def _write_config(tmp_path: Path, target_extra: str = "") -> Path:
         cfg_path,
         "meta:\n"
         "  config_version: 4\n"
+        "  issuance_profile: {version: 1, mode: canonical}\n"
         "  client_id: local\n"
         "  database_name: tapdb\n"
         "  owner_repo_name: daylily-tapdb\n"

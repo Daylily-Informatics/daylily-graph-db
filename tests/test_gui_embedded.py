@@ -232,6 +232,7 @@ def _patch_gui_app_startup(monkeypatch):
             "client_id": "testclient",
             "domain_code": "Z",
             "owner_repo_name": "daylily-tapdb",
+            "issuance_profile": {"version": 1, "mode": "canonical"},
             "domain_registry_path": "daylily_tapdb/etc/domain_code_registry.json",
             "prefix_ownership_registry_path": (
                 "daylily_tapdb/etc/prefix_ownership_registry.json"
@@ -275,6 +276,7 @@ def _client(monkeypatch, *, role="admin", session=None, nav_links=()):
             "client_id": "testclient",
             "domain_code": "Z",
             "owner_repo_name": "daylily-tapdb",
+            "issuance_profile": {"version": 1, "mode": "canonical"},
             "domain_registry_path": "daylily_tapdb/etc/domain_code_registry.json",
             "prefix_ownership_registry_path": "daylily_tapdb/etc/prefix_ownership_registry.json",
         },

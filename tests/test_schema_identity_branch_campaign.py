@@ -82,6 +82,7 @@ def _connection_kwargs(**overrides):
         "app_username": "branch-campaign",
         "domain_code": "Z",
         "owner_repo_name": "daylily-tapdb",
+        "issuance_profile": {"version": 1, "mode": "canonical"},
         "config_identity": "/abs/tapdb-config.yaml",
         "engine_type": "local",
     }

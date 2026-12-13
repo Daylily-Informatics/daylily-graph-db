@@ -53,6 +53,8 @@ def _aurora_config_args(tmp_path):
         str(config_path),
         "db-config",
         "init",
+        "--issuance-profile-json",
+        '{"version":1,"mode":"canonical"}',
         "--client-id",
         "qualification",
         "--database-name",

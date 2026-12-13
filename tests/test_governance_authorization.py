@@ -238,6 +238,8 @@ def test_public_config_controls_can_authorize_an_existing_rejected_config(
         str(config),
         "db-config",
         "init",
+        "--issuance-profile-json",
+        '{"version":1,"mode":"canonical"}',
         "--client-id",
         "qualification",
         "--database-name",

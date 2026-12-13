@@ -34,6 +34,7 @@ def _write_config(path: Path, *, queue_max: int) -> Path:
     path.write_text(
         "meta:\n"
         "  config_version: 4\n"
+        "  issuance_profile: {version: 1, mode: canonical}\n"
         "  client_id: alpha\n"
         "  database_name: beta\n"
         "  owner_repo_name: daylily-tapdb\n"

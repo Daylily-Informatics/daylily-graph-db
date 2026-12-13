@@ -42,6 +42,7 @@ def _conn_kwargs(**overrides):
         "app_username": "pytest",
         "domain_code": "T",
         "owner_repo_name": "daylily-tapdb",
+        "issuance_profile": {"version": 1, "mode": "canonical"},
         "echo_sql": False,
         "engine_type": "local",
     }
