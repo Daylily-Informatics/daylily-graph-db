@@ -1073,7 +1073,8 @@ class ExternalReferenceService:
         self.session.flush()
         for outcome in outcomes:
             if outcome.status == "created":
-                _require_persisted_euid(outcome.lineage.euid, "lineage.euid")
+                lineage_euid = None if outcome.lineage is None else outcome.lineage.euid
+                _require_persisted_euid(lineage_euid, "lineage.euid")
         return tuple(outcomes)
 
     def _find_reference(self, target: ExternalTarget) -> generic_instance | None:
