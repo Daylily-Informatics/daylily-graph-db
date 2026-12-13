@@ -45,7 +45,7 @@ pytestmark = pytest.mark.skipif(
 
 
 @pytest.fixture(autouse=True)
-def _context(pg_instance, monkeypatch):
+def _context(pg_instance, monkeypatch, attributed_write):
     monkeypatch.setenv("HOME", str(pg_instance["base"]))
     clear_cli_context()
     set_cli_context(

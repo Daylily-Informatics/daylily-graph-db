@@ -1,11 +1,19 @@
 import types
+from unittest.mock import create_autospec
 
 import pytest
 
 
 @pytest.fixture(autouse=True)
 def _preset_domain_env(monkeypatch):
-    """All connection tests default to Z/daylily-tapdb domain/owner values."""
+    """The engine doubles in this module have no SQLAlchemy event dispatcher."""
+    from daylily_tapdb import connection
+
+    monkeypatch.setattr(
+        connection,
+        "install_engine_profile",
+        create_autospec(connection.install_engine_profile),
+    )
     monkeypatch.setenv("MERIDIAN_DOMAIN_CODE", "Z")
     monkeypatch.setenv("TAPDB_OWNER_REPO", "daylily-tapdb")
 

@@ -150,7 +150,9 @@ def test_tapdb_target_rejects_nonpersisted_identifier():
         TapDBObjectTarget("atlas", "not-a-persisted-euid")
 
 
-def test_attach_detach_reactivate_reverse_lookup_and_guards(pg_instance):
+def test_attach_detach_reactivate_reverse_lookup_and_guards(
+    pg_instance, attributed_write
+):
     with _connection(pg_instance, "pytest:external-lifecycle") as connection:
         with connection.session_scope(commit=True) as session:
             source = _create_instance(session, "External lifecycle source")
@@ -230,7 +232,9 @@ def test_attach_detach_reactivate_reverse_lookup_and_guards(pg_instance):
             assert reactivated.reference.uid == reference_uid
 
 
-def test_shared_target_authority_conflict_and_reconcile_isolation(pg_instance):
+def test_shared_target_authority_conflict_and_reconcile_isolation(
+    pg_instance, attributed_write
+):
     with _connection(pg_instance, "pytest:external-reconcile") as connection:
         with connection.session_scope(commit=True) as session:
             first_source = _create_instance(session, "First shared source")
@@ -277,7 +281,9 @@ def test_shared_target_authority_conflict_and_reconcile_isolation(pg_instance):
             assert historical["page"]["returned"] == 2
 
 
-def test_public_opaque_projection_is_visible_and_non_federated(pg_instance):
+def test_public_opaque_projection_is_visible_and_non_federated(
+    pg_instance, attributed_write
+):
     with _connection(pg_instance, "pytest:opaque-reference") as connection:
         with connection.session_scope(commit=True) as session:
             source = _create_instance(session, "Opaque identifier source")
@@ -299,7 +305,7 @@ def test_public_opaque_projection_is_visible_and_non_federated(pg_instance):
             assert "target_service_id" not in projected["external_identifiers"][0]
 
 
-def test_outer_transaction_rollback_removes_link_and_xrf(pg_instance):
+def test_outer_transaction_rollback_removes_link_and_xrf(pg_instance, attributed_write):
     with _connection(pg_instance, "pytest:external-rollback") as connection:
         with connection.session_scope(commit=False) as session:
             source = _create_instance(session, "Rollback source")
@@ -323,7 +329,9 @@ def test_outer_transaction_rollback_removes_link_and_xrf(pg_instance):
             )
 
 
-def test_exact_reverse_search_paginates_active_sources_without_gaps(pg_instance):
+def test_exact_reverse_search_paginates_active_sources_without_gaps(
+    pg_instance, attributed_write
+):
     with _connection(pg_instance, "pytest:external-search-page") as connection:
         with connection.session_scope(commit=True) as session:
             remote_receipt = _create_instance(session, "Search page target receipt")
