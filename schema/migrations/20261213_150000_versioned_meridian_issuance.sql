@@ -311,3 +311,8 @@ BEGIN
     EXECUTE format('ALTER FUNCTION %I.tapdb_validate_lineage_endpoint_scope() SET search_path TO %I, pg_catalog, pg_temp', scope_schema, scope_schema);
 END;
 $tapdb_pin_scope_correction$;
+
+-- Populate statistics for retained rows. Without these, a broad frontier
+-- may be costed as a scan of the entire scoped audit history.
+ANALYZE audit_log (lineage_parent_uid, lineage_child_uid);
+ANALYZE tapdb_history_baseline (lineage_parent_uid, lineage_child_uid);

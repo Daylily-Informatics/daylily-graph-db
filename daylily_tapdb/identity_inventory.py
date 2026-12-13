@@ -459,6 +459,38 @@ def catalog_tables(connection: Connection, schema_name: str) -> list[dict[str, A
     return [dict(row) for row in rows]
 
 
+def is_lineage_endpoint_projection(table: str, column: Mapping[str, Any]) -> bool:
+    """Recognize only the two stored PG projections of a retained lineage state."""
+    keys = {
+        "lineage_parent_uid": "parent_instance_uid",
+        "lineage_child_uid": "child_instance_uid",
+    }
+    if (
+        column.get("name") not in keys
+        or column.get("generated") != "s"
+        or column.get("data_type") != "text"
+        or column.get("identity") != ""
+    ):
+        return False
+    key = keys[column["name"]]
+    # pg_get_expr() prints explicit casts and represents IN as ANY. Preserve
+    # every operand and cast, allowing only formatting whitespace to vary.
+    lineage = "(rel_table_name = 'generic_instance_lineage'::text)"
+    if table == "audit_log":
+        condition = (
+            f"({lineage} AND ((json_addl ->> 'format'::text) = ANY "
+            "(ARRAY['tapdb.revision/v1'::text, 'tapdb.adoption/v1'::text])))"
+        )
+        source = f"((json_addl -> 'after'::text) ->> '{key}'::text)"
+    elif table == "tapdb_history_baseline":
+        condition = lineage
+        source = f"(state ->> '{key}'::text)"
+    else:
+        return False
+    expression = " ".join((column.get("default") or "").split())
+    return expression == f"CASE WHEN {condition} THEN {source} ELSE NULL::text END"
+
+
 def catalog_columns(connection: Connection, oid: int) -> list[dict[str, Any]]:
     return [
         dict(row)
