@@ -16,6 +16,47 @@ from daylily_tapdb.migration_identity import (
 )
 
 
+def test_adoption_never_acquires_a_fence_from_the_target_or_another_journal(tmp_path):
+    from daylily_tapdb.identity_inventory import seal_receipt
+    from daylily_tapdb.integrity_lifecycle import adopt_integrity, apply_adoption
+
+    reviewed = tmp_path / "original"
+    replacement = tmp_path / "replacement"
+    cfg = {"database": "source"}
+    plan = seal_receipt(
+        {
+            "schema_version": "tapdb.integrity-adoption/v2",
+            "history": {"receipts_dir": str(reviewed)},
+        }
+    )
+    with pytest.raises(ValueError, match="independent control database"):
+        adopt_integrity(cfg, cfg, plan=plan, receipts_dir=reviewed)
+    with pytest.raises(ValueError, match="reviewed original receipts_dir"):
+        adopt_integrity(
+            cfg, {"database": "control"}, plan=plan, receipts_dir=replacement
+        )
+    with pytest.raises(ValueError, match="reviewed original journal"):
+        apply_adoption(
+            object(), cfg, plan=plan, receipts_dir=replacement, fence_receipt={}
+        )
+
+
+def test_adoption_requires_the_complete_integrity_template_set(monkeypatch):
+    from daylily_tapdb.integrity_lifecycle import _integrity_templates
+    from daylily_tapdb.templates import loader
+
+    monkeypatch.setattr(loader, "load_template_configs", lambda root: [])
+    with pytest.raises(ValueError, match="exact installed TapDB 11 template"):
+        _integrity_templates()
+
+
+def test_epoch_origin_must_identify_its_owning_workflow():
+    from daylily_tapdb.integrity_lifecycle import _establish_epoch
+
+    with pytest.raises(ValueError, match="explicit adoption or restore origin"):
+        _establish_epoch(object(), {}, origin="migration")
+
+
 def test_identity_migration_leaves_existing_values_null():
     migration = (
         Path(__file__).resolve().parents[1]

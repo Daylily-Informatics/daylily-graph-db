@@ -2,12 +2,13 @@
 
 from contextlib import contextmanager, nullcontext
 from types import SimpleNamespace
+from uuid import uuid4
 
 import pytest
 
 from daylily_tapdb import adoption_allocators, integrity_lifecycle, sequences
 from daylily_tapdb.backup.receipts import Actor, read_receipts, write_receipt
-from daylily_tapdb.backup.recovery import retained_recovery_state
+from daylily_tapdb.backup.recovery import build_recovery_family, retained_recovery_state
 from daylily_tapdb.identity_inventory import seal_receipt
 
 
@@ -158,6 +159,61 @@ def test_shared_native_prefix_aggregates_template_and_audit_calls():
         adoption_allocators.allocation_paths(
             conn, cfg, {"sequences": states[:-1]}, templates
         )
+    with pytest.raises(sequences.SequenceProtectionError, match="UID identity"):
+        adoption_allocators.allocation_paths(
+            conn, cfg, {"sequences": states[1:]}, templates
+        )
+    duplicate = dict(states[2], name="other_sequence")
+    with pytest.raises(sequences.SequenceProtectionError, match="ambiguous"):
+        adoption_allocators.allocation_paths(
+            conn, cfg, {"sequences": [*states, duplicate]}, templates
+        )
+
+
+def test_adoption_honors_each_declared_family_journal(tmp_path):
+    current = inventory()
+    secondary = tmp_path / "secondary"
+    secondary.mkdir()
+    family = build_recovery_family(
+        family_id=str(uuid4()),
+        origin_inventory=current,
+        receipts_dirs=[tmp_path, secondary],
+    )
+    history = adoption_allocators.adoption_history(current, tmp_path, family)
+    assert set(history["checkpoints"]) == {str(tmp_path), str(secondary)}
+    adoption_allocators.require_adoption_history(history, current)
+    with pytest.raises(sequences.SequenceProtectionError, match="Every original"):
+        adoption_allocators.require_adoption_history(
+            dict(
+                history,
+                checkpoints={str(tmp_path): history["checkpoints"][str(tmp_path)]},
+            ),
+            current,
+        )
+    write_receipt(
+        secondary,
+        operation="sequence_advance",
+        status="intent",
+        actor=Actor("cli", "operator"),
+        detail={"phase": "intent"},
+    )
+    with pytest.raises(sequences.SequenceProtectionError, match="changed after review"):
+        adoption_allocators.require_adoption_history(history, current)
+
+
+def test_adoption_refuses_replaced_reviewed_receipt(tmp_path):
+    _, pending = pending_fixture(tmp_path)
+    checkpoint = adoption_allocators._checkpoint(tmp_path)
+    checkpoint["receipts"][0]["receipt_id"] = "different-acquisition"
+    history = {
+        "receipts_dir": str(tmp_path),
+        "recovery_family": None,
+        "checkpoints": {str(tmp_path): checkpoint},
+    }
+    with pytest.raises(
+        sequences.SequenceProtectionError, match="journal prefix changed"
+    ):
+        adoption_allocators.require_adoption_history(history, pending["inventory"])
 
 
 @pytest.mark.parametrize(

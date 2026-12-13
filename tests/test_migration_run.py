@@ -254,25 +254,56 @@ def test_preparation_requires_a_bound_native_lifecycle(prepared_definition, chan
         migration.prepare_run(prepared_definition, target={})
 
 
-def test_signal_requires_an_explicit_native_decision_before_retry(
-    run, monkeypatch, tmp_path
+def test_cli_signal_requires_an_explicit_native_decision_before_retry(
+    prepared_definition, monkeypatch, tmp_path
 ):
-    plan, kwargs = run
+    from typer.testing import CliRunner
+
+    from daylily_tapdb.cli import framework_app
+
+    runner = CliRunner()
+    config = prepared_definition["stages"][1]["commands"][0]["config"]
+    definition = tmp_path / "definition.json"
+    definition.write_text(json.dumps(prepared_definition))
+    plan_path = tmp_path / "plan.json"
+    directory = tmp_path / "receipts"
+    directory.mkdir()
+    paths = ["--plan", plan_path, "--receipts-dir", directory]
     attempts = []
+
+    def invoke(*args, expected=0, dry_run=False):
+        options = ["--config", config, "--json"]
+        if dry_run:
+            options.append("--dry-run")
+        response = runner.invoke(
+            framework_app,
+            [*options, "db", "migration-run", *map(str, args)],
+        )
+        assert response.exit_code == expected, response.output + repr(
+            response.exception
+        )
+        if expected != 2:
+            return json.loads(response.stdout)
 
     def launch(argv, **options):
         binding = json.loads(options["env"]["TAPDB_MIGRATION_ATTEMPT"])
-        attempts.append(binding["attempt"])
+        attempts.append((binding["stage"], binding["attempt"]))
         return SimpleNamespace(
             stderr=BytesIO(), wait=lambda: -15 if len(attempts) == 1 else 0
         )
 
     monkeypatch.setattr(migration.subprocess, "Popen", launch)
-    state = migration.run_migration(plan, **kwargs)
+    prepare = ["prepare", "--definition", definition, "--receipt", plan_path]
+    prepared = invoke(*prepare)
+    invoke(*prepare, expected=2)  # The immutable plan cannot be overwritten.
+    preview = invoke("resume", *paths, dry_run=True)
+    assert preview["dry_run"] is True and attempts == []
+    plan = preview["plan"]
+    assert plan["sha256"] == prepared["sha256"]
+    state = invoke("resume", *paths, expected=-15)
     assert state["phase"] == "unknown"
-    with pytest.raises(ValueError, match="unknown outcome"):
-        migration.run_migration(plan, **kwargs)
-    assert attempts == [1]
+    invoke("resume", *paths, expected=2)
+    assert attempts == [("quiesce", 1)]
 
     native = tmp_path / "owning-command.json"
     native.write_text(
@@ -284,6 +315,8 @@ def test_signal_requires_an_explicit_native_decision_before_retry(
         )
     )
     result = tmp_path / "reconcile.json"
+    reconcile = ["reconcile", *paths, "--result", result]
+    invoke(*reconcile, expected=2)
     result.write_text(
         json.dumps(
             {
@@ -296,9 +329,15 @@ def test_signal_requires_an_explicit_native_decision_before_retry(
             }
         )
     )
-    migration.reconcile_run(plan, result_path=result, **kwargs)
-    assert migration.run_migration(plan, **kwargs)["phase"] == "succeeded"
-    assert attempts == [1, 2]
+    assert invoke(*reconcile)["phase"] == "failed"
+    assert invoke("resume", *paths)["phase"] == "succeeded"
+    assert attempts == [
+        ("quiesce", 1),
+        ("quiesce", 2),
+        ("backup", 1),
+        ("schema_migrate", 1),
+        ("runtime_bind", 1),
+    ]
 
 
 @pytest.mark.parametrize(

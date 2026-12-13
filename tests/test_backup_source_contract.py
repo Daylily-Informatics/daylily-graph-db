@@ -152,6 +152,154 @@ def test_source_family_is_preserved_in_descriptor(captures, tmp_path):
     assert source_contract_descriptor(result)["recovery_family"] == family
 
 
+def test_capture_must_use_the_reviewed_physical_target_and_sequence_mappings(captures):
+    from daylily_tapdb.backup import service
+
+    source = _capture()
+    cfg = {**TARGET, "config_path": TARGET["config_identity"]}
+    bound = service._source_contract_config(cfg, source)
+    assert (
+        bound["sequence_mappings"] == source["sequence_inventory"]["sequence_mappings"]
+    )
+    assert "sequence_mappings" not in cfg
+    for key, value in (
+        ("database", "replacement"),
+        ("config_path", "/test/other.yaml"),
+        ("server_port", 5433),
+    ):
+        with pytest.raises(
+            BackupVerificationError, match="different configured target"
+        ):
+            service._source_contract_config({**cfg, key: value}, source)
+    with pytest.raises(BackupVerificationError, match="conflicting sequence mappings"):
+        service._source_contract_config(
+            {**cfg, "sequence_mappings": {"other_seq": []}}, source
+        )
+
+
+def test_fenced_restore_requires_the_reviewed_source_and_destination_journals(
+    captures, tmp_path
+):
+    from daylily_tapdb.backup import service, verify
+    from daylily_tapdb.backup.recovery import source_recovery_state
+
+    cfg = {**TARGET, "config_path": TARGET["config_identity"]}
+    settings = {"config_dir": str(tmp_path)}
+    destination = service.receipts_directory(settings)
+    destination.mkdir(parents=True)
+    origin = tmp_path / "original"
+    origin.mkdir()
+    family = build_recovery_family(
+        family_id="aaaaaaaa-2222-4333-8444-555555555555",
+        origin_inventory=captures[1],
+        receipts_dirs=[origin, destination],
+    )
+    source = capture_source_contract(
+        object(),
+        schema_name=TARGET["schema_name"],
+        target=TARGET,
+        source_version="9.0.9",
+        recovery_family=family,
+    )
+    assert service._backup_recovery_family(settings, source, family) == family
+    with pytest.raises(BackupVerificationError, match="unchanged recovery family"):
+        service._backup_recovery_family(settings, source, None)
+
+    def evidence(**changes):
+        return verify._recovery_plan_evidence(
+            cfg,
+            settings,
+            target_database="replacement",
+            target_schema=TARGET["schema_name"],
+            recovery_source={
+                "purpose": "fenced_source_recovery",
+                "source_contract": source,
+                "source_receipts_dir": str(origin),
+                "recovery_family": family,
+                **changes,
+            },
+            writer_fence=None,
+        )
+
+    assert (
+        evidence()["source_state_sha256"]
+        == source_recovery_state(origin, target=TARGET)["state_sha256"]
+    )
+    with pytest.raises(
+        BackupVerificationError, match="unchanged source recovery family"
+    ):
+        evidence(recovery_family=None)
+    with pytest.raises(BackupVerificationError, match="source_receipts_dir"):
+        evidence(source_receipts_dir=None)
+    with pytest.raises(BackupVerificationError, match="outside the explicit"):
+        evidence(source_receipts_dir=str(tmp_path))
+
+
+@pytest.mark.parametrize(
+    ("change", "reason"),
+    [
+        ("target", "explicitly named target_database"),
+        ("authority", "explicit recovery_source"),
+        ("inventory", "complete source contract"),
+        ("source", "complete source contract"),
+        ("schema", "exact source schema"),
+        ("family", "exact recovery family"),
+        ("fence", "verified writer fence"),
+        ("purpose", "unknown recovery purpose"),
+    ],
+)
+def test_restore_apply_refuses_missing_authority_before_opening_an_import(
+    captures, tmp_path, monkeypatch, change, reason
+):
+    from types import SimpleNamespace
+
+    from daylily_tapdb.backup import service, verify
+
+    cfg = {**TARGET, "config_path": TARGET["config_identity"]}
+    settings = {
+        "storage_uri": (tmp_path / "store").as_uri(),
+        "config_dir": str(tmp_path),
+    }
+    stage = verify.RestorePlan(
+        backup_id="prior",
+        mode=verify.MODE_ISOLATED,
+        target_database="replacement",
+        target_schema=TARGET["schema_name"],
+        source_schema="different" if change == "schema" else TARGET["schema_name"],
+        source_label=None,
+        required_confirm_target="",
+        plan_fingerprint="reviewed",
+    )
+    source = _capture()
+    manifest = SimpleNamespace(
+        sequence_inventory=None
+        if change == "inventory"
+        else source["sequence_inventory"],
+        source_contract=None if change == "source" else source,
+    )
+    monkeypatch.setattr(verify, "plan_restore", lambda *a, **kw: stage)
+    monkeypatch.setattr(service, "find_backup_prefix", lambda *a: "prior")
+    monkeypatch.setattr(service, "_load_manifest", lambda *a: manifest)
+    authority = {"purpose": "isolated_rehearsal"}
+    if change == "family":
+        authority["recovery_family"] = {}
+    elif change == "fence":
+        authority["purpose"] = "fenced_source_recovery"
+    elif change == "purpose":
+        authority["purpose"] = "backup_only"
+    with pytest.raises(BackupVerificationError, match=reason):
+        verify.restore_backup(
+            cfg,
+            settings,
+            backup_id=stage.backup_id,
+            options=verify.RestoreOptions(
+                target_database=None if change == "target" else stage.target_database
+            ),
+            recovery_source=None if change == "authority" else authority,
+        )
+    assert not service.receipts_directory(settings).exists()
+
+
 @pytest.mark.parametrize(
     ("change", "expected"),
     [

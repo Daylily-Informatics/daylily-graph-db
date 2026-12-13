@@ -1362,7 +1362,7 @@ def restore_backup(
         sequence_mappings=manifest.sequence_inventory["sequence_mappings"],
     )
     target = service.inventory_target(target_cfg)
-    inventories = [manifest.sequence_inventory]
+    inventories: list[dict[str, Any]] = []
     source_floors: list[dict[str, Any]] = []
     recovery_evidence = dict(recovery_source)
     family = recovery_source.get("recovery_family")
@@ -1486,6 +1486,9 @@ def restore_backup(
         family_state = recovery.recovery_family_state(family)
         source_floors.extend(family_state["floors"])
         inventories.extend(family_state["inventories"])
+    # Retained inventories contribute floors. The archive defines the imported
+    # mappings, including the last inventory used for interrupted reconciliation.
+    inventories.append(manifest.sequence_inventory)
     recovery.require_retained_definitions(
         manifest.sequence_inventory, inventories + retained["inventories"]
     )
@@ -1523,6 +1526,7 @@ def restore_backup(
             result = _restore_isolated(
                 cfg,
                 settings,
+                target_cfg=target_cfg,
                 plan=plan,
                 backup_id=backup_id,
                 writer_fence=writer_fence,
@@ -1535,6 +1539,7 @@ def restore_backup(
             result = _restore_in_place(
                 cfg,
                 settings,
+                target_cfg=target_cfg,
                 plan=plan,
                 backup_id=backup_id,
                 keep_superseded=resolved.keep_superseded,
@@ -1708,6 +1713,7 @@ def _restore_isolated(
     cfg: dict[str, Any],
     settings: dict[str, Any],
     *,
+    target_cfg: dict[str, Any],
     plan: RestorePlan,
     backup_id: str,
     writer_fence: Optional[Mapping[str, Any]],
@@ -1732,12 +1738,6 @@ def _restore_isolated(
             f"GRANT CONNECT ON DATABASE {quote_ident(database)} TO {quote_ident(operator)}",
             database=database,
         )
-    target_cfg = dict(
-        cfg,
-        database=database,
-        schema_name=plan.target_schema,
-        sequence_mappings=journal["inventories"][0]["sequence_mappings"],
-    )
     _validate_isolated_import_gate(target_cfg)
     if not new_database:
         _validate_restore_gate(
@@ -1977,6 +1977,7 @@ def _restore_in_place(
     cfg: dict[str, Any],
     settings: dict[str, Any],
     *,
+    target_cfg: dict[str, Any],
     plan: RestorePlan,
     backup_id: str,
     keep_superseded: bool,
@@ -2048,7 +2049,7 @@ def _restore_in_place(
         # minted after the backup -- and rolled back by this restore -- would
         # be handed out again to a different object.
         checks, advanced = _finalize_restored_target(
-            cfg,
+            target_cfg,
             settings,
             backup_id=backup_id,
             journal=journal,

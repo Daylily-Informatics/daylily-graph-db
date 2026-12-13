@@ -199,3 +199,25 @@ def test_projection_rejects_incomplete_or_cross_target_evidence(archive):
         project_source_contract_prefix(
             dict(source, sequence_inventory=other), prefix="LX"
         )
+
+
+def test_incomplete_archive_cannot_imply_prefix_absence(archive):
+    source = archive["evidence"]
+    identity = source["identity_inventory"]
+    with pytest.raises(IdentityInventoryError, match="native source contract"):
+        project_source_contract_prefix(identity, prefix="LX")
+    with pytest.raises(IdentityInventoryError, match="native sequence inventory"):
+        project_source_contract_prefix(
+            dict(source, sequence_inventory=None), prefix="LX"
+        )
+    with pytest.raises(IdentityInventoryError, match="no table coverage"):
+        project_source_contract_prefix(
+            dict(source, identity_inventory=dict(identity, tables=None)), prefix="LX"
+        )
+    table = identity["tables"]["history"]
+    table["columns"].append({"name": "euid"})
+    with pytest.raises(IdentityInventoryError, match="canonical identity fields"):
+        project_source_contract_prefix(source, prefix="LX")
+    del table["rows"]
+    with pytest.raises(IdentityInventoryError, match="lacks full rows for history"):
+        project_source_contract_prefix(source, prefix="LX")

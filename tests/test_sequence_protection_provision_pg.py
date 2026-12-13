@@ -214,6 +214,56 @@ def test_runtime_candidate_scope_never_claims_another_owner_prefix_rows(provisio
     )
 
 
+def test_template_authoring_uses_the_exact_runtime_allocator_grants(provisioned_pg):
+    from daylily_tapdb.connection import TAPDBConnection
+    from daylily_tapdb.euid import EUIDConfig
+    from daylily_tapdb.sequences import (
+        require_identity_prefix_sequence,
+        require_instance_prefix_sequence,
+    )
+
+    cfg = provisioned_pg
+    prefixes = EUIDConfig().CORE_PREFIXES
+    with (
+        TAPDBConnection(
+            db_url=cfg["dsn"],
+            db_user=cfg["user"],
+            app_username="template-author",
+            domain_code="Z",
+            owner_repo_name="daylily-tapdb",
+            issuance_profile={"version": 1, "mode": "canonical"},
+            schema_name=cfg["schema_name"],
+            engine_type="local",
+            allow_global_rows=True,
+            config_identity=str(cfg["config_path"]),
+        ) as runtime,
+        runtime.session_scope() as session,
+    ):
+        require_identity_prefix_sequence(
+            session, "generic_template", prefixes["generic_template"]
+        )
+        require_instance_prefix_sequence(session, prefixes["system_message_instance"])
+        with pytest.raises(SequenceProtectionError, match="exact configured"):
+            require_identity_prefix_sequence(
+                session, "generic_template", prefixes["generic_instance_lineage"]
+            )
+        with pytest.raises(ValueError, match="Unknown native identity entity"):
+            require_identity_prefix_sequence(
+                session, "unmanaged", prefixes["generic_template"]
+            )
+
+
+def test_runtime_binding_refuses_an_incomplete_managed_table_list(provision):
+    connection, target = provision
+    with pytest.raises(SequenceProtectionError, match="binding tables are missing"):
+        capture_runtime_sequence_bindings(
+            connection,
+            schema_name=target["schema_name"],
+            target=target,
+            managed_tables=["generic_instance", "absent_template_table"],
+        )
+
+
 def test_refused_new_generator_rolls_back_only_its_provisioning_savepoint(provision):
     connection, _ = provision
     connection.execute(
