@@ -5,6 +5,7 @@
 -- tapdb-allow-schema: generic_instance
 -- tapdb-allow-schema: generic_instance_lineage
 -- tapdb-allow-schema: audit_log
+-- tapdb-allow-schema: tapdb_history_baseline
 -- tapdb-allow-schema: tapdb_object_reference_access
 -- tapdb-allow-schema: tapdb_runtime_principal_scope
 -- A NULL format on a retained row is the historical 1.x field contract.
@@ -89,3 +90,24 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_generic_instance_singleton_tenant
     ON generic_instance (domain_code, issuer_app_code, template_uid, tenant_id)
     WHERE is_singleton = TRUE AND tenant_id IS NOT NULL;
 DROP INDEX IF EXISTS idx_generic_instance_unique_singleton_key;
+
+-- Find historical lineage candidates in the selected epoch. Rank all
+-- visible revisions of each candidate before deciding endpoint membership.
+CREATE INDEX IF NOT EXISTS idx_audit_lineage_parent_epoch
+    ON audit_log ((json_addl->'after'->>'parent_instance_uid'), (json_addl->>'epoch'))
+    INCLUDE (rel_table_uid_fk)
+    WHERE rel_table_name = 'generic_instance_lineage'
+      AND json_addl->>'format' IN ('tapdb.revision/v1', 'tapdb.adoption/v1');
+CREATE INDEX IF NOT EXISTS idx_audit_lineage_child_epoch
+    ON audit_log ((json_addl->'after'->>'child_instance_uid'), (json_addl->>'epoch'))
+    INCLUDE (rel_table_uid_fk)
+    WHERE rel_table_name = 'generic_instance_lineage'
+      AND json_addl->>'format' IN ('tapdb.revision/v1', 'tapdb.adoption/v1');
+CREATE INDEX IF NOT EXISTS idx_baseline_lineage_parent_epoch
+    ON tapdb_history_baseline ((state->>'parent_instance_uid'), epoch)
+    INCLUDE (rel_table_uid_fk)
+    WHERE rel_table_name = 'generic_instance_lineage';
+CREATE INDEX IF NOT EXISTS idx_baseline_lineage_child_epoch
+    ON tapdb_history_baseline ((state->>'child_instance_uid'), epoch)
+    INCLUDE (rel_table_uid_fk)
+    WHERE rel_table_name = 'generic_instance_lineage';

@@ -162,14 +162,14 @@ class HistoryService:
             selection += """
                 AND rel_table_uid_fk = ANY(ARRAY(
                     SELECT rel_table_uid_fk FROM audit_log
-                    WHERE rel_table_name=:table
+                    WHERE rel_table_name='generic_instance_lineage'
                       AND json_addl->>'format' IN ('tapdb.revision/v1','tapdb.adoption/v1')
                       AND json_addl->>'epoch'=:epoch
                       AND (json_addl->'after'->>'parent_instance_uid' = ANY(CAST(:endpoint_text AS text[]))
                         OR json_addl->'after'->>'child_instance_uid' = ANY(CAST(:endpoint_text AS text[])))
                     UNION
                     SELECT rel_table_uid_fk FROM tapdb_history_baseline
-                    WHERE rel_table_name=:table AND epoch=CAST(:epoch AS uuid)
+                    WHERE rel_table_name='generic_instance_lineage' AND epoch=CAST(:epoch AS uuid)
                       AND (state->>'parent_instance_uid' = ANY(CAST(:endpoint_text AS text[]))
                         OR state->>'child_instance_uid' = ANY(CAST(:endpoint_text AS text[])))
                 ))"""
