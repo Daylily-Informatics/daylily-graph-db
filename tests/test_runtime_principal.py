@@ -9,6 +9,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from click import unstyle
 from typer.testing import CliRunner
 
 from daylily_tapdb import runtime_principal as rp
@@ -1109,7 +1110,7 @@ def test_object_reference_cli_never_selects_a_writer_implicitly(tmp_path, monkey
         ],
     )
     assert result.exit_code != 0
-    assert "template-version" in result.output
+    assert "--template-version" in unstyle(result.output)
 
 
 @pytest.mark.parametrize(

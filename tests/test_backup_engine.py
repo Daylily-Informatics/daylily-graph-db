@@ -697,8 +697,16 @@ def test_failing_command_is_not_ok():
 # ---------------------------------------------------------------------------
 
 
+@pytest.fixture
+def route_ca(tmp_path):
+    """Routing uses a stubbed dump command. Never consult a real RDS CA cache."""
+    path = tmp_path / "route-ca.pem"
+    path.touch()
+    return str(path)
+
+
 def test_full_snapshot_selects_the_route_before_export_and_never_resolves_again(
-    tmp_path, monkeypatch
+    tmp_path, monkeypatch, route_ca
 ):
     from datetime import UTC, datetime
 
@@ -714,6 +722,8 @@ def test_full_snapshot_selects_the_route_before_export_and_never_resolves_again(
         raise RuntimeError("export session selected")
 
     def dump(cmd, env=None):
+        assert env["PGSSLROOTCERT"] == route_ca
+        assert env["PGSSLMODE"] == "verify-full"
         captured["address"] = env["PGHOSTADDR"]
         raise RuntimeError("dump session selected")
 
@@ -725,6 +735,8 @@ def test_full_snapshot_selects_the_route_before_export_and_never_resolves_again(
         engine_type="aurora",
         host="db.example",
         region="us-east-1",
+        sslrootcert=route_ca,
+        iam_auth=False,
         operator_configured=True,
         operator_user="operator",
         operator_password="secret",
@@ -824,7 +836,9 @@ def test_an_aurora_target_without_a_region_is_refused():
         )
 
 
-def test_snapshot_pinning_does_not_clobber_a_configured_hostaddr(tmp_path, monkeypatch):
+def test_snapshot_pinning_does_not_clobber_a_configured_hostaddr(
+    tmp_path, monkeypatch, route_ca
+):
     """A tunnelled private cluster must stay reachable.
 
     `hostaddr` is how a private Aurora cluster is reached through an SSM or SSH
@@ -842,10 +856,11 @@ def test_snapshot_pinning_does_not_clobber_a_configured_hostaddr(tmp_path, monke
         raise RuntimeError("stop after the env is built")
 
     monkeypatch.setattr(service.engine, "run_command", _fake_run)
-    with pytest.raises(RuntimeError):
+    with pytest.raises(RuntimeError, match="stop after the env is built"):
         service._run_dump(
             {
                 "engine_type": "aurora",
+                "sslrootcert": route_ca,
                 "database": "d",
                 "user": "u",
                 "host": "real.cluster.us-east-1.rds.amazonaws.com",
