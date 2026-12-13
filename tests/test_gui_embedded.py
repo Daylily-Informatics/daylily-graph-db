@@ -1001,9 +1001,19 @@ def test_gui_metrics_api_reuses_metrics_context(monkeypatch):
 
 def test_gui_readiness_page_and_api_report_seeded_external_template(monkeypatch):
     client = _client(monkeypatch)
+    actors = []
+    original_scope = _Conn.session_scope
 
+    @contextmanager
+    def authenticated_scope(conn, **kwargs):
+        actors.append(conn.app_username)
+        with original_scope(conn, **kwargs) as session:
+            yield session
+
+    monkeypatch.setattr(_Conn, "session_scope", authenticated_scope)
     page = client.get("/admin/readiness")
     api = client.get("/api/admin/readiness")
+    assert actors == ["admin@example.com", "admin@example.com"]
 
     assert page.status_code == 200
     assert "TapDB GUI ready: True" in page.text
@@ -1042,6 +1052,23 @@ def test_gui_meridian_validation_api_reports_prefix(monkeypatch):
     assert payload["prefix"] == "XRF"
     assert payload["prefix_owner"] == "daylily-tapdb"
     assert payload["public_domain_registry"]["version"] == "0.1.1"
+
+
+def test_meridian_api_requires_a_declaration_and_excludes_database_settings(
+    monkeypatch,
+):
+    client = _client(monkeypatch)
+    path = "/api/admin/meridian/validate"
+    no_version = client.get(path, params={"euid": "invalid"}).json()
+    assert no_version["euid_error"] == "VERSION"
+    assert "config" not in no_version
+    assert "governance" not in no_version
+    declared = client.get(
+        path, params={"euid": "invalid", "spec_version": "2.0.0"}
+    ).json()
+    assert declared["spec_version"] == "2.0.0"
+    assert declared["euid_error"] == "CHARACTER"
+    assert declared["euid_valid"] is False
 
 
 def test_gui_object_mutation_apis_preview_then_apply_with_receipts(monkeypatch):

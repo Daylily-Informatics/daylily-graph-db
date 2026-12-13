@@ -169,6 +169,11 @@ TSV file. The filename includes an opaque target digest and the period start.
 Existing unscoped TSV files remain on disk and stay outside the target view.
 Use `current_metrics_path("target", config_path=path)` for the selected file.
 
+The administrative Meridian validation response contains only the submitted
+values, syntax and prefix results, domain and registry metadata. Clients
+must supply their own approved database configuration. The readiness page
+and API use the signed-in administrator as the database actor.
+
 ## Outbox workers
 
 `dispatch_batch` returns a claim count. Zero means an idle poll. A failed

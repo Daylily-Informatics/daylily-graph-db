@@ -997,7 +997,6 @@ def _meridian_validation_payload(
         except ValueError as exc:
             prefix_error = str(exc)
     return {
-        "config": cfg,
         "governance": governance,
         "domain_code": governance.domain_code,
         "euid": euid,
@@ -1016,7 +1015,7 @@ def _meridian_validation_payload(
     }
 
 
-def _readiness_payload(*, config_path: str) -> dict[str, Any]:
+def _readiness_payload(*, config_path: str, username: str) -> dict[str, Any]:
     cfg = get_db_config(config_path=config_path)
     checks: list[dict[str, Any]] = [
         {
@@ -1045,6 +1044,7 @@ def _readiness_payload(*, config_path: str) -> dict[str, Any]:
         }
     )
     with get_db(config_path) as conn:
+        conn.app_username = username
         with conn.session_scope() as session:
             external_templates = (
                 session.query(generic_template)
@@ -2517,15 +2517,20 @@ def create_tapdb_gui_router(
             request,
             "readiness.html",
             user=user,
-            readiness=_readiness_payload(config_path=resolved_config_path),
+            readiness=_readiness_payload(
+                config_path=resolved_config_path, username=user["username"]
+            ),
         )
 
     @router.get("/api/admin/readiness")
     async def readiness_api(
         user: dict[str, Any] = Depends(require_tapdb_gui_admin),
     ):
-        del user
-        return jsonable_encoder(_readiness_payload(config_path=resolved_config_path))
+        return jsonable_encoder(
+            _readiness_payload(
+                config_path=resolved_config_path, username=user["username"]
+            )
+        )
 
     @router.get("/admin/inventory", response_class=HTMLResponse)
     async def inventory_page(
@@ -2581,7 +2586,6 @@ def create_tapdb_gui_router(
             request,
             "meridian.html",
             user=user,
-            cfg=validation["config"],
             governance=validation["governance"],
             euid=validation["euid"],
             euid_valid=validation["euid_valid"],
@@ -2610,7 +2614,18 @@ def create_tapdb_gui_router(
             {
                 key: value
                 for key, value in validation.items()
-                if key not in {"governance"}
+                if key
+                in {
+                    "domain_code",
+                    "spec_version",
+                    "euid",
+                    "euid_valid",
+                    "euid_error",
+                    "prefix",
+                    "prefix_owner",
+                    "prefix_error",
+                    "public_domain_registry",
+                }
             }
         )
 

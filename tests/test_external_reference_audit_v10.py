@@ -82,6 +82,8 @@ def _template(subtype: str, *, version: str | None = None):
     )
     return SimpleNamespace(
         euid_spec_version=None,
+        euid_site=None,
+        euid_registry_revision=None,
         **definition,
         uid=1 if subtype == "tapdb_object" else 2,
         euid=f"persisted-{subtype}-template",
@@ -182,6 +184,29 @@ def test_audit_accepts_canonical_state_without_mutating_or_leaking_values():
     }
     assert session.mutations == 0
     assert "secret-external-value" not in json.dumps(payload)
+
+
+def test_audit_preserves_original_template_allocation_after_profile_transition(
+    versioned_issuance_config, monkeypatch
+):
+    from daylily_tapdb.issuance import profile_from_config
+
+    profile = profile_from_config(versioned_issuance_config)
+    monkeypatch.setattr("daylily_tapdb.issuance.profile_for_session", lambda _: profile)
+    prior = _template("tapdb_object")
+    current = _template("tapdb_object", version="3.0")
+    current.euid_spec_version = profile.spec_version
+    current.euid_site = profile.site
+    current.euid_registry_revision = profile.registry_revision
+    current.instance_prefix = profile.declared_core_prefix(
+        "external_reference_instance"
+    )
+    assert prior.instance_prefix != current.instance_prefix
+    session = Session([prior, current, _template("opaque")], [], [])
+    assert audit_external_references(session)["ok"]
+    current.euid_spec_version = "unsupported"
+    assert not audit_external_references(session)["ok"]
+    assert session.mutations == 0
 
 
 def test_audit_reports_malformed_legacy_and_duplicate_state_with_euids_only():
@@ -310,7 +335,7 @@ def test_audit_reports_missing_and_malformed_core_template_state():
     }
     assert states["tapdb_object", "2.0"]["diagnostics"] == [
         "template schema is not the exact canonical shape",
-        "template instance_prefix does not match the explicit issuance profile",
+        "template allocation prefix or stored declaration is invalid",
         "template is not active",
     ]
     assert states["tapdb_object", "3.0"]["diagnostics"] == [

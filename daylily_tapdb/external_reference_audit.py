@@ -5,6 +5,9 @@ from __future__ import annotations
 from collections import defaultdict
 from typing import Any
 
+from meridian_euid.base23 import CodecError
+
+from daylily_tapdb.euid import EXTERNAL_REFERENCE_PREFIX
 from daylily_tapdb.external_references import (
     _BASE23_COORDS,
     _OPAQUE_COORDS,
@@ -42,6 +45,9 @@ def _properties(payload: Any) -> dict[str, Any] | None:
 
 
 def _template_state(session: Any) -> tuple[list[dict[str, Any]], int]:
+    from daylily_tapdb.issuance import profile_for_session
+
+    profile = profile_for_session(session)
     rows = (
         session.query(generic_template)
         .filter(_canonical_xrf_filter(generic_template))
@@ -83,13 +89,17 @@ def _template_state(session: Any) -> tuple[list[dict[str, Any]], int]:
             )
             if fields != expected_fields or additional is not False:
                 diagnostics.append("template schema is not the exact canonical shape")
-            from daylily_tapdb.issuance import profile_for_session
-
-            if row.instance_prefix != profile_for_session(session).declared_core_prefix(
-                "external_reference_instance"
-            ):
+            # A profile transition only changes future issuance. The template
+            # keeps its original declaration and allocation provenance.
+            try:
+                accepted = profile.accepts_stored_core_prefix(
+                    row, EXTERNAL_REFERENCE_PREFIX
+                )
+            except CodecError:
+                accepted = False
+            if not accepted:
                 diagnostics.append(
-                    "template instance_prefix does not match the explicit issuance profile"
+                    "template allocation prefix or stored declaration is invalid"
                 )
             if row.is_deleted or row.bstatus != "active":
                 diagnostics.append("template is not active")
