@@ -752,7 +752,9 @@ def client(monkeypatch):
         return None
 
     monkeypatch.setattr(auth_routes, "get_current_user", no_user)
-    monkeypatch.setattr(auth_routes.native_auth, "native_session_target", lambda: "local")
+    monkeypatch.setattr(
+        auth_routes.native_auth, "native_session_target", lambda: "local"
+    )
     monkeypatch.setattr(
         auth_routes,
         "resolve_tapdb_pool_config",
@@ -1432,7 +1434,9 @@ def test_login_refuses_a_challenge_without_a_provider_session(client, monkeypatc
 
 
 def test_successful_login_discards_prior_challenge_state_after_auditing(monkeypatch):
-    monkeypatch.setattr(auth_routes.native_auth, "native_session_target", lambda: "local")
+    monkeypatch.setattr(
+        auth_routes.native_auth, "native_session_target", lambda: "local"
+    )
     request = SimpleNamespace(
         session={
             "cognito_challenge": "NEW_PASSWORD_REQUIRED",
@@ -1458,7 +1462,9 @@ def test_successful_login_discards_prior_challenge_state_after_auditing(monkeypa
     }
 
 
-def test_pending_challenge_cannot_cross_targets_or_retain_access_tokens(client, monkeypatch):
+def test_pending_challenge_cannot_cross_targets_or_retain_access_tokens(
+    client, monkeypatch
+):
     monkeypatch.setattr(auth_routes, "get_user_by_username", lambda _identity: None)
     monkeypatch.setattr(
         auth_routes,
@@ -1469,8 +1475,15 @@ def test_pending_challenge_cannot_cross_targets_or_retain_access_tokens(client, 
         "/login", data={"username": "caller", "password": "pw"}, follow_redirects=False
     )
     assert first.headers["location"] == "/change-password"
-    monkeypatch.setattr(auth_routes.native_auth, "native_session_target", lambda: "other")
+    monkeypatch.setattr(
+        auth_routes.native_auth, "native_session_target", lambda: "other"
+    )
     response = client.get("/change-password", follow_redirects=False)
     assert response.headers["location"] == "/login"
-    monkeypatch.setattr(auth_routes.native_auth, "native_session_target", lambda: "local")
-    assert client.get("/change-password", follow_redirects=False).headers["location"] == "/login"
+    monkeypatch.setattr(
+        auth_routes.native_auth, "native_session_target", lambda: "local"
+    )
+    assert (
+        client.get("/change-password", follow_redirects=False).headers["location"]
+        == "/login"
+    )

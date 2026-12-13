@@ -39,10 +39,23 @@ def native_session_target() -> str:
 
     cfg = get_db_config()
     fields = (
-        "config_path", "client_id", "database_name", "engine_type", "host", "port",
-        "database", "schema_name", "user", "domain_code", "owner_repo_name",
-        "tenant_id", "additional_tenant_ids", "allow_global_claims",
-        "issuance_profile", "cognito_user_pool_id", "cognito_app_client_id",
+        "config_path",
+        "client_id",
+        "database_name",
+        "engine_type",
+        "host",
+        "port",
+        "database",
+        "schema_name",
+        "user",
+        "domain_code",
+        "owner_repo_name",
+        "tenant_id",
+        "additional_tenant_ids",
+        "allow_global_claims",
+        "issuance_profile",
+        "cognito_user_pool_id",
+        "cognito_app_client_id",
         "cognito_region",
     )
     scope = {key: cfg[key] for key in fields}
@@ -51,9 +64,15 @@ def native_session_target() -> str:
 
 def _discard_native_session(request: Request) -> None:
     for key in (
-        "tapdb_target", "user_uid", "cognito_username", "cognito_access_token",
-        "cognito_challenge", "cognito_challenge_session",
-        "cognito_challenge_display_name", "oauth_state", "oauth_next",
+        "tapdb_target",
+        "user_uid",
+        "cognito_username",
+        "cognito_access_token",
+        "cognito_challenge",
+        "cognito_challenge_session",
+        "cognito_challenge_display_name",
+        "oauth_state",
+        "oauth_next",
     ):
         request.session.pop(key, None)
 

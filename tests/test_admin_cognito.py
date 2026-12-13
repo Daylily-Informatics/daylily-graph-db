@@ -181,6 +181,7 @@ def test_mounted_guis_resolve_auth_for_their_own_target_during_concurrent_reques
         TestClient(second, base_url="https://localhost") as right,
         ThreadPoolExecutor(max_workers=2) as workers,
     ):
+
         def read_pool(client):
             return client.get("/active-pool").json()
 
@@ -203,7 +204,9 @@ def test_mounted_guis_resolve_auth_for_their_own_target_during_concurrent_reques
     assert active_config_path() == selected
 
 
-def test_request_config_restores_parent_after_failure_and_isolates_explicit_cli(tmp_path):
+def test_request_config_restores_parent_after_failure_and_isolates_explicit_cli(
+    tmp_path,
+):
     import click
 
     from daylily_tapdb.cli.context import active_config_path, request_config_path
@@ -259,7 +262,9 @@ def test_native_signed_cookie_requires_same_target_before_resolving_local_uid(
     @app.post("/login")
     async def issue(request: Request, bound: bool = True):
         if bound:
-            auth_routes._start_authenticated_session(request, {"uid": 54}, "current", "token")
+            auth_routes._start_authenticated_session(
+                request, {"uid": 54}, "current", "token"
+            )
         else:
             request.session.update(user_uid=54, cognito_access_token="old")
         request.session["host_setting"] = "retained"
@@ -279,6 +284,9 @@ def test_native_signed_cookie_requires_same_target_before_resolving_local_uid(
         _write_config(tmp_path, "  cognito_user_pool_id: second\n")
         assert client.get("/who").json() == denied
         client.post("/login")
-        _write_config(tmp_path, "  cognito_user_pool_id: second\n  tenant_id: 00000000-0000-0000-0000-000000000003\n")
+        _write_config(
+            tmp_path,
+            "  cognito_user_pool_id: second\n  tenant_id: 00000000-0000-0000-0000-000000000003\n",
+        )
         assert client.get("/who").json() == denied
         assert lookups == [54]

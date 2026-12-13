@@ -1484,7 +1484,9 @@ def test_retired_form_posts_cannot_mutate_records(monkeypatch):
     assert not session.added
 
 
-def test_host_bridge_rejects_foreign_or_inactive_actor_before_opening_a_session(monkeypatch):
+def test_host_bridge_rejects_foreign_or_inactive_actor_before_opening_a_session(
+    monkeypatch,
+):
     _patch_gui_app_startup(monkeypatch)
     tenant = "00000000-0000-0000-0000-000000000001"
     additional = "00000000-0000-0000-0000-000000000002"

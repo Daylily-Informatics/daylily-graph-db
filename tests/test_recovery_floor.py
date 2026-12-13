@@ -515,14 +515,22 @@ def test_repeated_intents_keep_distinct_provenance_and_latest_inventory_last(tmp
         for item in (earlier, later)
         for floor in inventory_floors(item, source=f"{source}:{item['sha256']}")
     ]
-    for index, current in enumerate((earlier, later, earlier, earlier, earlier, earlier)):
+    for index, current in enumerate(
+        (earlier, later, earlier, earlier, earlier, earlier)
+    ):
         intent = begin_recovery(
-            tmp_path, target=TARGET, inventories=[current], floors=held,
-            evidence={"purpose": "fenced_migration"}, actor=ACTOR,
+            tmp_path,
+            target=TARGET,
+            inventories=[current],
+            floors=held,
+            evidence={"purpose": "fenced_migration"},
+            actor=ACTOR,
         )
         if index >= 2:
             assert intent["inventories"] == [later, earlier]
             assert len(intent["floors"]) == len(expected)
             assert all(floor in intent["floors"] for floor in expected)
-        finish_recovery(tmp_path, intent, phase="aborted", actor=ACTOR, inventory=current)
+        finish_recovery(
+            tmp_path, intent, phase="aborted", actor=ACTOR, inventory=current
+        )
     assert len(read_receipts(tmp_path)) == 12
