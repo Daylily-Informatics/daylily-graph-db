@@ -6,6 +6,7 @@ import hashlib
 import json
 from collections import deque
 from datetime import datetime, timezone
+from itertools import islice
 from typing import Any
 
 from sqlalchemy import BigInteger, column, or_, select, true, tuple_, values
@@ -208,8 +209,19 @@ class GraphLineageReader:
             ).all()
         )
 
-    def prefetch(self, objects: list[Any]) -> None:
-        pending = sorted({int(obj.uid) for obj in objects} - self._pending.keys())
+    def prefetch(self, current: Any, queue: deque[tuple[Any, int]]) -> None:
+        # Fetch one complete window. Sliding it by one on every visit turns
+        # the entire tail after the first page into single-node queries.
+        uid = int(current.uid)
+        if uid in self._pending:
+            return
+        pending = [uid]
+        pending.extend(
+            int(item.uid)
+            for item, _ in islice(queue, self.batch_size - 1)
+            if not _unsupported_reference_boundary(item)
+            and int(item.uid) not in self._pending
+        )
         for offset in range(0, len(pending), self.batch_size):
             uids = pending[offset : offset + self.batch_size]
             page = self._page(uids)
@@ -738,18 +750,7 @@ def build_graph_v2_payload(
             if _unsupported_reference_boundary(current):
                 continue
             if lineage_reader is not None:
-                lineage_reader.prefetch(
-                    [
-                        current,
-                        *(
-                            queued
-                            for queued, _ in list(queue)[
-                                : lineage_reader.batch_size - 1
-                            ]
-                            if not _unsupported_reference_boundary(queued)
-                        ),
-                    ]
-                )
+                lineage_reader.prefetch(current, queue)
                 relations = lineage_reader.neighbors(int(current.uid))
             else:
                 outgoing = _active_related(getattr(current, "parent_of_lineages", None))

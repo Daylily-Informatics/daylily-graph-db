@@ -147,6 +147,14 @@ def _seed_owner_message_template(connection, *, owner: str) -> int:
     )
     connection.execute(
         text(
+            "INSERT INTO tapdb_issuance_profile "
+            "(domain_code, issuer_app_code, version, mode) "
+            "VALUES ('Z', :owner, 1, 'canonical')"
+        ),
+        {"owner": owner},
+    )
+    connection.execute(
+        text(
             "INSERT INTO tapdb_identity_prefix_config "
             "(entity, domain_code, issuer_app_code, prefix) VALUES "
             "('generic_template', 'Z', :owner, 'TPX'), "
@@ -699,6 +707,10 @@ def test_postgresql_existing_replay_does_not_damage_caller_transaction(pg_instan
                 create_children=False,
             )
             unrelated_uid = unrelated.uid
+            # The same session just drew this message's ordinal. Resolving
+            # the already committed request must not draw another one.
+            sequence_state = text("SELECT currval('msg_instance_seq')")
+            before_replay = session.execute(sequence_state).scalar_one()
             replay = InstanceFactory(
                 TemplateManager(), domain_code="Z"
             ).claim_instance_by_identity(
@@ -707,7 +719,7 @@ def test_postgresql_existing_replay_does_not_damage_caller_transaction(pg_instan
             )
             assert replay.outcome is IdentityClaimOutcome.EXISTING
             assert replay.instance.json_addl["properties"]["source"] == "original"
-            assert session.execute(text("SELECT 1")).scalar_one() == 1
+            assert session.execute(sequence_state).scalar_one() == before_replay
 
     with _connection(pg_instance, "identity-outer-proof") as connection:
         with connection.session_scope(commit=False) as session:
@@ -2025,9 +2037,21 @@ def test_restored_backup_migrates_to_identical_identity_and_sequence_evidence(
     assert len(deterministic_mapping["identity"]["source_sha256"]) == 64
 
 
+_PRE_ADOPTION_TAIL = [
+    "20260911_164426_runtime_tenant_allowlist.sql",
+    "20260911_171000_allowlisted_lineage_scope.sql",
+    "20260911_210000_versioned_xrf_scope.sql",
+    "20260913_082300_runtime_identity_authorization.sql",
+    "20260918_070400_system_user_authorization_contract.sql",
+    "20260926_220000_reviewed_scope_correction.sql",
+]
+
+
+@pytest.mark.parametrize("historical_change", [None, "audit_attribution", "template_validator"])
 def test_released_9_1_0_schema_migrates_populated_rows_without_identity_change(
     pg_instance,
     tmp_path,
+    historical_change,
 ):
     repository = Path(__file__).resolve().parents[1]
     release_commit = subprocess.run(
@@ -2151,10 +2175,23 @@ def test_released_9_1_0_schema_migrates_populated_rows_without_identity_change(
                 ),
                 {"message_uid": first_uid},
             )
+            # Before the native history epoch these columns could be blank.
+            # Exercise both approved transformations on the original schema.
+            expected_change = {}
+            if historical_change == "audit_attribution":
+                audit_uid = connection.execute(
+                    text("UPDATE audit_log SET changed_by = '' "
+                         "WHERE uid = (SELECT min(uid) FROM audit_log) RETURNING uid")
+                ).scalar_one()
+                expected_change[("audit_log", audit_uid, "changed_by")] = "migration:pre-9.2-unattributed"
+            validator_asset = "20260612_154200_add_template_validator_ref.sql"
+            if historical_change == "template_validator":
+                expected_change[("generic_template", template_uid, "validator_ref")] = "UNIVERSAL_PASS@1"
             prior_migrations = [
                 path.name
                 for path in sorted(migrations_dir.glob("*.sql"))
                 if path.name < "20260902_010000"
+                and not (historical_change == "template_validator" and path.name == validator_asset)
             ]
             connection.execute(
                 text(
@@ -2183,7 +2220,9 @@ def test_released_9_1_0_schema_migrates_populated_rows_without_identity_change(
         )
 
         postflight = result.receipt["postflight"]
+        assert preflight["integrity_adoption_required"]
         assert result.receipt["applied_migrations"] == [
+            *([validator_asset] if historical_change == "template_validator" else []),
             "20260902_010000_natural_identity_and_owner_uniqueness.sql",
             "20260902_010100_legacy_outbox_message_conversion.sql",
             "20260902_020000_force_rls_and_audit_attribution.sql",
@@ -2192,6 +2231,7 @@ def test_released_9_1_0_schema_migrates_populated_rows_without_identity_change(
             "20260910_203200_aurora_operator_principals.sql",
             "20260910_220000_sequence_prefix_bindings.sql",
             "20260910_233000_pin_managed_allocator_resolution.sql",
+            *_PRE_ADOPTION_TAIL,
         ]
         _assert_only_catalog_prefix_evidence_added(result.receipt)
         for table_name in (
@@ -2213,9 +2253,15 @@ def test_released_9_1_0_schema_migrates_populated_rows_without_identity_change(
             assert migrated_rows.keys() == historical_rows.keys()
             for key, historical_row in historical_rows.items():
                 for column, historical_hash in historical_row["column_sha256"].items():
-                    assert migrated_rows[key]["column_sha256"][column] == (
-                        historical_hash
-                    )
+                    transition = (table_name, historical_row["identity"].get("uid"), column)
+                    if transition in expected_change:
+                        assert historical_hash == migration_identity._sha256("")
+                        assert migrated_rows[key]["column_sha256"][column] == migration_identity._sha256(
+                            expected_change.pop(transition)
+                        )
+                    else:
+                        assert migrated_rows[key]["column_sha256"][column] == historical_hash
+        assert not expected_change
         instances = postflight["tables"]["generic_instance"]
         assert instances["active_count"] == 1
         assert instances["soft_deleted_count"] == 1
@@ -2343,6 +2389,7 @@ def test_released_9_2_2_migrates_to_tenant_identity_without_mutating_rows(
                 "20260910_203200_aurora_operator_principals.sql",
                 "20260910_220000_sequence_prefix_bindings.sql",
                 "20260910_233000_pin_managed_allocator_resolution.sql",
+                *_PRE_ADOPTION_TAIL,
             ]
             pending = preflight["pending_migrations"][0]
             assert pending["allowed_columns"] == []
@@ -2963,172 +3010,3 @@ def test_runtime_schema_create_guard_migrates_921_without_identity_changes(
                 {"filename": filename},
             )
         engine.dispose()
-
-
-def test_runner_executes_canonical_rls_include_with_declared_attribution(
-    pg_instance, tmp_path
-):
-    receipts = tmp_path / "recovery-receipts"
-    engine = _migration_test_engine(
-        pg_instance["operator_dsn"],
-        connect_args={"options": f"-csearch_path={pg_instance['schema_name']}"},
-    )
-    filename = "20260902_020000_force_rls_and_audit_attribution.sql"
-    migrations_dir = Path(__file__).resolve().parents[1] / "schema" / "migrations"
-    target = _migration_target(pg_instance)
-    with engine.begin() as connection:
-        _set_operator_context(
-            connection, pg_instance["schema_name"], "migration:rls-history-fixture"
-        )
-        audit_uid = connection.execute(
-            text("SELECT min(uid) FROM audit_log")
-        ).scalar_one()
-        assert audit_uid is not None
-        connection.execute(
-            text("ALTER TABLE audit_log ALTER COLUMN changed_by DROP NOT NULL")
-        )
-        connection.execute(
-            text("UPDATE audit_log SET changed_by = '' WHERE uid = :uid"),
-            {"uid": audit_uid},
-        )
-        connection.execute(
-            text("DELETE FROM _tapdb_migrations WHERE filename = :filename"),
-            {"filename": filename},
-        )
-        connection.execute(
-            text(
-                "INSERT INTO _tapdb_migrations (filename) VALUES "
-                "('20260902_010000_natural_identity_and_owner_uniqueness.sql'), "
-                "('20260902_010100_legacy_outbox_message_conversion.sql') "
-                "ON CONFLICT (filename) DO NOTHING"
-            )
-        )
-
-    with engine.connect() as connection:
-        transaction = connection.begin()
-        preflight = _build_test_migration_preflight(
-            connection,
-            migrations_dir=migrations_dir,
-            target=target,
-            receipts_dir=receipts,
-        )
-        transaction.rollback()
-    assert [item["filename"] for item in preflight["pending_migrations"]] == [filename]
-    assert preflight["pending_migrations"][0]["allowed_columns"] == [
-        "audit_log.changed_by"
-    ]
-
-    result = _apply_test_migration(
-        engine,
-        migrations_dir=migrations_dir,
-        preflight=preflight,
-        target=target,
-        receipts_dir=receipts,
-    )
-
-    assert result.receipt["sequence_post_state"] == result.receipt["sequence_pre_state"]
-    for table_name, before in preflight["tables"].items():
-        if table_name == "_tapdb_migrations":
-            continue  # New tracking rows are separately receipt-bound.
-        _assert_immutable_table_unchanged(
-            before, result.receipt["postflight"]["tables"][table_name]
-        )
-    with engine.begin() as connection:
-        _set_operator_context(
-            connection, pg_instance["schema_name"], "migration:rls-history-proof"
-        )
-        assert (
-            connection.execute(
-                text("SELECT changed_by FROM audit_log WHERE uid = :uid"),
-                {"uid": audit_uid},
-            ).scalar_one()
-            == "migration:pre-9.2-unattributed"
-        )
-
-
-def test_declared_validator_backfill_preserves_all_other_values_and_sequences(
-    pg_instance, tmp_path
-):
-    receipts = tmp_path / "recovery-receipts"
-    migrations = tmp_path / "validator-schema" / "migrations"
-    migrations.mkdir(parents=True)
-    source = (
-        Path(__file__).resolve().parents[1]
-        / "schema"
-        / "migrations"
-        / "20260612_154200_add_template_validator_ref.sql"
-    )
-    filename = "99999999_999996_declared_validator_backfill.sql"
-    (migrations / filename).write_text(
-        source.read_text(encoding="utf-8"), encoding="utf-8"
-    )
-    target = _migration_target(pg_instance)
-    engine = _migration_test_engine(
-        pg_instance["operator_dsn"],
-        connect_args={"options": f"-csearch_path={pg_instance['schema_name']}"},
-    )
-    with engine.begin() as connection:
-        _set_operator_context(
-            connection,
-            pg_instance["schema_name"],
-            "migration:validator-history-fixture",
-        )
-        template_uid = connection.execute(
-            text("SELECT min(uid) FROM generic_template")
-        ).scalar_one()
-        assert template_uid is not None
-        connection.execute(
-            text(
-                "ALTER TABLE generic_template ALTER COLUMN validator_ref DROP NOT NULL; "
-                "ALTER TABLE generic_template DISABLE TRIGGER audit_update_generic_template; "
-                "ALTER TABLE generic_template "
-                "DISABLE TRIGGER update_modified_dt_generic_template"
-            )
-        )
-        connection.execute(
-            text("UPDATE generic_template SET validator_ref = '' WHERE uid = :uid"),
-            {"uid": template_uid},
-        )
-        connection.execute(
-            text(
-                "ALTER TABLE generic_template "
-                "ENABLE TRIGGER update_modified_dt_generic_template; "
-                "ALTER TABLE generic_template ENABLE TRIGGER audit_update_generic_template"
-            )
-        )
-
-    with engine.connect() as connection:
-        transaction = connection.begin()
-        preflight = _build_test_migration_preflight(
-            connection,
-            migrations_dir=migrations,
-            target=target,
-            receipts_dir=receipts,
-        )
-        transaction.rollback()
-    result = _apply_test_migration(
-        engine,
-        migrations_dir=migrations,
-        preflight=preflight,
-        target=target,
-        receipts_dir=receipts,
-    )
-
-    assert result.receipt["sequence_post_state"] == result.receipt["sequence_pre_state"]
-    for table_name, before in preflight["tables"].items():
-        if table_name == "_tapdb_migrations":
-            continue  # New tracking rows are separately receipt-bound.
-        _assert_immutable_table_unchanged(
-            before, result.receipt["postflight"]["tables"][table_name]
-        )
-    with engine.begin() as connection:
-        _set_operator_context(
-            connection, pg_instance["schema_name"], "migration:validator-proof"
-        )
-        assert (
-            connection.execute(
-                text("SELECT validator_ref FROM generic_template WHERE uid = :uid"),
-                {"uid": template_uid},
-            ).scalar_one()
-            == "UNIVERSAL_PASS@1"
-        )

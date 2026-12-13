@@ -10,10 +10,11 @@ from enum import Enum
 from typing import Any, Dict, Optional
 
 from pydantic import ValidationError
-from sqlalchemy import and_, func, select, text
+from sqlalchemy import and_, func, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session
 
+from daylily_tapdb.issuance import owner_for_session
 from daylily_tapdb.models.instance import generic_instance
 from daylily_tapdb.models.lineage import generic_instance_lineage
 from daylily_tapdb.models.template import generic_template
@@ -298,6 +299,31 @@ class InstanceFactory:
         Raises:
             ValueError: If template not found, max depth exceeded, or cycle detected.
         """
+        return self._create_instance(
+            session=session,
+            template_code=template_code,
+            name=name,
+            properties=properties,
+            create_children=create_children,
+            _depth=_depth,
+            _visited=_visited,
+            tenant_id=tenant_id,
+            sibling_templates=None,
+        )
+
+    def _create_instance(
+        self,
+        *,
+        session: Session,
+        template_code: str,
+        name: str,
+        create_children: bool,
+        _depth: int,
+        _visited: Optional[set],
+        tenant_id: Optional[uuid.UUID],
+        sibling_templates: dict[tuple, generic_template] | None,
+        properties: Optional[Dict[str, Any]] = None,
+    ) -> generic_instance:
         template_code = normalize_template_code_str(template_code)
 
         # Initialize visited set on first call
@@ -321,13 +347,27 @@ class InstanceFactory:
             )
         _visited.add(template_code)
 
-        # Get template (scoped by domain/app if configured)
-        template = self.template_manager.get_template(
-            session, template_code, **self._scope_kwargs
-        )
+        # A repeated layout resolves the same immutable template once. No
+        # identifier, row, or negative result survives this sibling group.
+        key = None
+        template = None
+        if sibling_templates is not None:
+            transaction = session.get_nested_transaction() or session.get_transaction()
+            if transaction is not None:
+                key = (
+                    transaction, owner_for_session(session), self.domain_code,
+                    tenant_id, template_code,
+                )
+                template = sibling_templates.get(key)
+        if template is None:
+            template = self.template_manager.get_template(
+                session, template_code, **self._scope_kwargs
+            )
         if not template:
             raise ValueError(f"Template not found: {template_code}")
         _require_generic_template_write_allowed(template)
+        if sibling_templates is not None and key is not None:
+            sibling_templates[key] = template
 
         # Build json_addl
         json_addl = self._build_json_addl(session, template, properties)
@@ -403,11 +443,23 @@ class InstanceFactory:
             template, writer_token=_external_reference_token
         )
 
-        domain_code, issuer_app_code = session.execute(
-            text("SELECT tapdb_current_domain_code(), tapdb_current_owner_repo_name()")
-        ).one()
-        domain_code = str(domain_code)
-        issuer_app_code = str(issuer_app_code)
+        # A committed replay must not invoke the allocation trigger. The
+        # partial unique index still arbitrates concurrent first claims.
+        lookup = (
+            select(generic_instance)
+            .where(
+                generic_instance.domain_code == func.tapdb_current_domain_code(),
+                generic_instance.issuer_app_code
+                == func.tapdb_current_owner_repo_name(),
+                generic_instance.template_uid == template.uid,
+                generic_instance.identity_key == validated_key,
+                generic_instance.tenant_id == persisted_tenant_id,
+            )
+            .execution_options(populate_existing=True)
+        )
+        existing = session.execute(lookup).scalar_one_or_none()
+        if existing is not None:
+            return InstanceIdentityClaim(existing, IdentityClaimOutcome.EXISTING)
 
         json_addl = self._build_json_addl(session, template, properties)
         self._normalize_system_user_json_addl(template, json_addl)
@@ -474,19 +526,7 @@ class InstanceFactory:
                 self._create_children(session, instance, template, 0, set())
             return InstanceIdentityClaim(instance, IdentityClaimOutcome.CREATED)
 
-        instance = session.execute(
-            select(generic_instance).where(
-                generic_instance.domain_code == domain_code,
-                generic_instance.issuer_app_code == issuer_app_code,
-                generic_instance.template_uid == template.uid,
-                generic_instance.identity_key == validated_key,
-                (
-                    generic_instance.tenant_id.is_(None)
-                    if persisted_tenant_id is None
-                    else generic_instance.tenant_id == persisted_tenant_id
-                ),
-            )
-        ).scalar_one_or_none()
+        instance = session.execute(lookup).scalar_one_or_none()
         if instance is None:
             raise RuntimeError(
                 "natural identity conflict winner disappeared before replay lookup"
@@ -645,6 +685,9 @@ class InstanceFactory:
                 child_subtype = child_template_code.split("/")[2]
                 name_pattern = name_pattern or "{parent_name}_{child_subtype}_{index}"
 
+                sibling_templates: dict[tuple, generic_template] | None = (
+                    {} if count > 1 else None
+                )
                 for i in range(count):
                     child_name = name_pattern.format(
                         parent_name=parent.name,
@@ -656,7 +699,7 @@ class InstanceFactory:
                         child_template_code=child_template_code,
                     )
 
-                    child_obj = self.create_instance(
+                    child_obj = self._create_instance(
                         session=session,
                         template_code=child_template_code,
                         name=child_name,
@@ -664,6 +707,7 @@ class InstanceFactory:
                         _depth=depth + 1,
                         _visited=visited.copy(),
                         tenant_id=getattr(parent, "tenant_id", None),
+                        sibling_templates=sibling_templates,
                     )
 
                     override_json = child_overrides.get("json_addl")

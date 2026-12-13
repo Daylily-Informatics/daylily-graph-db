@@ -1241,7 +1241,10 @@ DECLARE
 BEGIN
     NEW.domain_code := policy->>'domain_code';
     NEW.issuer_app_code := policy->>'issuer_app_code';
-    IF policy->>'version' = '2' AND NULLIF(NEW.euid, '') IS NOT NULL THEN
+    IF policy->>'version' = '2'
+       AND (NEW.euid IS NOT NULL OR NEW.euid_prefix IS NOT NULL OR NEW.euid_seq IS NOT NULL
+            OR NEW.euid_spec_version IS NOT NULL OR NEW.euid_site IS NOT NULL
+            OR NEW.euid_registry_revision IS NOT NULL) THEN
         RAISE EXCEPTION 'Meridian 2.0.0 issuance requires a server-allocated identity';
     END IF;
     IF policy->>'version' = '2' THEN
@@ -1323,7 +1326,10 @@ DECLARE
 BEGIN
     NEW.domain_code := policy->>'domain_code';
     NEW.issuer_app_code := policy->>'issuer_app_code';
-    IF policy->>'version' = '2' AND NULLIF(NEW.euid, '') IS NOT NULL THEN
+    IF policy->>'version' = '2'
+       AND (NEW.euid IS NOT NULL OR NEW.euid_prefix IS NOT NULL OR NEW.euid_seq IS NOT NULL
+            OR NEW.euid_spec_version IS NOT NULL OR NEW.euid_site IS NOT NULL
+            OR NEW.euid_registry_revision IS NOT NULL) THEN
         RAISE EXCEPTION 'Meridian 2.0.0 issuance requires a server-allocated identity';
     END IF;
     IF roles IS NOT NULL OR NEW.euid IS NULL OR NEW.euid = '' THEN
@@ -1411,7 +1417,10 @@ DECLARE
 BEGIN
     NEW.domain_code := policy->>'domain_code';
     NEW.issuer_app_code := policy->>'issuer_app_code';
-    IF policy->>'version' = '2' AND NULLIF(NEW.euid, '') IS NOT NULL THEN
+    IF policy->>'version' = '2'
+       AND (NEW.euid IS NOT NULL OR NEW.euid_prefix IS NOT NULL OR NEW.euid_seq IS NOT NULL
+            OR NEW.euid_spec_version IS NOT NULL OR NEW.euid_site IS NOT NULL
+            OR NEW.euid_registry_revision IS NOT NULL) THEN
         RAISE EXCEPTION 'Meridian 2.0.0 issuance requires a server-allocated identity';
     END IF;
 
@@ -1470,7 +1479,10 @@ DECLARE
 BEGIN
     NEW.domain_code := policy->>'domain_code';
     NEW.issuer_app_code := policy->>'issuer_app_code';
-    IF policy->>'version' = '2' AND NULLIF(NEW.euid, '') IS NOT NULL THEN
+    IF policy->>'version' = '2'
+       AND (NEW.euid IS NOT NULL OR NEW.euid_prefix IS NOT NULL OR NEW.euid_seq IS NOT NULL
+            OR NEW.euid_spec_version IS NOT NULL OR NEW.euid_site IS NOT NULL
+            OR NEW.euid_registry_revision IS NOT NULL) THEN
         RAISE EXCEPTION 'Meridian 2.0.0 issuance requires a server-allocated identity';
     END IF;
 

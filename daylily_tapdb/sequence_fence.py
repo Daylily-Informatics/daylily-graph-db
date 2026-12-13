@@ -278,7 +278,7 @@ def census(
     database_oid: int,
     retained_backend: Mapping[str, Any] | None = None,
 ) -> None:
-    """Require complete fresh statistics and no other target backend of any type."""
+    """Exclude other allocator sessions and unsupported background workers."""
     visible = connection.execute(
         text(
             "SELECT rolsuper OR pg_has_role(session_user,'pg_read_all_stats','USAGE') "
@@ -300,6 +300,11 @@ def census(
         .all()
     )
     for row in rows:
+        # PostgreSQL starts native maintenance independently of CONNECT.
+        # Trust only its exact server-assigned backend type, never a process
+        # title, username, application_name or SQL text supplied by a client.
+        if row["backend_type"] == "autovacuum worker":
+            continue
         identity = {
             "pid": row["pid"],
             "backend_start": row["backend_start"].isoformat()
@@ -308,7 +313,7 @@ def census(
         }
         if (
             identity != retained_backend
-            or not row["backend_type"]
+            or row["backend_type"] != "client backend"
             or not row["usename"]
         ):
             _fail(

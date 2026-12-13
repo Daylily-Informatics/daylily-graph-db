@@ -252,6 +252,51 @@ def _evidence_hash(value: Any) -> str:
     return hashlib.sha256(_evidence_json(value).encode("utf-8")).hexdigest()
 
 
+class _TableRowEvidence:
+    """Hash each field once, sharing repeated evidence across adjacent rows.
+
+    A full receipt retains every row. Reuse its column names and repeated
+    digest strings without building a second index of all observed values.
+    Only the preceding row's encoded fields are kept for comparison.
+    """
+
+    def __init__(self) -> None:
+        self._labels: dict[str, tuple[str, bytes]] = {}
+        self._previous: dict[str, tuple[bytes, str]] = {}
+
+    def encode(self, values: dict[str, Any]) -> dict[str, Any]:
+        fields: dict[str, tuple[bytes, str]] = {}
+        columns: dict[str, str] = {}
+        identity: dict[str, Any] = {}
+        digest = hashlib.sha256(b"{")
+        for index, key in enumerate(sorted(values)):
+            if key not in self._labels:
+                self._labels[key] = (key, canonical_json(key).encode("utf-8") + b":")
+            column, label = self._labels[key]
+            value = values[key]
+            encoded = _evidence_json(value).encode("utf-8")
+            if index:
+                digest.update(b",")
+            digest.update(label)
+            digest.update(encoded)
+            previous = self._previous.get(column)
+            if previous is not None and previous[0] == encoded:
+                fields[column] = previous
+            else:
+                fields[column] = (encoded, hashlib.sha256(encoded).hexdigest())
+            columns[column] = fields[column][1]
+            if column in _DISPLAY_IDENTITIES or column.endswith(("_uid", "_euid", "_uuid")):
+                identity[column] = value
+        digest.update(b"}")
+        self._previous = fields
+        return {
+            "sha256": digest.hexdigest(),
+            "count": 1,
+            "columns": columns,
+            "identity": identity,
+        }
+
+
 def _evidence_versions(compact: bool) -> tuple[str, str]:
     from daylily_tapdb import audit_inventory as audit
 
@@ -607,6 +652,7 @@ def _capture_identity_inventory(
             tables[name] = entry
             continue
         rows: dict[str, Any] = {}
+        evidence = _TableRowEvidence()
         statement = text(
             f"SELECT to_jsonb(t)::text FROM ONLY {quote_identifier(schema_name)}.{quote_identifier(name)} t"
         )
@@ -633,11 +679,11 @@ def _capture_identity_inventory(
                 total_rows += 1
                 largest_source_row_bytes = max(largest_source_row_bytes, raw_bytes)
                 values = json.loads(raw, parse_float=str if legacy else _DecimalToken)
-                row_hash = _evidence_hash(values)
+                row = evidence.encode(values)
                 key = (
                     _evidence_hash([values[column] for column in entry["primary_key"]])
                     if entry["primary_key"]
-                    else row_hash
+                    else row["sha256"]
                 )
                 if key in rows:
                     if entry["primary_key"]:
@@ -659,20 +705,6 @@ def _capture_identity_inventory(
                     receipt_bytes += extra
                     rows[key]["count"] = previous + 1
                     continue
-                row = {
-                    "sha256": row_hash,
-                    "count": 1,
-                    "columns": {
-                        column: _evidence_hash(value)
-                        for column, value in values.items()
-                    },
-                    "identity": {
-                        column: value
-                        for column, value in values.items()
-                        if column in _DISPLAY_IDENTITIES
-                        or column.endswith(("_uid", "_euid", "_uuid"))
-                    },
-                }
                 attempted_bytes = (
                     receipt_bytes + len(canonical_json(row).encode("utf-8")) + len(key)
                 )

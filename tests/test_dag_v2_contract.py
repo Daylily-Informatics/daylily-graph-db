@@ -358,6 +358,10 @@ class _ObjectQuery:
     def all(self):
         return list(self.rows)
 
+    def one_or_none(self):
+        assert len(self.rows) <= 1
+        return self.first()
+
     def first(self):
         return self.rows[0] if self.rows else None
 
@@ -390,6 +394,10 @@ def test_v2_routes_are_authenticated_and_dispatch_exact_external_search(
     monkeypatch, tmp_path
 ) -> None:
     root = _instance(1, "persisted-root")
+    def parse_bound_label(value, *, spec_version):
+        assert value == root.euid and spec_version == "1.0.1"
+        return SimpleNamespace(canonical=value)
+    monkeypatch.setattr("daylily_tapdb.services.object_lookup.parse_euid", parse_bound_label)
     app = FastAPI()
 
     async def authenticated(request: Request):
@@ -467,7 +475,7 @@ def test_v2_routes_are_authenticated_and_dispatch_exact_external_search(
     assert incomplete.status_code == 422
     exact = client.get(
         "/api/dag/v2/search?external_service_id=remote&"
-        "external_object_euid=persisted-by-owner&record_type=instance",
+        "external_object_euid=persisted-by-owner&external_euid_spec_version=1.0.1&record_type=instance",
         headers=headers,
     )
     assert exact.status_code == 200
@@ -540,7 +548,7 @@ def test_unsupported_reference_root_does_not_read_adjacency():
     class NoAdjacency:
         outgoing = {}
 
-        def prefetch(self, _objects):
+        def prefetch(self, _current, _queue):
             pytest.fail("Unsupported reference adjacency must not be traversed")
 
         def materialize(self, nodes, edges):

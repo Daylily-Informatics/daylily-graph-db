@@ -554,8 +554,9 @@ def import_repository_pack(
             governance_authorization=governance_authorization,
             issuance_profile=issuance_profile,
         )
+        if issuance_profile.version == 2:
+            governance.require_profile(issuance_profile)
     if issuance_profile.version == 2:
-        governance.require_profile(issuance_profile)
         for item in payload["templates"]:
             if not issuance_profile.accepts_template_prefix(
                 item["instance_prefix"], coordinate=template_key(item)[:3]

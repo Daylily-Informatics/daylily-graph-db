@@ -414,7 +414,7 @@ def test_create_children_handles_string_and_object_child_templates_and_creates_l
         "_resolve_template_code_pattern",
         lambda session, template_code: f"{template_code}/",
     )
-    monkeypatch.setattr(f, "create_instance", fake_create_instance)
+    monkeypatch.setattr(f, "_create_instance", fake_create_instance)
 
     f._create_children(sess, parent=parent, template=tmpl, depth=0, visited=set())
 
@@ -428,14 +428,14 @@ def test_create_children_handles_string_and_object_child_templates_and_creates_l
     assert len(lineages) == 3
 
 
-def test_create_children_supports_96_well_plate_layout(monkeypatch):
+def test_create_children_supports_96_well_plate_layout():
     from daylily_tapdb.factory.instance import InstanceFactory
     from daylily_tapdb.models.lineage import generic_instance_lineage
 
     sess = _FakeSession()
     parent = SimpleNamespace(
         uid=uuid.uuid4(),
-        euid="Z-PLT-1Q",
+        euid="parent-row",
         name="codex evidence plate",
         polymorphic_discriminator="generic_instance",
     )
@@ -452,36 +452,44 @@ def test_create_children_supports_96_well_plate_layout(monkeypatch):
             ]
         }
     )
-    created = []
+    from unittest.mock import Mock
 
-    def fake_create_instance(*, session, template_code, name, **kwargs):
-        created.append((template_code, name))
-        return SimpleNamespace(
-            uid=uuid.uuid4(),
-            euid=f"Z-WEL-{len(created)}Q",
-            polymorphic_discriminator="generic_instance",
-        )
+    from daylily_tapdb.models.instance import generic_instance
 
-    factory = InstanceFactory(
-        template_manager=SimpleNamespace(get_template=lambda *a, **k: None),
-        domain_code="Z",
+    child_template = SimpleNamespace(
+        uid=uuid.uuid4(),
+        is_singleton=False,
+        instance_polymorphic_identity=None,
+        polymorphic_discriminator="generic_template",
+        category="WEL",
+        type="container",
+        subtype="well",
+        version="1.0",
+        json_addl={"properties": {}, "action_imports": {}},
     )
-    monkeypatch.setattr(
-        factory,
-        "_resolve_template_code_pattern",
-        lambda session, template_code: f"{template_code}/",
-    )
-    monkeypatch.setattr(factory, "create_instance", fake_create_instance)
-
+    transaction = object()
+    sess.get_transaction = lambda: transaction
+    sess.get_nested_transaction = lambda: None
+    sess.info = {"tapdb.issuance_owner": "fixture-owner"}
+    manager = Mock()
+    manager.get_template.return_value = child_template
+    factory = InstanceFactory(template_manager=manager, domain_code="Z")
     factory._create_children(sess, parent=parent, template=tmpl, depth=0, visited=set())
 
+    manager.get_template.assert_called_once_with(
+        sess, "WEL/container/well/1.0", domain_code="Z"
+    )
+    created = [item for item in sess.added if isinstance(item, generic_instance)]
     assert len(created) == 96
-    assert created[0] == ("WEL/container/well/1.0/", "codex evidence plate_well_1")
-    assert created[-1] == ("WEL/container/well/1.0/", "codex evidence plate_well_96")
-    lineages = [
-        item for item in sess.added if isinstance(item, generic_instance_lineage)
-    ]
-    assert len(lineages) == 96
+    assert created[0].name == "codex evidence plate_well_1"
+    assert created[-1].name == "codex evidence plate_well_96"
+    assert all(item.template_uid == child_template.uid for item in created)
+    assert all(isinstance(item, generic_instance_lineage) for item in sess.added[1::2])
+    assert len(sess.added) == 192
+
+    # A later sibling group must resolve in its own scope.
+    factory._create_children(sess, parent=parent, template=tmpl, depth=0, visited=set())
+    assert manager.get_template.call_count == 2
 
 
 def test_create_children_uses_override_name_and_json_payload(monkeypatch):
@@ -532,7 +540,7 @@ def test_create_children_uses_override_name_and_json_payload(monkeypatch):
         template_manager=SimpleNamespace(get_template=lambda *a, **k: None),
         domain_code="Z",
     )
-    monkeypatch.setattr(factory, "create_instance", fake_create_instance)
+    monkeypatch.setattr(factory, "_create_instance", fake_create_instance)
 
     factory._create_children(sess, parent=parent, template=tmpl, depth=0, visited=set())
 

@@ -372,12 +372,17 @@ def claim_issuer_prefixes(cfg: Mapping[str, Any], prefixes: Iterable[str]) -> No
     )
 
     profile = profile_from_config(cfg)
-    requested = set(prefixes)
-    if not requested or any(
-        not isinstance(prefix, str) or normalize_prefix(prefix) != prefix
-        for prefix in requested
+    if isinstance(prefixes, (str, bytes)):
+        raise ValueError("Expected an explicit collection of Meridian prefixes")
+    group = tuple(prefixes)
+    if not group or any(
+        not isinstance(prefix, str)
+        or normalize_prefix(prefix) != prefix
+        or (profile.version == 1 and not re.fullmatch(r"[0-9A-HJ-KMNP-TV-Z]{1,4}", prefix))
+        for prefix in group
     ):
         raise ValueError("An exact Meridian prefix is required for registration")
+    requested = set(group)
     if profile.version == 2:
         governance = GovernanceContext.for_config(cfg, profile)
         for prefix in requested:

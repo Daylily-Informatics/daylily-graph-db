@@ -30,8 +30,10 @@ def _resolved_path(path: str | Path | None) -> Path:
 
 
 def _validate_domain_code(domain_code: str) -> str:
-    normalized = str(domain_code or "").strip().upper()
-    if not normalized or len(normalized) != 1 or not normalized.isalnum():
+    from daylily_tapdb.euid import normalize_domain_code
+
+    normalized = normalize_domain_code(domain_code)
+    if normalized is None:
         raise ValueError(f"Invalid Meridian domain code: {domain_code!r}")
     return normalized
 
@@ -295,7 +297,12 @@ class GovernanceContext:
             domain_registry_path=domain_path,
             prefix_ownership_registry_path=owners_path,
             registered_domains=frozenset(policies),
-            domain_registry_metadata=MappingProxyType(dict(policies)),
+            domain_registry_metadata=MappingProxyType(
+                {
+                    key: MappingProxyType(dict(policy))
+                    for key, policy in policies.items()
+                }
+            ),
             prefix_ownership=MappingProxyType(dict(ownership)),
             governance_authorization=authorization,
             site=profile.site,
