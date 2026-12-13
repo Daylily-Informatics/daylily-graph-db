@@ -45,6 +45,7 @@ JSON_COMMANDS: set[tuple[str | None, str]] = {
     ("validation", "assess"),
     ("validation", "revalidate"),
     ("validation", "editor-data"),
+    ("validation", "external-references"),
     ("repair", "create"),
     ("backup", "plan"),
     ("backup", "create"),

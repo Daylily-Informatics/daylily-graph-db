@@ -12,7 +12,7 @@ import subprocess
 import sys
 import time
 import uuid
-from functools import cache
+from functools import cache, wraps
 from pathlib import Path
 from typing import Annotated, Optional
 
@@ -2325,13 +2325,32 @@ def __getattr__(name: str):
     raise AttributeError(name)
 
 
+def _framework_callback(callback):
+    """Preserve explicit Typer exit statuses across cli-core's runner.
+
+    The runner invokes Typer in non-standalone mode and ignores callback
+    results. Typer turns Exit into a return value in that mode, while cli-core
+    propagates SystemExit. Leave callbacks on the embedded app untouched.
+    """
+    from typer import Exit
+
+    @wraps(callback)
+    def invoke(*args, **kwargs):
+        try:
+            return callback(*args, **kwargs)
+        except Exit as exc:
+            raise SystemExit(exc.exit_code) from None
+
+    return invoke
+
+
 def _registry_add_command(
     *, registry, group_path, name, callback, help_text: str
 ) -> None:
     kwargs = {
         "group_path": group_path,
         "name": name,
-        "callback": callback,
+        "callback": _framework_callback(callback),
         "help_text": help_text,
     }
     try:
@@ -2393,7 +2412,7 @@ def _replace_framework_info(registry, *, callback, help_text: str) -> None:
     registry.add_command(
         group_path=None,
         name="info",
-        callback=callback,
+        callback=_framework_callback(callback),
         help_text=help_text,
         policy=existing.policy,
         order=existing.order,

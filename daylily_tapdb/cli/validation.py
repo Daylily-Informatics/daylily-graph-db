@@ -21,7 +21,7 @@ repair_app = typer.Typer(help="Explicit repair evidence commands")
 
 
 def _print_payload(payload: dict) -> None:
-    ccyo_out.print_text(json.dumps(payload, indent=2, sort_keys=True, default=str))
+    ccyo_out.emit_json(payload)
 
 
 def _read_json_object(raw: str, *, label: str) -> dict:

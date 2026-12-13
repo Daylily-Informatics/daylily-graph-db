@@ -5,9 +5,13 @@ import os
 import stat
 import subprocess
 import sys
+from contextlib import contextmanager
 from pathlib import Path
 
+import pytest
 from click import unstyle
+from cli_core_yo import runtime
+from cli_core_yo.app import run
 from typer.testing import CliRunner
 
 from daylily_tapdb.cli import framework_app, spec
@@ -201,6 +205,70 @@ def test_root_json_is_global_for_version() -> None:
     assert result.exit_code == 0
     payload = json.loads(result.stdout)
     assert payload["app"] == "TapDB CLI"
+
+
+@pytest.mark.parametrize("valid, expected_status", [(True, 0), (False, 1)])
+def test_framework_xrf_audit_emits_json_and_preserves_status(
+    tmp_path, monkeypatch, capsys, valid, expected_status
+):
+    from daylily_tapdb import external_reference_audit
+    from daylily_tapdb.cli import validation
+
+    config = _write_config(tmp_path / "tapdb-config.yaml")
+    session = object()
+
+    class Connection:
+        @contextmanager
+        def session_scope(self, *, commit):
+            assert commit is False
+            yield session
+
+    @contextmanager
+    def get_db(config_path):
+        assert config_path == str(config)
+        yield Connection()
+
+    def audit(active_session, *, sample_limit):
+        assert active_session is session and sample_limit == 7
+        return {"ok": valid, "violations": 0 if valid else 1}
+
+    monkeypatch.setattr(runtime, "_context", None)
+    monkeypatch.setattr(validation, "get_db", get_db)
+    monkeypatch.setattr(external_reference_audit, "audit_external_references", audit)
+    # CliRunner defaults to standalone mode. Exercise the actual installed
+    # command runner, whose exit handling is different.
+    status = run(
+        spec,
+        [
+            "--config",
+            str(config),
+            "--json",
+            "validation",
+            "external-references",
+            "--sample-limit",
+            "7",
+        ],
+    )
+    assert status == expected_status
+    assert json.loads(capsys.readouterr().out) == {
+        "ok": valid,
+        "violations": 0 if valid else 1,
+    }
+
+
+def test_framework_reports_unavailable_user_store(tmp_path, monkeypatch, capsys):
+    from daylily_tapdb.cli import user
+
+    config = _write_config(tmp_path / "tapdb-config.yaml")
+
+    def unavailable(*args, **kwargs):
+        raise RuntimeError("user store offline")
+
+    monkeypatch.setattr(runtime, "_context", None)
+    monkeypatch.setattr(user, "_open_connection", unavailable)
+    status = run(spec, ["--config", str(config), "users", "list"])
+    assert status == 1
+    assert "user store offline" in capsys.readouterr().err
 
 
 def test_framework_info_is_shared_runtime_payload_with_local_or_global_json(
