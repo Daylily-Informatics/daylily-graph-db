@@ -255,6 +255,46 @@ def test_euid_uniqueness_detects_a_cross_table_duplicate(env, restored):
     assert check.data["duplicates"] >= 1
 
 
+@pytest.mark.parametrize(
+    ("projection", "valid"),
+    [
+        ("", False),
+        (", NULL::text AS euid_spec_version", False),
+        (", 'unknown'::text AS euid_spec_version", False),
+        (", '1.0.1'::text AS euid_spec_version", True),
+    ],
+)
+def test_extension_binding_agrees_at_capture_staging_and_import(env, projection, valid):
+    from types import SimpleNamespace
+
+    cfg, _ = env
+    schema = cfg["schema_name"]
+    # Use a real persisted native object as the extension's sample. Only its
+    # own table can interpret a nullable storage column as historical.
+    with (
+        _session(cfg, cfg["database"], schema, connection_role="operator") as conn,
+        conn.session_scope(commit=False) as session,
+    ):
+        session.execute(
+            text(
+                f'CREATE TABLE "{schema}".restored_extension AS '
+                f"SELECT euid, euid_prefix, euid_seq{projection} "
+                f'FROM "{schema}".generic_template WHERE euid_spec_version IS NULL LIMIT 1'
+            )
+        )
+        samples = introspect.capture_representative_objects(session, schema)
+        sample = next(row for row in samples if row["table"] == "restored_extension")
+        manifest = SimpleNamespace(representative_objects=samples)
+        staged = verify._check_prefix_claimability(
+            cfg, manifest, allow_unclaimable=True
+        )
+        checked = postrestore.check_euid_format(session, schema)
+    assert staged.failed is not valid, staged.to_payload()
+    assert checked.failed is not valid, checked.to_payload()
+    if not valid:
+        assert sample["euid"] in checked.data["invalid"]
+
+
 def test_sequence_high_water_detects_a_regression(env, backup, restored):
     cfg, settings = env
     storage = service.storage_for(settings)

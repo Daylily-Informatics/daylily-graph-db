@@ -6,8 +6,8 @@ against a real PostgreSQL, while the service around them can be driven with
 fakes. (The plan's module list does not name this file; it is a cohesion split,
 not new behaviour.)
 
-Nothing here hardcodes a table, sequence, or column list. Tables are enumerated
-from ``information_schema``, sequences from ``pg_sequences``, and EUID-bearing
+Tables are enumerated from ``information_schema``, sequences from
+``pg_sequences``, and EUID-bearing
 tables are discovered by their ``euid_prefix``/``euid_seq`` column signature --
 so a table added a year from now is captured without touching this file.
 """
@@ -21,6 +21,32 @@ from typing import Any
 from sqlalchemy import text
 
 from daylily_tapdb.backup.manifest import SequenceState
+
+NATIVE_EUID_TABLES = frozenset(
+    {"generic_template", "generic_instance", "generic_instance_lineage", "audit_log"}
+)
+
+
+def stored_euid_declaration(table: str, stored: str | None) -> str | None:
+    """Decode SQL NULL only on native relations. Preserve extension evidence."""
+    from daylily_tapdb.euid import binding_spec_version
+
+    return binding_spec_version(stored) if table in NATIVE_EUID_TABLES else stored
+
+
+def declared_euid_version(
+    version: str | None, site: str | None, registry_revision: str | None
+) -> str:
+    """Resolve the same captured declaration at staging and after import."""
+    from daylily_tapdb.euid import HISTORICAL_SPEC_VERSION, SPEC_VERSION
+
+    if version == HISTORICAL_SPEC_VERSION:
+        return HISTORICAL_SPEC_VERSION
+    if version != SPEC_VERSION:
+        raise ValueError("Unresolved EUID declaration")
+    if not site or not registry_revision:
+        raise ValueError("Incomplete original issuance evidence")
+    return SPEC_VERSION
 
 
 def quote_ident(value: str) -> str:
@@ -128,8 +154,6 @@ def capture_representative_objects(
     highest is the row most likely to be lost if a restore silently truncates,
     and the lowest proves the oldest history survived.
     """
-    from daylily_tapdb.euid import binding_spec_version
-
     samples: list[dict[str, Any]] = []
     for table in euid_bearing_tables(session, schema_name):
         qualified = f"{quote_ident(schema_name)}.{quote_ident(table)}"
@@ -150,22 +174,13 @@ def capture_representative_objects(
             {"n": per_table},
         )
         for row in rows:
-            # Only TapDB's own historical field contract assigns a meaning
-            # to NULL. A third-party relation needs its own declaration.
-            native = table in {
-                "generic_template",
-                "generic_instance",
-                "generic_instance_lineage",
-                "audit_log",
-            }
-            declaration = binding_spec_version(row[3]) if native else row[3]
             samples.append(
                 {
                     "table": table,
                     "euid": str(row[0]),
                     "euid_prefix": str(row[1]),
                     "euid_seq": int(row[2]),
-                    "euid_spec_version": declaration,
+                    "euid_spec_version": stored_euid_declaration(table, row[3]),
                     "euid_site": row[4],
                     "euid_registry_revision": row[5],
                 }

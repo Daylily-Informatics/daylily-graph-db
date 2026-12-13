@@ -381,7 +381,6 @@ def _check_prefix_claimability(
     equivalent of an identity mismatch, and not something a row count would
     ever reveal.
     """
-    from daylily_tapdb.euid import HISTORICAL_SPEC_VERSION, SPEC_VERSION
     from daylily_tapdb.governance import (
         GovernanceContext,
         resolve_prefix_owner_repo_name,
@@ -396,6 +395,35 @@ def _check_prefix_claimability(
         }
     )
     profile = profile_from_config(cfg)
+    unresolved: dict[str, str] = {}
+    for sample in manifest.representative_objects:
+        # Historical native manifests did not serialize a version. This
+        # storage contract has never applied to third-party relations.
+        if (
+            profile.version == 1
+            and sample.get("table") in introspect.NATIVE_EUID_TABLES
+            and "euid_spec_version" not in sample
+        ):
+            continue
+        prefix = sample.get("euid_prefix")
+        if not prefix:
+            unresolved["sample"] = "Missing original issuance prefix"
+            continue
+        try:
+            introspect.declared_euid_version(
+                sample.get("euid_spec_version"),
+                sample.get("euid_site"),
+                sample.get("euid_registry_revision"),
+            )
+        except ValueError as exc:
+            unresolved[str(prefix)] = str(exc)
+    if unresolved:
+        return CheckResult(
+            id="governance.prefixes",
+            status=STATUS_FAIL,
+            detail="Unresolved original issuance evidence",
+            data={"prefixes": prefixes, "unclaimable": unresolved},
+        )
     if not prefixes and profile.version == 1:
         return CheckResult(
             id="governance.prefixes",
@@ -431,22 +459,6 @@ def _check_prefix_claimability(
             or manifest.governance.get("owner_repo_name") != owner
         ):
             unclaimable["scope"] = "Stored domain and owner differ from the target"
-        for sample in manifest.representative_objects:
-            if not sample.get("euid_prefix"):
-                unclaimable["sample"] = "Missing original issuance prefix"
-                continue
-            declared = sample.get("euid_spec_version")
-            if declared == SPEC_VERSION:
-                if not sample.get("euid_site") or not sample.get(
-                    "euid_registry_revision"
-                ):
-                    unclaimable[str(sample["euid_prefix"])] = (
-                        "Incomplete original issuance evidence"
-                    )
-            elif declared != HISTORICAL_SPEC_VERSION:
-                unclaimable[str(sample["euid_prefix"])] = (
-                    "Unresolved historical binding"
-                )
     else:
         for prefix in prefixes:
             try:

@@ -99,9 +99,9 @@ def test_euid_checks_skip_and_report_validation_failures(
         [
             _Result(
                 all_rows=[
-                    ("invalid", None),
-                    ("no contract", "unknown"),
-                    ("lowercase", "2.0.0"),
+                    ("invalid", None, None, None),
+                    ("no contract", "unknown", None, None),
+                    ("lowercase", "2.0.0", "LAB", "reviewed"),
                 ]
             )
         ]

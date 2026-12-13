@@ -100,6 +100,13 @@ the authorized owner. Never correct a scan by guessing a nearby key.
    retires surplus writer grants from the previous profile. If the reviewed
    grant inventory has changed, stop and obtain a fresh plan before applying.
 
+Runtime binding compares the installed issuer for the selected domain and
+owner with the complete requested profile. Reusing the same sequence names
+cannot authorize a different SITE, registry revision or role mapping.
+Fresh schema provisioning commits issuer binding and runtime grants together.
+A conflicting issuer requires the reviewed transition above. Reapplying
+schema cannot change it.
+
 The version 2.0 object-reference template retains the historical target
 contract. Version 3.0 explicitly carries the remote 2.0.0 declaration.
 Opaque identifiers remain distinct. Use typed external-reference instances
@@ -208,6 +215,13 @@ values. Reconcile a migration interruption against the original target, plan,
 command index and attempt through `migration-run reconcile` before any retry.
 A restore requires its own runtime binding and acceptance. Do not reopen a
 quarantined database outside the native recovery controls.
+
+For an application table carrying EUIDs, preserve a declaration for each
+stored key. An extension cannot use SQL NULL to select the historical
+contract. Its sampled keys require an explicit `1.0.1` declaration or
+`2.0.0` and the original SITE and registry revision. An unresolved
+declaration blocks staging even with a prefix ownership override. Preserve
+the original evidence and resolve the declaration with its issuing owner.
 
 Release maintainers pass the exact annotated numeric tag and a new absolute
 output directory to `bin/release_build.sh`. The script builds the selected

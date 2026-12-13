@@ -328,7 +328,9 @@ def test_branch_campaign_restore_client_prefix_and_migration_checks(monkeypatch)
 
     historical = {"issuance_profile": {"version": 1, "mode": "canonical"}}
     assert verify._check_prefix_claimability(historical, manifest).status == "skip"
-    prefixed = _manifest(representative_objects=[{"euid_prefix": "ABC"}])
+    prefixed = _manifest(
+        representative_objects=[{"table": "generic_template", "euid_prefix": "ABC"}]
+    )
     assert verify._check_prefix_claimability(historical, prefixed).status == "warn"
 
     from daylily_tapdb import schema_inventory
