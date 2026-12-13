@@ -539,9 +539,8 @@ class DagV2FederationClient:
                         "opaque identifier projection has unsupported fields"
                     )
                 if field == "external_refs":
-                    FederatedObjectKey(
-                        item.get("target_service_id"), item.get("target_object_euid")
-                    )
+                    _service_id(item.get("target_service_id"))
+                    _persisted_euid(item.get("target_object_euid"))
                     _persisted_euid(item.get("external_reference_euid"))
                     _persisted_euid(item.get("lineage_euid"))
         issues = data.get("graph_issues", [])

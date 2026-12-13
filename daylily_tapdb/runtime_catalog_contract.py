@@ -390,6 +390,7 @@ def validate_managed_security(
         raise RuntimeCatalogContractError(
             "Unexpected or missing runtime/operator RLS policies"
         )
+    expected: tuple[str | None, str | None]
     for row in actual_policies:
         operator = row["name"] == "tapdb_operator_access"
         insert_check = contract["insert_policies"].get((row["relation"], row["name"]))
