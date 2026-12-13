@@ -6,7 +6,7 @@ import base64
 import json
 from typing import Any
 
-from sqlalchemy import String, cast, func, or_
+from sqlalchemy import String, case, cast, func, or_
 from sqlalchemy.orm import aliased, load_only
 
 from daylily_tapdb.euid import binding_spec_version, exact_euid_key
@@ -148,17 +148,18 @@ def _apply_filters(
         ]
         if model is generic_instance_lineage:
             columns.append(model.relationship_type)
+        field_match = or_(*(cast(column, String).ilike(pattern) for column in columns))
         # PostgreSQL can reject a literal miss with one ILIKE before evaluating
         # each field. concat_ws skips NULLs. A non-word control separator keeps
         # case conversion local to each field and cannot occur in this pattern.
         # Leave escapes, wildcards and Unicode patterns to the original search.
         if q.isascii() and q.isprintable() and not any(c in q for c in "%_\\"):
             candidate = func.concat_ws("\x1f", *columns, type_=String)
-            query = query.filter(candidate.ilike(pattern))
-        # Match the individual fields even when the candidate filter is used.
-        query = query.filter(
-            or_(*(cast(column, String).ilike(pattern) for column in columns))
-        )
+            # Keep the related checks in a single predicate. Independent AND
+            # clauses multiply selectivity estimates and can turn a short
+            # ordered page of common hits into a full scan before LIMIT.
+            field_match = case((candidate.ilike(pattern), field_match), else_=False)
+        query = query.filter(field_match)
     return query
 
 
