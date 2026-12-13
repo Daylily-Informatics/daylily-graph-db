@@ -56,8 +56,13 @@ def security_assets() -> dict[str, str]:
     """Read only the imported distribution's assets, never cwd discovery."""
     return {
         name: _asset_path(name).read_text(encoding="utf-8")
-        for name in ("tapdb_schema.sql", "rls.sql", "allocator_functions.sql", "runtime_identity_authorization.sql",
-                     "object_reference_access.sql")
+        for name in (
+            "tapdb_schema.sql",
+            "rls.sql",
+            "allocator_functions.sql",
+            "runtime_identity_authorization.sql",
+            "object_reference_access.sql",
+        )
     }
 
 
@@ -214,8 +219,15 @@ def canonical_security_contract(schema_name: str, schema_sql: str) -> dict[str, 
     pinned = set()
     for block in re.findall(
         r"DO \$tapdb_pin_[a-z_]+\$(.*?)END;\s*\$tapdb_pin_[a-z_]+\$;",
-        "\n".join(assets[name] for name in ("rls.sql", "allocator_functions.sql", "runtime_identity_authorization.sql",
-                                           "object_reference_access.sql")),
+        "\n".join(
+            assets[name]
+            for name in (
+                "rls.sql",
+                "allocator_functions.sql",
+                "runtime_identity_authorization.sql",
+                "object_reference_access.sql",
+            )
+        ),
         re.S,
     ):
         names = re.search(
@@ -228,8 +240,12 @@ def canonical_security_contract(schema_name: str, schema_sql: str) -> dict[str, 
         pinned.update(re.findall(r"'([a-z_]+)'", names[1]))
     # Allocators are checked byte-for-byte above, then parsed once from the
     # standalone base copy. Do not let last-wins parsing conceal copy drift.
-    for source in (assets["tapdb_schema.sql"], assets["rls.sql"], assets["runtime_identity_authorization.sql"],
-                   assets["object_reference_access.sql"]):
+    for source in (
+        assets["tapdb_schema.sql"],
+        assets["rls.sql"],
+        assets["runtime_identity_authorization.sql"],
+        assets["object_reference_access.sql"],
+    ):
         matches = list(_FUNCTION.finditer(source))
         if len(matches) != len(
             re.findall(r"^CREATE OR REPLACE FUNCTION ", source, re.M)
@@ -306,7 +322,9 @@ def canonical_security_contract(schema_name: str, schema_sql: str) -> dict[str, 
                 "function_schema": schema_name,
                 "function_arguments": "",
                 "enabled": "O",
-                "type": (1 if level == "ROW" else 0) + (2 if timing == "BEFORE" else 0) + event_bits,
+                "type": (1 if level == "ROW" else 0)
+                + (2 if timing == "BEFORE" else 0)
+                + event_bits,
                 "when": None,
                 "columns": "",
                 "arguments_hex": "",
@@ -325,14 +343,18 @@ def canonical_security_contract(schema_name: str, schema_sql: str) -> dict[str, 
         "triggers": triggers,
         "policies": policy_expressions(schema_sql),
         "insert_policies": {
-            ("generic_instance", "tapdb_object_reference_insert"):
-                f"((tenant_id IS NULL) AND {schema_sql}.tapdb_can_register_object_reference(to_jsonb(generic_instance.*)))",
-            ("audit_log", "tapdb_object_reference_audit_insert"):
-                "((tenant_id IS NULL) AND (rel_table_name = 'generic_instance'::text) AND "
-                "(operation_type = 'INSERT'::text) AND "
-                f"{schema_sql}.tapdb_can_register_object_reference((json_addl -> 'after'::text)) AND "
-                f"(domain_code = {schema_sql}.tapdb_current_domain_code()) AND "
-                f"(issuer_app_code = {schema_sql}.tapdb_current_owner_repo_name()))",
+            (
+                "generic_instance",
+                "tapdb_object_reference_insert",
+            ): f"((tenant_id IS NULL) AND {schema_sql}.tapdb_can_register_object_reference(to_jsonb(generic_instance.*)))",
+            (
+                "audit_log",
+                "tapdb_object_reference_audit_insert",
+            ): "((tenant_id IS NULL) AND (rel_table_name = 'generic_instance'::text) AND "
+            "(operation_type = 'INSERT'::text) AND "
+            f"{schema_sql}.tapdb_can_register_object_reference((json_addl -> 'after'::text)) AND "
+            f"(domain_code = {schema_sql}.tapdb_current_domain_code()) AND "
+            f"(issuer_app_code = {schema_sql}.tapdb_current_owner_repo_name()))",
         },
     }
 
@@ -389,7 +411,11 @@ def validate_managed_security(
             actual = row.get(field)
             if value is None and actual is None:
                 continue
-            if value is None or not isinstance(actual, str) or expression_tokens(actual) != expression_tokens(value):
+            if (
+                value is None
+                or not isinstance(actual, str)
+                or expression_tokens(actual) != expression_tokens(value)
+            ):
                 raise RuntimeCatalogContractError(
                     "Runtime/operator policy authority differs from canonical expressions"
                 )
@@ -401,11 +427,17 @@ def validate_managed_security(
             raise RuntimeCatalogContractError(
                 f"Current canonical RLS migration routine is missing: {key}"
             )
-        if key[0] == "tapdb_resolve_user_authorization" and routine_row.get("public_execute") is not False:
-            raise RuntimeCatalogContractError("Canonical identity projection must deny PUBLIC EXECUTE")
+        if (
+            key[0] == "tapdb_resolve_user_authorization"
+            and routine_row.get("public_execute") is not False
+        ):
+            raise RuntimeCatalogContractError(
+                "Canonical identity projection must deny PUBLIC EXECUTE"
+            )
         if (
             set(expected) - set(routine_row)
-            or routine_row["owner"] != (audit_writer if key[0] in {"record_insert", "record_update"} else owner)
+            or routine_row["owner"]
+            != (audit_writer if key[0] in {"record_insert", "record_update"} else owner)
             or any(routine_row.get(field) != value for field, value in expected.items())
         ):
             raise RuntimeCatalogContractError(
@@ -414,7 +446,9 @@ def validate_managed_security(
         if key[0] not in {"record_insert", "record_update"}:
             routine_grants.append(routine_row)
         elif routine_row.get("public_execute") is not False:
-            raise RuntimeCatalogContractError("Audit append routines must deny PUBLIC EXECUTE")
+            raise RuntimeCatalogContractError(
+                "Audit append routines must deny PUBLIC EXECUTE"
+            )
     actual_triggers = {
         (row["relation"], row["name"]): row
         for row in triggers

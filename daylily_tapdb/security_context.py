@@ -61,6 +61,7 @@ class Attribution:
     Never infer this envelope from the legacy display actor. Subjects are opaque
     identities, not necessarily UUIDs. Request/operation IDs are caller supplied.
     """
+
     actor_kind: str
     actor_issuer: str
     actor_subject: str
@@ -71,9 +72,21 @@ class Attribution:
     version: int = 1
 
     def __post_init__(self) -> None:
-        if type(self.version) is not int or self.version != 1 or self.actor_kind not in {"human", "service"}:
-            raise ValueError("attribution requires version 1 and human/service actor_kind")
-        for field in ("actor_issuer", "actor_subject", "service_identity", "request_id", "operation_id"):
+        if (
+            type(self.version) is not int
+            or self.version != 1
+            or self.actor_kind not in {"human", "service"}
+        ):
+            raise ValueError(
+                "attribution requires version 1 and human/service actor_kind"
+            )
+        for field in (
+            "actor_issuer",
+            "actor_subject",
+            "service_identity",
+            "request_id",
+            "operation_id",
+        ):
             if not isinstance(getattr(self, field), str):
                 raise ValueError(field + " must be a string")
             _exact(getattr(self, field), field)
@@ -85,7 +98,9 @@ class Attribution:
 
 
 # Explicit CLI/request envelopes; never connection-pool state or legacy actors.
-_invocation_attribution: ContextVar[Attribution | None] = ContextVar("tapdb_attribution", default=None)
+_invocation_attribution: ContextVar[Attribution | None] = ContextVar(
+    "tapdb_attribution", default=None
+)
 
 
 def invocation_attribution() -> Attribution | None:
@@ -93,6 +108,7 @@ def invocation_attribution() -> Attribution | None:
     if explicit is not None:
         return explicit
     from cli_core_yo.runtime import ContextNotInitializedError, get_context
+
     try:
         runtime = get_context()
     except ContextNotInitializedError:
@@ -101,6 +117,7 @@ def invocation_attribution() -> Attribution | None:
     if path is None:
         return None
     from pathlib import Path
+
     return Attribution(**json.loads(Path(path).read_text()))
 
 
@@ -134,7 +151,9 @@ class TapdbTransactionContext:
         _exact(self.domain_code, "domain_code")
         _exact(self.owner_repo_name, "owner_repo_name")
         _exact(self.actor, "actor")
-        if self.attribution is not None and not isinstance(self.attribution, Attribution):
+        if self.attribution is not None and not isinstance(
+            self.attribution, Attribution
+        ):
             raise ValueError("attribution must be an Attribution envelope")
         if self.tenant_id is not None:
             uuid.UUID(str(self.tenant_id))
@@ -185,7 +204,10 @@ def transaction_context_pgoptions(context: TapdbTransactionContext) -> str:
         ("session.current_tenant_id", context.tenant_setting),
         ("session.additional_tenant_ids", context.additional_tenants_setting),
         ("session.current_username", context.actor),
-        ("session.tapdb_attribution", context.attribution.to_json() if context.attribution else ""),
+        (
+            "session.tapdb_attribution",
+            context.attribution.to_json() if context.attribution else "",
+        ),
         (
             "session.allow_global_rows",
             "true" if context.allow_global_rows else "false",
@@ -215,7 +237,10 @@ def apply_transaction_context(
         ("session.current_tenant_id", context.tenant_setting),
         ("session.additional_tenant_ids", context.additional_tenants_setting),
         ("session.current_username", context.actor),
-        ("session.tapdb_attribution", context.attribution.to_json() if context.attribution else ""),
+        (
+            "session.tapdb_attribution",
+            context.attribution.to_json() if context.attribution else "",
+        ),
         (
             "session.allow_global_rows",
             "true" if context.allow_global_rows else "false",

@@ -668,7 +668,13 @@ def _managed_sequence_bindings(
         elif mapping["kind"] == "prefix":
             allowed = any(
                 evidence["source"]
-                in {"stored_rows", "template_binding", "identity_binding", "external_reference_binding", "role_prefix_binding"}
+                in {
+                    "stored_rows",
+                    "template_binding",
+                    "identity_binding",
+                    "external_reference_binding",
+                    "role_prefix_binding",
+                }
                 and evidence.get("table") in _WRITABLE | _READABLE
                 and evidence.get("scope")
                 == {
@@ -1018,10 +1024,12 @@ def _build_runtime_principal_binding_plan(
         "scope": scope,
         "grants": grants,
         "audit_uid_sequence_denial": plan_audit_uid_sequence_denial(
-            connection, cfg, roles=[target["user"]]),
+            connection, cfg, roles=[target["user"]]
+        ),
     }
-    _verify_bound_permissions(connection, target, plan, unmanaged_only=True,
-                              planned_audit_uid_denial=True)
+    _verify_bound_permissions(
+        connection, target, plan, unmanaged_only=True, planned_audit_uid_denial=True
+    )
     return _seal(plan)
 
 
@@ -1053,9 +1061,12 @@ def _verify_bound_permissions(
     for obj in plan["objects"]:
         if planned_audit_uid_denial:
             denial = plan["audit_uid_sequence_denial"]
-            if (obj["kind"] == "S" and obj["oid"] == denial["sequence"]["oid"]
-                    and obj["name"] == denial["sequence"]["name"]
-                    and any(row["role"] == target["user"] for row in denial["revokes"])):
+            if (
+                obj["kind"] == "S"
+                and obj["oid"] == denial["sequence"]["oid"]
+                and obj["name"] == denial["sequence"]["name"]
+                and any(row["role"] == target["user"] for row in denial["revokes"])
+            ):
                 continue
         managed = obj["name"] in grants or obj["name"] in _PRIVATE
         if unmanaged_only and managed:
@@ -1182,7 +1193,8 @@ def bind_runtime_principal(
                 "Runtime binding receipt is stale: role, scope, ownership, privileges, or schema changed"
             )
         audit_uid_denial = apply_audit_uid_sequence_denial(
-            connection, cfg, plan=plan["audit_uid_sequence_denial"])
+            connection, cfg, plan=plan["audit_uid_sequence_denial"]
+        )
         schema = _ident(target["schema_name"])
         role = _ident(target["user"])
         connection.execute(
@@ -1235,7 +1247,11 @@ def bind_runtime_principal(
                 )
             )
         for private_table in sorted(_PRIVATE):
-            connection.execute(text(f"REVOKE ALL ON TABLE {schema}.{_ident(private_table)} FROM {role}"))
+            connection.execute(
+                text(
+                    f"REVOKE ALL ON TABLE {schema}.{_ident(private_table)} FROM {role}"
+                )
+            )
         connection.execute(
             text(
                 _default_acl_sql(
@@ -1283,8 +1299,14 @@ def bind_runtime_principal(
 
 
 def set_runtime_identity_access(
-    cfg: Mapping[str, Any], *, user_uid: int, user_euid: str, enabled: bool,
-    reason: str, receipt_path: Path, apply: bool = False,
+    cfg: Mapping[str, Any],
+    *,
+    user_uid: int,
+    user_euid: str,
+    enabled: bool,
+    reason: str,
+    receipt_path: Path,
+    apply: bool = False,
 ) -> dict[str, Any]:
     """Plan/apply one exact canonical global identity grant, preserving runtime scope.
 
@@ -1293,7 +1315,11 @@ def set_runtime_identity_access(
     application. No user/token fields or generic object privileges are changed.
     """
     target = _target(cfg)
-    if isinstance(user_uid, bool) or not isinstance(user_uid, int) or not 0 < user_uid < 2**63:
+    if (
+        isinstance(user_uid, bool)
+        or not isinstance(user_uid, int)
+        or not 0 < user_uid < 2**63
+    ):
         raise RuntimePrincipalError("user_uid must be an exact positive BIGINT")
     user_euid = _exact(user_euid, "user_euid")
     reason = _exact(reason, "reason")
@@ -1309,16 +1335,24 @@ def set_runtime_identity_access(
         if not isinstance(reviewed, dict) or reviewed != _seal(reviewed):
             raise RuntimePrincipalError("Identity access receipt has an invalid digest")
         if result_path.exists():
-            raise RuntimePrincipalError("Identity access result already exists; do not replay")
+            raise RuntimePrincipalError(
+                "Identity access result already exists; do not replay"
+            )
     elif receipt_path.exists() or result_path.exists():
         raise RuntimePrincipalError("Identity access receipt path must be unused")
     schema = _ident(target["schema_name"])
-    with operator_connection(cfg, isolation_level="SERIALIZABLE", read_only=not apply) as connection:
+    with operator_connection(
+        cfg, isolation_level="SERIALIZABLE", read_only=not apply
+    ) as connection:
         binding = build_runtime_principal_binding_plan(connection, cfg)
         if binding["existing_scope"] is None:
-            raise RuntimePrincipalError("Identity access requires an existing runtime scope binding")
+            raise RuntimePrincipalError(
+                "Identity access requires an existing runtime scope binding"
+            )
         _verify_bound_permissions(connection, target, binding)
-        actor = connection.execute(text(f"""
+        actor = (
+            connection.execute(
+                text(f"""
             SELECT actor.uid, actor.euid, actor.domain_code, actor.issuer_app_code,
                    actor.tenant_id::text AS tenant_id,
                    actor.json_addl->>'role' AS role,
@@ -1342,65 +1376,126 @@ def set_runtime_identity_access(
               -- The persisted actor type is authoritative, not a factory hint.
               AND lower(COALESCE(template.bstatus::text, '')) = 'active'
               AND NOT template.is_deleted
-        """), {"uid": user_uid, "euid": user_euid, "domain": target["domain_code"],
-                "actor_owner": profile_from_config(cfg).core_prefix_owner(target["owner_repo_name"])}).mappings().one_or_none()
+        """),
+                {
+                    "uid": user_uid,
+                    "euid": user_euid,
+                    "domain": target["domain_code"],
+                    "actor_owner": profile_from_config(cfg).core_prefix_owner(
+                        target["owner_repo_name"]
+                    ),
+                },
+            )
+            .mappings()
+            .one_or_none()
+        )
         if actor is None:
-            raise RuntimePrincipalError("Exact canonical global identity is unavailable")
+            raise RuntimePrincipalError(
+                "Exact canonical global identity is unavailable"
+            )
         if enabled and (not actor["is_active"] or not actor["role"]):
-            raise RuntimePrincipalError("Identity grant requires an active owner with an explicit role")
-        current = connection.execute(text(f"""
+            raise RuntimePrincipalError(
+                "Identity grant requires an active owner with an explicit role"
+            )
+        current = (
+            connection.execute(
+                text(f"""
             SELECT user_euid, enabled, plan_sha256, approved_by::text AS approved_by,
                    approved_at::text AS approved_at
             FROM {schema}.{_IDENTITY_ACCESS}
             WHERE role_name = :role AND user_uid = :uid
-        """), {"role": target["user"], "uid": user_uid}).mappings().one_or_none()
+        """),
+                {"role": target["user"], "uid": user_uid},
+            )
+            .mappings()
+            .one_or_none()
+        )
         if current is not None and current["user_euid"] != user_euid:
-            raise RuntimePrincipalError("Identity grant conflicts with the persisted EUID")
-        if (current is None and not enabled) or (current is not None and current["enabled"] == enabled):
-            raise RuntimePrincipalError("Identity access is already in the requested state")
-        plan = _seal({
-            "format": _FORMAT, "operation": "identity-access", "status": "planned",
-            "target": target, "catalog_sha256": binding["sha256"],
-            "identity": dict(actor), "enabled": enabled, "reason": reason,
-            "previous": dict(current) if current is not None else None,
-        })
+            raise RuntimePrincipalError(
+                "Identity grant conflicts with the persisted EUID"
+            )
+        if (current is None and not enabled) or (
+            current is not None and current["enabled"] == enabled
+        ):
+            raise RuntimePrincipalError(
+                "Identity access is already in the requested state"
+            )
+        plan = _seal(
+            {
+                "format": _FORMAT,
+                "operation": "identity-access",
+                "status": "planned",
+                "target": target,
+                "catalog_sha256": binding["sha256"],
+                "identity": dict(actor),
+                "enabled": enabled,
+                "reason": reason,
+                "previous": dict(current) if current is not None else None,
+            }
+        )
         if not apply:
             _write_receipt(receipt_path, plan)
             return plan
         if reviewed != plan:
-            raise RuntimePrincipalError("Identity access receipt is stale or does not match the exact request")
-        connection.execute(text(f"""
+            raise RuntimePrincipalError(
+                "Identity access receipt is stale or does not match the exact request"
+            )
+        connection.execute(
+            text(f"""
             INSERT INTO {schema}.{_IDENTITY_ACCESS}
                 (role_name, user_uid, user_euid, enabled, plan_sha256, approved_by)
             VALUES (:role, :uid, :euid, :enabled, :plan, session_user)
             ON CONFLICT (role_name, user_uid) DO UPDATE
             SET enabled = EXCLUDED.enabled, plan_sha256 = EXCLUDED.plan_sha256,
                 approved_by = session_user, approved_at = CURRENT_TIMESTAMP
-        """), {"role": target["user"], "uid": user_uid, "euid": user_euid,
-               "enabled": enabled, "plan": plan["sha256"]})
+        """),
+            {
+                "role": target["user"],
+                "uid": user_uid,
+                "euid": user_euid,
+                "enabled": enabled,
+                "plan": plan["sha256"],
+            },
+        )
         if enabled:
-            connection.execute(text(
-                f"GRANT EXECUTE ON FUNCTION {schema}.tapdb_resolve_user_authorization(BIGINT) "
-                f"TO {_ident(target['user'])}"
-            ))
+            connection.execute(
+                text(
+                    f"GRANT EXECUTE ON FUNCTION {schema}.tapdb_resolve_user_authorization(BIGINT) "
+                    f"TO {_ident(target['user'])}"
+                )
+            )
         _verify_bound_permissions(connection, target, binding)
-    result = _seal({
-        "format": _FORMAT, "operation": "identity-access", "status": "applied",
-        "target": target, "identity": dict(actor), "enabled": enabled,
-        "plan_sha256": plan["sha256"], "applied_at": datetime.now(UTC).isoformat(),
-        "ordinary_scope_unchanged": True,
-    })
+    result = _seal(
+        {
+            "format": _FORMAT,
+            "operation": "identity-access",
+            "status": "applied",
+            "target": target,
+            "identity": dict(actor),
+            "enabled": enabled,
+            "plan_sha256": plan["sha256"],
+            "applied_at": datetime.now(UTC).isoformat(),
+            "ordinary_scope_unchanged": True,
+        }
+    )
     _write_receipt(result_path, result)
     return result
 
 
 def set_object_reference_access(
-    cfg: Mapping[str, Any], *, enabled: bool, reason: str, receipt_path: Path, apply: bool = False,
+    cfg: Mapping[str, Any],
+    *,
+    enabled: bool,
+    reason: str,
+    receipt_path: Path,
+    apply: bool = False,
 ) -> dict[str, Any]:
     """Enroll the configured tenant login for canonical object-reference registration."""
     target = _target(cfg)
     if not target["tenant_id"] or target["allow_global_claims"]:
-        raise RuntimePrincipalError("Object-reference enrollment requires a tenant login without general global claims")
+        raise RuntimePrincipalError(
+            "Object-reference enrollment requires a tenant login without general global claims"
+        )
     if type(enabled) is not bool:
         raise RuntimePrincipalError("enabled must be an explicit boolean")
     reason = _exact(reason, "reason")
@@ -1412,50 +1507,105 @@ def set_object_reference_access(
         raise RuntimePrincipalError("Select an unused object-reference plan receipt")
     reviewed = json.loads(receipt_path.read_text()) if apply else None
     schema = _ident(target["schema_name"])
-    with operator_connection(cfg, isolation_level="SERIALIZABLE", read_only=not apply) as connection:
+    with operator_connection(
+        cfg, isolation_level="SERIALIZABLE", read_only=not apply
+    ) as connection:
         binding = build_runtime_principal_binding_plan(connection, cfg)
         if binding["existing_scope"] is None:
-            raise RuntimePrincipalError("Bind the configured tenant role before enrolling it for object references")
-        template = connection.execute(text(f"""
+            raise RuntimePrincipalError(
+                "Bind the configured tenant role before enrolling it for object references"
+            )
+        template = (
+            connection.execute(
+                text(f"""
             SELECT uid, euid FROM {schema}.generic_template
             WHERE domain_code = :domain AND issuer_app_code = :owner AND tenant_id IS NULL
               AND (category, type, subtype, version) = ('reference','external_identifier','tapdb_object','2.0')
               AND polymorphic_discriminator = 'generic_template' AND NOT is_deleted AND bstatus = 'active'
-        """), {"domain": target["domain_code"], "owner": target["owner_repo_name"]}).mappings().one_or_none()
+        """),
+                {"domain": target["domain_code"], "owner": target["owner_repo_name"]},
+            )
+            .mappings()
+            .one_or_none()
+        )
         if template is None:
-            raise RuntimePrincipalError("The tenant's canonical TapDB-object reference template is unavailable")
-        params = {"role": target["user"], "uid": template["uid"], "enabled": enabled, "reason": reason}
-        current = connection.execute(text(f"""
+            raise RuntimePrincipalError(
+                "The tenant's canonical TapDB-object reference template is unavailable"
+            )
+        params = {
+            "role": target["user"],
+            "uid": template["uid"],
+            "enabled": enabled,
+            "reason": reason,
+        }
+        current = (
+            connection.execute(
+                text(f"""
             SELECT template_uid, enabled, plan_sha256 FROM {schema}.{_REFERENCE_ACCESS} WHERE role_name = :role
-        """), params).mappings().one_or_none()
+        """),
+                params,
+            )
+            .mappings()
+            .one_or_none()
+        )
         if current is not None and current["template_uid"] != template["uid"]:
-            raise RuntimePrincipalError("The enrolled canonical reference template has changed")
-        request = {"format": _FORMAT, "operation": "object-reference-access", "target": target,
-                   "template": dict(template), "enabled": enabled, "reason": reason}
-        if apply and isinstance(reviewed, dict) and current is not None and current["plan_sha256"] == reviewed.get("sha256"):
-            if reviewed != _seal(reviewed) or any(reviewed.get(k) != v for k, v in request.items()):
-                raise RuntimePrincipalError("The applied object-reference receipt names a different request")
+            raise RuntimePrincipalError(
+                "The enrolled canonical reference template has changed"
+            )
+        request = {
+            "format": _FORMAT,
+            "operation": "object-reference-access",
+            "target": target,
+            "template": dict(template),
+            "enabled": enabled,
+            "reason": reason,
+        }
+        if (
+            apply
+            and isinstance(reviewed, dict)
+            and current is not None
+            and current["plan_sha256"] == reviewed.get("sha256")
+        ):
+            if reviewed != _seal(reviewed) or any(
+                reviewed.get(k) != v for k, v in request.items()
+            ):
+                raise RuntimePrincipalError(
+                    "The applied object-reference receipt names a different request"
+                )
             plan = reviewed
         else:
-            plan = _seal({**request, "status": "planned", "catalog_sha256": binding["sha256"],
-                          "previous": dict(current) if current is not None else None})
+            plan = _seal(
+                {
+                    **request,
+                    "status": "planned",
+                    "catalog_sha256": binding["sha256"],
+                    "previous": dict(current) if current is not None else None,
+                }
+            )
             if not apply:
                 _write_receipt(receipt_path, plan)
                 return plan
             if reviewed != plan:
-                raise RuntimePrincipalError("Object-reference access receipt is stale or names a different request")
-            connection.execute(text(f"""
+                raise RuntimePrincipalError(
+                    "Object-reference access receipt is stale or names a different request"
+                )
+            connection.execute(
+                text(f"""
                 INSERT INTO {schema}.{_REFERENCE_ACCESS}
                     (role_name, template_uid, enabled, approved_by, reason, plan_sha256)
                 VALUES (:role, :uid, :enabled, session_user, :reason, :digest)
                 ON CONFLICT (role_name) DO UPDATE SET enabled = EXCLUDED.enabled,
                     approved_by = session_user, approved_at = clock_timestamp(),
                     reason = EXCLUDED.reason, plan_sha256 = EXCLUDED.plan_sha256
-            """), {**params, "digest": plan["sha256"]})
+            """),
+                {**params, "digest": plan["sha256"]},
+            )
     result = _seal({**request, "status": "applied", "plan_sha256": plan["sha256"]})
     if result_path.exists():
         if json.loads(result_path.read_text()) != result:
-            raise RuntimePrincipalError("The existing object-reference result names a different request")
+            raise RuntimePrincipalError(
+                "The existing object-reference result names a different request"
+            )
     else:
         _write_receipt(result_path, result)
     return result
@@ -1478,7 +1628,9 @@ def grant_proven_runtime_sequences(
     )
     plan = build_runtime_principal_binding_plan(connection, cfg)
     if plan["audit_uid_sequence_denial"]["revokes"]:
-        raise RuntimePrincipalError("Audit UID sequence denial requires receipt-bound runtime binding")
+        raise RuntimePrincipalError(
+            "Audit UID sequence denial requires receipt-bound runtime binding"
+        )
     target = plan["target"]
     schema, runtime = _ident(target["schema_name"]), _ident(target["user"])
     grants = [grant for grant in plan["grants"] if grant["kind"] == "SEQUENCE"]
@@ -1488,7 +1640,9 @@ def grant_proven_runtime_sequences(
         connection.execute(
             text(f"GRANT USAGE, SELECT ON SEQUENCE {sequence} TO {runtime}")
         )
-    grant_audit_sequences(connection, database=target["database"], schema=target["schema_name"])
+    grant_audit_sequences(
+        connection, database=target["database"], schema=target["schema_name"]
+    )
     _verify_bound_permissions(connection, target, plan)
     return grants
 

@@ -41,9 +41,15 @@ class DagV2GraphContractError(ValueError):
 
 def _unsupported_reference_boundary(obj: Any) -> dict[str, str] | None:
     """Recognize a typed reference family without interpreting its old payload."""
-    coordinates = tuple(str(getattr(obj, field, "") or "") for field in (
-        "category", "type", "subtype", "version",
-    ))
+    coordinates = tuple(
+        str(getattr(obj, field, "") or "")
+        for field in (
+            "category",
+            "type",
+            "subtype",
+            "version",
+        )
+    )
     for code in (TAPDB_OBJECT_TEMPLATE_CODE, OPAQUE_IDENTIFIER_TEMPLATE_CODE):
         current = tuple(code.rstrip("/").split("/"))
         if coordinates[:3] == current[:3] and coordinates[3] != current[3]:
@@ -62,23 +68,39 @@ def _unsupported_reference_boundary(obj: Any) -> dict[str, str] | None:
 
 def _boundary_warnings(nodes: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return [
-        {"service_id": node["data"]["service_id"], "euid": node["data"]["euid"],
-         **node["data"]["traversal_boundary"]}
-        for node in nodes if node["data"].get("traversal_boundary")
+        {
+            "service_id": node["data"]["service_id"],
+            "euid": node["data"]["euid"],
+            **node["data"]["traversal_boundary"],
+        }
+        for node in nodes
+        if node["data"].get("traversal_boundary")
     ] + [
-        {"service_id": node["data"]["service_id"], "euid": node["data"]["euid"], **issue}
-        for node in nodes for issue in node["data"].get("graph_issues", [])
+        {
+            "service_id": node["data"]["service_id"],
+            "euid": node["data"]["euid"],
+            **issue,
+        }
+        for node in nodes
+        for issue in node["data"].get("graph_issues", [])
     ]
 
 
 def _boundary_meta(nodes: list[dict[str, Any]]) -> dict[str, Any]:
-    codes = [n["data"]["traversal_boundary"]["code"] for n in nodes
-             if n["data"].get("traversal_boundary")]
+    codes = [
+        n["data"]["traversal_boundary"]["code"]
+        for n in nodes
+        if n["data"].get("traversal_boundary")
+    ]
     issues = sum(len(n["data"].get("graph_issues", [])) for n in nodes)
-    return {"partial": bool(codes or issues),
-            "unsupported_external_references": codes.count("unsupported_external_reference"),
-            "node_errors": sum(code != "unsupported_external_reference" for code in codes),
-            "blocked_relationships": issues}
+    return {
+        "partial": bool(codes or issues),
+        "unsupported_external_references": codes.count(
+            "unsupported_external_reference"
+        ),
+        "node_errors": sum(code != "unsupported_external_reference" for code in codes),
+        "blocked_relationships": issues,
+    }
 
 
 class GraphLineageReader:
@@ -99,26 +121,47 @@ class GraphLineageReader:
     def prefetch(self, objects: list[Any]) -> None:
         pending = sorted({int(obj.uid) for obj in objects} - self.outgoing.keys())
         for offset in range(0, len(pending), self.batch_size):
-            uids = pending[offset:offset + self.batch_size]
+            uids = pending[offset : offset + self.batch_size]
             for uid in uids:
                 self.outgoing[uid] = []
                 self.incoming[uid] = []
             model = generic_instance_lineage
             endpoint = generic_instance
-            endpoint_fields = [getattr(endpoint, name) for name in (
-                "uid", "euid", "domain_code", "issuer_app_code", "tenant_id",
-                "is_deleted", "category", "type", "subtype", "version",
-            )]
+            endpoint_fields = [
+                getattr(endpoint, name)
+                for name in (
+                    "uid",
+                    "euid",
+                    "domain_code",
+                    "issuer_app_code",
+                    "tenant_id",
+                    "is_deleted",
+                    "category",
+                    "type",
+                    "subtype",
+                    "version",
+                )
+            ]
             rows = (
                 self.session.query(model)
-                .filter(model.is_deleted.is_(False), or_(
-                    model.parent_instance_uid.in_(uids),
-                    model.child_instance_uid.in_(uids),
-                ))
+                .filter(
+                    model.is_deleted.is_(False),
+                    or_(
+                        model.parent_instance_uid.in_(uids),
+                        model.child_instance_uid.in_(uids),
+                    ),
+                )
                 .options(
-                    load_only(model.uid, model.euid, model.parent_instance_uid,
-                              model.child_instance_uid, model.domain_code,
-                              model.issuer_app_code, model.tenant_id, model.is_deleted),
+                    load_only(
+                        model.uid,
+                        model.euid,
+                        model.parent_instance_uid,
+                        model.child_instance_uid,
+                        model.domain_code,
+                        model.issuer_app_code,
+                        model.tenant_id,
+                        model.is_deleted,
+                    ),
                     joinedload(model.parent_instance).load_only(*endpoint_fields),
                     joinedload(model.child_instance).load_only(*endpoint_fields),
                 )
@@ -154,7 +197,7 @@ class GraphLineageReader:
         ):
             uids = sorted(selected)
             for offset in range(0, len(uids), self.batch_size):
-                batch = uids[offset:offset + self.batch_size]
+                batch = uids[offset : offset + self.batch_size]
                 query = self.session.query(model).filter(
                     model.uid.in_(batch), model.is_deleted.is_(False)
                 )
@@ -277,10 +320,15 @@ def _v2_node_presentation(obj: Any) -> dict[str, Any]:
 
 
 def _v2_node(
-    obj: Any, *, record_type: str, service_id: str,
+    obj: Any,
+    *,
+    record_type: str,
+    service_id: str,
     outbound_lineages: list[Any] | None = None,
 ) -> dict[str, Any]:
-    boundary = _unsupported_reference_boundary(obj) if record_type == "instance" else None
+    boundary = (
+        _unsupported_reference_boundary(obj) if record_type == "instance" else None
+    )
     euid = getattr(obj, "euid", None)
     data = {
         "id": euid,
@@ -295,8 +343,10 @@ def _v2_node(
         "tenant_id": str(getattr(obj, "tenant_id", "") or "") or None,
         "created_dt": _isoformat_attr(obj, "created_dt"),
         "modified_dt": _isoformat_attr(obj, "modified_dt"),
-        "properties": {}, "presentation": {},
-        "external_refs": [], "external_identifiers": [],
+        "properties": {},
+        "presentation": {},
+        "external_refs": [],
+        "external_identifiers": [],
     }
     if boundary:
         data["traversal_boundary"] = boundary
@@ -305,8 +355,13 @@ def _v2_node(
     # Only documented, attributable data errors become a boundary. Database,
     # authorization and programming failures are not caught here.
     raw = getattr(obj, "json_addl", None)
-    if raw is not None and (not isinstance(raw, dict) or
-            (raw.get("properties") is not None and not isinstance(raw["properties"], dict))):
+    if raw is not None and (
+        not isinstance(raw, dict)
+        or (
+            raw.get("properties") is not None
+            and not isinstance(raw["properties"], dict)
+        )
+    ):
         return {"data": stop_node(data, "invalid_node_contract")}
     try:
         if record_type == "instance" and _is_xrf_coordinates(obj):
@@ -319,8 +374,11 @@ def _v2_node(
     except DagV2GraphContractError:
         return {"data": stop_node(data, "invalid_node_presentation")}
     data["properties"] = _clean_public_properties(obj)
-    lineages = outbound_lineages if outbound_lineages is not None else _active_related(
-        getattr(obj, "parent_of_lineages", None))
+    lineages = (
+        outbound_lineages
+        if outbound_lineages is not None
+        else _active_related(getattr(obj, "parent_of_lineages", None))
+    )
     for lineage in lineages:
         reference = getattr(lineage, "child_instance", None)
         if reference is None or not _is_xrf_coordinates(reference):
@@ -347,8 +405,14 @@ def build_object_detail_v2_payload(
 ) -> dict[str, Any]:
     """Return safe v2 object detail without legacy routing metadata."""
 
-    return dict(_v2_node(obj, record_type=record_type, service_id=service_id,
-                         outbound_lineages=outbound_lineages)["data"])
+    return dict(
+        _v2_node(
+            obj,
+            record_type=record_type,
+            service_id=service_id,
+            outbound_lineages=outbound_lineages,
+        )["data"]
+    )
 
 
 def _scope_tuple(obj: Any) -> tuple[str, str, str | None]:
@@ -487,19 +551,25 @@ def _project_graph_edges(nodes, lineages, service_id):
     by_id = {node["data"]["euid"]: node["data"] for node in nodes}
     edges = []
     for lineage in sorted(lineages, key=lambda row: str(row.euid)):
-        parent, child = getattr(lineage, "parent_instance", None), getattr(lineage, "child_instance", None)
+        parent, child = (
+            getattr(lineage, "parent_instance", None),
+            getattr(lineage, "child_instance", None),
+        )
         source = by_id.get(str(getattr(parent, "euid", "") or ""))
         target = by_id.get(str(getattr(child, "euid", "") or ""))
         if parent is None or child is None:
             visible = source if source is not None else target
             if visible is not None:
-                add_issue(visible, relationship_error("unavailable_endpoint", lineage.euid))
+                add_issue(
+                    visible, relationship_error("unavailable_endpoint", lineage.euid)
+                )
             continue
         if source is None or target is None or source.get("traversal_boundary"):
             continue
         # A valid local edge may still display an invalid reference as a leaf.
         if not target.get("traversal_boundary") and any(
-            issue.get("lineage_euid") == str(lineage.euid) and issue["code"] == "invalid_relationship"
+            issue.get("lineage_euid") == str(lineage.euid)
+            and issue["code"] == "invalid_relationship"
             for issue in source.get("graph_issues", [])
         ):
             continue
@@ -573,11 +643,18 @@ def build_graph_v2_payload(
                 continue
             relations: list[tuple[Any, Any]] = []
             if lineage_reader is not None:
-                lineage_reader.prefetch([
-                    current,
-                    *(queued for queued, _ in list(queue)[:lineage_reader.batch_size - 1]
-                      if not _unsupported_reference_boundary(queued)),
-                ])
+                lineage_reader.prefetch(
+                    [
+                        current,
+                        *(
+                            queued
+                            for queued, _ in list(queue)[
+                                : lineage_reader.batch_size - 1
+                            ]
+                            if not _unsupported_reference_boundary(queued)
+                        ),
+                    ]
+                )
                 outgoing = lineage_reader.outgoing[int(current.uid)]
                 incoming = lineage_reader.incoming[int(current.uid)]
             else:
@@ -594,7 +671,8 @@ def build_graph_v2_payload(
                 if neighbor is None:
                     # Do not expose the identity of an inaccessible endpoint.
                     traversal_issues.setdefault(current_euid, []).append(
-                        relationship_error("unavailable_endpoint", lineage.euid))
+                        relationship_error("unavailable_endpoint", lineage.euid)
+                    )
                     continue
                 if bool(getattr(neighbor, "is_deleted", False)):
                     continue
@@ -619,7 +697,8 @@ def build_graph_v2_payload(
                 edge_euid = str(getattr(lineage, "euid", "") or "")
                 if not edge_euid:
                     traversal_issues.setdefault(current_euid, []).append(
-                        relationship_error("invalid_relationship"))
+                        relationship_error("invalid_relationship")
+                    )
                     continue
                 if (
                     edge_euid
@@ -636,12 +715,19 @@ def build_graph_v2_payload(
                     queue.append((neighbor, current_depth + 1))
                     queued.add(neighbor_euid)
         if lineage_reader is not None:
-            lineage_reader.materialize(list(visited.values()), list(included_edges.values()))
+            lineage_reader.materialize(
+                list(visited.values()), list(included_edges.values())
+            )
         nodes = [
             _v2_node(
-                node, record_type="instance", service_id=service_id,
-                outbound_lineages=(lineage_reader.outgoing.get(int(node.uid), [])
-                                   if lineage_reader is not None else None),
+                node,
+                record_type="instance",
+                service_id=service_id,
+                outbound_lineages=(
+                    lineage_reader.outgoing.get(int(node.uid), [])
+                    if lineage_reader is not None
+                    else None
+                ),
             )
             for _euid, node in sorted(visited.items())
         ]

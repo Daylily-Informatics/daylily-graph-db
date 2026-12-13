@@ -466,7 +466,9 @@ def _validate_import_claims(
     owner_repo_name: str,
     domain_registry_path: str | Path,
     prefix_registry_path: str | Path,
-    governance_authorization: GovernanceAuthorization | Mapping[str, object] | None = None,
+    governance_authorization: GovernanceAuthorization
+    | Mapping[str, object]
+    | None = None,
 ) -> tuple[str, ...]:
     domain_payload = json.loads(Path(domain_registry_path).expanduser().read_text())
     if str(domain_code) not in (domain_payload.get("domains") or {}):
@@ -512,7 +514,9 @@ def import_repository_pack(
     prefix_registry_path: str | Path,
     issuance_profile: IssuanceProfile,
     execution: Literal["runtime", "operator"],
-    governance_authorization: GovernanceAuthorization | Mapping[str, object] | None = None,
+    governance_authorization: GovernanceAuthorization
+    | Mapping[str, object]
+    | None = None,
     dry_run: bool = True,
 ) -> RepositoryImportResult:
     """Import through an explicitly selected native runtime or operator path.
@@ -542,13 +546,17 @@ def import_repository_pack(
     requested_keys = [template_key(item) for item in payload["templates"]]
     existing_by_key = {}
     for row in session.execute(
-            select(generic_template).where(
-                generic_template.domain_code == str(domain_code),
-                generic_template.issuer_app_code == str(owner_repo_name),
-                tuple_(generic_template.category, generic_template.type,
-                       generic_template.subtype, generic_template.version).in_(requested_keys),
-            )
-        ).scalars():
+        select(generic_template).where(
+            generic_template.domain_code == str(domain_code),
+            generic_template.issuer_app_code == str(owner_repo_name),
+            tuple_(
+                generic_template.category,
+                generic_template.type,
+                generic_template.subtype,
+                generic_template.version,
+            ).in_(requested_keys),
+        )
+    ).scalars():
         # Unrelated templates may have sensitive field names. Validate only the
         # identities this pack can import, preserving all checks on those rows.
         current = serialize_template(row)
@@ -577,7 +585,9 @@ def import_repository_pack(
                 governance_authorization=governance_authorization,
             )
             result = author_templates(
-                session, {"templates": pending}, governance=governance,
+                session,
+                {"templates": pending},
+                governance=governance,
                 issuance_profile=issuance_profile,
             )
             inserted = result["inserted"]

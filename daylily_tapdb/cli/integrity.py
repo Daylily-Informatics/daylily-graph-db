@@ -87,7 +87,9 @@ adoption_app = typer.Typer(
 @adoption_app.command("plan")
 def adoption_plan(
     output: Path = typer.Option(..., "--output"),
-    receipts_dir: Path = typer.Option(..., "--receipts-dir", exists=True, file_okay=False),
+    receipts_dir: Path = typer.Option(
+        ..., "--receipts-dir", exists=True, file_okay=False
+    ),
     recovery_family: Path | None = typer.Option(
         None, "--recovery-family", exists=True, dir_okay=False
     ),
@@ -101,8 +103,12 @@ def adoption_plan(
     cfg = get_db_config()
     with operator_session(cfg, isolation_level="REPEATABLE READ") as conn, conn.begin():
         plan = plan_adoption(
-            conn, cfg, receipts_dir=receipts_dir,
-            recovery_family=json.loads(recovery_family.read_text()) if recovery_family else None,
+            conn,
+            cfg,
+            receipts_dir=receipts_dir,
+            recovery_family=json.loads(recovery_family.read_text())
+            if recovery_family
+            else None,
         )
     with output.open("x") as f:
         json.dump(plan, f, indent=2, sort_keys=True, default=str)

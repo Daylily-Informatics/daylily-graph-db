@@ -118,7 +118,12 @@ def _extract_bloom_user(request: Request) -> Optional[dict]:
     if role not in {"admin", "user"}:
         role = "user"
 
-    return {"email": email, "role": role, "actor_issuer": user_data.get("actor_issuer"), "actor_subject": user_data.get("actor_subject")}
+    return {
+        "email": email,
+        "role": role,
+        "actor_issuer": user_data.get("actor_issuer"),
+        "actor_subject": user_data.get("actor_subject"),
+    }
 
 
 def _resolve_shared_auth_user(request: Request) -> Optional[dict]:
@@ -137,11 +142,24 @@ def _resolve_shared_auth_user(request: Request) -> Optional[dict]:
 
         from daylily_tapdb.cli.db_config import get_db_config
         from daylily_tapdb.security_context import Attribution
+
         if not bloom_user.get("actor_issuer") or not bloom_user.get("actor_subject"):
-            raise HTTPException(503, "Shared host must supply stable actor_issuer and actor_subject for TapDB 11 user provisioning")
-        user = get_or_create_user_from_email(email, role=bloom_user["role"],
-            attribution=Attribution("human", bloom_user["actor_issuer"], bloom_user["actor_subject"],
-                get_db_config()["client_id"],str(uuid4()),str(uuid4())))
+            raise HTTPException(
+                503,
+                "Shared host must supply stable actor_issuer and actor_subject for TapDB 11 user provisioning",
+            )
+        user = get_or_create_user_from_email(
+            email,
+            role=bloom_user["role"],
+            attribution=Attribution(
+                "human",
+                bloom_user["actor_issuer"],
+                bloom_user["actor_subject"],
+                get_db_config()["client_id"],
+                str(uuid4()),
+                str(uuid4()),
+            ),
+        )
 
     request.session["user_uid"] = user["uid"]
     request.session["cognito_username"] = email
@@ -198,7 +216,9 @@ def get_or_create_user_from_email(
         raise ValueError(f"invalid role: {role}")
 
     if attribution is None:
-        raise ValueError("TapDB 11 identity provisioning requires verified initiator attribution")
+        raise ValueError(
+            "TapDB 11 identity provisioning requires verified initiator attribution"
+        )
     with get_db() as conn:
         conn.app_username = normalized
         conn.attribution = attribution
@@ -234,7 +254,9 @@ def authenticate_with_cognito(username_or_email: str, password: str) -> dict:
     """Authenticate against Cognito using daylily-auth-cognito."""
     from daylily_auth_cognito.admin.passwords import authenticate
 
-    return authenticate(get_cognito_admin_client(), email=username_or_email, password=password)
+    return authenticate(
+        get_cognito_admin_client(), email=username_or_email, password=password
+    )
 
 
 def create_cognito_user_account(
@@ -309,10 +331,11 @@ def update_last_login(user_uid: int | str) -> None:
     with get_db() as conn:
         conn.app_username = "system"
         from daylily_tapdb.gui.integrity import authenticated_attribution
-        user=get_user_by_uid(user_uid)
+
+        user = get_user_by_uid(user_uid)
         if user is None:
             raise ValueError("login actor does not exist")
-        conn.attribution=authenticated_attribution(user,conn)
+        conn.attribution = authenticated_attribution(user, conn)
         with conn.session_scope(commit=True) as session:
             set_last_login(session, user_uid)
 

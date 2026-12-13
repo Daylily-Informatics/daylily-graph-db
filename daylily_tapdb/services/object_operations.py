@@ -232,7 +232,8 @@ def _reject_saved_definition_mutation(obj: Any, record_type: str) -> None:
     from daylily_tapdb.services.saved_queries import is_saved_definition
 
     if is_saved_definition(obj) or (
-        record_type == "lineage" and (
+        record_type == "lineage"
+        and (
             is_saved_definition(obj.parent_instance)
             or is_saved_definition(obj.child_instance)
         )
@@ -283,7 +284,12 @@ def update_object(
         if getattr(obj, field, None) != value
     }
     if not dry_run:
-        apply_guarded_fields(session,obj,{field:change["new"] for field,change in delta.items()},expected_revision=expected_revision)
+        apply_guarded_fields(
+            session,
+            obj,
+            {field: change["new"] for field, change in delta.items()},
+            expected_revision=expected_revision,
+        )
     return _mutation_receipt(
         operation="update",
         selector=selector,
@@ -357,7 +363,9 @@ def soft_delete_object(
     if getattr(obj, "is_deleted", False):
         raise ValueError("object is already soft-deleted")
     if not dry_run:
-        apply_guarded_fields(session,obj,{"is_deleted":True},expected_revision=expected_revision)
+        apply_guarded_fields(
+            session, obj, {"is_deleted": True}, expected_revision=expected_revision
+        )
     return _mutation_receipt(
         operation="soft-delete",
         selector=selector,

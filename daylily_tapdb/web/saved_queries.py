@@ -75,7 +75,9 @@ def _principal(user: Mapping[str, Any], conn: Any) -> SavedQueryPrincipal:
     if not isinstance(tenant, str) or str(UUID(tenant)) != tenant:
         raise PermissionError("authenticated tenant_id must be a canonical UUID")
     if tenant not in allowed:
-        raise PermissionError("authenticated tenant is outside the configured runtime scope")
+        raise PermissionError(
+            "authenticated tenant is outside the configured runtime scope"
+        )
     attribution = authenticated_attribution(dict(user), conn)
     conn.attribution = attribution
     return SavedQueryPrincipal(
@@ -107,14 +109,16 @@ def saved_queries_router(
                 conn.app_username = user["username"]
                 principal = _principal(user, conn)
                 with conn.session_scope(
-                    commit=writing, read_only=not writing,
+                    commit=writing,
+                    read_only=not writing,
                     isolation_level="REPEATABLE READ",
                 ) as session:
                     service = SavedQueryService(
                         session,
                         domain_code=conn._bundle.cfg["domain_code"],
                         owner_repo_name=conn._bundle.cfg["owner_repo_name"],
-                        principal=principal, executors=extensions,
+                        principal=principal,
+                        executors=extensions,
                     )
                     result = callback(service)
                     # Materialize a response before the request transaction closes.
@@ -153,15 +157,18 @@ def saved_queries_router(
             after_uid: int = Query(default=0, ge=0),
             user=Depends(require_user),
         ):
-            return execute(user, lambda service: service.list(
-                kind, limit=limit, after_uid=after_uid
-            ))
+            return execute(
+                user,
+                lambda service: service.list(kind, limit=limit, after_uid=after_uid),
+            )
 
         @router.post(path, status_code=201, name=f"create_saved_{kind}")
         def create_definition(payload: CreateDefinition, user=Depends(require_user)):
-            return execute(user, lambda service: service.create(
-                kind, **payload.model_dump(mode="json")
-            ), writing=True)
+            return execute(
+                user,
+                lambda service: service.create(kind, **payload.model_dump(mode="json")),
+                writing=True,
+            )
 
         @router.get(path + "/{euid}", name=f"get_saved_{kind}")
         def get_definition(euid: str, user=Depends(require_user)):
@@ -169,56 +176,86 @@ def saved_queries_router(
 
         @router.put(path + "/{euid}", name=f"edit_saved_{kind}")
         def edit_definition(
-            euid: str, payload: EditDefinition, user=Depends(require_user),
+            euid: str,
+            payload: EditDefinition,
+            user=Depends(require_user),
         ):
-            return execute(user, lambda service: service.update(
-                kind, euid, **payload.model_dump(mode="json")
-            ), writing=True)
+            return execute(
+                user,
+                lambda service: service.update(
+                    kind, euid, **payload.model_dump(mode="json")
+                ),
+                writing=True,
+            )
 
         @router.delete(path + "/{euid}", name=f"delete_saved_{kind}")
         def delete_definition(
-            euid: str, payload: RevisionRequest, user=Depends(require_user),
-        ):
-            return execute(user, lambda service: service.delete(
-                kind, euid, expected_revision=payload.expected_revision
-            ), writing=True)
-
-        @router.post(path + "/{euid}/variants", status_code=201, name=f"variant_saved_{kind}")
-        def create_variant(
-            euid: str, payload: VariantDefinition, user=Depends(require_user),
-        ):
-            return execute(user, lambda service: service.variant(
-                kind, euid, **payload.model_dump(mode="json")
-            ), writing=True)
-
-        @router.get(path + "/{euid}/revisions/{revision}", name=f"revision_saved_{kind}")
-        def get_revision(
-            euid: str, revision: int, epoch: str | None = None,
+            euid: str,
+            payload: RevisionRequest,
             user=Depends(require_user),
         ):
-            return execute(user, lambda service: service.revision(
-                kind, euid, revision=revision, epoch=epoch
-            ))
+            return execute(
+                user,
+                lambda service: service.delete(
+                    kind, euid, expected_revision=payload.expected_revision
+                ),
+                writing=True,
+            )
+
+        @router.post(
+            path + "/{euid}/variants", status_code=201, name=f"variant_saved_{kind}"
+        )
+        def create_variant(
+            euid: str,
+            payload: VariantDefinition,
+            user=Depends(require_user),
+        ):
+            return execute(
+                user,
+                lambda service: service.variant(
+                    kind, euid, **payload.model_dump(mode="json")
+                ),
+                writing=True,
+            )
+
+        @router.get(
+            path + "/{euid}/revisions/{revision}", name=f"revision_saved_{kind}"
+        )
+        def get_revision(
+            euid: str,
+            revision: int,
+            epoch: str | None = None,
+            user=Depends(require_user),
+        ):
+            return execute(
+                user,
+                lambda service: service.revision(
+                    kind, euid, revision=revision, epoch=epoch
+                ),
+            )
 
     mount("query", "/api/saved-queries")
     mount("view", "/api/dag-views")
 
     @router.put("/api/dag-views/{euid}/query")
     def bind_query(euid: str, payload: BindQuery, user=Depends(require_user)):
-        return execute(user, lambda service: service.bind_query(
-            euid, **payload.model_dump(mode="json")
-        ), writing=True)
+        return execute(
+            user,
+            lambda service: service.bind_query(euid, **payload.model_dump(mode="json")),
+            writing=True,
+        )
 
     @router.post("/api/saved-queries/{euid}/run")
     def run_query(euid: str, payload: RunQuery, user=Depends(require_user)):
-        return execute(user, lambda service: service.run(
-            euid, **payload.model_dump(mode="json")
-        ))
+        return execute(
+            user, lambda service: service.run(euid, **payload.model_dump(mode="json"))
+        )
 
     @router.post("/api/dag-views/{euid}/run")
     def run_view(euid: str, payload: RunView, user=Depends(require_user)):
-        return execute(user, lambda service: service.run_view(
-            euid, **payload.model_dump(mode="json")
-        ))
+        return execute(
+            user,
+            lambda service: service.run_view(euid, **payload.model_dump(mode="json")),
+        )
 
     return router

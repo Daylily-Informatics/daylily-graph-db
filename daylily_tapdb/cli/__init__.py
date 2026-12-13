@@ -291,8 +291,13 @@ def build_app():
     @app.callback()
     def _root_callback(
         ctx: typer.Context,
-        attribution: Optional[Path] = typer.Option(None, "--attribution", exists=True, dir_okay=False,
-            help="Explicit v1 actor/service envelope for native writes"),
+        attribution: Optional[Path] = typer.Option(
+            None,
+            "--attribution",
+            exists=True,
+            dir_okay=False,
+            help="Explicit v1 actor/service envelope for native writes",
+        ),
         client_id: Optional[str] = typer.Option(
             None,
             "--client-id",
@@ -327,7 +332,10 @@ def build_app():
             reset_invocation_attribution,
             set_invocation_attribution,
         )
-        envelope = Attribution(**json.loads(attribution.read_text())) if attribution else None
+
+        envelope = (
+            Attribution(**json.loads(attribution.read_text())) if attribution else None
+        )
         attribution_token = set_invocation_attribution(envelope)
         ctx.call_on_close(lambda: reset_invocation_attribution(attribution_token))
         prior_context = active_context_overrides()
@@ -363,6 +371,7 @@ def build_app():
     app.add_typer(templates_app, name="templates")
     app.add_typer(objects_app, name="objects")
     from daylily_tapdb.cli.integrity import adoption_app, history_app, references_app
+
     app.add_typer(history_app, name="history")
     app.add_typer(references_app, name="references")
     app.add_typer(adoption_app, name="integrity-adopt")
@@ -1094,7 +1103,9 @@ def build_app():
         config_path = _require_explicit_config_flag()
 
         normalized_owner_repo_name = normalize_owner_repo_name(owner_repo_name)
-        issuance_profile = IssuanceProfile.from_mapping(json.loads(issuance_profile_json))
+        issuance_profile = IssuanceProfile.from_mapping(
+            json.loads(issuance_profile_json)
+        )
 
         existing = _read_yaml_or_json_file(config_path, allow_create=True)
         existing_meta = existing.get("meta") if isinstance(existing, dict) else None
@@ -1161,13 +1172,16 @@ def build_app():
             if governance_authorization_json is not None
             else (
                 existing_meta.get("governance_authorization")
-                if isinstance(existing_meta, dict) else None
+                if isinstance(existing_meta, dict)
+                else None
             )
         )
         if governance_authorization_json is not None and not isinstance(
             authorization_value, dict
         ):
-            raise ValueError("--governance-authorization-json must contain a JSON object")
+            raise ValueError(
+                "--governance-authorization-json must contain a JSON object"
+            )
         authorization = GovernanceAuthorization.from_value(authorization_value)
         if authorization is not None:
             root["meta"]["governance_authorization"] = authorization.to_dict()
@@ -1469,7 +1483,8 @@ def build_app():
     @config_root_app.command("set-governance-authorization")
     def config_set_governance_authorization(
         authorization_json: str = typer.Option(
-            ..., "--authorization-json",
+            ...,
+            "--authorization-json",
             help="Complete explicit reserved_for/deployment_environment/approval_tokens object",
         ),
     ) -> None:
@@ -1500,7 +1515,10 @@ def build_app():
         ] = False,
         inventory_mode: Annotated[
             Optional[str],
-            typer.Option("--inventory-mode", help="Select full or audit_log_ordered_digest/v1 inventory"),
+            typer.Option(
+                "--inventory-mode",
+                help="Select full or audit_log_ordered_digest/v1 inventory",
+            ),
         ] = None,
         inventory_max_rows: Annotated[
             Optional[int],
@@ -1873,8 +1891,12 @@ def build_app():
         if inventory_changes:
             from daylily_tapdb.identity_inventory import InventoryLimits
 
-            current_limits = InventoryLimits.parse(root.get("inventory_limits")).as_mapping()
-            root["inventory_limits"] = InventoryLimits.parse(current_limits | inventory_changes).as_mapping()
+            current_limits = InventoryLimits.parse(
+                root.get("inventory_limits")
+            ).as_mapping()
+            root["inventory_limits"] = InventoryLimits.parse(
+                current_limits | inventory_changes
+            ).as_mapping()
 
         if inventory_mode is not None:
             from daylily_tapdb.audit_inventory import validate_mode
@@ -1921,9 +1943,9 @@ def build_app():
         if additional_tenant_ids_json is not None:
             from daylily_tapdb.security_context import canonical_additional_tenant_ids
 
-            updates["additional_tenant_ids"] = list(canonical_additional_tenant_ids(
-                json.loads(additional_tenant_ids_json)
-            ))
+            updates["additional_tenant_ids"] = list(
+                canonical_additional_tenant_ids(json.loads(additional_tenant_ids_json))
+            )
         if database is not None:
             updates["database"] = str(database).strip()
         if schema_name is not None:
@@ -1933,8 +1955,13 @@ def build_app():
             )
         if cognito_auth_config_path is not None:
             selected_auth_path = Path(cognito_auth_config_path)
-            if not cognito_auth_config_path.strip() or not selected_auth_path.is_absolute():
-                raise RuntimeError("--cognito-auth-config-path must be an explicit absolute path")
+            if (
+                not cognito_auth_config_path.strip()
+                or not selected_auth_path.is_absolute()
+            ):
+                raise RuntimeError(
+                    "--cognito-auth-config-path must be an explicit absolute path"
+                )
             updates["cognito_auth_config_path"] = str(selected_auth_path)
         if cognito_user_pool_id is not None:
             updates["cognito_user_pool_id"] = str(cognito_user_pool_id).strip()
@@ -1971,17 +1998,22 @@ def build_app():
         if governance_authorization_json is not None:
             authorization_value = json.loads(governance_authorization_json)
             if not isinstance(authorization_value, dict):
-                raise ValueError("--governance-authorization-json must contain a JSON object")
+                raise ValueError(
+                    "--governance-authorization-json must contain a JSON object"
+                )
             authorization = GovernanceAuthorization.from_value(authorization_value)
             meta["governance_authorization"] = authorization.to_dict()
 
-        metadata_changed = any(value is not None for value in (
-            owner_repo_name,
-            domain_registry_path,
-            prefix_ownership_registry_path,
-            governance_authorization_json,
-            issuance_profile_json,
-        ))
+        metadata_changed = any(
+            value is not None
+            for value in (
+                owner_repo_name,
+                domain_registry_path,
+                prefix_ownership_registry_path,
+                governance_authorization_json,
+                issuance_profile_json,
+            )
+        )
 
         operator_updates = any(
             value is not None
@@ -1993,7 +2025,9 @@ def build_app():
             )
         )
         if remove_operator and operator_updates:
-            raise RuntimeError("--remove-operator cannot be combined with operator credential options")
+            raise RuntimeError(
+                "--remove-operator cannot be combined with operator credential options"
+            )
         if remove_operator:
             target_cfg.pop("operator", None)
         operator_changed = remove_operator or operator_updates
@@ -2028,13 +2062,19 @@ def build_app():
             _section("admin", "auth")["mode"] = str(admin_auth_mode).strip().lower()
             admin_changed = True
         if admin_disabled_user_email is not None:
-            _section("admin", "auth", "disabled_user")["email"] = str(admin_disabled_user_email).strip().lower()
+            _section("admin", "auth", "disabled_user")["email"] = (
+                str(admin_disabled_user_email).strip().lower()
+            )
             admin_changed = True
         if admin_disabled_user_role is not None:
-            _section("admin", "auth", "disabled_user")["role"] = str(admin_disabled_user_role).strip().lower()
+            _section("admin", "auth", "disabled_user")["role"] = (
+                str(admin_disabled_user_role).strip().lower()
+            )
             admin_changed = True
         if admin_shared_host_session_secret is not None:
-            _section("admin", "auth", "shared_host")["session_secret"] = str(admin_shared_host_session_secret)
+            _section("admin", "auth", "shared_host")["session_secret"] = str(
+                admin_shared_host_session_secret
+            )
             admin_changed = True
         if admin_shared_host_session_cookie is not None:
             _section("admin", "auth", "shared_host")["session_cookie"] = str(
@@ -2052,7 +2092,9 @@ def build_app():
             ]
             admin_changed = True
         if admin_tls_cert_path is not None:
-            _section("admin", "ui", "tls")["cert_path"] = str(admin_tls_cert_path).strip()
+            _section("admin", "ui", "tls")["cert_path"] = str(
+                admin_tls_cert_path
+            ).strip()
             admin_changed = True
         if admin_tls_key_path is not None:
             _section("admin", "ui", "tls")["key_path"] = str(admin_tls_key_path).strip()
@@ -2064,7 +2106,9 @@ def build_app():
             _section("admin", "metrics")["queue_max"] = int(admin_metrics_queue_max)
             admin_changed = True
         if admin_metrics_flush_seconds is not None:
-            _section("admin", "metrics")["flush_seconds"] = float(admin_metrics_flush_seconds)
+            _section("admin", "metrics")["flush_seconds"] = float(
+                admin_metrics_flush_seconds
+            )
             admin_changed = True
         backup_changed = False
         if backup_receipts_directory is not None:
@@ -2084,7 +2128,9 @@ def build_app():
             )
             backup_changed = True
         if backup_keep_last is not None:
-            retention_section = _required_mapping(_section("backup"), "retention", "backup")
+            retention_section = _required_mapping(
+                _section("backup"), "retention", "backup"
+            )
             if int(backup_keep_last) < 1:
                 raise RuntimeError("--backup-keep-last must be at least 1")
             retention_section["keep_last"] = int(backup_keep_last)
@@ -2113,7 +2159,9 @@ def build_app():
             )
             backup_changed = True
         if backup_rehearsal_database_prefix is not None:
-            rehearsal_section = _required_mapping(_section("backup"), "rehearsal", "backup")
+            rehearsal_section = _required_mapping(
+                _section("backup"), "rehearsal", "backup"
+            )
             rehearsal_section["database_prefix"] = (
                 validate_postgres_identifier_component(
                     backup_rehearsal_database_prefix,

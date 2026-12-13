@@ -77,7 +77,9 @@ class RuntimeTemplateDefinition(BaseModel):
     @classmethod
     def exact_prefix(cls, value: str) -> str:
         if _normalize_instance_prefix(value) != value:
-            raise ValueError("instance_prefix must be the exact uppercase registered prefix")
+            raise ValueError(
+                "instance_prefix must be the exact uppercase registered prefix"
+            )
         return value
 
     @field_validator("polymorphic_discriminator")
@@ -104,10 +106,14 @@ class RuntimeTemplateDefinition(BaseModel):
         if self.category.upper() == self.instance_prefix:
             raise ValueError("category must be semantic, not an allocation prefix")
         if self.instance_prefix in EUIDConfig().CORE_PREFIXES.values():
-            raise ValueError("reserved TapDB operational prefixes require bundled core provisioning")
+            raise ValueError(
+                "reserved TapDB operational prefixes require bundled core provisioning"
+            )
         if "instantiation_layouts" in self.json_addl:
             validate_instantiation_layouts(self.json_addl["instantiation_layouts"])
-        if "properties" in self.json_addl and not isinstance(self.json_addl["properties"], dict):
+        if "properties" in self.json_addl and not isinstance(
+            self.json_addl["properties"], dict
+        ):
             raise ValueError("json_addl.properties must be an object")
         return self
 
@@ -143,32 +149,43 @@ def author_templates(
     """
     pack = RuntimeTemplatePack.model_validate(payload)
     template_prefix = issuance_profile.identity_prefix("generic_template")
-    if (issuance_profile.mode != "canonical" or issuance_profile.template_prefix is not None
-            or issuance_profile.role_prefixes is not None):
+    if (
+        issuance_profile.mode != "canonical"
+        or issuance_profile.template_prefix is not None
+        or issuance_profile.role_prefixes is not None
+    ):
         governance.require_prefix(template_prefix)
     require_identity_prefix_sequence(session, "generic_template", template_prefix)
     core_coordinates = {
-        "/".join(str(item[field]) for field in ("category", "type", "subtype", "version"))
+        "/".join(
+            str(item[field]) for field in ("category", "type", "subtype", "version")
+        )
         for item in load_template_configs(find_tapdb_core_config_dir())
     }
     provisioned_prefixes: set[str] = set()
     for definition in pack.templates:
         if definition.code in core_coordinates:
-            raise PermissionError("native core template coordinates require bundled core provisioning")
+            raise PermissionError(
+                "native core template coordinates require bundled core provisioning"
+            )
         if not issuance_profile.accepts_template_prefix(definition.instance_prefix):
-            raise ValueError("instance_prefix differs from the configured issuance profile")
+            raise ValueError(
+                "instance_prefix differs from the configured issuance profile"
+            )
         governance.require_prefix(definition.instance_prefix)
         if definition.instance_prefix not in provisioned_prefixes:
             require_instance_prefix_sequence(session, definition.instance_prefix)
             provisioned_prefixes.add(definition.instance_prefix)
-        existing = session.execute(select(generic_template).where(
-            generic_template.domain_code == governance.domain_code,
-            generic_template.issuer_app_code == governance.owner_repo_name,
-            generic_template.category == definition.category,
-            generic_template.type == definition.type,
-            generic_template.subtype == definition.subtype,
-            generic_template.version == definition.version,
-        )).scalar_one_or_none()
+        existing = session.execute(
+            select(generic_template).where(
+                generic_template.domain_code == governance.domain_code,
+                generic_template.issuer_app_code == governance.owner_repo_name,
+                generic_template.category == definition.category,
+                generic_template.type == definition.type,
+                generic_template.subtype == definition.subtype,
+                generic_template.version == definition.version,
+            )
+        ).scalar_one_or_none()
         if existing is not None:
             raise TemplateExistsError(
                 f"Template {definition.code} already exists; publish a new version"

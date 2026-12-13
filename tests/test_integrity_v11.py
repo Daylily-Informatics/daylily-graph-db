@@ -495,7 +495,7 @@ def test_real_backup_restore_preserves_history_and_changes_epoch(db, tmp_path):
     cfg = dict(get_db_config(config_path=str(db["config_path"])))
     settings = dict(get_backup_settings())
     settings.update(
-        config_dir=str(tmp_path), storage_uri=f'file://{tmp_path / "store"}'
+        config_dir=str(tmp_path), storage_uri=f"file://{tmp_path / 'store'}"
     )
     from daylily_tapdb.history import HistoryError, HistoryService
 
@@ -654,7 +654,7 @@ def test_exact_10111_adoption_preserves_original_evidence(db, tmp_path):
 
     settings = dict(get_backup_settings())
     settings.update(
-        config_dir=str(tmp_path), storage_uri=f'file://{tmp_path / "old-store"}'
+        config_dir=str(tmp_path), storage_uri=f"file://{tmp_path / 'old-store'}"
     )
     with operator_session(cfg, isolation_level="REPEATABLE READ") as conn, conn.begin():
         _context(conn, cfg, "capture-legacy-source")
@@ -688,14 +688,13 @@ def test_exact_10111_adoption_preserves_original_evidence(db, tmp_path):
         # exist. The source fixture predates them; provision through the native
         # existing-generator control, not an adoption fallback.
         from daylily_tapdb.sequences import ensure_instance_prefix_sequence
+
         _context(conn, cfg, "legacy-fixture-prefixes")
         for prefix in ("WX", "WSX", "XX", "AY", "MSG", "GVR", "XRF"):
             ensure_instance_prefix_sequence(conn, prefix)
     with operator_session(cfg, isolation_level="REPEATABLE READ") as conn, conn.begin():
         plan = plan_adoption(conn, cfg, receipts_dir=journal)
-    result = adopt_integrity(
-        cfg, control, plan=plan, receipts_dir=journal
-    )
+    result = adopt_integrity(cfg, control, plan=plan, receipts_dir=journal)
     assert result["fence_released"]
     with operator_session(cfg) as conn, conn.begin():
         _context(conn, cfg, "inspect-adopted")
@@ -788,23 +787,34 @@ def test_receipt_bound_legacy_audit_uid_revoke_preserves_trigger_audit(db, tmp_p
     cfg = get_db_config(config_path=str(db["config_path"]))
     schema, runtime = cfg["schema_name"], cfg["user"]
     with operator_session(cfg) as conn, conn.begin():
-        conn.exec_driver_sql(f'GRANT USAGE, SELECT ON SEQUENCE "{schema}".audit_log_uid_seq TO "{runtime}"')
-    receipt = tmp_path / 'audit-uid-denial-bind.json'
+        conn.exec_driver_sql(
+            f'GRANT USAGE, SELECT ON SEQUENCE "{schema}".audit_log_uid_seq TO "{runtime}"'
+        )
+    receipt = tmp_path / "audit-uid-denial-bind.json"
     plan = bind_runtime_principal(cfg, receipt_path=receipt)
-    assert plan['audit_uid_sequence_denial']['revokes'] == [{
-        'role': runtime, 'role_oid': plan['principal']['oid'],
-        'privileges': ['SELECT', 'USAGE'], 'behavior': 'RESTRICT'}]
+    assert plan["audit_uid_sequence_denial"]["revokes"] == [
+        {
+            "role": runtime,
+            "role_oid": plan["principal"]["oid"],
+            "privileges": ["SELECT", "USAGE"],
+            "behavior": "RESTRICT",
+        }
+    ]
     with operator_session(cfg) as conn, conn.begin():
-        assert conn.execute(text("SELECT has_sequence_privilege(:role,:seq,'USAGE')"),
-                            {'role': runtime, 'seq': f'{schema}.audit_log_uid_seq'}).scalar_one()
+        assert conn.execute(
+            text("SELECT has_sequence_privilege(:role,:seq,'USAGE')"),
+            {"role": runtime, "seq": f"{schema}.audit_log_uid_seq"},
+        ).scalar_one()
     result = bind_runtime_principal(cfg, apply=True, receipt_path=receipt)
-    assert result['audit_uid_sequence_denial']['effective_runtime_privileges_absent']
+    assert result["audit_uid_sequence_denial"]["effective_runtime_privileges_absent"]
     with connection(db) as conn:
         with pytest.raises(DBAPIError):
             with conn.session_scope() as session:
-                session.execute(text(f'SELECT nextval(\'"{schema}".audit_log_uid_seq\')'))
+                session.execute(
+                    text(f"SELECT nextval('\"{schema}\".audit_log_uid_seq')")
+                )
         with conn.session_scope(commit=True) as session:
-            item = create(session, name='audit writer remains authoritative')
+            item = create(session, name="audit writer remains authoritative")
             session.flush()
             assert len(query_audit_trail(session, euid=item.euid)) == 1
 
@@ -916,7 +926,7 @@ def test_tenant_references_history_and_scope_cannot_leak(db, tmp_path):
 
     def tenant_connection(cfg):
         return TAPDBConnection(
-            db_url=f'postgresql://{cfg["user"]}:@localhost:{db["port"]}/{db["database"]}',
+            db_url=f"postgresql://{cfg['user']}:@localhost:{db['port']}/{db['database']}",
             db_user=cfg["user"],
             app_username="tenant qualification",
             domain_code="Z",
@@ -1527,9 +1537,9 @@ def test_lineage_correction_rejects_intervening_endpoint_change(db):
         )
         assert len(plan["dependencies"]) == 2
     with connection(db) as conn, conn.session_scope(commit=True) as s:
-        s.query(generic_instance).filter_by(euid=source_id).one().name = (
-            "intervening change"
-        )
+        s.query(generic_instance).filter_by(
+            euid=source_id
+        ).one().name = "intervening change"
     with connection(db, attr) as conn:
         with pytest.raises(RevisionConflict):
             with conn.session_scope(commit=True) as s:

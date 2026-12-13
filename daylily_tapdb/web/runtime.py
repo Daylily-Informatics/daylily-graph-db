@@ -140,7 +140,10 @@ class RuntimeDBConnection:
 
     @contextmanager
     def session_scope(
-        self, commit: bool = False, *, isolation_level: str | None = None,
+        self,
+        commit: bool = False,
+        *,
+        isolation_level: str | None = None,
         read_only: bool = False,
     ) -> Generator[Session, None, None]:
         session = self._bundle.SessionFactory()

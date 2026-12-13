@@ -182,12 +182,12 @@ def _resolve_oauth_user_profile(
     claims = get_cognito_token_verifier().verify_token(access_token)
     userinfo = _fetch_oauth_userinfo(runtime, access_token)
     if not claims.get("sub") or userinfo.get("sub") != claims["sub"]:
-        raise RuntimeError("Cognito userInfo subject must match the verified access-token subject")
+        raise RuntimeError(
+            "Cognito userInfo subject must match the verified access-token subject"
+        )
     email = str(userinfo.get("email") or "").strip().lower()
     if not email:
-        raise RuntimeError(
-            "OAuth login succeeded but no email claim was returned"
-        )
+        raise RuntimeError("OAuth login succeeded but no email claim was returned")
     display_name = str(
         userinfo.get("name")
         or userinfo.get("preferred_username")
@@ -195,7 +195,9 @@ def _resolve_oauth_user_profile(
         or ""
     ).strip()
     if not claims.get("sub"):
-        raise RuntimeError("Verified Cognito subject is required for attributable user provisioning")
+        raise RuntimeError(
+            "Verified Cognito subject is required for attributable user provisioning"
+        )
     return {"email": email, "display_name": display_name, "subject": str(claims["sub"])}
 
 
@@ -204,10 +206,17 @@ def _cognito_attribution(subject: str):
 
     from daylily_tapdb.cli.db_config import get_db_config
     from daylily_tapdb.security_context import Attribution
-    pool=resolve_tapdb_pool_config()
-    cfg=get_db_config()
-    return Attribution("human", f"cognito:{pool.pool_id}", subject,
-        cfg["client_id"],str(uuid4()),str(uuid4()))
+
+    pool = resolve_tapdb_pool_config()
+    cfg = get_db_config()
+    return Attribution(
+        "human",
+        f"cognito:{pool.pool_id}",
+        subject,
+        cfg["client_id"],
+        str(uuid4()),
+        str(uuid4()),
+    )
 
 
 def _safe_next_path(request: Request, value: str) -> str:
@@ -350,8 +359,12 @@ def create_tapdb_gui_auth_router(*, templates: Environment) -> APIRouter:
             )
         if not user:
             try:
-                claims=get_cognito_token_verifier().verify_token(auth_result["access_token"])
-                user = get_or_create_user_from_email(cognito_username, attribution=_cognito_attribution(claims["sub"]))
+                claims = get_cognito_token_verifier().verify_token(
+                    auth_result["access_token"]
+                )
+                user = get_or_create_user_from_email(
+                    cognito_username, attribution=_cognito_attribution(claims["sub"])
+                )
             except Exception as exc:
                 return _render_auth(
                     templates,
@@ -422,9 +435,14 @@ def create_tapdb_gui_auth_router(*, templates: Environment) -> APIRouter:
         try:
             create_cognito_user_account(email, password, display_name=display_name)
             auth_result = authenticate_with_cognito(email, password)
-            claims=get_cognito_token_verifier().verify_token(auth_result["access_token"])
+            claims = get_cognito_token_verifier().verify_token(
+                auth_result["access_token"]
+            )
             user = get_or_create_user_from_email(
-                email, display_name=display_name, role="user", attribution=_cognito_attribution(claims["sub"])
+                email,
+                display_name=display_name,
+                role="user",
+                attribution=_cognito_attribution(claims["sub"]),
             )
         except Exception as exc:
             return _render_auth(
