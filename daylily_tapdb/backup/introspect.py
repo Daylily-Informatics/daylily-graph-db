@@ -14,10 +14,9 @@ so a table added a year from now is captured without touching this file.
 
 from __future__ import annotations
 
-import ipaddress
 from collections.abc import Iterator
 from contextlib import contextmanager
-from typing import Any, Optional
+from typing import Any
 
 from sqlalchemy import text
 
@@ -194,85 +193,34 @@ def capture_migrations(session: Any, schema_name: str) -> list[dict[str, Any]]:
 
 
 @contextmanager
-def snapshot_transaction(
-    connection_manager: Any,
-) -> Iterator[tuple[Any, Optional[str]]]:
-    """Open a repeatable-read transaction and export its snapshot.
+def snapshot_transaction(connection_manager: Any) -> Iterator[tuple[Any, str]]:
+    """Export a repeatable-read snapshot for the entire capture.
 
-    Yields ``(connection, snapshot_name)``. The connection stays open for the
-    caller's whole capture, because a snapshot is only valid while the
-    exporting transaction lives -- ``pg_dump --snapshot`` reads it from another
-    session concurrently.
-
-    Isolation is set through ``execution_options`` rather than a ``SET
-    TRANSACTION`` statement: PostgreSQL only accepts that statement before any
-    query has run, and ``TAPDBConnection.session_scope`` issues four ``SET
-    LOCAL`` statements (timezone, search_path, domain code, username) before
-    yielding. So a snapshot can never be exported on a scoped session -- hence
-    the dedicated connection here.
-
-    ``snapshot_name`` is None when the server will not export one. Read-only
-    callers may inspect within the replacement repeatable-read transaction;
-    full backup capture must refuse rather than claim a shared dump snapshot.
-    Every read this yields is schema-qualified, so the absence of the scoped
-    session's ``search_path`` does not matter.
+    PostgreSQL requires isolation selection before any session context query.
+    Keep the exporting transaction open until the dump or inspection exits.
+    An export failure ends the capture and propagates the database error.
     """
-    connection = connection_manager.engine.connect().execution_options(
-        isolation_level="REPEATABLE READ"
-    )
-    transaction = connection.begin()
-    snapshot: Optional[str] = None
-    try:
-        connection_manager.install_transaction_context(connection)
+    with connection_manager.engine.connect() as connection:
+        connection = connection.execution_options(isolation_level="REPEATABLE READ")
+        transaction = connection.begin()
         try:
-            value = connection.execute(text("SELECT pg_export_snapshot()")).scalar()
-            snapshot = str(value) if value else None
-        except Exception:
-            # Preserve read-only inspection; a full dump caller must refuse.
-            transaction.rollback()
-            transaction = connection.begin()
             connection_manager.install_transaction_context(connection)
-            snapshot = None
-        yield connection, snapshot
-    finally:
-        # Read-only throughout: rollback is the correct close.
-        try:
-            transaction.rollback()
+            snapshot = connection.execute(text("SELECT pg_export_snapshot()")).scalar_one()
+            yield connection, snapshot
         finally:
-            connection.close()
+            transaction.rollback()
 
 
 def resolved_backend_address(session: Any) -> dict[str, Any]:
-    """Return the address of the backend actually serving this session.
+    """Record the server's address, or PostgreSQL's NULLs for a local socket.
 
-    ``pg_dump --snapshot`` is only valid against the same backend that exported
-    the snapshot, and an Aurora cluster's reader and writer endpoints resolve
-    to different hosts. Recording what this session reached lets the dump be
-    pinned to it.
+    The client route used to open the snapshot stays independent of this
+    observation. A server may report an unroutable VPC address.
     """
-    try:
-        row = session.execute(
-            text("SELECT inet_server_addr()::text, inet_server_port()")
-        ).first()
-    except Exception:
-        return {"address": None, "port": None}
-    if row is None:
-        return {"address": None, "port": None}
-    # `inet_server_addr()::text` renders as a CIDR value (`::1/128`), which
-    # PGHOSTADDR rejects outright -- so strip the prefix length and keep only
-    # what is actually a literal address.
-    raw = None if row[0] is None else str(row[0]).split("/", 1)[0].strip()
-    address = None
-    if raw:
-        try:
-            ipaddress.ip_address(raw)
-            address = raw
-        except ValueError:
-            address = None
-    return {
-        "address": address,
-        "port": None if row[1] is None else int(row[1]),
-    }
+    address, port = session.execute(
+        text("SELECT host(inet_server_addr()), inet_server_port()")
+    ).one()
+    return {"address": address, "port": port}
 
 
 def _jsonable(value: Any) -> Any:

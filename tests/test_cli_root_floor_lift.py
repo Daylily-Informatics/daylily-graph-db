@@ -80,6 +80,7 @@ def _write_config(path: Path) -> Path:
 @pytest.fixture(autouse=True)
 def _explicit_target(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
     cfg_path = _write_config(tmp_path / "tapdb-config.yaml")
     clear_cli_context()
     set_cli_context(config_path=cfg_path)

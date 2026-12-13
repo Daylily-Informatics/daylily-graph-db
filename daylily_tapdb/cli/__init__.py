@@ -322,12 +322,25 @@ def build_app():
         """Prepare explicit invocation context for tests and embedding."""
         if ctx.resilient_parsing:
             return
-        try:
-            from cli_core_yo.runtime import _reset
+        from cli_core_yo import runtime
+        from cli_core_yo.errors import ContextNotInitializedError
 
-            _reset()
-        except Exception:
-            pass
+        try:
+            parent_runtime = runtime.get_context()
+        except ContextNotInitializedError:
+            parent_runtime = None
+        runtime._reset()
+        prior_context = active_context_overrides()
+
+        def restore_context() -> None:
+            set_cli_context(**prior_context)
+            runtime._reset()
+            if parent_runtime is not None:
+                runtime.initialize(**vars(parent_runtime))
+
+        # Embedded invocations share a process with their caller. Scope the
+        # explicit target to this command, including failures during parsing.
+        ctx.call_on_close(restore_context)
         from daylily_tapdb.security_context import (
             Attribution,
             reset_invocation_attribution,
@@ -339,7 +352,6 @@ def build_app():
         )
         attribution_token = set_invocation_attribution(envelope)
         ctx.call_on_close(lambda: reset_invocation_attribution(attribution_token))
-        prior_context = active_context_overrides()
         set_cli_context(
             client_id=(
                 client_id if client_id is not None else prior_context.get("client_id")

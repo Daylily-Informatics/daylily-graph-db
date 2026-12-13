@@ -395,14 +395,14 @@ def _check_prefix_claimability(
             if sample.get("euid_prefix")
         }
     )
-    if not prefixes:
+    profile = profile_from_config(cfg)
+    if not prefixes and profile.version == 1:
         return CheckResult(
             id="governance.prefixes",
             status=STATUS_SKIP,
             detail="backup records no EUID prefixes",
         )
 
-    profile = profile_from_config(cfg)
     registry_path = cfg.get("prefix_ownership_registry_path")
     if not registry_path and profile.version == 1:
         return CheckResult(
@@ -432,6 +432,9 @@ def _check_prefix_claimability(
         ):
             unclaimable["scope"] = "Stored domain and owner differ from the target"
         for sample in manifest.representative_objects:
+            if not sample.get("euid_prefix"):
+                unclaimable["sample"] = "Missing original issuance prefix"
+                continue
             declared = sample.get("euid_spec_version")
             if declared == SPEC_VERSION:
                 if not sample.get("euid_site") or not sample.get(

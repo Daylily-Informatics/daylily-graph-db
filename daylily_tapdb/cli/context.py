@@ -144,6 +144,17 @@ def clear_cli_context() -> None:
 def active_config_path() -> Optional[Path]:
     """Return the current explicit TapDB config path for this process, if any."""
 
+    # A framework command can be invoked inside an already configured
+    # embedding process. Its explicit --config always selects its own target.
+    from click import get_current_context
+
+    invocation = get_current_context(silent=True)
+    if invocation is not None:
+        root = invocation.find_root()
+        if getattr(root.meta.get("cli_core_yo_spec"), "prog_name", None) == "tapdb":
+            if explicit := root.params.get("config"):
+                return Path(explicit).expanduser().resolve()
+
     if _ACTIVE_CONFIG_PATH is not None:
         return _ACTIVE_CONFIG_PATH
 

@@ -28,7 +28,9 @@ def capture(monkeypatch):
     )
     monkeypatch.setattr(inv, "_metadata", lambda *a: deepcopy(table))
 
-    def run(values, limits):
+    def run(values, limits, *, keyed=True, **options):
+        table["primary_key"] = ["id"] if keyed else []
+
         class Cursor:
             closed = False
 
@@ -44,7 +46,7 @@ def capture(monkeypatch):
         return cursor, lambda: inv._capture_identity_inventory(
             connection,
             schema_name="inventory",
-            target=original["target"],
+            target=dict(original["target"], **options),
             limits=limits,
         )
 
@@ -79,6 +81,41 @@ def test_selected_limit_failure_is_structured_and_closes_cursor(capture, name):
     assert detail["attempted_value"] > 1 and detail["processed_rows"] >= 0
     assert "DO_NOT_DISCLOSE" not in str(caught.value)
     assert cursor.closed
+
+
+def test_unkeyed_duplicate_rows_account_for_count_growth_at_limit(capture):
+    identical = [{"name": "same"}] * 10
+    _, nine = capture(identical[:9], {}, keyed=False)
+    size = nine()["usage"]["evidence_bytes"]
+    cursor, run = capture(identical, {"max_receipt_bytes": size}, keyed=False)
+    with pytest.raises(inv.InventoryLimitExceededError) as caught:
+        run()
+    assert cursor.closed
+    assert caught.value.diagnostics["processed_rows"] == 9
+    assert caught.value.diagnostics["attempted_bytes"] == size + 1
+    _, ten = capture(identical, {"max_receipt_bytes": size + 1}, keyed=False)
+    result = ten()
+    assert result["usage"]["rows"] == 10
+    assert result["usage"]["evidence_bytes"] == size + 1
+    assert inv.verify_identity_inventory(result, result)["ok"]
+
+
+def test_keyed_duplicate_rows_are_an_error_and_never_collapse(capture):
+    cursor, run = capture([{"id": 7}, {"id": 7}], None)
+    with pytest.raises(inv.IdentityInventoryError, match="Duplicate primary-key"):
+        run()
+    assert cursor.closed
+
+
+def test_unreviewed_evidence_version_and_missing_compact_source_fail(capture):
+    from daylily_tapdb.audit_inventory import MODE
+
+    _, unsupported = capture([], None, inventory_evidence_version="unknown")
+    with pytest.raises(inv.IdentityInventoryError, match="Unsupported identity"):
+        unsupported()
+    _, missing = capture([], None, inventory_mode=MODE)
+    with pytest.raises(inv.IdentityInventoryError, match="requires audit_log"):
+        missing()
 
 
 def test_complete_capture_above_original_128mib_roundtrips(capture, tmp_path):
@@ -144,6 +181,15 @@ def test_decimal_evidence_is_distinct_from_a_string_in_nested_json(capture):
     legacy = dict(first, schema_version=inv.LEGACY_INVENTORY_VERSION)
     target = inv.with_inventory_limits(first["target"], legacy)
     assert target["inventory_evidence_version"] == inv.LEGACY_INVENTORY_VERSION
+    _, historic = capture(
+        [{"id": "one", "evidence": [1.25]}],
+        None,
+        inventory_evidence_version=target["inventory_evidence_version"],
+    )
+    assert (
+        historic()["tables"]["history"]["content_sha256"]
+        == (second["tables"]["history"]["content_sha256"])
+    )
     with pytest.raises(inv.IdentityInventoryError, match="receipt format"):
         inv.verify_identity_inventory(first, legacy)
 
@@ -178,14 +224,16 @@ def test_default_inventory_limits_remain_unchanged(capture):
     }
 
 
-def test_native_config_update_sets_validated_inventory_policy(tmp_path):
+def test_native_config_update_sets_validated_inventory_policy(tmp_path, monkeypatch):
     from typer.testing import CliRunner
 
-    from daylily_tapdb.cli import framework_app
+    from daylily_tapdb.cli import context, framework_app
     from daylily_tapdb.cli.db_config import get_db_config
     from tests.test_cli_registry_v2 import _write_config
 
-    config = _write_config(tmp_path / "tapdb.yaml")
+    parent = _write_config(tmp_path / "parent" / "tapdb.yaml")
+    config = _write_config(tmp_path / "child" / "tapdb.yaml")
+    monkeypatch.setattr(context, "_ACTIVE_CONFIG_PATH", parent)
     args = [
         "--config",
         str(config),
@@ -204,9 +252,34 @@ def test_native_config_update_sets_validated_inventory_policy(tmp_path):
         "max_row_bytes": 8388608,
         "max_receipt_bytes": 536870912,
     }
+    assert "inventory_limits" not in get_db_config(config_path=parent)
+    assert context.active_config_path() == parent
     before = config.read_bytes()
     invalid = CliRunner().invoke(framework_app, args[:-1] + ["0"])
     assert invalid.exit_code == 2 and config.read_bytes() == before
+
+
+def test_embedded_invocation_returns_to_parent_target_on_success_and_failure(
+    tmp_path, monkeypatch
+):
+    from cli_core_yo import runtime
+    from typer.testing import CliRunner
+
+    from daylily_tapdb.cli import app, context, framework_app
+    from tests.test_cli_registry_v2 import _write_config
+
+    parent = _write_config(tmp_path / "parent" / "tapdb.yaml")
+    child = _write_config(tmp_path / "child" / "tapdb.yaml")
+    monkeypatch.setattr(context, "_ACTIVE_CONFIG_PATH", parent)
+    runner = CliRunner()
+    outer = runner.invoke(framework_app, ["--config", str(parent), "--json", "version"])
+    assert outer.exit_code == 0, outer.output
+    parent_runtime = runtime.get_context()
+    for command, success in ((["version"], True), (["config", "update", "--clear", "invalid"], False)):
+        inner = runner.invoke(app, ["--config", str(child), *command])
+        assert (inner.exit_code == 0) is success
+        assert context.active_config_path() == parent
+        assert runtime.get_context() == parent_runtime
 
 
 def test_source_contract_accepts_exact_prerelease_version(monkeypatch):

@@ -697,58 +697,44 @@ def test_failing_command_is_not_ok():
 # ---------------------------------------------------------------------------
 
 
-def test_snapshot_pinning_uses_the_client_resolved_address_not_the_servers(
+def test_full_snapshot_selects_the_route_before_export_and_never_resolves_again(
     tmp_path, monkeypatch
 ):
-    """Pin to what *this machine* resolves, never to the server's own address.
+    from datetime import UTC, datetime
 
-    Found by running against a real Aurora cluster: `inet_server_addr()`
-    returns the backend's VPC-internal address (172.31.x.x), and pinning
-    PGHOSTADDR to it made pg_dump fail with "Network is unreachable" from any
-    client outside the VPC. The goal is only that the session and the dump
-    reach the same backend; resolving the endpoint on the client side achieves
-    that while staying routable from wherever the client actually is.
-
-    Every unit test passed with the broken version, because none of them
-    connects from outside a VPC.
-    """
     from daylily_tapdb.backup import service
 
-    captured: dict = {}
+    captured = {}
+    answers = iter(["203.0.113.9"])
 
-    def _fake_run(cmd, env=None, **kwargs):
-        captured["env"] = dict(env or {})
-        raise RuntimeError("stop after the env is built")
+    def exporting_session(cfg, **options):
+        captured["route"] = service.connection_config_for_role(cfg, options["connection_role"])
+        raise RuntimeError("export session selected")
 
-    monkeypatch.setattr(service.engine, "run_command", _fake_run)
-    monkeypatch.setattr(service, "_client_resolved_address", lambda host: "203.0.113.9")
+    def dump(cmd, env=None):
+        captured["address"] = env["PGHOSTADDR"]
+        raise RuntimeError("dump session selected")
 
-    with pytest.raises(RuntimeError):
-        service._run_dump(
-            {
-                "engine_type": "aurora",
-                "database": "d",
-                "user": "u",
-                "host": "cluster.us-east-1.rds.amazonaws.com",
-                "port": "5432",
-                "region": "us-east-1",
-                "iam_auth": "false",
-                "password": "x",
-            },
-            schema_name="s",
-            artifact=tmp_path / "a.dump",
-            snapshot="00000008-00000B84-1",
-            transaction_context=_backup_context(),
-            operator_visibility_verified=True,
-            # What the *server* reports -- must NOT be used to connect.
-            backend={"address": "172.31.80.180", "port": 5432},
-        )
-
-    assert captured["env"].get("PGHOSTADDR") == "203.0.113.9", (
-        "pinned to the server's self-reported address instead of the "
-        "client-resolved one"
+    monkeypatch.setattr(service, "open_session", exporting_session)
+    monkeypatch.setattr(service, "_client_resolved_address", lambda host: next(answers))
+    monkeypatch.setattr(service.engine, "run_command", dump)
+    cfg = dict(
+        LOCAL_CFG, engine_type="aurora", host="db.example", region="us-east-1",
+        operator_configured=True, operator_user="operator", operator_password="secret",
     )
-    assert captured["env"].get("PGHOSTADDR") != "172.31.80.180"
+    with pytest.raises(RuntimeError, match="export session selected"):
+        service._capture(
+            cfg, {}, backup_class="full", backup_id="route", staging=tmp_path,
+            allow_drift=False, note=None, now=datetime.now(UTC), storage=None,
+        )
+    assert captured["route"]["hostaddr"] == "203.0.113.9"
+    with pytest.raises(RuntimeError, match="dump session selected"):
+        service._run_dump(
+            captured["route"], schema_name="s", artifact=tmp_path / "a.dump",
+            snapshot="00000008-00000B84-1", transaction_context=_backup_context(),
+            operator_visibility_verified=True,
+        )
+    assert captured["address"] == captured["route"]["hostaddr"]
 
 
 def test_a_local_snapshot_dump_is_not_pinned(tmp_path, monkeypatch):
@@ -782,7 +768,6 @@ def test_a_local_snapshot_dump_is_not_pinned(tmp_path, monkeypatch):
             snapshot="00000003-0000000A-1",
             transaction_context=_backup_context(),
             operator_visibility_verified=True,
-            backend={"address": "::1", "port": 5432},
         )
 
     assert "PGHOSTADDR" not in captured["env"]
@@ -858,7 +843,6 @@ def test_snapshot_pinning_does_not_clobber_a_configured_hostaddr(tmp_path, monke
             snapshot="00000003-0000000A-1",
             transaction_context=_backup_context(),
             operator_visibility_verified=True,
-            backend={"address": "10.0.1.7", "port": 5432},
         )
 
     assert captured["env"].get("PGHOSTADDR") == "127.0.0.1", (

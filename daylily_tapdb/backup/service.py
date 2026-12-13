@@ -38,7 +38,6 @@ from daylily_tapdb.backup.manifest import (
     BACKUP_CLASS_PROVIDER_SNAPSHOT,
     BACKUP_CLASS_TEMPLATE_PACK,
     BACKUP_CLASSES,
-    CONSISTENCY_BEST_EFFORT,
     CONSISTENCY_SNAPSHOT,
     PROVENANCE_OPERATOR,
     AssetRef,
@@ -57,6 +56,8 @@ from daylily_tapdb.backup.receipts import (
     STATUS_SUCCEEDED,
     SURFACE_CLI,
     Actor,
+    JournalSnapshot,
+    read_journal,
     validate_receipts_directory,
     write_receipt,
 )
@@ -1301,7 +1302,6 @@ def _capture(
                         schema_name=schema_name,
                         artifact=artifact,
                         snapshot=snapshot,
-                        backend=backend,
                         transaction_context=conn.transaction_context(),
                         operator_visibility_verified=True,
                     )
@@ -1348,7 +1348,7 @@ def _capture(
             "mode": (
                 "provider_snapshot"
                 if backup_class == BACKUP_CLASS_PROVIDER_SNAPSHOT
-                else (CONSISTENCY_SNAPSHOT if snapshot else CONSISTENCY_BEST_EFFORT)
+                else CONSISTENCY_SNAPSHOT
             ),
             "snapshot": snapshot,
             "backend": backend,
@@ -1430,18 +1430,9 @@ def _run_dump(
     artifact: Path,
     snapshot: Optional[str],
     transaction_context: Any,
-    backend: Optional[dict[str, Any]] = None,
     operator_visibility_verified: bool = False,
 ) -> dict[str, Any]:
-    """Run pg_dump and return the archive's own content inventory.
-
-    When a snapshot is in play the dump subprocess **must** reach the same
-    backend that exported it -- Aurora's reader and writer endpoints resolve to
-    different hosts, and `--snapshot` against the wrong one either fails or
-    silently produces a manifest whose counts disagree with the archive.
-    Plan section 3.2 requires pinning via `PGHOSTADDR`, which was recorded in
-    the manifest but never actually applied.
-    """
+    """Run the dump on the client route selected before snapshot export."""
     from daylily_tapdb.security_context import transaction_context_pgoptions
 
     if operator_visibility_verified is not True:
@@ -1453,28 +1444,8 @@ def _run_dump(
 
     env = engine.client_env(cfg)
     env["PGOPTIONS"] = transaction_context_pgoptions(transaction_context)
-    # Pin to the address the *client* resolves, never to the one the server
-    # reports for itself.
-    #
-    # `inet_server_addr()` returns the backend's VPC-internal address
-    # (172.31.x.x). Pinning to it works only from inside the VPC; from anywhere
-    # else pg_dump fails with "Network is unreachable" -- which is exactly what
-    # happened the first time this ran against a real Aurora cluster. The goal
-    # is only that the session and the dump reach the *same* backend, and
-    # resolving the endpoint once on this side achieves that while staying
-    # routable from wherever the client actually is.
-    #
-    # An operator-configured `hostaddr` still wins: that is how a private
-    # cluster is reached through a tunnel, where `host` carries the real
-    # endpoint for verify-full TLS and `hostaddr` points at the local end.
-    if (
-        snapshot
-        and not cfg.get("hostaddr")
-        and str(cfg.get("engine_type") or "").lower() == "aurora"
-    ):
-        resolved = _client_resolved_address(str(cfg.get("host") or ""))
-        if resolved:
-            env["PGHOSTADDR"] = resolved
+    # _capture binds hostaddr before the exporting connection is opened.
+    # DNS resolution at this stage could route the dump to a different writer.
     result = engine.run_command(
         engine.build_pg_dump_command(
             cfg,
@@ -1987,8 +1958,7 @@ def _check(
 
 
 def _health_receipt_checks(
-    receipts_dir: Path,
-    receipts: list[Any],
+    journal: JournalSnapshot,
     *,
     settings: dict[str, Any],
     now: Optional[datetime],
@@ -1997,10 +1967,7 @@ def _health_receipt_checks(
     from daylily_tapdb.backup.receipts import (
         OPERATION_REHEARSE,
         _parse_created_at,
-        _receipt_paths,
-        _try_parse,
         derive_backup_status,
-        read_head,
         verify_receipt_chain,
     )
 
@@ -2018,10 +1985,9 @@ def _health_receipt_checks(
     # receipts directory, which destroys the audit trail. So a gap explained by
     # an unparseable file on disk warns and names the file; anything else, a
     # hash mismatch or a missing tip, is tampering and fails.
-    chain = verify_receipt_chain(receipts, head=read_head(receipts_dir))
-    unreadable = [
-        path.name for path in _receipt_paths(receipts_dir) if _try_parse(path) is None
-    ]
+    receipts = journal.receipts
+    chain = verify_receipt_chain(receipts, head=journal.head)
+    unreadable = journal.unreadable
     # One unreadable file produces *two* findings, not one: the sequence gap it
     # leaves, and -- if it was the first receipt -- "first receipt must not
     # chain to a predecessor", because the surviving oldest receipt still
@@ -2842,14 +2808,9 @@ def health_report(
     # -- receipts (local filesystem; effectively always readable) ------------
     try:
         receipts_dir = receipts_directory(settings)
-        from daylily_tapdb.backup.receipts import OPERATION_CREATE as _CREATE
-        from daylily_tapdb.backup.receipts import read_receipts
-
-        receipts = read_receipts(receipts_dir)
-        create_receipts = sum(1 for r in receipts if r.operation == _CREATE)
-        checks.extend(
-            _health_receipt_checks(receipts_dir, receipts, settings=settings, now=now)
-        )
+        journal = read_journal(receipts_dir)
+        create_receipts = sum(1 for r in journal.receipts if r.operation == OPERATION_CREATE)
+        checks.extend(_health_receipt_checks(journal, settings=settings, now=now))
     except Exception as exc:  # noqa: BLE001
         unavailable.append(SOURCE_RECEIPTS)
         # Every receipt-derived check gets a SKIP row, not just the chain.

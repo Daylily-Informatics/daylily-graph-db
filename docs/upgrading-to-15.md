@@ -118,6 +118,11 @@ See [reviewed scope correction](reviewed_scope_correction.md) for the required
 operator tenant and revision, and [saved queries](saved_queries.md) for
 versioned DAG view selectors.
 
+Backup callers using `snapshot_transaction()` receive a connection and an
+exported snapshot. A failed snapshot export propagates the PostgreSQL error.
+A dump must use the exporting connection's route. No replacement transaction
+is started on failure.
+
 ## Runtime ownership
 
 Keep one explicitly configured engine per target and credential policy.

@@ -58,7 +58,7 @@ class _Rows:
     def scalar(self):
         return self.scalar_value
 
-    def first(self):
+    def one(self):
         return self.first_value
 
 
@@ -110,44 +110,31 @@ class _SnapshotConnection:
     def execute(self, *_args):
         raise RuntimeError("snapshot unavailable")
 
-    def close(self):
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
         self.closed = True
 
 
-def test_branch_campaign_snapshot_export_degrades_and_reinstalls_context():
+def test_export_failure_closes_original_transaction_without_a_replacement():
     connection = _SnapshotConnection()
     manager = SimpleNamespace(
         engine=SimpleNamespace(connect=lambda: connection),
-        install_transaction_context=lambda conn: setattr(
-            manager, "installs", getattr(manager, "installs", 0) + 1
-        ),
+        install_transaction_context=lambda conn: None,
     )
-    with introspect.snapshot_transaction(manager) as (active, snapshot):
-        assert active is connection
-        assert snapshot is None
-    assert manager.installs == 2
-    assert [item.rollbacks for item in connection.transactions] == [1, 1]
+    with pytest.raises(RuntimeError, match="snapshot unavailable"):
+        with introspect.snapshot_transaction(manager):
+            pytest.fail("an export failure cannot yield a backup transaction")
+    assert [item.rollbacks for item in connection.transactions] == [1]
     assert connection.closed is True
 
 
-@pytest.mark.parametrize(
-    ("result", "expected"),
-    [
-        (RuntimeError("no permission"), {"address": None, "port": None}),
-        (_Rows(first_value=None), {"address": None, "port": None}),
-        (_Rows(first_value=("not-an-ip", 5432)), {"address": None, "port": 5432}),
-    ],
-)
-def test_branch_campaign_backend_address_handles_unavailable_or_invalid_values(
-    result, expected
-):
-    class _Session:
-        def execute(self, *_args):
-            if isinstance(result, Exception):
-                raise result
-            return result
-
-    assert introspect.resolved_backend_address(_Session()) == expected
+def test_backend_identity_distinguishes_a_unix_socket_from_a_query_failure():
+    socket = _SequenceSession(_Rows(first_value=(None, None)))
+    assert introspect.resolved_backend_address(socket) == {"address": None, "port": None}
+    with pytest.raises(RuntimeError, match="snapshot unavailable"):
+        introspect.resolved_backend_address(_SnapshotConnection())
 
 
 def test_branch_campaign_governance_and_capacity_missing_inputs(monkeypatch, tmp_path):
@@ -203,7 +190,7 @@ def _command(*, ok=True, output="", stdout="", returncode=0):
 def test_branch_campaign_dump_reports_command_and_listing_failures(
     monkeypatch, tmp_path
 ):
-    cfg = {"host": "db.example", "engine_type": "aurora"}
+    cfg = {"host": "db.example", "hostaddr": "192.0.2.10", "engine_type": "aurora"}
     monkeypatch.setattr(service.engine, "client_env", lambda _cfg: {})
     monkeypatch.setattr(
         service.engine, "build_pg_dump_command", lambda *_a, **_k: ["pg_dump"]
@@ -213,7 +200,6 @@ def test_branch_campaign_dump_reports_command_and_listing_failures(
         "build_pg_restore_list_command",
         lambda *_a: ["pg_restore", "-l"],
     )
-    monkeypatch.setattr(service, "_client_resolved_address", lambda _host: "192.0.2.10")
     commands = iter([_command(ok=False, output="dump failed", returncode=2)])
     monkeypatch.setattr(service.engine, "run_command", lambda *_a, **_k: next(commands))
     with pytest.raises(BackupVerificationError, match="pg_dump failed"):
@@ -337,9 +323,10 @@ def test_branch_campaign_restore_client_prefix_and_migration_checks(monkeypatch)
     monkeypatch.setattr(verify.engine, "parse_version_major", lambda _value: None)
     assert verify._check_restore_client_version(manifest).status == "pass"
 
-    assert verify._check_prefix_claimability({}, manifest).status == "skip"
+    historical = {"issuance_profile": {"version": 1, "mode": "canonical"}}
+    assert verify._check_prefix_claimability(historical, manifest).status == "skip"
     prefixed = _manifest(representative_objects=[{"euid_prefix": "ABC"}])
-    assert verify._check_prefix_claimability({}, prefixed).status == "warn"
+    assert verify._check_prefix_claimability(historical, prefixed).status == "warn"
 
     from daylily_tapdb import schema_inventory
 

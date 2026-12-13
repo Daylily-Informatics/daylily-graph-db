@@ -159,6 +159,8 @@ def test_source_family_is_preserved_in_descriptor(captures, tmp_path):
         ("scope", "scope"),
         ("revoked", "issuance_profile"),
         ("missing_registry", "issuance_profile"),
+        ("empty_without_registry", "issuance_profile"),
+        ("missing_prefix", "sample"),
         ("missing_site", "LX"),
         ("unknown_format", "TPX"),
     ],
@@ -190,6 +192,11 @@ def test_versioned_restore_authorizes_current_roles_without_reissuing_history(
         cfg["governance_authorization"] = {}
     elif change == "missing_registry":
         del cfg["prefix_ownership_registry_path"]
+    elif change == "empty_without_registry":
+        manifest.representative_objects.clear()
+        del cfg["domain_registry_path"]
+    elif change == "missing_prefix":
+        del current["euid_prefix"]
     elif change == "missing_site":
         del current["euid_site"]
     elif change == "unknown_format":
