@@ -172,7 +172,7 @@ def _create_engine(
     # their queries visible in the canonical operator metrics page.
     from admin.db_metrics import maybe_install_engine_metrics
 
-    maybe_install_engine_metrics(engine, env_name="target")
+    maybe_install_engine_metrics(engine, config_path=config_path)
     return engine
 
 

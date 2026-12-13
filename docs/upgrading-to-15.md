@@ -155,6 +155,12 @@ a fresh sign-in. Rotating a password alone does not select a new target.
 Host applications keep their own sign-in flow. Provide an active host
 identity with access to the configured tenant.
 
+Database metrics use the explicit engine configuration even when the caller
+has no CLI context. Each target has its own queue, dropped count and rotating
+TSV file. The filename includes an opaque target digest and the period start.
+Existing unscoped TSV files remain on disk and stay outside the target view.
+Use `current_metrics_path("target", config_path=path)` for the selected file.
+
 ## Outbox workers
 
 `dispatch_batch` returns a claim count. Zero means an idle poll. A failed

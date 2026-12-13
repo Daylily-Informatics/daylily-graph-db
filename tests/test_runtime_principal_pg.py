@@ -1214,6 +1214,38 @@ def test_real_retained_operator_session_owns_transactions_and_holds_session_lock
             )
 
 
+def _complete_native_identity_bindings(connection, cfg):
+    from daylily_tapdb.issuance import profile_from_config
+
+    schema = cfg["schema_name"]
+    # The minimal fixture installs three bindings. Supply every native
+    # type binding an actual historical TapDB installation would have.
+    for prefix in profile_from_config(cfg).identity_prefixes().values():
+        connection.execute(
+            text(
+                f'CREATE SEQUENCE IF NOT EXISTS "{schema}".{prefix.lower()}_instance_seq'
+            )
+        )
+    connection.execute(
+        text(
+            f'INSERT INTO "{schema}".tapdb_identity_prefix_config '
+            "(entity, domain_code, issuer_app_code, prefix) "
+            "VALUES (:entity, :domain, :owner, :prefix) ON CONFLICT DO NOTHING"
+        ),
+        [
+            {
+                "entity": entity,
+                "domain": cfg["domain_code"],
+                "owner": cfg["owner_repo_name"],
+                "prefix": prefix,
+            }
+            for entity, prefix in profile_from_config(cfg)
+            .identity_prefixes()
+            .items()
+        ],
+    )
+
+
 def test_native_profile_cutover_retains_rows_and_retires_old_grants(
     principal_database, versioned_issuance_config, attributed_write, tmp_path
 ):
@@ -1258,32 +1290,7 @@ def test_native_profile_cutover_retains_rows_and_retires_old_grants(
     _install_schema(cfg)
     schema = cfg["schema_name"]
     with rp.operator_connection(cfg, isolation_level="REPEATABLE READ") as connection:
-        # The minimal fixture installs three bindings. Supply every native
-        # type binding an actual historical TapDB installation would have.
-        for prefix in profile_from_config(cfg).identity_prefixes().values():
-            connection.execute(
-                text(
-                    f'CREATE SEQUENCE IF NOT EXISTS "{schema}".{prefix.lower()}_instance_seq'
-                )
-            )
-        connection.execute(
-            text(
-                f'INSERT INTO "{schema}".tapdb_identity_prefix_config '
-                "(entity, domain_code, issuer_app_code, prefix) "
-                "VALUES (:entity, :domain, :owner, :prefix) ON CONFLICT DO NOTHING"
-            ),
-            [
-                {
-                    "entity": entity,
-                    "domain": cfg["domain_code"],
-                    "owner": cfg["owner_repo_name"],
-                    "prefix": prefix,
-                }
-                for entity, prefix in profile_from_config(cfg)
-                .identity_prefixes()
-                .items()
-            ],
-        )
+        _complete_native_identity_bindings(connection, cfg)
         apply_transaction_context(
             connection,
             replace(_context(cfg), tenant_id=None, allow_global_rows=True),
@@ -1531,8 +1538,18 @@ def test_governed_issuer_can_grant_and_revoke_only_the_canonical_user_projection
                 ).scalar_one()
 
         assert projection() is None
+        with pytest.raises(rp.RuntimePrincipalError, match="already in the requested state"):
+            rp.set_runtime_identity_access(cfg, **{**identity, "enabled": False})
         plan = rp.set_runtime_identity_access(cfg, **identity)
         assert plan["identity"]["issuer_app_code"] == "daylily-tapdb"
+        with pytest.raises(rp.RuntimePrincipalError, match="path must be unused"):
+            rp.set_runtime_identity_access(cfg, **identity)
+        invalid = tmp_path / "changed.json"
+        invalid.write_text(json.dumps({**plan, "enabled": False}))
+        with pytest.raises(rp.RuntimePrincipalError, match="invalid digest"):
+            rp.set_runtime_identity_access(
+                cfg, **{**identity, "receipt_path": invalid}, apply=True
+            )
         with pytest.raises(rp.RuntimePrincipalError, match="stale"):
             rp.set_runtime_identity_access(
                 cfg, **{**identity, "reason": "changed"}, apply=True
@@ -1555,6 +1572,29 @@ def test_governed_issuer_can_grant_and_revoke_only_the_canonical_user_projection
         }
         rp.set_runtime_identity_access(cfg, **revoke)
         rp.set_runtime_identity_access(cfg, **revoke, apply=True)
+        assert projection() is None
+
+        from dataclasses import replace
+
+        next_grant = {**identity, "receipt_path": tmp_path / "reactivate.json"}
+        rp.set_runtime_identity_access(cfg, **next_grant)
+        with rp.operator_connection(cfg) as connection:
+            apply_transaction_context(
+                connection,
+                replace(_context(cfg), owner_repo_name="daylily-tapdb",
+                        tenant_id=None, allow_global_rows=True),
+                assert_runtime_role=False,
+            )
+            connection.execute(
+                text("""
+                    UPDATE generic_instance
+                    SET json_addl=jsonb_set(json_addl, '{is_active}', 'false'::jsonb)
+                    WHERE uid=:uid
+                """),
+                {"uid": actor.uid},
+            )
+        with pytest.raises(rp.RuntimePrincipalError, match="active owner"):
+            rp.set_runtime_identity_access(cfg, **next_grant, apply=True)
         assert projection() is None
     finally:
         engine.dispose()
@@ -1592,6 +1632,8 @@ def test_governed_reference_writer_upgrade_requires_explicit_revocation(
         rp.set_object_reference_access(cfg, **{**old, "reason": "changed"}, apply=True)
     applied = rp.set_object_reference_access(cfg, **old, apply=True)
     assert rp.set_object_reference_access(cfg, **old, apply=True) == applied
+    with pytest.raises(rp.RuntimePrincipalError, match="applied object-reference receipt"):
+        rp.set_object_reference_access(cfg, **{**old, "reason": "changed"}, apply=True)
     with pytest.raises(rp.RuntimePrincipalError, match="Revoke"):
         rp.set_object_reference_access(cfg, **new)
     revoke = {
@@ -1612,6 +1654,9 @@ def test_governed_reference_writer_upgrade_requires_explicit_revocation(
         "version": "3.0",
     }
     assert result["enabled"] is True
+    (tmp_path / "new.result.json").write_text("{}")
+    with pytest.raises(rp.RuntimePrincipalError, match="existing object-reference result"):
+        rp.set_object_reference_access(cfg, **new, apply=True)
 
 
 def test_singleton_race_has_one_lifetime_winner_per_tenant_and_global_scope(
@@ -1862,5 +1907,83 @@ def test_failed_child_layout_keeps_other_work_without_partially_claimed_identity
                 ).scalar_one()
                 == 0
             )
+    finally:
+        engine.dispose()
+
+
+def test_historical_template_and_reference_transitions_keep_independent_grants(
+    principal_database, attributed_write, tmp_path
+):
+    from daylily_tapdb.issuance import profile_from_config
+    from daylily_tapdb.issuance_lifecycle import (
+        IssuanceTransitionError,
+        transition_issuance_profile,
+    )
+
+    domains = tmp_path / "domains.json"
+    grants = tmp_path / "ownership.json"
+    cfg = {
+        **principal_database,
+        "domain_registry_path": str(domains),
+        "prefix_ownership_registry_path": str(grants),
+    }
+    owner = cfg["owner_repo_name"]
+    names = set(profile_from_config(cfg).identity_prefixes().values()) | {"TA", "XC"}
+    domains.write_text(json.dumps({"domains": {"Z": {"name": "local"}}}))
+    grants.write_text(json.dumps({
+        "version": "0.4.8",
+        "ownership": {"Z": {prefix: {"issuer_app_code": owner} for prefix in names}},
+    }))
+    rp.bootstrap_runtime_principal(cfg, apply=True)
+    _install_schema(cfg)
+
+    def transition(field, value, **kwargs):
+        return transition_issuance_profile(
+            cfg,
+            expected_profile=cfg["issuance_profile"],
+            new_profile={**cfg["issuance_profile"], field: value},
+            receipt_path=kwargs.pop("receipt_path", tmp_path / f"{field}.json"),
+            attribution=kwargs.pop("attribution", attributed_write),
+            **kwargs,
+        )
+
+    with pytest.raises(IssuanceTransitionError, match="Attribution"):
+        transition("template_prefix", "TA", attribution=None)
+    with pytest.raises(IssuanceTransitionError, match="absolute"):
+        transition("template_prefix", "TA", receipt_path=Path("relative.json"))
+    with pytest.raises(IssuanceTransitionError, match="Persisted native identity bindings"):
+        transition("template_prefix", "TA")
+    with rp.operator_connection(cfg, isolation_level="REPEATABLE READ") as connection:
+        _complete_native_identity_bindings(connection, cfg)
+    receipt = tmp_path / "runtime.json"
+    rp.bind_runtime_principal(cfg, receipt_path=receipt)
+    rp.bind_runtime_principal(cfg, receipt_path=receipt, apply=True)
+
+    invalid = tmp_path / "invalid.json"
+    invalid.write_text("{}")
+    with pytest.raises(IssuanceTransitionError, match="invalid native digest"):
+        transition("template_prefix", "TA", receipt_path=invalid, apply=True)
+    for field, value, expected in (
+        ("template_prefix", "TA", "template-prefix-transition"),
+        ("external_reference_prefix", "XC", "external-reference-prefix-transition"),
+    ):
+        plan = transition(field, value)
+        assert plan["operation"] == expected
+        with pytest.raises(IssuanceTransitionError, match="path must be unused"):
+            transition(field, value)
+        result = transition(field, value, apply=True)
+        assert result["new_profile"] == {**cfg["issuance_profile"], field: value}
+        cfg = {**cfg, "issuance_profile": result["new_profile"]}
+
+    engine = _runtime_engine(cfg)
+    try:
+        with engine.begin() as conn:
+            apply_transaction_context(conn, _context(cfg))
+            assert conn.execute(text(
+                "SELECT tapdb_get_identity_prefix('generic_template'), "
+                "tapdb_issuance_policy()->>'external_reference_prefix', "
+                "has_sequence_privilege('ta_instance_seq', 'USAGE'), "
+                "has_sequence_privilege('xc_instance_seq', 'USAGE')"
+            )).one() == ("TA", "XC", True, True)
     finally:
         engine.dispose()

@@ -3,7 +3,6 @@ from __future__ import annotations
 import base64
 import json
 import re
-import sys
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -71,9 +70,6 @@ def test_domain_access_helpers_cover_allowed_hosts_and_origins():
 
 
 def test_db_metrics_helpers_cover_parse_extract_tail_and_summary(tmp_path, monkeypatch):
-    assert metrics_mod._parse_bool("yes", default=False) is True
-    assert metrics_mod._parse_bool("off", default=True) is False
-    assert metrics_mod._parse_bool("maybe", default=True) is True
     assert metrics_mod._sanitize_tsv("a\tb\nc") == "a b c"
     assert metrics_mod._extract_op("UPDATE foo SET name='x'") == "UPDATE"
     assert metrics_mod._extract_op("VACUUM") == "OTHER"
@@ -103,22 +99,12 @@ def test_db_metrics_helpers_cover_parse_extract_tail_and_summary(tmp_path, monke
     assert metrics_mod._admin_settings()["metrics_queue_max"] == 7
     assert metrics_mod.metrics_enabled() is False
 
-    modules = dict(sys.modules)
-    modules.pop("pytest", None)
-    monkeypatch.setattr(metrics_mod.sys, "modules", modules)
     monkeypatch.setattr(
         metrics_mod,
         "_admin_settings",
-        lambda **_kwargs: {"metrics_enabled": "true"},
+        lambda **_kwargs: {"metrics_enabled": True},
     )
     assert metrics_mod.metrics_enabled() is True
-
-    monkeypatch.setattr(
-        metrics_mod,
-        "resolve_context",
-        lambda **_kwargs: SimpleNamespace(runtime_dir=lambda: tmp_path / "runtime"),
-    )
-    assert metrics_mod._metrics_root_dir("ignored") == tmp_path / "runtime" / "metrics"
 
     metrics_file = tmp_path / "metrics.tsv"
     metrics_file.write_text(
@@ -150,7 +136,7 @@ def test_db_metrics_helpers_cover_parse_extract_tail_and_summary(tmp_path, monke
     assert summary["by_table"][0]["table_hint"] == "generic_template"
 
     monkeypatch.setattr(metrics_mod, "metrics_enabled", lambda **_kwargs: True)
-    monkeypatch.setattr(metrics_mod, "get_dropped_count", lambda env_name: 3)
+    monkeypatch.setattr(metrics_mod, "get_dropped_count", lambda env_name, **kwargs: 3)
     page = metrics_mod.build_metrics_page_context("dev", limit=99999)
     assert page["limit"] == 20000
     assert page["dropped_count"] == 3
@@ -182,29 +168,32 @@ def test_db_metrics_writer_cache_and_engine_metrics_callbacks(monkeypatch):
         def stop(self):
             self.stopped += 1
 
-    monkeypatch.setattr(metrics_mod, "metrics_enabled", lambda **_kwargs: True)
+    monkeypatch.setattr(
+        metrics_mod, "_admin_settings", lambda **kw: {"metrics_enabled": True}
+    )
+    monkeypatch.setattr(
+        metrics_mod, "_metrics_prefix", lambda *, config_path: Path(config_path)
+    )
     monkeypatch.setattr(
         metrics_mod,
         "TSVMetricsWriter",
-        lambda env_name: created.append(_FakeWriter(env_name)) or created[-1],
+        lambda prefix, **kw: created.append(_FakeWriter(prefix)) or created[-1],
     )
-    writer1 = metrics_mod._get_writer("DEV")
-    writer2 = metrics_mod._get_writer("dev")
+    writer1 = metrics_mod._get_writer(config_path="dev")
+    writer2 = metrics_mod._get_writer(config_path="dev")
     assert writer1 is writer2
-    assert metrics_mod.get_dropped_count("dev") == 11
+    assert metrics_mod.get_dropped_count("target", config_path="dev") == 11
 
+    engine = sa_create_engine("sqlite://")
     listeners = {}
     monkeypatch.setattr(
         metrics_mod.event,
         "listen",
         lambda _engine, name, fn: listeners.setdefault(name, fn),
     )
-    writer = _FakeWriter("dev")
-    monkeypatch.setattr(metrics_mod, "_get_writer", lambda env_name: writer)
-    metrics_mod._installed_engine_ids.clear()
-    engine = object()
-    metrics_mod.maybe_install_engine_metrics(engine, env_name="dev")
-    metrics_mod.maybe_install_engine_metrics(engine, env_name="dev")
+    writer = writer1
+    metrics_mod.maybe_install_engine_metrics(engine, config_path="dev")
+    metrics_mod.maybe_install_engine_metrics(engine, config_path="dev")
     assert set(listeners) == {
         "before_cursor_execute",
         "after_cursor_execute",
@@ -616,6 +605,7 @@ def test_db_pool_helpers_cover_engine_build_session_scope_and_dispose(
         pool_mod,
         "get_db_config",
         lambda: {
+            "config_path": "/tmp/explicit.yaml",
             "engine_type": "local",
             "issuance_profile": {"version": 1, "mode": "canonical"},
             "owner_repo_name": "daylily-tapdb",
@@ -634,12 +624,14 @@ def test_db_pool_helpers_cover_engine_build_session_scope_and_dispose(
     )
     monkeypatch.setattr(
         "admin.db_metrics.maybe_install_engine_metrics",
-        lambda engine, env_name: captured.setdefault("metrics", []).append(env_name),
+        lambda engine, config_path: captured.setdefault("metrics", []).append(
+            config_path
+        ),
     )
     pool_mod._clear_engine_cache_for_tests()
     bundle = pool_mod.get_engine_bundle("DEV")
     assert bundle.env_name == "target"
-    assert captured["metrics"] == ["target"]
+    assert captured["metrics"] == ["/tmp/explicit.yaml"]
     assert isinstance(pool_mod.get_db_connection("dev"), pool_mod.AdminDBConnection)
 
     bad_engine = SimpleNamespace(

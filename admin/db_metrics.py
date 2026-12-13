@@ -14,7 +14,6 @@ from __future__ import annotations
 import os
 import queue
 import re
-import sys
 import threading
 import time
 from contextvars import ContextVar
@@ -22,12 +21,14 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Iterable, Optional
+from weakref import WeakSet
 
 from sqlalchemy import event
 from sqlalchemy.engine import Engine
 
 from daylily_tapdb.cli.context import resolve_context
 from daylily_tapdb.cli.db_config import get_admin_settings, get_db_config
+from daylily_tapdb.target_identity import target_identity
 
 # Request attribution (set by middleware and session_scope).
 request_path_var: ContextVar[str] = ContextVar("tapdb_request_path", default="")
@@ -48,31 +49,12 @@ _HEADER = (
 )
 
 
-def _parse_bool(value: object, *, default: bool) -> bool:
-    if value is None:
-        return default
-    raw = str(value).strip().lower()
-    if raw in {"1", "true", "yes", "on"}:
-        return True
-    if raw in {"0", "false", "no", "off"}:
-        return False
-    return default
-
-
 def _admin_settings(*, config_path: str | Path | None = None) -> dict[str, object]:
     return get_admin_settings(config_path=config_path)
 
 
 def metrics_enabled(*, config_path: str | Path | None = None) -> bool:
-    if "pytest" in sys.modules:
-        return _parse_bool(
-            _admin_settings(config_path=config_path).get("metrics_enabled"),
-            default=False,
-        )
-    return _parse_bool(
-        _admin_settings(config_path=config_path).get("metrics_enabled"),
-        default=True,
-    )
+    return bool(_admin_settings(config_path=config_path)["metrics_enabled"])
 
 
 def _sanitize_tsv(value: object) -> str:
@@ -115,17 +97,16 @@ def _extract_table_hint(statement: str, op: str) -> str:
     return hint
 
 
-def _metrics_root_dir(env_name: str, *, config_path: str | Path | None = None) -> Path:
-    _ = env_name
-    context_kwargs = {"config_path": config_path}
-    if config_path is not None and str(config_path).strip():
-        cfg = get_db_config(config_path=config_path)
-        context_kwargs["client_id"] = str(cfg.get("client_id") or "").strip() or None
-        context_kwargs["database_name"] = (
-            str(cfg.get("database_name") or "").strip() or None
-        )
-    ctx = resolve_context(require_keys=True, **context_kwargs)
-    return ctx.runtime_dir() / "metrics"
+def _metrics_prefix(*, config_path: str | Path | None) -> Path:
+    """Bind the writer to its target before leaving the caller's context."""
+    cfg = get_db_config(config_path=config_path)
+    ctx = resolve_context(
+        require_keys=True,
+        config_path=cfg["config_path"],
+        client_id=cfg["client_id"],
+        database_name=cfg["database_name"],
+    )
+    return ctx.runtime_dir() / "metrics" / f"db_metrics_{target_identity(cfg)}"
 
 
 def two_week_period_start_utc(now_utc: datetime) -> datetime:
@@ -146,11 +127,12 @@ def current_metrics_path(
     now_utc: Optional[datetime] = None,
     config_path: str | Path | None = None,
 ) -> Path:
-    now = now_utc or datetime.now(timezone.utc)
-    period_start = two_week_period_start_utc(now)
-    root = _metrics_root_dir(env_name, config_path=config_path)
-    root.mkdir(parents=True, exist_ok=True)
-    return root / f"db_metrics_{period_start:%Y%m%d}.tsv"
+    return _period_path(_metrics_prefix(config_path=config_path), now_utc)
+
+
+def _period_path(prefix: Path, now_utc: datetime | None = None) -> Path:
+    period_start = two_week_period_start_utc(now_utc or datetime.now(timezone.utc))
+    return prefix.with_name(f"{prefix.name}_{period_start:%Y%m%d}.tsv")
 
 
 @dataclass(frozen=True)
@@ -182,11 +164,10 @@ class MetricsRow:
 
 
 class TSVMetricsWriter:
-    def __init__(self, env_name: str):
-        self._env_name = "target"
-        settings = _admin_settings()
-        self._queue_max = int(settings.get("metrics_queue_max") or 20000)
-        self._flush_secs = float(settings.get("metrics_flush_seconds") or 1.0)
+    def __init__(self, prefix: Path, *, settings: dict[str, object]):
+        self._prefix = prefix
+        self._queue_max = int(settings["metrics_queue_max"])
+        self._flush_secs = float(settings["metrics_flush_seconds"])
         self._queue: queue.Queue[str] = queue.Queue(maxsize=self._queue_max)
         self._dropped = 0
         self._dropped_lock = threading.Lock()
@@ -223,7 +204,7 @@ class TSVMetricsWriter:
         if not lines:
             return
 
-        path = current_metrics_path(self._env_name)
+        path = _period_path(self._prefix)
         is_new = not path.exists() or path.stat().st_size == 0
         path.parent.mkdir(parents=True, exist_ok=True)
         with path.open("a", encoding="utf-8") as f:
@@ -238,33 +219,33 @@ class TSVMetricsWriter:
 
 
 _writer_lock = threading.Lock()
-_writers_by_env: dict[str, TSVMetricsWriter] = {}
+_writers: dict[Path, TSVMetricsWriter] = {}
 
 
-def _get_writer(env_name: str) -> Optional[TSVMetricsWriter]:
-    if not metrics_enabled():
+def _get_writer(*, config_path: str | Path) -> TSVMetricsWriter | None:
+    settings = _admin_settings(config_path=config_path)
+    if not settings["metrics_enabled"]:
         return None
-    env = "target"
+    prefix = _metrics_prefix(config_path=config_path)
     with _writer_lock:
-        writer = _writers_by_env.get(env)
+        writer = _writers.get(prefix)
         if writer is None:
-            writer = TSVMetricsWriter(env)
-            _writers_by_env[env] = writer
+            writer = TSVMetricsWriter(prefix, settings=settings)
+            _writers[prefix] = writer
         return writer
 
 
-def get_dropped_count(env_name: str) -> int:
-    _ = env_name
-    env = "target"
+def get_dropped_count(env_name: str, *, config_path: str | Path | None = None) -> int:
+    prefix = _metrics_prefix(config_path=config_path)
     with _writer_lock:
-        writer = _writers_by_env.get(env)
+        writer = _writers.get(prefix)
     return writer.dropped_count() if writer else 0
 
 
 def stop_all_writers() -> None:
     with _writer_lock:
-        writers = list(_writers_by_env.values())
-        _writers_by_env.clear()
+        writers = list(_writers.values())
+        _writers.clear()
     for writer in writers:
         try:
             writer.stop()
@@ -273,22 +254,18 @@ def stop_all_writers() -> None:
             pass
 
 
-_installed_engine_ids: set[int] = set()
+_installed_engines: WeakSet[Engine] = WeakSet()
 _installed_lock = threading.Lock()
 
 
-def maybe_install_engine_metrics(engine: Engine, *, env_name: str) -> None:
-    if not metrics_enabled():
-        return
-    engine_id = id(engine)
+def maybe_install_engine_metrics(engine: Engine, *, config_path: str | Path) -> None:
     with _installed_lock:
-        if engine_id in _installed_engine_ids:
+        if engine in _installed_engines:
             return
-        _installed_engine_ids.add(engine_id)
-
-    writer = _get_writer(env_name)
-    if writer is None:
-        return
+        writer = _get_writer(config_path=config_path)
+        if writer is None:
+            return
+        _installed_engines.add(engine)
 
     def _before_cursor_execute(
         conn, cursor, statement, parameters, context, executemany
@@ -505,7 +482,7 @@ def build_metrics_page_context(
         else []
     )
     summary = summarize_metrics(rows)
-    dropped = get_dropped_count(env)
+    dropped = get_dropped_count(env, config_path=config_path)
 
     message = ""
     if not enabled:

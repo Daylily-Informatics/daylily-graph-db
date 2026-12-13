@@ -242,7 +242,7 @@ def get_engine_bundle(env_name: str = "target") -> EngineBundle:
         install_engine_profile(engine, profile, owner_repo_name=cfg["owner_repo_name"])
         from admin.db_metrics import maybe_install_engine_metrics
 
-        maybe_install_engine_metrics(engine, env_name=env)
+        maybe_install_engine_metrics(engine, config_path=cfg["config_path"])
         SessionFactory = sessionmaker(bind=engine)
         bundle = EngineBundle(
             env_name=env,

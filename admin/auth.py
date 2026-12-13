@@ -4,7 +4,6 @@ TAPDB Admin Authentication.
 Session-based authentication with role-based access control.
 """
 
-import hashlib
 import json
 from base64 import b64decode
 from functools import wraps
@@ -18,6 +17,7 @@ from itsdangerous import BadSignature
 from admin.cognito import get_cognito_admin_client
 from admin.db_pool import get_db_connection
 from daylily_tapdb.cli.db_config import get_admin_settings
+from daylily_tapdb.target_identity import target_identity
 from daylily_tapdb.user_store import (
     create_or_get,
     get_by_login_or_email,
@@ -38,28 +38,7 @@ def native_session_target() -> str:
     from daylily_tapdb.cli.db_config import get_db_config
 
     cfg = get_db_config()
-    fields = (
-        "config_path",
-        "client_id",
-        "database_name",
-        "engine_type",
-        "host",
-        "port",
-        "database",
-        "schema_name",
-        "user",
-        "domain_code",
-        "owner_repo_name",
-        "tenant_id",
-        "additional_tenant_ids",
-        "allow_global_claims",
-        "issuance_profile",
-        "cognito_user_pool_id",
-        "cognito_app_client_id",
-        "cognito_region",
-    )
-    scope = {key: cfg[key] for key in fields}
-    return hashlib.sha256(json.dumps(scope, sort_keys=True).encode()).hexdigest()
+    return target_identity(cfg)
 
 
 def _discard_native_session(request: Request) -> None:

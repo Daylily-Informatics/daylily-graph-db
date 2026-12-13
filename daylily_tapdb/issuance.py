@@ -145,7 +145,7 @@ class IssuanceProfile:
             required.update(
                 {"spec_version", "site", "registry_revision", "role_prefixes"}
             )
-        if value.get("mode") in {"single_prefix", "template_split"}:
+        if value.get("mode") in ("single_prefix", "template_split"):
             required.add("prefix")
         if value.get("mode") == "template_split" or "template_prefix" in value:
             required.add("template_prefix")

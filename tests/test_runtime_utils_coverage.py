@@ -101,9 +101,18 @@ def test_admin_server_parser_has_no_env_argument(tmp_path: Path):
     assert not hasattr(args, "env")
 
 
-def test_admin_server_context_file_helpers_round_trip(tmp_path: Path) -> None:
-    cfg_path = _write_config(tmp_path / "tapdb-config.yaml")
-    set_cli_context(config_path=cfg_path)
+@pytest.mark.parametrize("use_state_home", [False, True])
+def test_admin_server_context_file_helpers_round_trip(
+    _explicit_target: Path, monkeypatch: pytest.MonkeyPatch, use_state_home: bool
+) -> None:
+    cfg_path = _explicit_target
+    if use_state_home:
+        state_home = cfg_path.parent / "state"
+        monkeypatch.setenv("XDG_STATE_HOME", str(state_home))
+        base = state_home / "tapdb" / "testclient" / "testdb"
+    else:
+        monkeypatch.delenv("XDG_STATE_HOME", raising=False)
+        base = cfg_path.parent
 
     written = admin_server_mod._write_context_file(
         config_path=str(cfg_path),
@@ -112,7 +121,7 @@ def test_admin_server_context_file_helpers_round_trip(tmp_path: Path) -> None:
         tls_mode="https",
     )
 
-    assert written.parent == cfg_path.parent / "runtime" / "ui"
+    assert written.parent == base / "runtime" / "ui"
     payload = json.loads(written.read_text(encoding="utf-8"))
     assert payload["target"] == "explicit"
     assert payload["tls_mode"] == "https"
@@ -343,7 +352,7 @@ def test_runtime_create_engine_uses_admin_pool_settings(monkeypatch):
     )
     monkeypatch.setattr(
         "admin.db_metrics.maybe_install_engine_metrics",
-        lambda engine, *, env_name: metrics.append((engine, env_name)),
+        lambda engine, *, config_path: metrics.append((engine, config_path)),
     )
 
     monkeypatch.setattr(runtime_mod, "install_engine_profile", mock.Mock())
@@ -362,7 +371,7 @@ def test_runtime_create_engine_uses_admin_pool_settings(monkeypatch):
     assert captured["pool_recycle"] == 10
     assert captured["pool_pre_ping"] is True
     assert captured["echo"] is True
-    assert metrics == [("engine", "target")]
+    assert metrics == [("engine", "/tmp/tapdb-config.yaml")]
 
 
 def test_runtime_aurora_password_provider_paths(monkeypatch):

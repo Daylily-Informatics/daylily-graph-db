@@ -290,3 +290,27 @@ def test_native_signed_cookie_requires_same_target_before_resolving_local_uid(
         )
         assert client.get("/who").json() == denied
         assert lookups == [54]
+
+
+def test_native_cookie_audience_tracks_endpoint_identity_not_credential_refresh(tmp_path, monkeypatch):
+    from admin import auth
+    from daylily_tapdb.cli import db_config
+
+    cfg = db_config.get_db_config(config_path=_write_config(tmp_path))
+    monkeypatch.setattr(db_config, "get_db_config", lambda: cfg)
+    original = auth.native_session_target()
+    cfg.update(password="rotated", cognito_app_client_secret="also-rotated")
+    assert auth.native_session_target() == original
+    for field, value in (
+        ("unix_socket_dir", "/var/run/local"),
+        ("hostaddr", "127.0.0.1"),
+        ("server_port", "15433"),
+        ("region", "us-east-1"),
+        ("aws_profile", "another-account"),
+        ("cluster_identifier", "second-cluster"),
+        ("owner_repo_name", "another-owner"),
+        ("issuance_profile", {"version": 1, "mode": "single_prefix", "prefix": "SA"}),
+    ):
+        with monkeypatch.context() as changed:
+            changed.setitem(cfg, field, value)
+            assert auth.native_session_target() != original

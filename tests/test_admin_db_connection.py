@@ -32,6 +32,7 @@ def test_admin_get_db_reuses_single_engine_bundle(monkeypatch):
         pool_mod,
         "get_db_config",
         lambda: {
+            "config_path": "/tmp/test-target.yaml",
             "engine_type": "local",
             "host": "localhost",
             "port": "5533",
@@ -66,6 +67,7 @@ def test_admin_get_engine_bundle_requires_schema_name(monkeypatch):
         pool_mod,
         "get_db_config",
         lambda: {
+            "config_path": "/tmp/test-target.yaml",
             "engine_type": "local",
             "host": "localhost",
             "port": "5533",

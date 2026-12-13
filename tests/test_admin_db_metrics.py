@@ -4,10 +4,14 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 
+from sqlalchemy import create_engine
+
 from admin.db_metrics import (
     MetricsRow,
-    TSVMetricsWriter,
+    _get_writer,
     current_metrics_path,
+    maybe_install_engine_metrics,
+    stop_all_writers,
     two_week_period_start_utc,
 )
 from daylily_tapdb.cli.context import clear_cli_context, set_cli_context
@@ -102,7 +106,8 @@ def test_tsv_writer_writes_header_and_rows(tmp_path):
     clear_cli_context()
     set_cli_context(config_path=cfg_path)
 
-    writer = TSVMetricsWriter("dev")
+    writer = _get_writer(config_path=cfg_path)
+    assert writer is not None
     writer.enqueue(
         MetricsRow(
             ts_utc="2026-01-01T00:00:00+00:00",
@@ -117,7 +122,7 @@ def test_tsv_writer_writes_header_and_rows(tmp_path):
             error_type="",
         )
     )
-    writer.stop(timeout=1.0)
+    stop_all_writers()
 
     path = current_metrics_path("dev")
     text = path.read_text(encoding="utf-8")
@@ -137,7 +142,8 @@ def test_tsv_writer_drops_when_queue_full(tmp_path):
     clear_cli_context()
     set_cli_context(config_path=cfg_path)
 
-    writer = TSVMetricsWriter("dev")
+    writer = _get_writer(config_path=cfg_path)
+    assert writer is not None
     time.sleep(0.05)
     row = MetricsRow(
         ts_utc="2026-01-01T00:00:00+00:00",
@@ -154,5 +160,33 @@ def test_tsv_writer_drops_when_queue_full(tmp_path):
     for _ in range(50):
         writer.enqueue(row)
     assert writer.dropped_count() > 0
-    writer.stop(timeout=1.0)
+    stop_all_writers()
     clear_cli_context()
+
+
+def test_explicit_engines_do_not_mix_metrics_in_shared_state(tmp_path, monkeypatch):
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    cfgs = [
+        _write_config(tmp_path / key / "tapdb-config.yaml", queue_max=10)
+        for key in ("first", "second")
+    ]
+    clear_cli_context()
+    try:
+        for config, table in zip(cfgs, ("first_table", "second_table"), strict=True):
+            engine = create_engine("sqlite://")
+            maybe_install_engine_metrics(engine, config_path=config)
+            with engine.connect() as conn:
+                conn.exec_driver_sql(f"CREATE TABLE {table} (number integer)")
+                conn.exec_driver_sql(f"SELECT number FROM {table}")
+            engine.dispose()
+        set_cli_context(config_path=cfgs[1])
+    finally:
+        stop_all_writers()
+        clear_cli_context()
+
+    first, second = [
+        current_metrics_path("target", config_path=cfg).read_text(encoding="utf-8")
+        for cfg in cfgs
+    ]
+    assert "first_table" in first and "second_table" not in first
+    assert "second_table" in second and "first_table" not in second

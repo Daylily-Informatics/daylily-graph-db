@@ -81,6 +81,7 @@ def test_historical_profile_preserves_template_type_and_issuer(
         {**CANONICAL, "version": True},
         {**CANONICAL, "version": 3},
         {**CANONICAL, "mode": "other"},
+        {**CANONICAL, "mode": ["canonical"]},
         {**CANONICAL, "site": "LAB"},
         {**CANONICAL, "template_prefix": None},
         {**CANONICAL, "external_reference_prefix": None},
@@ -90,6 +91,7 @@ def test_historical_profile_preserves_template_type_and_issuer(
         {**SINGLE, "prefix": "L"},
         {**SINGLE, "template_prefix": "TPX"},
         {**SINGLE, "external_reference_prefix": "XRF"},
+        {**SINGLE, "prefix": None},
         {**SPLIT, "template_prefix": "SA"},
         {**SPLIT, "prefix": None},
     ],
@@ -321,3 +323,80 @@ def test_operator_cli_denies_unattributed_claims_and_cutover(monkeypatch, tmp_pa
         "issuance_transition_error",
     ]
     assert all("--attribution" in message for _, message in errors)
+
+
+def test_explicit_profile_constructor_rejects_unvalidated_or_mixed_authority():
+    from daylily_tapdb.issuance import install_engine_profile
+
+    with pytest.raises(ValueError, match="validated RolePrefixes"):
+        IssuanceProfile(1, "canonical", role_prefixes=ROLES)
+    with pytest.raises(ValueError, match="cannot select a Meridian"):
+        IssuanceProfile(1, "canonical", site="LAB")
+    with pytest.raises(ValueError, match="must not specify prefix"):
+        IssuanceProfile(1, "canonical", prefix="PX")
+    with pytest.raises(ValueError, match="explicit issuance profile and owner"):
+        install_engine_profile(object(), IssuanceProfile(1, "canonical"), owner_repo_name="")
+
+
+def test_existing_role_claims_cannot_be_delegated_or_made_grantable():
+    from unittest.mock import MagicMock
+
+    from daylily_tapdb.issuance_lifecycle import _displaced_runtime_grants
+
+    conn = MagicMock()
+    scope = {"schema_name": "schema", "operator_user": "owner", "user": "runtime"}
+    assert _displaced_runtime_grants(conn, scope, set()) == []
+    conn.execute.assert_not_called()
+    grant = {
+        "owner": "owner",
+        "grantor": "owner",
+        "name": "sa_instance_seq",
+        "privilege": "USAGE",
+        "grantable": False,
+    }
+    for invalid in (
+        {"owner": "other"}, {"grantor": "other"}, {"privilege": "UPDATE"}, {"grantable": True}
+    ):
+        conn.execute.return_value.mappings.return_value = [{**grant, **invalid}]
+        with pytest.raises(IssuanceTransitionError, match="Unexpected existing allocator grant"):
+            _displaced_runtime_grants(conn, scope, {"SA"})
+
+
+def test_legacy_cli_claim_is_attributed_and_assigned_only_exports_cannot_be_modified(
+    monkeypatch, tmp_path, attributed_write, versioned_issuance_config
+):
+    from daylily_tapdb.issuance import claim_issuer_prefixes
+
+    domain = tmp_path / "local-domain.json"
+    owner = tmp_path / "local-claims.json"
+    domain.write_text(json.dumps({"domains": {"Z": {"name": "local"}}}))
+    owner.write_text(json.dumps({"version": "0.4.8", "ownership": {"Z": {}}}))
+    cfg = {
+        "domain_code": "Z", "owner_repo_name": "lab-owner",
+        "issuance_profile": CANONICAL,
+        "domain_registry_path": str(domain), "prefix_ownership_registry_path": str(owner),
+    }
+    successes, errors = [], []
+    monkeypatch.setattr(commands, "get_db_config", lambda: cfg)
+    monkeypatch.setattr(commands.ccyo_out, "emit_json", successes.append)
+    monkeypatch.setattr(commands.ccyo_out, "emit_error_json", lambda *args: errors.append(args))
+    commands.claim_external_reference_prefix("XC")
+    assert successes == [{
+        "status": "assigned", "domain": "Z", "prefix": "XC",
+        "issuer_app_code": "lab-owner", "registry": str(owner), "actor": attributed_write.actor_subject,
+    }]
+    assert json.loads(owner.read_text())["ownership"]["Z"]["XC"] == {"issuer_app_code": "lab-owner"}
+    owner.write_text(json.dumps({"version": "1", "ownership": {"Z": {}}}))
+    with pytest.raises(ValueError, match="read-only"):
+        claim_issuer_prefixes(cfg, ["XC"])
+    owner.write_text(json.dumps({"version": "0.4.8", "ownership": {}}))
+    with pytest.raises(ValueError, match="explicit ownership mapping"):
+        claim_issuer_prefixes(cfg, ["XC"])
+    with pytest.raises(ValueError, match="absolute"):
+        claim_issuer_prefixes({**cfg, "prefix_ownership_registry_path": "relative.json"}, ["XC"])
+    cfg = versioned_issuance_config
+    with pytest.raises(SystemExit) as rejected:
+        commands.claim_external_reference_prefix("XC")
+    assert rejected.value.code == 2
+    assert errors[0][0] == "issuance_claim_error"
+    assert "canonical mode" in errors[0][1]

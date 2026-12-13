@@ -6,6 +6,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
@@ -1526,3 +1527,47 @@ def test_host_bridge_rejects_foreign_or_inactive_actor_before_opening_a_session(
             assert response.status_code == 403
             assert response.json()["detail"] == "tapdb_gui_password_change_required"
     assert not opened
+
+
+@pytest.mark.parametrize(
+    "settings,expected",
+    [
+        ({"production_like": True, "auth_mode": "disabled"}, "disabled auth"),
+        ({"target_name": "prod-west", "auth_mode": "shared_host"}, "shared_host.session_secret"),
+        ({"target_name": "west-prod", "auth_mode": "tapdb"}, "admin.session.secret"),
+        ({"target_name": "production", "auth_mode": "tapdb", "session_secret": " "}, "admin.session.secret"),
+    ],
+)
+def test_gui_production_startup_rejects_unusable_auth_scope(monkeypatch, settings, expected):
+    from daylily_tapdb.gui import router
+
+    monkeypatch.setattr(router, "get_admin_settings", lambda **kwargs: settings)
+    with pytest.raises(RuntimeError, match=expected):
+        create_tapdb_gui_app(config_path="/fixture.yaml")
+
+
+def test_gui_dag_mount_failure_stops_startup(monkeypatch):
+    from daylily_tapdb.gui import router
+
+    _patch_gui_app_startup(monkeypatch)
+    monkeypatch.setattr(
+        router, "mount_tapdb_dag_surfaces",
+        lambda *args, **kwargs: SimpleNamespace(mounted=False, diagnostic="invalid owner"),
+    )
+    with pytest.raises(RuntimeError, match="DAG v2 mount failed: invalid owner"):
+        create_tapdb_gui_app(config_path="/fixture.yaml")
+
+
+def test_gui_origin_rejection_precedes_auth_and_owned_resources_stop_on_shutdown(monkeypatch):
+    from daylily_tapdb.gui import router
+
+    _patch_gui_app_startup(monkeypatch)
+    stopped = []
+    for callback in ("stop_all_writers", "dispose_all_engines", "dispose_all_runtime_engines"):
+        monkeypatch.setattr(router, callback, lambda name=callback: stopped.append(name))
+    app = create_tapdb_gui_app(config_path="/fixture.yaml")
+    with TestClient(app, base_url="https://localhost") as client:
+        response = client.get("/api/search", headers={"origin": "https://untrusted.invalid"})
+        assert response.status_code == 403
+        assert response.text == "Origin not allowed"
+    assert stopped == ["stop_all_writers", "dispose_all_engines", "dispose_all_runtime_engines"]

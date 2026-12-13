@@ -1109,3 +1109,42 @@ def test_identity_authority_rejects_ambiguous_requests_before_access(
     }
     with pytest.raises(rp.RuntimePrincipalError, match=reason):
         rp.set_runtime_identity_access(cfg, **{**request, **invalid})
+
+
+@pytest.mark.parametrize(
+    ("override", "message"),
+    [
+        ({"additional_tenant_ids": "all"}, "list of canonical UUIDs"),
+        ({"additional_tenant_ids": ["*"]}, "UUID"),
+        ({"additional_tenant_ids": [False]}, "canonical UUIDs"),
+        ({"tenant_id": "00000000000000000000000000000001"}, "exact canonical UUID"),
+    ],
+)
+def test_runtime_principal_preserves_explicit_finite_tenant_scope(cfg, override, message):
+    with pytest.raises(rp.RuntimePrincipalError, match=message):
+        rp.build_runtime_principal_bootstrap_plan({**cfg, **override})
+
+
+def test_object_writer_grants_require_specific_tenant_and_explicit_enrollment(cfg, tmp_path, monkeypatch):
+    def unexpected(*args, **kwargs):
+        pytest.fail("Invalid grant cannot acquire an operator connection")
+
+    monkeypatch.setattr(rp, "operator_connection", unexpected)
+    request = {
+        "enabled": True, "template_version": "3.0", "reason": "Enroll selected role",
+        "receipt_path": tmp_path / "enroll.json",
+    }
+    scoped = {**cfg, "allow_global_claims": False}
+    with pytest.raises(rp.RuntimePrincipalError, match="tenant login"):
+        rp.set_object_reference_access(scoped, **request)
+    scoped["tenant_id"] = "00000000-0000-0000-0000-000000000001"
+    for change, message in (
+        ({"enabled": 1}, "explicit boolean"),
+        ({"reason": " "}, "reason"),
+        ({"receipt_path": Path("relative.json")}, "absolute"),
+    ):
+        with pytest.raises(rp.RuntimePrincipalError, match=message):
+            rp.set_object_reference_access(scoped, **{**request, **change})
+    request["receipt_path"].write_text("{}")
+    with pytest.raises(rp.RuntimePrincipalError, match="unused object-reference"):
+        rp.set_object_reference_access(scoped, **request)
