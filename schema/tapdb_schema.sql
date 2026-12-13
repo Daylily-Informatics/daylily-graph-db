@@ -752,6 +752,12 @@ CREATE INDEX IF NOT EXISTS idx_baseline_lineage_child_uid
     INCLUDE (rel_table_uid_fk)
     WHERE rel_table_name = 'generic_instance_lineage';
 
+-- Applying the schema to retained data adds stored columns without their
+-- selectivity statistics. Give endpoint probes the same estimates as the
+-- forward migration before the first historical read.
+ANALYZE audit_log (lineage_parent_uid, lineage_child_uid);
+ANALYZE tapdb_history_baseline (lineage_parent_uid, lineage_child_uid);
+
 -- generic_instance machine_uuid index
 CREATE UNIQUE INDEX IF NOT EXISTS idx_generic_instance_machine_uuid
     ON generic_instance(machine_uuid) WHERE machine_uuid IS NOT NULL;
