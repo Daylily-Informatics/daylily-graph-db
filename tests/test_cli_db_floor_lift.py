@@ -41,6 +41,7 @@ def _write_config(path: Path, *, safety: str = "confirm_required") -> Path:
     path.write_text(
         "meta:\n"
         "  config_version: 4\n"
+        "  issuance_profile: {version: 1, mode: canonical}\n"
         "  client_id: testclient\n"
         "  database_name: testdb\n"
         "  owner_repo_name: daylily-tapdb\n"

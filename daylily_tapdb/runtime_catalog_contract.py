@@ -390,15 +390,16 @@ def validate_managed_security(
         raise RuntimeCatalogContractError(
             "Unexpected or missing runtime/operator RLS policies"
         )
+    policy_predicates: tuple[str | None, str | None]
     for row in actual_policies:
         operator = row["name"] == "tapdb_operator_access"
         insert_check = contract["insert_policies"].get((row["relation"], row["name"]))
         if insert_check is not None:
-            expected = (None, insert_check)
+            policy_predicates = (None, insert_check)
         elif operator:
-            expected = ("true", "true")
+            policy_predicates = ("true", "true")
         else:
-            expected = contract["policies"][row["relation"]]
+            policy_predicates = contract["policies"][row["relation"]]
         if (
             row["roles"] != (f"{{{owner_oid}}}" if operator else "{0}")
             or row["permissive"] is not True
@@ -407,7 +408,9 @@ def validate_managed_security(
             raise RuntimeCatalogContractError(
                 "Runtime/operator policy authority differs from canonical metadata"
             )
-        for field, value in zip(("using", "with_check"), expected, strict=True):
+        for field, value in zip(
+            ("using", "with_check"), policy_predicates, strict=True
+        ):
             actual = row.get(field)
             if value is None and actual is None:
                 continue

@@ -203,7 +203,9 @@ def recovery_family_state(
         heads[root] = read_head(Path(root))
         history = _history(Path(root))
         if read_head(Path(root)) != heads[root]:
-            raise BackupVerificationError("recovery family journal changed during capture")
+            raise BackupVerificationError(
+                "recovery family journal changed during capture"
+            )
         receipt_ids[root] = [receipt.receipt_id for receipt in history]
         for receipt in history:
             rows.append((root, receipt))
@@ -395,7 +397,9 @@ def recovery_family_state(
             read_head(Path(root)) != heads[root]
             or [receipt.receipt_id for receipt in final_history] != receipt_ids[root]
         ):
-            raise BackupVerificationError("recovery family journal changed during validation")
+            raise BackupVerificationError(
+                "recovery family journal changed during validation"
+            )
     return {
         "family_sha256": family["sha256"],
         "members": [members[key] for key in sorted(members)],

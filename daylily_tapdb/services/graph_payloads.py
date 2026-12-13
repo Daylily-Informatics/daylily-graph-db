@@ -330,7 +330,7 @@ def _v2_node(
         _unsupported_reference_boundary(obj) if record_type == "instance" else None
     )
     euid = getattr(obj, "euid", None)
-    data = {
+    data: dict[str, Any] = {
         "id": euid,
         "euid": euid,
         "display_label": getattr(obj, "name", None) or euid,

@@ -89,7 +89,7 @@ prefix_registry_path.write_text(
 )
 PY
 
-tapdb --config "$CONFIG_PATH" config init \
+tapdb --config "$CONFIG_PATH" db-config init \
     --client-id "$CLIENT_ID" \
     --database-name "$DATABASE_NAME" \
     --owner-repo-name "$OWNER_REPO_NAME" \

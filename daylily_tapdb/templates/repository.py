@@ -559,8 +559,8 @@ def import_repository_pack(
     ).scalars():
         # Unrelated templates may have sensitive field names. Validate only the
         # identities this pack can import, preserving all checks on those rows.
-        current = serialize_template(row)
-        existing_by_key[template_key(current)] = current
+        stored = serialize_template(row)
+        existing_by_key[template_key(stored)] = stored
     skipped = 0
     pending: list[dict[str, Any]] = []
     for item in payload["templates"]:

@@ -967,12 +967,15 @@ def test_full_plan_and_create_preserve_explicit_compact_source_mode(env):
     assert plan.ok
     backup = service.create_backup(cfg, settings, source_contract=source)
     assert backup.manifest.source_contract["sha256"] == source["sha256"]
-    assert backup.manifest.source_contract["identity_inventory_sha256"] == (
-        source["identity_inventory"]["sha256"]
+    assert (
+        backup.manifest.source_contract["identity_inventory_sha256"]
+        == (source["identity_inventory"]["sha256"])
     )
 
     with pytest.raises(IdentityInventoryError, match="inventory_mode"):
-        service.plan_backup(dict(cfg, inventory_mode="unsupported"), settings, source_contract=source)
+        service.plan_backup(
+            dict(cfg, inventory_mode="unsupported"), settings, source_contract=source
+        )
     with pytest.raises(IdentityInventoryError, match="inventory_limits"):
         service.create_backup(
             dict(cfg, inventory_limits=dict(limits, max_rows=limits["max_rows"] + 1)),

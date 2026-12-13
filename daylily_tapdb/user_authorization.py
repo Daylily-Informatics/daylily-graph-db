@@ -16,14 +16,20 @@ class UserAuthorization:
     is_active: bool
 
 
-def resolve_user_authorization(session: Session, user_uid: int) -> UserAuthorization | None:
+def resolve_user_authorization(
+    session: Session, user_uid: int
+) -> UserAuthorization | None:
     """Resolve one exact UID; never enumerate users or return authentication secrets.
 
     The canonical database routine enforces the authenticated runtime binding
     and any required cross-issuer grant. Missing grants/identities return None.
     Missing schema capability is an error, never a less-restricted query.
     """
-    if isinstance(user_uid, bool) or not isinstance(user_uid, int) or not 0 < user_uid < 2**63:
+    if (
+        isinstance(user_uid, bool)
+        or not isinstance(user_uid, int)
+        or not 0 < user_uid < 2**63
+    ):
         raise ValueError("user_uid must be an exact positive BIGINT")
     result = session.execute(
         text("SELECT tapdb_resolve_user_authorization(:user_uid)"),

@@ -114,6 +114,7 @@ def test_client_runtime_uses_operator_seeded_core_for_xrf_and_user(
             {
                 "meta": {
                     "config_version": 4,
+                    "issuance_profile": {"version": 1, "mode": "canonical"},
                     "client_id": "client-service",
                     "database_name": "client-service-test",
                     "owner_repo_name": client_owner,
@@ -177,6 +178,7 @@ def test_client_runtime_uses_operator_seeded_core_for_xrf_and_user(
         app_username="pytest:daylily-operator",
         domain_code="Z",
         owner_repo_name="daylily-tapdb",
+        issuance_profile={"version": 1, "mode": "canonical"},
         schema_name=schema_name,
         tenant_id=None,
         allow_global_rows=True,
@@ -201,6 +203,7 @@ def test_client_runtime_uses_operator_seeded_core_for_xrf_and_user(
         app_username="pytest:client-operator",
         domain_code="Z",
         owner_repo_name=client_owner,
+        issuance_profile={"version": 1, "mode": "canonical"},
         schema_name=schema_name,
         tenant_id=None,
         allow_global_rows=True,
@@ -279,6 +282,7 @@ def test_client_runtime_uses_operator_seeded_core_for_xrf_and_user(
         app_username="pytest:client-service",
         domain_code="Z",
         owner_repo_name=client_owner,
+        issuance_profile={"version": 1, "mode": "canonical"},
         schema_name=schema_name,
         tenant_id=str(tenant_id),
         allow_global_rows=True,

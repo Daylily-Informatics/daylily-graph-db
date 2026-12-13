@@ -141,6 +141,7 @@ def test_shared_native_prefix_aggregates_template_and_audit_calls():
         "schema_name": "objects",
         "domain_code": "Z",
         "owner_repo_name": "test-owner",
+        "issuance_profile": {"version": 1, "mode": "canonical"},
     }
     templates = [{"instance_prefix": "GVR"}, {"instance_prefix": "XRF"}]
     paths = adoption_allocators.allocation_paths(

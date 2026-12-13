@@ -43,10 +43,14 @@ def _instance_model_for_template(template: generic_template) -> type[generic_ins
     """
     discriminator = template.instance_polymorphic_identity
     if discriminator is None:
-        discriminator = template.polymorphic_discriminator.replace("_template", "_instance")
+        discriminator = template.polymorphic_discriminator.replace(
+            "_template", "_instance"
+        )
     mapper = generic_instance.__mapper__.polymorphic_map.get(discriminator)
     if mapper is None:
-        raise ValueError(f"Unknown native instance polymorphic identity: {discriminator!r}")
+        raise ValueError(
+            f"Unknown native instance polymorphic identity: {discriminator!r}"
+        )
     return mapper.class_
 
 
@@ -407,7 +411,9 @@ class InstanceFactory:
             "command_evidence": copy.deepcopy(command_evidence or {}),
             "create_children": bool(create_children),
         }
-        discriminator = _instance_model_for_template(template).__mapper__.polymorphic_identity
+        discriminator = _instance_model_for_template(
+            template
+        ).__mapper__.polymorphic_identity
         expected = {
             "name": name,
             "tenant_id": persisted_tenant_id,
@@ -722,7 +728,11 @@ class InstanceFactory:
         # A shared global parent does not make its private child relationship
         # global. The database still authorizes both endpoints and this scope.
         parent_tenant = getattr(parent, "tenant_id", None)
-        lineage_tenant = parent_tenant if parent_tenant is not None else getattr(child, "tenant_id", None)
+        lineage_tenant = (
+            parent_tenant
+            if parent_tenant is not None
+            else getattr(child, "tenant_id", None)
+        )
         lineage = generic_instance_lineage(
             name=f"{parent.euid}->{child.euid}",
             tenant_id=lineage_tenant,

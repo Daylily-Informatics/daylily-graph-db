@@ -832,7 +832,15 @@ class ExternalReferenceService:
         candidates = self._lineage_candidates(source, reference, spec.relationship_type)
         return self._apply_assertion(source, spec, reference, candidates, flush=True)
 
-    def _apply_assertion(self, source, spec, reference, candidates, *, flush):
+    def _apply_assertion(
+        self,
+        source: generic_instance,
+        spec: ExternalLinkSpec,
+        reference: generic_instance,
+        candidates: Sequence[generic_instance_lineage],
+        *,
+        flush: bool,
+    ) -> ExternalLinkOutcome:
         active = [item for item in candidates if not item.is_deleted]
         deleted = [item for item in candidates if item.is_deleted]
         if len(active) > 1:
@@ -951,7 +959,9 @@ class ExternalReferenceService:
         with self.session.begin_nested():
             return self._attach_many_in_transaction(writes, owner_validator)
 
-    def _attach_many_in_transaction(self, writes, owner_validator):
+    def _attach_many_in_transaction(
+        self, writes: Sequence[ExternalLinkWrite], owner_validator
+    ) -> tuple[ExternalLinkOutcome, ...]:
         from daylily_tapdb.revisions import RevisionConflict, require_revision
 
         endpoints = {}
@@ -973,12 +983,12 @@ class ExternalReferenceService:
         # Resolve each distinct scoped target with the normal collision-safe
         # identity factory. A common target has one natural claim in this batch.
         targets = {}
-        for key in sorted(
+        for target_key in sorted(
             target_sources, key=lambda key: (key[0], key[1].identity_key, repr(key[1]))
         ):
-            source, target = target_sources[key], key[1]
+            source, target = target_sources[target_key], target_key[1]
             ref = self._claim_reference(source, target, prepare_only=True)
-            targets[key] = ref
+            targets[target_key] = ref
             endpoints[ref.uid] = ref.euid
 
         locked = {}
@@ -1048,8 +1058,8 @@ class ExternalReferenceService:
             elif write.expected_lineage_revision is not None:
                 raise RevisionConflict("expected lineage does not exist")
 
-        applied = {}
-        outcomes = []
+        applied: dict[tuple[Any, Any, str], generic_instance_lineage] = {}
+        outcomes: list[ExternalLinkOutcome] = []
         for key, write in zip(edges, writes):
             source, ref = locked[key[0]], locked[key[1]]
             if owner_validator is not None:
@@ -1063,7 +1073,8 @@ class ExternalReferenceService:
         self.session.flush()
         for outcome in outcomes:
             if outcome.status == "created":
-                _require_persisted_euid(outcome.lineage.euid, "lineage.euid")
+                lineage_euid = None if outcome.lineage is None else outcome.lineage.euid
+                _require_persisted_euid(lineage_euid, "lineage.euid")
         return tuple(outcomes)
 
     def _find_reference(self, target: ExternalTarget) -> generic_instance | None:

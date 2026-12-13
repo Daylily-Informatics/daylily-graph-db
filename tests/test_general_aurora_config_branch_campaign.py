@@ -419,6 +419,7 @@ def _db_root(tmp_path: Path, *, engine: str = "local") -> tuple[dict, dict]:
     root = {
         "meta": {
             "config_version": 4,
+            "issuance_profile": {"version": 1, "mode": "canonical"},
             "client_id": "alpha",
             "database_name": "beta",
             "owner_repo_name": "daylily-tapdb",

@@ -35,6 +35,7 @@ def cfg(tmp_path):
         "database_name": "test",
         "domain_code": "Z",
         "owner_repo_name": "daylily-tapdb",
+        "issuance_profile": {"version": 1, "mode": "canonical"},
         "tenant_id": "",
         "allow_global_claims": True,
     }
@@ -488,8 +489,11 @@ def catalog(cfg, monkeypatch):
     # audit UID denial checks exercise actual plan/apply catalog behavior.
     denial = {"sequence": {"oid": 201, "name": "audit_log_uid_seq"}, "revokes": []}
     monkeypatch.setattr(rp, "plan_audit_uid_sequence_denial", lambda *_, **__: denial)
-    monkeypatch.setattr(rp, "apply_audit_uid_sequence_denial", lambda *_, **__: {
-        "effective_runtime_privileges_absent": True})
+    monkeypatch.setattr(
+        rp,
+        "apply_audit_uid_sequence_denial",
+        lambda *_, **__: {"effective_runtime_privileges_absent": True},
+    )
 
     monkeypatch.setattr(
         sequences,

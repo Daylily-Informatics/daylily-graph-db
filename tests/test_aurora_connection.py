@@ -412,6 +412,7 @@ def test_tapdb_connection_aurora_delegates_to_builder(_ca_bundle, monkeypatch):
         iam_auth=True,
         domain_code="Z",
         owner_repo_name="daylily-tapdb",
+        issuance_profile={"version": 1, "mode": "canonical"},
         schema_name="tapdb_test",
         config_identity="/abs/tapdb-config.yaml",
     )
@@ -442,6 +443,7 @@ def test_tapdb_connection_aurora_passes_hostaddr(_ca_bundle, monkeypatch):
         iam_auth=False,
         domain_code="Z",
         owner_repo_name="daylily-tapdb",
+        issuance_profile={"version": 1, "mode": "canonical"},
         schema_name="tapdb_test",
         config_identity="/abs/tapdb-config.yaml",
     )
@@ -477,6 +479,7 @@ def test_tapdb_connection_aurora_passes_profile_and_ca(iam_auth, tmp_path, monke
         secret_arn="arn:aws:secretsmanager:us-east-1:123456:secret:mydb",
         domain_code="Z",
         owner_repo_name="daylily-tapdb",
+        issuance_profile={"version": 1, "mode": "canonical"},
         schema_name="tapdb_test",
         config_identity="/abs/tapdb-config.yaml",
         aws_profile="reviewed-profile",
@@ -505,14 +508,17 @@ def test_tapdb_connection_aurora_passes_profile_and_ca(iam_auth, tmp_path, monke
     }
 
 
-def test_tapdb_connection_appends_aurora_options_to_positional_contract():
+def test_tapdb_connection_preserves_aurora_and_identity_option_order():
     from daylily_tapdb.connection import TAPDBConnection
 
-    assert list(inspect.signature(TAPDBConnection).parameters)[-4:] == [
+    assert list(inspect.signature(TAPDBConnection).parameters)[-7:] == [
         "connection_role",
         "aws_profile",
         "sslrootcert",
         "server_port",
+        "additional_tenant_ids",
+        "attribution",
+        "issuance_profile",
     ]
 
 
@@ -539,6 +545,7 @@ def test_tapdb_connection_aurora_defaults_to_explicit_password_auth(
         region="us-east-1",
         domain_code="Z",
         owner_repo_name="daylily-tapdb",
+        issuance_profile={"version": 1, "mode": "canonical"},
         schema_name="tapdb_test",
         config_identity="/abs/tapdb-config.yaml",
     )
@@ -562,6 +569,7 @@ def test_tapdb_connection_aurora_requires_hostname(monkeypatch):
             echo_sql=False,
             domain_code="Z",
             owner_repo_name="daylily-tapdb",
+            issuance_profile={"version": 1, "mode": "canonical"},
             schema_name="tapdb_test",
             config_identity="/abs/tapdb-config.yaml",
         )
@@ -596,6 +604,7 @@ def test_tapdb_connection_local_unchanged(monkeypatch):
         echo_sql=False,
         domain_code="Z",
         owner_repo_name="daylily-tapdb",
+        issuance_profile={"version": 1, "mode": "canonical"},
         schema_name="tapdb_test",
         config_identity="/abs/tapdb-config.yaml",
     )

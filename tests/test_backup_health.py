@@ -117,6 +117,7 @@ def target(tmp_path: Path):
             {
                 "meta": {
                     "config_version": 4,
+                    "issuance_profile": {"version": 1, "mode": "canonical"},
                     "client_id": CLIENT,
                     "database_name": DATABASE_NAME,
                     "owner_repo_name": "daylily-tapdb",

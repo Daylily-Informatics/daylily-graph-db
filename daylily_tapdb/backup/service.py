@@ -522,9 +522,7 @@ def _backup_recovery_family(
         )
     if recovery_family is None:
         return None
-    return validate_recovery_family(
-        recovery_family, required_directory=directory
-    )
+    return validate_recovery_family(recovery_family, required_directory=directory)
 
 
 def _tool_block() -> dict[str, Any]:

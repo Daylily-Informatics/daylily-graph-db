@@ -69,6 +69,7 @@ def _config(tmp_path: Path, authorization=None) -> Path:
     root = {
         "meta": {
             "config_version": 4,
+            "issuance_profile": {"version": 1, "mode": "canonical"},
             "client_id": "qualification",
             "database_name": "governance",
             "owner_repo_name": "example-owner",
@@ -237,6 +238,8 @@ def test_public_config_controls_can_authorize_an_existing_rejected_config(
         str(config),
         "db-config",
         "init",
+        "--issuance-profile-json",
+        '{"version":1,"mode":"canonical"}',
         "--client-id",
         "qualification",
         "--database-name",

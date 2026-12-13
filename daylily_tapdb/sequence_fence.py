@@ -593,7 +593,8 @@ def active_epoch(receipts: list[Any], target: Mapping[str, Any]) -> Any:
             if (
                 item.sequence <= latest.sequence
                 or observed.get("original_acl") != latest.detail["original_acl"]
-                or observed.get("recovery_family") != latest.detail.get("recovery_family")
+                or observed.get("recovery_family")
+                != latest.detail.get("recovery_family")
                 or observed.get("observation") != "original_acl_and_open_gate"
                 or observed.get("sequence_verification", {}).get("ok") is not True
                 or observed.get("read_only_observation") is not True
@@ -801,7 +802,9 @@ def build_writer_fence_takeover_plan(
     if "inventory_limits" in target:
         target = dict(
             target,
-            inventory_limits=InventoryLimits.parse(target["inventory_limits"]).as_mapping(),
+            inventory_limits=InventoryLimits.parse(
+                target["inventory_limits"]
+            ).as_mapping(),
         )
     receipts, head = read_fence_history(receipts_dir)
     epoch = active_epoch(receipts, exact)
@@ -929,7 +932,9 @@ def apply_writer_fence_takeover(
 
         target["inventory_mode"] = validate_mode(plan["inventory_mode"])
     if "inventory_limits" in plan:
-        target["inventory_limits"] = InventoryLimits.parse(plan["inventory_limits"]).as_mapping()
+        target["inventory_limits"] = InventoryLimits.parse(
+            plan["inventory_limits"]
+        ).as_mapping()
     expected = build_writer_fence_takeover_plan(
         control_connection,
         target=target,
@@ -1676,7 +1681,9 @@ def reconcile_original_acl_restoration(
         _fail("Native quarantine does not match the original exact epoch")
     family = validate_recovery_family(recovery_family, required_directory=receipts_dir)
     family_state = recovery_family_state(family, require_terminal=True)
-    recovery = retained_recovery_state(receipts_dir, target=exact, require_terminal=True)
+    recovery = retained_recovery_state(
+        receipts_dir, target=exact, require_terminal=True
+    )
     floors = [
         *retained_floors(receipts, exact),
         *family_state["floors"],
@@ -1688,10 +1695,15 @@ def reconcile_original_acl_restoration(
         validate_receipt(preflight_receipt, RESTORATION_VERSION)
 
     def verify_control() -> tuple[dict[str, Any], dict[str, Any], dict[str, Any], str]:
-        isolation = control_connection.execute(text("SHOW transaction_isolation")).scalar_one()
+        isolation = control_connection.execute(
+            text("SHOW transaction_isolation")
+        ).scalar_one()
         if (
             isolation != "repeatable read"
-            or control_connection.execute(text("SHOW transaction_read_only")).scalar_one() != "on"
+            or control_connection.execute(
+                text("SHOW transaction_read_only")
+            ).scalar_one()
+            != "on"
         ):
             _fail("Restoration control observation requires read-only repeatable read")
         state = control_state(control_connection, exact)
@@ -1699,7 +1711,9 @@ def reconcile_original_acl_restoration(
         acl = acl_snapshot(control_connection, state["database_oid"])
         _restorable_acl(origin["original_acl"], state)
         if state["datallowconn"] is not True or acl != origin["original_acl"]:
-            _fail("The open gate and exact original database ACL must already be restored")
+            _fail(
+                "The open gate and exact original database ACL must already be restored"
+            )
         provider = provider_evidence(
             control_connection,
             target=exact,
@@ -1722,19 +1736,33 @@ def reconcile_original_acl_restoration(
             )
         with target_connection_factory() as connection:
             if connection.in_transaction():
-                _fail("Restoration target factory must yield a transaction-free session")
+                _fail(
+                    "Restoration target factory must yield a transaction-free session"
+                )
             try:
                 with connection.begin():
                     connection.execute(text("SET TRANSACTION READ ONLY"))
-                    target_isolation = connection.execute(text("SHOW transaction_isolation")).scalar_one()
+                    target_isolation = connection.execute(
+                        text("SHOW transaction_isolation")
+                    ).scalar_one()
                     if (
                         target_isolation != "repeatable read"
-                        or connection.execute(text("SHOW transaction_read_only")).scalar_one() != "on"
+                        or connection.execute(
+                            text("SHOW transaction_read_only")
+                        ).scalar_one()
+                        != "on"
                     ):
-                        _fail("Restoration target observation requires read-only repeatable read")
+                        _fail(
+                            "Restoration target observation requires read-only repeatable read"
+                        )
                     if physical_target(connection, exact) != origin["physical_target"]:
-                        _fail("Restoration observation connected to another physical target")
-                    if connection.execute(text("SELECT session_user")).scalar_one() != state["operator_role"]:
+                        _fail(
+                            "Restoration observation connected to another physical target"
+                        )
+                    if (
+                        connection.execute(text("SELECT session_user")).scalar_one()
+                        != state["operator_role"]
+                    ):
                         _fail("Restoration observation authenticated another operator")
                     backend = backend_identity(connection)
                     lock_session(connection, state["database_oid"])
@@ -1756,29 +1784,48 @@ def reconcile_original_acl_restoration(
                     )
                     require_family_member(family, inventory)
                     require_retained_definitions(
-                        inventory, [*family_state["inventories"], *recovery["inventories"]]
+                        inventory,
+                        [*family_state["inventories"], *recovery["inventories"]],
                     )
                     verification = verify_sequence_floors(inventory, floors=floors)
                     if verification["ok"] is not True:
                         _fail("Observed allocators do not exceed every retained floor")
-                    if capture_sequence_inventory(
-                        connection, schema_name=exact["schema_name"], target=target
-                    ) != inventory:
-                        _fail("Allocator evidence changed during restoration observation")
+                    if (
+                        capture_sequence_inventory(
+                            connection, schema_name=exact["schema_name"], target=target
+                        )
+                        != inventory
+                    ):
+                        _fail(
+                            "Allocator evidence changed during restoration observation"
+                        )
                     with control_connection.begin():
                         control_connection.execute(text("SET TRANSACTION READ ONLY"))
-                        final_state, final_acl, final_provider, final_isolation = verify_control()
-                        if (final_state, final_acl, final_provider, final_isolation) != (state, acl, provider, control_isolation):
-                            _fail("Control identity, roles, ACL or provider evidence changed")
+                        final_state, final_acl, final_provider, final_isolation = (
+                            verify_control()
+                        )
+                        if (
+                            final_state,
+                            final_acl,
+                            final_provider,
+                            final_isolation,
+                        ) != (state, acl, provider, control_isolation):
+                            _fail(
+                                "Control identity, roles, ACL or provider evidence changed"
+                            )
                         census(
                             control_connection,
                             database=exact["database"],
                             database_oid=state["database_oid"],
                             retained_backend=backend,
                         )
-                        for root, expected_head in family_state["journal_heads"].items():
+                        for root, expected_head in family_state[
+                            "journal_heads"
+                        ].items():
                             if read_fence_history(Path(root))[1] != expected_head:
-                                _fail("Recovery-family journal changed during restoration review")
+                                _fail(
+                                    "Recovery-family journal changed during restoration review"
+                                )
                         if read_fence_history(receipts_dir)[1] != head:
                             _fail("Original journal changed during restoration review")
                         planned = seal_receipt(
@@ -1816,7 +1863,9 @@ def reconcile_original_acl_restoration(
                         if dry_run:
                             return planned
                         if preflight_receipt != planned:
-                            _fail("Restoration plan changed; a new explicit review is required")
+                            _fail(
+                                "Restoration plan changed; a new explicit review is required"
+                            )
                         receipt = seal_receipt(
                             {
                                 **planned,

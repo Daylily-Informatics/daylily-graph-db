@@ -207,10 +207,22 @@ def search_objects(
         model = _MODELS[kind]
         # Search returns only this projection; avoid reading potentially large
         # operational JSON payloads that are neither searched nor returned.
-        columns = [getattr(model, name) for name in (
-            "uid", "euid", "name", "category", "type", "subtype", "version",
-            "bstatus", "tenant_id", "created_dt", "modified_dt",
-        )]
+        columns = [
+            getattr(model, name)
+            for name in (
+                "uid",
+                "euid",
+                "name",
+                "category",
+                "type",
+                "subtype",
+                "version",
+                "bstatus",
+                "tenant_id",
+                "created_dt",
+                "modified_dt",
+            )
+        ]
         if model is generic_instance_lineage:
             columns.append(model.relationship_type)
         query = _apply_filters(

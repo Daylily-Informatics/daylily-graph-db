@@ -58,6 +58,7 @@ def main() -> None:
             "client_id": "ci",
             "database_name": "release",
             "owner_repo_name": "daylily-tapdb",
+            "issuance_profile": {"version": 1, "mode": "canonical"},
             "domain_registry_path": str(domain_registry),
             "prefix_ownership_registry_path": str(prefix_registry),
         }

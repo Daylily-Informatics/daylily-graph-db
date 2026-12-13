@@ -42,6 +42,7 @@ def _connection(pg_instance, username: str) -> TAPDBConnection:
         app_username=username,
         domain_code="Z",
         owner_repo_name="daylily-tapdb",
+        issuance_profile={"version": 1, "mode": "canonical"},
         schema_name=pg_instance["schema_name"],
         engine_type="local",
         allow_global_rows=True,

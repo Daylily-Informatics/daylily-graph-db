@@ -20,7 +20,7 @@ def test_pyproject_pins_published_cli_core_yo() -> None:
     assert "cli-core-yo==2.1.1" in dependencies
     assert "pyyaml" in dependencies
     assert "cli-core-yo==2.1.1" in dev_dependencies
-    assert "daylily-auth-cognito==2.1.5" in gui_dependencies
+    assert "daylily-auth-cognito==2.1.9" in gui_dependencies
     assert all("daylily-cognito" not in dependency for dependency in gui_dependencies)
     assert "admin" not in data["project"]["optional-dependencies"]
 

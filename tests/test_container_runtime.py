@@ -237,6 +237,7 @@ def test_compose_engine_type_allows_explicit_postgres_service_host(
             {
                 "meta": {
                     "config_version": 4,
+                    "issuance_profile": {"version": 1, "mode": "canonical"},
                     "client_id": "compose",
                     "database_name": "tapdb",
                     "owner_repo_name": "daylily-tapdb",

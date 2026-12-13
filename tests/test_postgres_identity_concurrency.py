@@ -67,6 +67,7 @@ def _connection(pg_instance, app_username: str) -> TAPDBConnection:
         app_username=app_username,
         domain_code="Z",
         owner_repo_name="daylily-tapdb",
+        issuance_profile={"version": 1, "mode": "canonical"},
         schema_name=pg_instance["schema_name"],
         engine_type="local",
         allow_global_rows=True,
@@ -91,6 +92,7 @@ def _tenant_connection(
         app_username=app_username,
         domain_code="Z",
         owner_repo_name="daylily-tapdb",
+        issuance_profile={"version": 1, "mode": "canonical"},
         schema_name=pg_instance["schema_name"],
         tenant_id=str(tenant_id),
         allow_global_rows=True,
@@ -99,7 +101,7 @@ def _tenant_connection(
     )
 
 
-def _migration_target(pg_instance) -> dict[str, str]:
+def _migration_target(pg_instance) -> dict[str, object]:
     return {
         "engine_type": "local",
         "host": "localhost",
@@ -109,6 +111,7 @@ def _migration_target(pg_instance) -> dict[str, str]:
         "config_identity": str(pg_instance["config_path"]),
         "domain_code": "Z",
         "owner_repo_name": "daylily-tapdb",
+        "issuance_profile": {"version": 1, "mode": "canonical"},
     }
 
 

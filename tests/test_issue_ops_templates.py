@@ -1113,6 +1113,7 @@ def test_runtime_payload_is_shared_shape_and_never_exposes_secrets(tmp_path: Pat
     config.write_text(
         "meta:\n"
         "  config_version: 4\n"
+        "  issuance_profile: {version: 1, mode: canonical}\n"
         "  client_id: example-service\n"
         "  database_name: example-db\n"
         "backup:\n"
@@ -1132,6 +1133,7 @@ def test_runtime_payload_is_shared_shape_and_never_exposes_secrets(tmp_path: Pat
         "schema_name": "tapdb_example",
         "domain_code": "Z",
         "owner_repo_name": "example-owner",
+        "issuance_profile": {"version": 1, "mode": "canonical"},
         "ui_port": "8911",
         "aws_profile": "example-profile",
         "region": "us-west-2",
@@ -1218,6 +1220,7 @@ def test_runtime_payload_reports_configured_status_and_clean_git_checkout(
     config.write_text(
         "meta:\n"
         "  config_version: 4\n"
+        "  issuance_profile: {version: 1, mode: canonical}\n"
         "backup:\n"
         "  storage:\n"
         "    uri: s3://bucket/backup\n"
@@ -1252,6 +1255,7 @@ def test_runtime_payload_reports_configured_status_and_clean_git_checkout(
             "schema_name": "tapdb_test",
             "domain_code": "Z",
             "owner_repo_name": "example-owner",
+            "issuance_profile": {"version": 1, "mode": "canonical"},
         },
     )
     assert payload["git"]["dirty"] is False
@@ -1325,6 +1329,7 @@ def test_template_cli_commands_share_repository_services(
     cfg = {
         "domain_code": "Z",
         "owner_repo_name": "example-owner",
+        "issuance_profile": {"version": 1, "mode": "canonical"},
         "domain_registry_path": str(tmp_path / "domains.json"),
         "prefix_ownership_registry_path": str(tmp_path / "prefixes.json"),
     }
@@ -1392,6 +1397,7 @@ def test_template_import_cli_accepts_explicit_dry_run_and_documents_both_modes(
     cfg = {
         "domain_code": "Z",
         "owner_repo_name": "example-owner",
+        "issuance_profile": {"version": 1, "mode": "canonical"},
         "domain_registry_path": str(tmp_path / "domains.json"),
         "prefix_ownership_registry_path": str(tmp_path / "prefixes.json"),
     }

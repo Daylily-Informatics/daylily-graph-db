@@ -30,7 +30,6 @@ JSON_COMMANDS: set[tuple[str | None, str]] = {
     ("references", "attach"),
     ("references", "detach"),
     ("references", "reconcile"),
-
     ("db/schema", "drift-check"),
     ("db", "census"),
     ("db/identity", "inventory"),
@@ -83,7 +82,6 @@ MUTATING_COMMANDS = {
     ("references", "attach"),
     ("references", "detach"),
     ("references", "reconcile"),
-
     ("db/sequences", "advance"),
     ("db/sequences", "reconcile"),
     ("db/runtime-principal", "bootstrap"),

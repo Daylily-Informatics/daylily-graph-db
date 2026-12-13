@@ -31,6 +31,7 @@ def _config_payload() -> dict[str, object]:
     return {
         "meta": {
             "config_version": 4,
+            "issuance_profile": {"version": 1, "mode": "canonical"},
             "client_id": "alpha",
             "database_name": "beta",
             "owner_repo_name": "daylily-tapdb",
