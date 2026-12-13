@@ -2969,7 +2969,9 @@ def test_prefix_registry_reapply_is_byte_stable_and_mismatch_fails_closed(pg_ins
                 text("SELECT last_value, is_called FROM tpx_instance_seq")
             ).one()
         )
-    db_mod._sync_identity_prefix_config(db_mod.Environment.target)
+    db_mod._sync_identity_prefix_config(
+        db_mod._get_db_config(db_mod.Environment.target)
+    )
     db_mod._ensure_instance_prefix_sequence(db_mod.Environment.target, "TPX")
     with engine.begin() as connection:
         _set_operator_context(
@@ -3009,7 +3011,9 @@ def test_prefix_registry_reapply_is_byte_stable_and_mismatch_fails_closed(pg_ins
             )
             mismatch_before = rows(connection)
         with pytest.raises(RuntimeError, match="conflicts with the required registry"):
-            db_mod._sync_identity_prefix_config(db_mod.Environment.target)
+            db_mod._sync_identity_prefix_config(
+                db_mod._get_db_config(db_mod.Environment.target)
+            )
         with engine.begin() as connection:
             _set_operator_context(
                 connection,

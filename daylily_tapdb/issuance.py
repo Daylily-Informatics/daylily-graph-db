@@ -187,6 +187,22 @@ class IssuanceProfile:
             result["role_prefixes"] = self.role_prefixes.to_dict()
         return result
 
+    def native_fields(self) -> dict[str, Any]:
+        """The complete installed policy, including explicitly unused columns."""
+        return {
+            "version": self.version,
+            "spec_version": self.spec_version,
+            "site": self.site,
+            "registry_revision": self.registry_revision,
+            "mode": self.mode,
+            "prefix": self.prefix,
+            "template_prefix": self.template_prefix,
+            "external_reference_prefix": self.external_reference_prefix,
+            "role_prefixes": self.role_prefixes.to_dict()
+            if self.role_prefixes
+            else None,
+        }
+
     def instance_prefix(self, declared_prefix: str) -> str:
         """Project an authenticated canonical definition's allocation prefix."""
         normalized = normalize_prefix(declared_prefix)

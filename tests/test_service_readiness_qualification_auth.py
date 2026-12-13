@@ -216,6 +216,22 @@ class _OfflineCatalog:
                 }
             ],
             "objects": self.objects,
+            "binding": [
+                {
+                    "existing_scope": None,
+                    "installed_profile": {
+                        "version": 1,
+                        "mode": "canonical",
+                        "prefix": None,
+                        "template_prefix": None,
+                        "external_reference_prefix": None,
+                        "role_prefixes": None,
+                        "spec_version": None,
+                        "site": None,
+                        "registry_revision": None,
+                    },
+                }
+            ],
             "policies": self.policies,
             "functions": self.functions,
             "triggers": self.triggers,
@@ -225,8 +241,6 @@ class _OfflineCatalog:
         for marker, result in rows.items():
             if f"/* tapdb_principal:{marker} */" in sql:
                 return _Rows(copy.deepcopy(result))
-        if sql.startswith("SELECT config_identity"):
-            return _Rows()
         if sql.startswith("SELECT pg_catalog.set_config('search_path'"):
             return _Rows([params["path"] if params else "pg_catalog"])
         # Operator/ACL assertion blocks and write statements are recorded only.

@@ -243,17 +243,7 @@ def _plan(
     """),
         {"domain": target["domain_code"], "owner": target["owner_repo_name"]},
     ).scalar_one_or_none()
-    expected_fields = {
-        "version": before.version,
-        "spec_version": before.spec_version,
-        "site": before.site,
-        "registry_revision": before.registry_revision,
-        "mode": before.mode,
-        "prefix": before.prefix,
-        "template_prefix": before.template_prefix,
-        "external_reference_prefix": before.external_reference_prefix,
-        "role_prefixes": before.to_dict().get("role_prefixes"),
-    }
+    expected_fields = before.native_fields()
     if profile is None or any(
         profile.get(key) != value for key, value in expected_fields.items()
     ):

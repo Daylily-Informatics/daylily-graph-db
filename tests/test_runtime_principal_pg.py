@@ -1250,10 +1250,10 @@ def test_native_profile_cutover_retains_rows_and_retires_old_grants(
     """Plan and apply as a constrained operator, then issue as the bound tenant."""
     from dataclasses import replace
 
-    from sqlalchemy.exc import DBAPIError
     from sqlalchemy.orm import Session
 
     from daylily_tapdb import user_store
+    from daylily_tapdb.cli.db import _sync_identity_prefix_config
     from daylily_tapdb.issuance import profile_from_config
     from daylily_tapdb.issuance_lifecycle import (
         IssuanceTransitionError,
@@ -1313,12 +1313,12 @@ def test_native_profile_cutover_retains_rows_and_retires_old_grants(
             text(f'SELECT uid, euid FROM "{schema}".generic_template ORDER BY uid')
         ).all()
     updated_cfg = {**cfg, "issuance_profile": new_profile}
-    with pytest.raises(DBAPIError, match="conflicts with explicit configuration"):
-        with rp.operator_connection(cfg, isolation_level="SERIALIZABLE") as connection:
-            connection.execute(text(issuance_profile_binding_sql(updated_cfg)))
+    with pytest.raises(RuntimeError, match="conflicts with explicit configuration"):
+        _sync_identity_prefix_config(updated_cfg)
 
     binding = tmp_path / "runtime.json"
-    rp.bind_runtime_principal(cfg, receipt_path=binding)
+    pending = rp.bind_runtime_principal(cfg, receipt_path=binding)
+    assert pending["existing_scope"] is None
     rp.bind_runtime_principal(cfg, receipt_path=binding, apply=True)
     transition = {
         "expected_profile": cfg["issuance_profile"],
@@ -1352,6 +1352,28 @@ def test_native_profile_cutover_retains_rows_and_retires_old_grants(
     assert "tpx_instance_seq" in {
         grant["name"] for grant in result["retired_runtime_grants"]
     }
+    # The same APP sequences can survive a recovery or a change of registry.
+    # Their presence cannot prove the currently configured issuer is installed.
+    for mismatch in (
+        {"site": "ALT"},
+        {"registry_revision": "different-revision"},
+        {
+            "role_prefixes": {
+                **new_profile["role_prefixes"],
+                "generic": "TX",
+                "template": "GX",
+            }
+        },
+    ):
+        other = {**updated_cfg, "issuance_profile": {**new_profile, **mismatch}}
+        with pytest.raises(
+            rp.RuntimePrincipalError, match="installed issuance profile"
+        ):
+            rp.bind_runtime_principal(
+                other, receipt_path=tmp_path / "wrong-profile.json"
+            )
+    with pytest.raises(rp.RuntimePrincipalError, match="installed issuance profile"):
+        rp.bind_runtime_principal(cfg, receipt_path=tmp_path / "stale-historical.json")
     with pytest.raises(IssuanceTransitionError, match="do not replay"):
         transition_issuance_profile(cfg, **transition, apply=True)
     with rp.operator_connection(

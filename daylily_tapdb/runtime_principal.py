@@ -934,16 +934,44 @@ def _build_runtime_principal_binding_plan(
         )
     except RuntimeCatalogContractError as exc:
         raise RuntimePrincipalError(str(exc)) from exc
-    existing = (
+    # A restored or previously configured issuer can use the same APP
+    # sequences with a different SITE, registry revision or routing policy.
+    # Read the actual issuer in the same snapshot as the login's scope.
+    namespace = _ident(target["schema_name"])
+    binding = (
         connection.execute(
-            text(
-                f"SELECT config_identity, schema_name::text, domain_code, issuer_app_code, tenant_id::text, allow_global_rows, additional_tenant_ids::text[] FROM {_ident(target['schema_name'])}.{_SCOPE} WHERE role_name = :role"
-            ),
-            {"role": target["user"]},
+            text(f"""/* tapdb_principal:binding */
+                SELECT pg_catalog.to_jsonb(p) AS installed_profile,
+                    CASE WHEN s.config_identity IS NOT NULL THEN pg_catalog.to_jsonb(s) END
+                        AS existing_scope
+                FROM {namespace}.tapdb_issuance_profile p
+                LEFT JOIN (
+                    SELECT config_identity, schema_name, domain_code, issuer_app_code,
+                        tenant_id, allow_global_rows, additional_tenant_ids
+                    FROM {namespace}.{_SCOPE} WHERE role_name = :role
+                ) s ON TRUE
+                WHERE p.domain_code = :domain AND p.issuer_app_code = :owner
+            """),
+            {
+                "role": target["user"],
+                "domain": target["domain_code"],
+                "owner": target["owner_repo_name"],
+            },
         )
         .mappings()
         .one_or_none()
     )
+    expected_profile = profile_from_config(target).native_fields()
+    installed = binding["installed_profile"] if binding is not None else {}
+    if any(
+        key not in installed or installed[key] != value
+        for key, value in expected_profile.items()
+    ):
+        raise RuntimePrincipalError(
+            "The installed issuance profile for this domain and owner must match the "
+            "explicit configuration before runtime binding"
+        )
+    existing = binding["existing_scope"]
     scope = {
         "config_identity": target["config_path"],
         "schema_name": target["schema_name"],

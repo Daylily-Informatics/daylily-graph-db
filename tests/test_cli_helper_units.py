@@ -125,7 +125,9 @@ def test_identity_prefix_sync_writes_expected_config(
     sql_calls: list[str] = []
     _record_sync(monkeypatch, sql_calls)
 
-    db_mod._sync_identity_prefix_config(db_mod.Environment.target)
+    db_mod._sync_identity_prefix_config(
+        db_mod._get_db_config(db_mod.Environment.target)
+    )
 
     joined = "\n".join(sql_calls)
     assert "tapdb_identity_prefix_config" in joined
@@ -151,7 +153,9 @@ def test_identity_prefix_sync_uses_configured_owner_repo(
     sql_calls: list[str] = []
     _record_sync(monkeypatch, sql_calls)
 
-    db_mod._sync_identity_prefix_config(db_mod.Environment.target)
+    db_mod._sync_identity_prefix_config(
+        db_mod._get_db_config(db_mod.Environment.target)
+    )
 
     joined = "\n".join(sql_calls)
     assert "zebra-day" in joined
@@ -169,7 +173,9 @@ def test_identity_prefix_sync_requires_owner_registry_claim(
     set_cli_context(config_path=cfg_path)
 
     with pytest.raises(ValueError, match="owned by 'zebra-day', not 'daylily-tapdb'"):
-        db_mod._sync_identity_prefix_config(db_mod.Environment.target)
+        db_mod._sync_identity_prefix_config(
+            db_mod._get_db_config(db_mod.Environment.target)
+        )
 
 
 @pytest.mark.parametrize("known_conflict", [False, True])
@@ -186,7 +192,9 @@ def test_identity_prefix_sync_normalizes_driver_failure(
     _record_sync(monkeypatch, [], failure=error)
 
     with pytest.raises(RuntimeError) as raised:
-        db_mod._sync_identity_prefix_config(db_mod.Environment.target)
+        db_mod._sync_identity_prefix_config(
+            db_mod._get_db_config(db_mod.Environment.target)
+        )
     assert "private" not in str(raised.value)
     assert ("conflicts" in str(raised.value)) is known_conflict
     assert raised.value.__cause__ is error

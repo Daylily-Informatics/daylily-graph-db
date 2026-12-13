@@ -138,16 +138,19 @@ def _required_identity_prefixes(env: "Environment") -> dict[str, str]:
     return profile_from_config(_get_db_config(env)).identity_prefixes()
 
 
-def _sync_identity_prefix_config(env: "Environment") -> None:
-    """Persist required identity prefix config and ensure backing sequences."""
+def _sync_identity_prefix_config(cfg: Mapping[str, Any]) -> None:
+    """Install issuer, scope and runtime grants in one operator transaction."""
     from daylily_tapdb.issuance import issuance_profile_binding_sql, profile_from_config
     from daylily_tapdb.runtime_principal import grant_proven_runtime_sequences
 
-    cfg = _get_db_config(env)
     profile = profile_from_config(cfg)
     prefixes = profile.identity_prefixes()
     governance = GovernanceContext.for_config(cfg, profile)
-    governance.require_profile(profile)
+    if profile.version == 1:
+        governance.require_profile(profile)
+    issuance_sql = issuance_profile_binding_sql(cfg, governance=governance)
+    schema_name = str(cfg["schema_name"])
+    runtime_user = str(cfg["user"])
     domain_code = str(cfg["domain_code"])
     owner_repo_name = str(cfg["owner_repo_name"]).strip()
     if not owner_repo_name:
@@ -191,12 +194,8 @@ def _sync_identity_prefix_config(env: "Environment") -> None:
     """
     try:
         with operator_connection(cfg, isolation_level="REPEATABLE READ") as connection:
-            connection.execute(
-                text(_set_operator_context_sql(str(cfg["schema_name"]), cfg))
-            )
-            connection.execute(
-                text(issuance_profile_binding_sql(cfg, governance=governance))
-            )
+            connection.execute(text(_set_operator_context_sql(schema_name, cfg)))
+            connection.execute(text(issuance_sql))
             connection.execute(text(sql))
             if profile.role_prefixes is not None:
                 from daylily_tapdb.sequences import ensure_instance_prefix_sequence
@@ -211,6 +210,21 @@ def _sync_identity_prefix_config(env: "Environment") -> None:
                 ensure_instance_prefix_sequence(
                     connection, profile.external_reference_prefix
                 )
+            # A failed replay must not install a new login or leave table
+            # access behind for a conflicting or incomplete native issuer.
+            connection.execute(
+                text(
+                    _runtime_scope_binding_sql(schema_name, cfg)
+                    + ";\n"
+                    + f"GRANT CONNECT ON DATABASE {_quoted_sql_ident(str(cfg['database']))} "
+                    + f"TO {_quoted_sql_ident(runtime_user)};\n"
+                    + runtime_schema_grants_sql(
+                        schema_name,
+                        runtime_user,
+                        operator_user=str(cfg["operator_user"]),
+                    )
+                )
+            )
             grant_proven_runtime_sequences(connection, cfg)
     except DBAPIError as exc:
         primary = getattr(getattr(exc.orig, "diag", None), "message_primary", None)
@@ -1322,14 +1336,6 @@ def db_schema_apply(
         + "\n"
         + audit_writer_install_sql(str(cfg["database"]), schema_name, operator_user)
         + "\n"
-        + _runtime_scope_binding_sql(schema_name, cfg)
-        + ";\n"
-        + f"GRANT CONNECT ON DATABASE {_quoted_sql_ident(str(cfg['database']))} "
-        + f"TO {_quoted_sql_ident(runtime_user)};\n"
-        + runtime_schema_grants_sql(
-            schema_name, runtime_user, operator_user=operator_user
-        )
-        + ";\n"
         + _runtime_schema_create_guard_sql(schema_name, runtime_user)
         + ";\n"
         + "\nCOMMIT;\n"
@@ -1340,13 +1346,11 @@ def db_schema_apply(
         _log_operation(env.value, "SCHEMA_APPLY_FAILED", psql_out[:200])
         raise SystemExit(1)
 
-    _log_operation(env.value, "SCHEMA_APPLY", f"Schema applied from {schema_file}")
-    ccyo_out.success("Schema applied successfully")
-    ccyo_out.warning("► Syncing required identity prefixes...")
+    ccyo_out.warning("► Installing issuer and runtime grants...")
     try:
-        _sync_identity_prefix_config(env)
-        ccyo_out.success("Identity prefixes synced")
+        _sync_identity_prefix_config(cfg)
     except (ValueError, RuntimeError) as e:
+        _log_operation(env.value, "SCHEMA_APPLY_FAILED", "Runtime binding failed")
         ccyo_out.error(f"{e}")
         raise SystemExit(1)
 
@@ -1357,6 +1361,8 @@ def db_schema_apply(
             ccyo_out.error(f"Failed to write migration baseline: {e}")
             raise SystemExit(1)
 
+    _log_operation(env.value, "SCHEMA_APPLY", f"Schema applied from {schema_file}")
+    ccyo_out.success("Schema, identity prefixes and runtime grants applied")
     ccyo_out.heading("Tables available:")
     for table in [
         "generic_template",

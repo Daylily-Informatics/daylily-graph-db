@@ -34,6 +34,9 @@ def _write_config(path: Path, *, safety: str = "confirm_required") -> Path:
             '"EDG":{"issuer_app_code":"daylily-tapdb"},'
             '"ADT":{"issuer_app_code":"daylily-tapdb"},'
             '"SYS":{"issuer_app_code":"daylily-tapdb"},'
+            '"GVR":{"issuer_app_code":"daylily-tapdb"},'
+            '"GSE":{"issuer_app_code":"daylily-tapdb"},'
+            '"XRF":{"issuer_app_code":"daylily-tapdb"},'
             '"MSG":{"issuer_app_code":"daylily-tapdb"}}}}\n'
         ),
         encoding="utf-8",
@@ -146,7 +149,7 @@ def test_identity_prefix_sync_uses_core_authority_in_client_scope(
         lambda connection, config: seen.update(grants_after_sql="sql" in seen),
     )
 
-    db_mod._sync_identity_prefix_config(db_mod.Environment.target)
+    db_mod._sync_identity_prefix_config(cfg)
 
     governance = seen["governance"]
     assert isinstance(governance, dict)
@@ -365,8 +368,22 @@ def test_db_schema_apply_uses_explicit_target(
 
     monkeypatch.setattr(db_mod, "_run_psql", _run_psql)
     monkeypatch.setattr(db_mod, "_log_operation", lambda *args, **kwargs: None)
+    statements = []
+
+    class Operator:
+        def execute(self, statement):
+            statements.append(str(statement))
+
+    @contextmanager
+    def transaction(cfg, *, isolation_level):
+        assert isolation_level == "REPEATABLE READ"
+        calls.append(("sync", cfg["config_path"]))
+        yield Operator()
+
+    monkeypatch.setattr(db_mod, "operator_connection", transaction)
     monkeypatch.setattr(
-        db_mod, "_sync_identity_prefix_config", lambda env: calls.append(("sync", env))
+        "daylily_tapdb.runtime_principal.grant_proven_runtime_sequences",
+        lambda connection, cfg: statements.append("grant_sequences"),
     )
     monkeypatch.setattr(
         db_mod, "_write_migration_baseline", lambda env: calls.append(("baseline", env))
@@ -376,19 +393,22 @@ def test_db_schema_apply_uses_explicit_target(
 
     assert calls == [
         ("ensure", db_mod.Environment.target),
-        ("sync", db_mod.Environment.target),
+        ("sync", str(_explicit_target)),
         ("baseline", db_mod.Environment.target),
     ]
     schema_sql = str(psql_calls[0]["sql"])
     assert str(_explicit_target) in schema_sql
-    assert 'GRANT CONNECT ON DATABASE "tapdb_shared" TO "tapdb"' in schema_sql
-    scope_binding_position = schema_sql.index(
-        "INSERT INTO tapdb_runtime_principal_scope"
+    scope_sql = "INSERT INTO tapdb_runtime_principal_scope"
+    connect_sql = 'GRANT CONNECT ON DATABASE "tapdb_shared" TO "tapdb"'
+    assert scope_sql not in schema_sql and connect_sql not in schema_sql
+    assert 'REVOKE CREATE ON SCHEMA "tapdb_testdb" FROM PUBLIC' in schema_sql
+    binding = "\n".join(statements)
+    assert (
+        binding.index("Existing native issuance profile conflicts")
+        < binding.index(scope_sql)
+        < binding.index(connect_sql)
+        < binding.index("grant_sequences")
     )
-    hardening_position = schema_sql.index(
-        'REVOKE CREATE ON SCHEMA "tapdb_testdb" FROM PUBLIC'
-    )
-    assert scope_binding_position < hardening_position
     assert 'REVOKE CREATE ON SCHEMA "tapdb_testdb" FROM "tapdb"' in schema_sql
     assert "pg_catalog.has_schema_privilege" in schema_sql
     assert "REVOKE CREATE ON DATABASE" not in schema_sql

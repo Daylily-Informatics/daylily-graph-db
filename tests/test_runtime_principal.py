@@ -456,6 +456,7 @@ class CatalogConnection(Connection):
             for expected in contract["triggers"].values()
         ]
         self.scope = None
+        self.installed_profile = rp.profile_from_config(cfg).native_fields()
         self.leaked_permission_kind = None
         self.database_access = {
             "acl": None,
@@ -498,8 +499,17 @@ class CatalogConnection(Connection):
         ):
             if "tapdb_principal:" + marker + " */" in sql:
                 return Result(rows)
-        if sql.startswith("SELECT config_identity"):
-            return Result([self.scope] if self.scope else [])
+        if "tapdb_principal:binding" in sql:
+            if self.installed_profile is None:
+                return Result()
+            return Result(
+                [
+                    {
+                        "existing_scope": self.scope,
+                        "installed_profile": self.installed_profile,
+                    }
+                ]
+            )
         self.commands.pop()
         return super().execute(statement, params)
 
@@ -697,6 +707,25 @@ def test_existing_identical_scope_can_be_planned(cfg, catalog):
     assert (
         rp.build_runtime_principal_binding_plan(catalog, cfg)["existing_scope"]
         == catalog.scope
+    )
+
+
+def test_binding_requires_complete_native_profile_before_any_grant(
+    cfg, catalog, monkeypatch, tmp_path
+):
+    install_connection(monkeypatch, catalog)
+    receipt = tmp_path / "native-profile.json"
+    rp.bind_runtime_principal(cfg, receipt_path=receipt)
+    # An old schema with no version fields must not count as the reviewed
+    # profile's explicit historical NULL binding.
+    catalog.installed_profile.pop("spec_version")
+    with pytest.raises(rp.RuntimePrincipalError, match="installed issuance profile"):
+        rp.bind_runtime_principal(cfg, receipt_path=receipt, apply=True)
+    catalog.installed_profile = None
+    with pytest.raises(rp.RuntimePrincipalError, match="installed issuance profile"):
+        rp.build_runtime_principal_binding_plan(catalog, cfg)
+    assert not any(
+        sql.startswith(("GRANT", "REVOKE", "INSERT")) for sql, _ in catalog.commands
     )
 
 
