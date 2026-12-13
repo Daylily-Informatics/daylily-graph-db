@@ -43,11 +43,14 @@ bound fails rather than broadening the cohort.
 
 ## Native CLI and library composition
 
-Use explicit absolute input/output paths:
+Bind the operator configuration to the reviewed destination tenant. A missing
+or different tenant is refused before preview. The operator role still needs
+access to the reviewed global records. Apply requires explicit write
+attribution. Supply absolute paths for configuration, input and receipts.
 
 ```text
 tapdb --config <operator-config> objects scope-correct preview --request <request-json> --receipt <plan-json>
-tapdb --config <operator-config> objects scope-correct apply --plan <reviewed-plan-json> --expected-plan-sha256 <approved-plan-hash> --receipt <result-json>
+tapdb --config <operator-config> --attribution <attribution-json> objects scope-correct apply --plan <reviewed-plan-json> --expected-plan-sha256 <approved-plan-hash> --receipt <result-json>
 tapdb --config <operator-config> objects scope-correct status --plan <reviewed-plan-json> --expected-plan-sha256 <approved-plan-hash> --receipt <status-json>
 ```
 
@@ -62,8 +65,8 @@ reference using `ExternalReferenceService.attach`, preserving the original
 assertion authority/time/provenance. After those successful attaches it retires
 the exact planned old assertions using `soft_delete_object(session,
 ObjectSelector(euid=actual_persisted_lineage_euid, record_type="lineage"),
-actor=reviewed_actor, dry_run=False)`. This existing public operation changes
-only `is_deleted`. No caller-side ORM field assignments or SQL updates are
+actor=reviewed_actor, expected_revision=scoped_revision, dry_run=False)`. This existing public operation changes
+the deletion flag. Each scope change advances the database-owned revision once. Use the resulting revision for retirement, which advances it once more. No caller-side ORM field assignments or SQL updates are
 part of the supported application contract.
 
 The context owns a savepoint, not the outer transaction. It yields a provisional

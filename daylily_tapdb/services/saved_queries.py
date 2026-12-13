@@ -18,10 +18,12 @@ from pydantic import (
     ConfigDict,
     Field,
     JsonValue,
+    ValidationInfo,
     field_validator,
     model_validator,
 )
 from sqlalchemy import select
+from sqlalchemy.orm import selectinload
 
 from daylily_tapdb.euid import HISTORICAL_SPEC_VERSION, binding_spec_version, parse_euid
 from daylily_tapdb.factory import InstanceFactory
@@ -80,9 +82,20 @@ class ViewElement(DefinitionModel):
     service_id: str = Field(min_length=1, pattern=r"^[a-z][a-z0-9_.-]*$")
     euid: str = Field(min_length=1)
 
-    # The original v2 element field was explicitly historical. A new
-    # projection supplies its declaration along with its owning service.
-    euid_spec_version: str = HISTORICAL_SPEC_VERSION
+    euid_spec_version: str
+
+    @model_validator(mode="before")
+    @classmethod
+    def stored_v2_selector(cls, value: Any, info: ValidationInfo):
+        # Only the original, persisted v2 two-field selector binds 1.0.1.
+        # Never infer an algorithm on input or retry a failed parse.
+        if (
+            info.context == "persisted-v2"
+            and isinstance(value, dict)
+            and set(value) == {"service_id", "euid"}
+        ):
+            return {**value, "euid_spec_version": HISTORICAL_SPEC_VERSION}
+        return value
 
     @model_validator(mode="after")
     def canonical_euid(self):
@@ -372,7 +385,7 @@ class SavedQueryService:
         if not self._can_edit(obj):
             raise PermissionError("only the creator or a tenant administrator may edit")
 
-    def _definition(self, kind: str, definition: dict) -> dict:
+    def _definition(self, kind: str, definition: dict, *, stored: bool = False) -> dict:
         _definition_fields(definition)
         if kind == "view":
             if (
@@ -383,7 +396,9 @@ class SavedQueryService:
                     f"DAG view authoring and execution require {VIEW_DEFINITION_CONTRACT}; "
                     "supply a complete definition through a guarded update or variant"
                 )
-            return ViewDefinition.model_validate(definition).model_dump(mode="json")
+            return ViewDefinition.model_validate(
+                definition, context="persisted-v2" if stored else None
+            ).model_dump(mode="json")
         parsed = QueryDefinition.model_validate(definition)
         executor = self.executors.get(parsed.executor)
         if executor is None:
@@ -399,21 +414,43 @@ class SavedQueryService:
         }
 
     def _links(self, obj, relationship: str | None = None):
-        stmt = select(generic_instance_lineage).where(
-            generic_instance_lineage.child_instance_uid == obj.uid,
-            generic_instance_lineage.domain_code == self.domain_code,
-            generic_instance_lineage.issuer_app_code == self.owner,
-            generic_instance_lineage.tenant_id == self.principal.tenant_id,
-            generic_instance_lineage.is_deleted.is_(False),
-            generic_instance_lineage.relationship_type.in_(RELATIONSHIPS),
+        return self._page_links([obj.uid], relationship).get(obj.uid, [])
+
+    def _page_links(self, uids, relationship=None):
+        if not uids:
+            return {}
+        stmt = (
+            select(generic_instance_lineage)
+            .options(
+                selectinload(generic_instance_lineage.parent_instance).load_only(
+                    generic_instance.euid, generic_instance.euid_spec_version
+                )
+            )
+            .where(
+                generic_instance_lineage.child_instance_uid.in_(uids),
+                generic_instance_lineage.domain_code == self.domain_code,
+                generic_instance_lineage.issuer_app_code == self.owner,
+                generic_instance_lineage.tenant_id == self.principal.tenant_id,
+                generic_instance_lineage.is_deleted.is_(False),
+                generic_instance_lineage.relationship_type.in_(RELATIONSHIPS),
+            )
         )
         if relationship is not None:
             stmt = stmt.where(
                 generic_instance_lineage.relationship_type == relationship
             )
-        return list(self.session.execute(stmt).scalars())
+        links: dict[int, list] = {}
+        for edge in self.session.execute(
+            stmt.order_by(generic_instance_lineage.uid)
+        ).scalars():
+            if edge.parent_instance is None:
+                raise LookupError(
+                    "saved definition parent is unavailable in this tenant"
+                )
+            links.setdefault(edge.child_instance_uid, []).append(edge)
+        return links
 
-    def _payload(self, kind: str, obj) -> dict:
+    def _payload(self, kind: str, obj, *, links=None) -> dict:
         return {
             "contract": "tapdb.saved-definition/v1",
             "kind": kind,
@@ -435,9 +472,15 @@ class SavedQueryService:
                     "record_revision": edge.record_revision,
                     "relationship_type": edge.relationship_type,
                     "parent_euid": edge.parent_instance.euid,
-                    "child_euid": edge.child_instance.euid,
+                    "parent_euid_spec_version": binding_spec_version(
+                        edge.parent_instance.euid_spec_version
+                    ),
+                    "child_euid": obj.euid,
+                    "child_euid_spec_version": binding_spec_version(
+                        obj.euid_spec_version
+                    ),
                 }
-                for edge in self._links(obj)
+                for edge in (self._links(obj) if links is None else links)
             ],
         }
 
@@ -457,8 +500,12 @@ class SavedQueryService:
                 .limit(limit + 1)
             ).scalars()
         )
+        links = self._page_links([row.uid for row in rows[:limit]])
         return {
-            "items": [self._payload(kind, row) for row in rows[:limit]],
+            "items": [
+                self._payload(kind, row, links=links.get(row.uid, []))
+                for row in rows[:limit]
+            ],
             "page": {
                 "limit": limit,
                 "next_after_uid": rows[limit - 1].uid if len(rows) > limit else None,
@@ -683,6 +730,7 @@ class SavedQueryService:
         return {
             "contract": "tapdb.saved-query-result/v1",
             "query_euid": obj.euid,
+            "query_euid_spec_version": binding_spec_version(obj.euid_spec_version),
             "query_revision": obj.record_revision,
             "result": result,
         }
@@ -697,7 +745,7 @@ class SavedQueryService:
     ) -> dict:
         view = self._get("view", euid)
         require_revision(view, expected_revision)
-        self._definition("view", self._properties(view)["definition"])
+        self._definition("view", self._properties(view)["definition"], stored=True)
         binding = self._binding(view)
         if binding is None:
             raise ValueError("DAG view has no query relationship")

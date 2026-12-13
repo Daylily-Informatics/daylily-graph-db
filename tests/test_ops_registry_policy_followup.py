@@ -118,7 +118,7 @@ def test_framework_dry_run_vetoes_explicit_apply_for_new_mutation_commands(
     monkeypatch.setattr(objects_cli, "_emit", lambda _payload: None)
 
     objects_cli.objects_update(
-        set_values=["name=updated"],
+        set_values=['name="updated"'],
         euid="stored-object",
         machine_uuid="",
         uid=None,

@@ -19,7 +19,12 @@ from uuid import UUID
 
 from sqlalchemy import select, text
 
-from daylily_tapdb.euid import EUIDConfig, binding_spec_version, exact_euid_key, parse_euid
+from daylily_tapdb.euid import (
+    EUIDConfig,
+    binding_spec_version,
+    exact_euid_key,
+    parse_euid,
+)
 from daylily_tapdb.external_references import ExternalReferenceService
 from daylily_tapdb.factory.instance import (
     IdentityClaimOutcome,
@@ -145,14 +150,18 @@ def _authority(session: Any, request: dict[str, Any]) -> dict[str, Any]:
         tapdb_current_domain_code() AS domain_code,
         tapdb_current_owner_repo_name() AS owner_repo_name,
         current_setting('session.current_config_identity') AS config_path,
-        tapdb_current_actor() AS actor""")
+        tapdb_current_actor() AS actor, tapdb_current_tenant_id()::text AS tenant_id""")
         )
         .mappings()
         .one()
     )
-    if observed != {**target, "actor": request["actor"]}:
+    if observed != {
+        **target,
+        "actor": request["actor"],
+        "tenant_id": request["tenant_id"],
+    }:
         raise PermissionError(
-            "scope correction target/actor differs from authenticated context"
+            "scope correction target/actor/tenant differs from authenticated context"
         )
     return observed
 
@@ -316,7 +325,10 @@ def _validate_inventory(request: dict[str, Any], inventory: dict[str, Any]) -> N
             raise ValueError("source requires its exact active global native template")
         # Historical instances used the original declared prefix. New
         # allocations bind the selected application role independently.
-        if source["euid_spec_version"] is None and template["instance_prefix"] != source["euid_prefix"]:
+        if (
+            source["euid_spec_version"] is None
+            and template["instance_prefix"] != source["euid_prefix"]
+        ):
             raise ValueError(
                 "source/template prefix differs; no identity repair is permitted"
             )
@@ -623,8 +635,12 @@ def scope_correction_transaction(
         # A second, exact transition permits only planned old-assertion retirement.
         retire = set(request["retire_lineage_euids"])
         remaining["transitions"] = [
-            {**item, "old_tenant": request["tenant_id"], "retire": True,
-             "record_revision": item["record_revision"] + 1}
+            {
+                **item,
+                "old_tenant": request["tenant_id"],
+                "retire": True,
+                "record_revision": item["record_revision"] + 1,
+            }
             for item in transitions
             if item["euid"] in retire
         ]
@@ -654,7 +670,9 @@ def scope_correction_transaction(
                 if not current["is_deleted"]:
                     raise RuntimeError("legacy assertion is still active")
                 row.update(
-                    is_deleted=True, protected_sha256=current["protected_sha256"], record_revision=row["record_revision"] + 1
+                    is_deleted=True,
+                    protected_sha256=current["protected_sha256"],
+                    record_revision=row["record_revision"] + 1,
                 )
         _verify_after(session, plan, expected_after)
         session.execute(text("SELECT set_config(:name, '', true)"), {"name": SETTING})

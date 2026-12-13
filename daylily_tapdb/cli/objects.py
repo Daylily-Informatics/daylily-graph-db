@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import getpass
 import json
 from pathlib import Path
 from typing import Any
@@ -31,7 +30,9 @@ def _emit(payload: dict[str, Any]) -> None:
 
 
 def _actor(value: str) -> str:
-    return value.strip() or getpass.getuser()
+    if not value or value != value.strip():
+        raise typer.BadParameter("--actor must be an explicit, unpadded name")
+    return value
 
 
 def _dry_run_requested() -> bool:
@@ -60,10 +61,12 @@ def _changes(values: list[str]) -> dict[str, Any]:
         field = field.strip()
         if not field:
             raise typer.BadParameter("--set field may not be blank")
+        if field in result:
+            raise typer.BadParameter(f"--set repeats {field}")
         try:
             result[field] = json.loads(raw)
-        except json.JSONDecodeError:
-            result[field] = raw
+        except json.JSONDecodeError as exc:
+            raise typer.BadParameter(f"--set {field} requires valid JSON") from exc
     return result
 
 
@@ -83,7 +86,7 @@ def objects_search(
     relationship_type: str = typer.Option("", "--relationship-type"),
     limit: int = typer.Option(25, "--limit", min=1, max=100),
     cursor: str = typer.Option("", "--cursor"),
-    actor: str = typer.Option("", "--actor"),
+    actor: str = typer.Option(..., "--actor"),
 ) -> None:
     cfg = get_db_config()
     effective_actor = _actor(actor)
@@ -124,7 +127,7 @@ def objects_get(
     uid: int | None = typer.Option(None, "--uid", min=1),
     record_type: str = typer.Option("", "--record-type"),
     include_deleted: bool = typer.Option(False, "--include-deleted"),
-    actor: str = typer.Option("", "--actor"),
+    actor: str = typer.Option(..., "--actor"),
 ) -> None:
     selector = _selector_options(euid, machine_uuid, uid, record_type)
     effective_actor = _actor(actor)
@@ -146,7 +149,7 @@ def objects_update(
         None, "--attribution", exists=True, dir_okay=False
     ),
     apply: bool = typer.Option(False, "--apply"),
-    actor: str = typer.Option("", "--actor"),
+    actor: str = typer.Option(..., "--actor"),
 ) -> None:
     effective_apply = apply and not _dry_run_requested()
     selector = _selector_options(euid, machine_uuid, uid, record_type)
@@ -182,7 +185,7 @@ def objects_repair(
     uid: int | None = typer.Option(None, "--uid", min=1),
     record_type: str = typer.Option("", "--record-type"),
     apply: bool = typer.Option(False, "--apply"),
-    actor: str = typer.Option("", "--actor"),
+    actor: str = typer.Option(..., "--actor"),
 ) -> None:
     effective_apply = apply and not _dry_run_requested()
     selector = _selector_options(euid, machine_uuid, uid, record_type)
@@ -194,6 +197,8 @@ def objects_repair(
         raise typer.BadParameter("--repair-json must contain a JSON object")
     cfg = get_db_config()
     effective_actor = _actor(actor)
+    if effective_apply and invocation_attribution() is None:
+        raise typer.BadParameter("root --attribution is required for writes")
     with _connection(effective_actor) as conn:
         with conn.session_scope(commit=effective_apply) as session:
             payload = repair_object(
@@ -219,7 +224,7 @@ def objects_delete(
         None, "--attribution", exists=True, dir_okay=False
     ),
     apply: bool = typer.Option(False, "--apply"),
-    actor: str = typer.Option("", "--actor"),
+    actor: str = typer.Option(..., "--actor"),
 ) -> None:
     effective_apply = apply and not _dry_run_requested()
     selector = _selector_options(euid, machine_uuid, uid, record_type)
@@ -287,6 +292,8 @@ def scope_apply(
         raise typer.BadParameter(
             "scope-correct apply cannot run with global dry-run; use preview"
         )
+    if invocation_attribution() is None:
+        raise typer.BadParameter("root --attribution is required for writes")
     document = load_scope_document(plan)
     inputs = validate_request(document["request"])
     with _tapdb_connection_for_env(

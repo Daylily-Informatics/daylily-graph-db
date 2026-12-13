@@ -67,6 +67,179 @@ def create(session, name="qualification record"):
     )
 
 
+def _scope_fixture(db, tmp_path, relationship="derived_from"):
+    import json
+    from dataclasses import asdict
+
+    auth = tmp_path / "attribution.json"
+    auth.write_text(json.dumps(asdict(context("reviewer"))))
+    import yaml
+
+    tenant = str(uuid4())
+    cfg = yaml.safe_load(db["config_path"].read_text())
+    cfg["target"]["tenant_id"] = tenant
+    config = tmp_path / "tapdb-config.yaml"
+    config.write_text(yaml.safe_dump(cfg))
+    config.chmod(0o600)
+    with connection(db) as conn, conn.session_scope(commit=True) as s:
+        parent, child = create(s, "source"), create(s, "other source")
+        edge = InstanceFactory(TemplateManager(), domain_code="Z").link_instances(
+            s, parent, child, relationship
+        )
+        s.flush()
+        sources = [parent.euid, child.euid]
+        edge_key = edge.euid
+    request = {
+        "target": {
+            "database": db["database"],
+            "schema_name": db["schema_name"],
+            "owner_repo_name": "daylily-tapdb",
+            "domain_code": "Z",
+            "config_path": str(config),
+            "operator_user": db["operator_user"],
+        },
+        "actor": "reviewer",
+        "operation_id": str(uuid4()),
+        "reason": "Assign both native endpoints to the approved tenant",
+        "approval_ref": "local-review",
+        "migration_receipt_sha256": "a" * 64,
+        "tenant_authority_sha256": "b" * 64,
+        "tenant_id": tenant,
+        "source_euids": sources,
+        "allowed_templates": ["message/webhook/event/1.0/"],
+        "retire_lineage_euids": [],
+    }
+    return request, edge_key, config, auth
+
+
+def test_reviewed_scope_correction_binds_revision_and_replays_receipt(
+    db, tmp_path, monkeypatch
+):
+    from daylily_tapdb.services.scope_corrections import (
+        load_scope_document,
+        write_scope_document,
+    )
+
+    monkeypatch.setattr("daylily_tapdb.cli.objects._dry_run_requested", lambda: False)
+    request, _, config, auth = _scope_fixture(db, tmp_path)
+    inputs, preview = tmp_path / "request.json", tmp_path / "preview.json"
+    write_scope_document(str(inputs), request)
+    runner = CliRunner()
+
+    def invoke(command, path, *args):
+        result = runner.invoke(
+            app,
+            [
+                "--config",
+                str(config),
+                "--attribution",
+                str(auth),
+                "objects",
+                "scope-correct",
+                command,
+                *args,
+                "--receipt",
+                str(path),
+            ],
+        )
+        if result.exception:
+            raise result.exception
+        return load_scope_document(str(path))
+
+    plan = invoke("preview", preview, "--request", str(inputs))
+    assert len(plan["before"]["lineages"]) == 1
+    args = ["--plan", str(preview), "--expected-plan-sha256", plan["sha256"]]
+    assert invoke("status", tmp_path / "begin.json", *args)["status"] == "not_applied"
+    receipt = invoke("apply", tmp_path / "apply.json", *args)
+    assert receipt["status"] == "committed"
+    assert invoke("status", tmp_path / "status.json", *args) == receipt
+    assert invoke("apply", tmp_path / "retry.json", *args) == receipt
+
+
+def test_scope_retirement_requires_precise_tenant_and_complete_transition(db, tmp_path):
+    from datetime import UTC, datetime
+    from uuid import UUID
+
+    from daylily_tapdb.external_references import (
+        ExternalIdentifierTarget,
+        ExternalLinkSpec,
+        ExternalReferenceService,
+    )
+    from daylily_tapdb.models.instance import generic_instance
+    from daylily_tapdb.services.object_operations import (
+        ObjectSelector,
+        soft_delete_object,
+    )
+    from daylily_tapdb.services.scope_corrections import (
+        apply_scope_correction,
+        get_scope_correction_status,
+        preview_scope_correction,
+        scope_correction_transaction,
+    )
+
+    request, edge, config, _ = _scope_fixture(
+        db, tmp_path, "external_relation:identifies"
+    )
+    request["retire_lineage_euids"] = [edge]
+    tenant = UUID(request["tenant_id"])
+    with TAPDBConnection(
+        db_url=db["operator_dsn"],
+        db_user=db["operator_user"],
+        app_username="reviewer",
+        connection_role="operator",
+        domain_code="Z",
+        owner_repo_name="daylily-tapdb",
+        issuance_profile={"version": 1, "mode": "canonical"},
+        schema_name=db["schema_name"],
+        engine_type="local",
+        allow_global_rows=True,
+        tenant_id=tenant,
+        config_identity=str(config),
+        attribution=context("reviewer"),
+    ) as conn:
+        with conn.session_scope(commit=False) as s:
+            with pytest.raises(PermissionError, match="tenant"):
+                preview_scope_correction(s, {**request, "tenant_id": str(uuid4())})
+            plan = preview_scope_correction(s, request)
+            args = plan, plan["sha256"]
+            with pytest.raises(ValueError, match="requires native XRF"):
+                apply_scope_correction(s, *args)
+            with pytest.raises(RuntimeError, match="retirement was not completed"):
+                with scope_correction_transaction(s, *args):
+                    pass
+            assert get_scope_correction_status(s, *args)["status"] == "not_applied"
+        with (
+            conn.session_scope(commit=True) as s,
+            scope_correction_transaction(s, *args) as receipt,
+        ):
+            source = s.get(generic_instance, plan["before"]["sources"][0]["uid"])
+            target = ExternalIdentifierTarget(
+                "qualification", "order", str(uuid4()), "tenant", tenant
+            )
+            ExternalReferenceService(s).attach(
+                source,
+                ExternalLinkSpec(
+                    target, "identifies", "tapdb-test", datetime.now(UTC), "reviewed"
+                ),
+                expected_source_revision=source.record_revision,
+            )
+            soft_delete_object(
+                s,
+                ObjectSelector(euid=edge, record_type="lineage"),
+                actor=request["actor"],
+                dry_run=False,
+                expected_revision=plan["before"]["lineages"][0]["record_revision"] + 1,
+            )
+        with conn.session_scope(commit=False) as s:
+            assert (
+                get_scope_correction_status(s, *args)["receipt_euid"]
+                == receipt["receipt_euid"]
+            )
+            with pytest.raises(ValueError, match="already committed"):
+                with scope_correction_transaction(s, *args):
+                    pass
+
+
 def test_full_revision_and_attribution(db):
     with connection(db) as conn, conn.session_scope(commit=True) as s:
         obj = create(s)

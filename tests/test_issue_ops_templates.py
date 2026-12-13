@@ -1591,7 +1591,7 @@ def test_object_cli_commands_use_exact_selectors_and_dry_run_defaults(
     objects_cli.objects_get(**selector_args, include_deleted=True)
     objects_cli.objects_update(
         **selector_args,
-        set_values=["name=Run two", 'json_addl={"lane":2}'],
+        set_values=['name="Run two"', 'json_addl={"lane":2}'],
         attribution=None,
         expected_revision=1,
         apply=False,
@@ -1615,10 +1615,16 @@ def test_object_cli_commands_use_exact_selectors_and_dry_run_defaults(
     assert dict(calls)["update"]["dry_run"] is True
     assert dict(calls)["repair"]["dry_run"] is False
     assert dict(calls)["delete"]["dry_run"] is True
-    assert objects_cli._changes(["name=Run two", "bstatus=active"]) == {
+    assert objects_cli._changes(['name="Run two"', 'bstatus="active"']) == {
         "name": "Run two",
         "bstatus": "active",
     }
+    with pytest.raises(Exception, match="valid JSON"):
+        objects_cli._changes(["name=unquoted"])
+    with pytest.raises(Exception, match="repeats"):
+        objects_cli._changes(["name=null", "name=null"])
+    with pytest.raises(Exception, match="explicit"):
+        objects_cli._actor(" ")
     with pytest.raises(Exception, match="FIELD=JSON_VALUE"):
         objects_cli._changes(["missing-separator"])
     with pytest.raises(Exception, match="field may not be blank"):

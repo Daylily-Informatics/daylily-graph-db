@@ -6,6 +6,7 @@ import hashlib
 import json
 from collections import deque
 from datetime import datetime, timezone
+from graphlib import CycleError, TopologicalSorter
 from itertools import islice
 from typing import Any
 
@@ -631,28 +632,16 @@ def _v2_edge(lineage: Any, *, service_id: str) -> dict[str, Any]:
 
 def _assert_acyclic(nodes: list[dict[str, Any]], edges: list[dict[str, Any]]) -> None:
     node_ids = {str(node["data"]["id"]) for node in nodes}
-    adjacency: dict[str, list[str]] = {node_id: [] for node_id in node_ids}
+    graph: TopologicalSorter[str] = TopologicalSorter()
     for edge in edges:
         source = str(edge["data"]["source"])
         target = str(edge["data"]["target"])
-        if source in adjacency and target in node_ids:
-            adjacency[source].append(target)
-    visiting: set[str] = set()
-    visited: set[str] = set()
-
-    def visit(node_id: str) -> None:
-        if node_id in visiting:
-            raise DagV2GraphContractError("Cycle detected in persisted lineage")
-        if node_id in visited:
-            return
-        visiting.add(node_id)
-        for target in sorted(adjacency[node_id]):
-            visit(target)
-        visiting.remove(node_id)
-        visited.add(node_id)
-
-    for node_id in sorted(node_ids):
-        visit(node_id)
+        if source in node_ids and target in node_ids:
+            graph.add(target, source)
+    try:
+        graph.prepare()
+    except CycleError as exc:
+        raise DagV2GraphContractError("Cycle detected in persisted lineage") from exc
 
 
 def _project_graph_edges(nodes, lineages, service_id):
@@ -838,7 +827,6 @@ def build_graph_v2_payload(
         edges = _project_graph_edges(nodes, list(included_edges.values()), service_id)
         nodes, edges = prune_stopped_branches(nodes, edges, str(obj.euid))
         edges = retain_acyclic_edges(nodes, edges)
-        _assert_acyclic(nodes, edges)
         truncation_reason = "+".join(sorted(reasons)) if reasons else None
 
     boundary_warnings = _boundary_warnings(nodes)

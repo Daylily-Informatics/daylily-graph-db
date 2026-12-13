@@ -81,6 +81,14 @@ def test_request_binds_explicit_tenant_and_exact_source_without_inference():
         {"source_euids": ["M-AGX-ANG5"] * 2},
         {"tenant_authority_sha256": ""},
         {"scope_default": "global"},
+        {"operation_id": "upper case"},
+        {"reason": " "},
+        {"tenant_id": request()["tenant_id"].replace("-", "")},
+        {"target": {}},
+        {"target": {**request()["target"], "database": ""}},
+        {"target": {**request()["target"], "config_path": "operator.yaml"}},
+        {"allowed_templates": []},
+        {"allowed_templates": ["ordering/order/generic"]},
     ):
         with pytest.raises(ValueError):
             validate_request({**request(), **change})
@@ -116,6 +124,74 @@ def test_exact_plan_hash_cannot_be_reused_for_a_different_tenant():
     altered["request"]["tenant_id"] = "11111111-1111-1111-1111-111111111111"
     with pytest.raises(ValueError, match="checksum"):
         _validate_plan(altered, plan["sha256"])
+    with pytest.raises(ValueError, match="unsupported"):
+        _validate_plan({**plan, "contract": "unknown"}, plan["sha256"])
+
+
+def test_scope_protects_native_template_and_all_incident_endpoints():
+    for template in (
+        {"is_deleted": True},
+        {"tenant_id": request()["tenant_id"]},
+        {"instance_prefix": "OTHER"},
+        {"category": "actor"},
+    ):
+        before = inventory()
+        before["templates"][0].update(template)
+        with pytest.raises(ValueError, match="template"):
+            _validate_inventory(request(), before)
+    before = inventory()
+    before["sources"][0]["category"] = "actor"
+    with pytest.raises(ValueError, match="allowlist"):
+        _validate_inventory(request(), before)
+    # Retained lineage from the same closure receipt used above.
+    before = inventory()
+    edge = dict(
+        before["sources"][0],
+        euid="M-EDG-A9KV",
+        parent_instance_uid=1,
+        child_instance_uid=3,
+        relationship_type="derived_from",
+    )
+    before["lineages"] = [edge]
+    with pytest.raises(ValueError, match="endpoints"):
+        _validate_inventory(request(), before)
+    edge["tenant_id"] = request()["tenant_id"]
+    with pytest.raises(ValueError, match="native-global"):
+        _validate_inventory(request(), before)
+    edge["tenant_id"] = None
+    before["neighbors"] = [
+        {
+            "uid": 3,
+            "is_deleted": False,
+            "tenant_id": None,
+            "domain_code": "M",
+            "issuer_app_code": "atlas",
+        }
+    ]
+    with pytest.raises(ValueError, match="only reviewed"):
+        _validate_inventory(
+            {**request(), "retire_lineage_euids": [edge["euid"]]}, before
+        )
+
+
+def test_operator_document_rejects_missing_authority_or_unbounded_body(tmp_path):
+    from daylily_tapdb.services.scope_corrections import (
+        load_scope_document,
+        write_scope_document,
+    )
+
+    with pytest.raises(ValueError, match="absolute"):
+        load_scope_document("request.json")
+    with pytest.raises(ValueError, match="absolute"):
+        write_scope_document("plan.json", {})
+    path = tmp_path / "request.json"
+    path.write_text("[]")
+    with pytest.raises(ValueError, match="object"):
+        load_scope_document(str(path))
+    with path.open("w") as f:
+        f.truncate(4_000_001)
+    with pytest.raises(ValueError, match="bounded"):
+        load_scope_document(str(path))
 
 
 def test_single_tenant_global_read_scope_is_explicit_not_an_extra_tenant():
@@ -147,7 +223,9 @@ def test_migration_replaces_only_the_same_native_function_body():
         ]
 
     historical = (root / "schema/pre_adoption_10_1_11/rls.sql").read_text()
-    current = (root / "schema/migrations/20261213_150000_versioned_meridian_issuance.sql").read_text()
+    current = (
+        root / "schema/migrations/20261213_150000_versioned_meridian_issuance.sql"
+    ).read_text()
     assert body(historical) == body(upgrade)
     assert body(fresh) == body(current)
     assert "tapdb-allow-" not in upgrade

@@ -259,3 +259,17 @@ def test_service_allowlist_preserves_shared_lineage_without_widening_single_tena
     child.tenant_id, child.issuer_app_code = tenant_b, "other-owner"
     with pytest.raises(graph_payloads.DagV2GraphContractError, match="Cross-domain"):
         graph_payloads._validate_lineage_scope(root, lineage, child, scope)
+
+
+def test_deep_visible_chain_does_not_depend_on_python_recursion_limit():
+    import sys
+
+    count = sys.getrecursionlimit() + 1
+    nodes = [{"data": {"id": str(i)}} for i in range(count)]
+    edges = [
+        {"data": {"source": str(i), "target": str(i + 1)}} for i in range(count - 1)
+    ]
+    graph_payloads._assert_acyclic(nodes, edges)
+    edges.append({"data": {"source": str(count - 1), "target": "0"}})
+    with pytest.raises(graph_payloads.DagV2GraphContractError, match="Cycle"):
+        graph_payloads._assert_acyclic(nodes, edges)

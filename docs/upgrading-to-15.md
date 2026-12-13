@@ -110,6 +110,14 @@ database bindings can only change through the reviewed transition. The
 embedded Typer application exposes the configuration group as `config`.
 The installed command uses `db-config` because the CLI framework owns `config`.
 
+Supply `--actor` for object commands. An operating-system login no longer
+supplies the actor. For writes, also provide the root `--attribution` file.
+Each `objects update --set` accepts one field and one JSON value, for
+example `--set 'name="Reviewed"'`. Duplicate fields and unquoted strings fail.
+See [reviewed scope correction](reviewed_scope_correction.md) for the required
+operator tenant and revision, and [saved queries](saved_queries.md) for
+versioned DAG view selectors.
+
 ## Runtime ownership
 
 Keep one explicitly configured engine per target and credential policy.

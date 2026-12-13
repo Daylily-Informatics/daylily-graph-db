@@ -396,7 +396,9 @@ reach at least 90%. The scoped mypy targets are listed in `pyproject.toml`.
 The frozen-candidate PostgreSQL/Aurora acceptance must also verify the reviewed
 database ACL, `PUBLIC` and runtime `TEMP` revocations, any explicit operator
 `TEMP` preservation grant, and effective `TEMP=false` from a newly created
-runtime session. ## Documentation
+runtime session.
+
+## Documentation
 
 - [`docs/architecture.md`](docs/architecture.md): structural model and write path
 - [`docs/identity-and-scoping.md`](docs/identity-and-scoping.md): EUID, tenant,

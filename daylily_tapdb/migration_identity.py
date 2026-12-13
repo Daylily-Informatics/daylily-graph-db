@@ -832,18 +832,22 @@ def _verify_preservation(
     contracts_by_column = {contract.column: contract for contract in contracts.values()}
     # A STORED projection is defined by PostgreSQL's catalog expression and
     # the original source fields. The latter are compared for every row below.
-    for contract in contracts.values():
-        if contract.kind != "generated-endpoint":
+    for projection in contracts.values():
+        if projection.kind != "generated-endpoint":
             continue
-        table_name, column_name = contract.column.split(".", 1)
-        columns = postflight["identity_inventory"]["tables"].get(table_name, {}).get("columns", [])
+        table_name, column_name = projection.column.split(".", 1)
+        columns = (
+            postflight["identity_inventory"]["tables"]
+            .get(table_name, {})
+            .get("columns", [])
+        )
         if not any(
             column["name"] == column_name
             and is_lineage_endpoint_projection(table_name, column)
             for column in columns
         ):
             raise MigrationReceiptMismatchError(
-                f"missing or invalid stored endpoint projection {contract.column}"
+                f"missing or invalid stored endpoint projection {projection.column}"
             )
     immutable_columns = {
         f"{table_name}.{column}"
