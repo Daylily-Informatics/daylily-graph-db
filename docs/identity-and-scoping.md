@@ -51,7 +51,32 @@ database owner and tenant. See [the 15.0.0 upgrade guide](upgrading-to-15.md).
 ## Explicit issuance profiles
 
 Every config must declare `meta.issuance_profile`. There is no omitted-profile
-default. For version 1, select canonical allocation explicitly to retain TapDB's canonical
+default.
+
+### Version 2 and Meridian 2.0.0
+
+Use the [TapDB 15 operator procedure](upgrading-to-15.md#prepare-a-database)
+to bind a version 2 issuer. The reviewed plan exposes the effective role
+policy. Template, lineage and generic APP allocations are distinct. Instance
+rules match the most specific applicable coordinate in this order.
+
+1. `category/type/subtype`
+2. `category/type`
+3. `category`
+4. The explicit generic allocation
+
+If the selected rule uses a property, an unmapped value fails issuance.
+External references use the same rule selection. Stored templates keep
+their allocation evidence when a future role changes. An APP does not
+select an ORM class or confer access to the object.
+
+The transition can move a version 1 issuer to version 2 or change an
+existing version 2 profile. It rejects a downgrade to version 1. Keep
+the operator configuration on the old profile through plan and apply.
+
+### Version 1 and existing allocations
+
+For version 1, select canonical allocation explicitly to retain TapDB's canonical
 core prefixes and each application template's declared prefix:
 
 ```yaml
@@ -88,7 +113,7 @@ the externally visible EUID. Prefix availability and ownership must therefore
 be established before a second database starts issuing identities.
 
 `db-config init` requires `--issuance-profile-json`; `db-config update` accepts
-the same flag to replace the complete requested profile. The supported shapes
+the same flag to replace the complete requested profile. Examples for version 1
 are `{"version":1,"mode":"canonical"}`,
 `{"version":1,"mode":"canonical","template_prefix":"RGT"}`,
 `{"version":1,"mode":"single_prefix","prefix":"BG"}` and
@@ -157,12 +182,12 @@ granular prefixes require a separately authorized native profile change and
 new template versions/objects; they must never rewrite historical EUIDs or
 reassign an active prefix to another allocator.
 
-### Prospective template-prefix transition
+### Version 1 template-prefix transition
 
-For an existing `single_prefix` database, `db issuance-profile transition` is
-the explicit operator lifecycle. It supports only an unchanged base prefix
-with a newly selected, distinct template prefix; changing domain, owner or any
-other allocation role is outside this operation. Prefix availability and exact
+This example moves an existing version 1 `single_prefix` database to
+`template_split`. The base prefix stays unchanged and the new template
+prefix must be distinct. Domain, owner and other allocation roles stay
+fixed for this transition. Prefix availability and exact
 ownership must already be established through native registry/allocation
 controls. This command does not discover another allocator or borrow its
 sequence position.
