@@ -245,6 +245,7 @@ def test_every_documented_backup_config_path_actually_takes_effect(tmp_path) -> 
             {
                 "meta": {
                     "config_version": 4,
+                    "issuance_profile": {"version": 1, "mode": "canonical"},
                     "client_id": "docs",
                     "database_name": "check",
                     "owner_repo_name": "daylily-tapdb",
@@ -356,6 +357,7 @@ def test_a_flat_backup_key_does_not_silently_work(tmp_path) -> None:
             {
                 "meta": {
                     "config_version": 4,
+                    "issuance_profile": {"version": 1, "mode": "canonical"},
                     "client_id": "docs",
                     "database_name": "check",
                     "owner_repo_name": "daylily-tapdb",

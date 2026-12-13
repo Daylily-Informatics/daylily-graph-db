@@ -299,6 +299,7 @@ def pg_instance(tmp_path_factory, pytestconfig):
     cfg_data = {
         "meta": {
             "config_version": 4,
+            "issuance_profile": {"version": 1, "mode": "canonical"},
             "client_id": "testclient",
             "database_name": "testdb",
             "owner_repo_name": "daylily-tapdb",

@@ -125,6 +125,7 @@ def _config(tmp_path):
             {
                 "meta": {
                     "config_version": 4,
+                    "issuance_profile": {"version": 1, "mode": "canonical"},
                     "client_id": "example",
                     "database_name": "graph",
                     "owner_repo_name": "daylily-tapdb",

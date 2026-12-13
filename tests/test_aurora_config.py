@@ -97,6 +97,7 @@ def _write_config(tmp_path: Path, target: dict[str, object]) -> Path:
             {
                 "meta": {
                     "config_version": 4,
+                    "issuance_profile": {"version": 1, "mode": "canonical"},
                     "client_id": "clientx",
                     "database_name": "dbx",
                     "owner_repo_name": "daylily-tapdb",
