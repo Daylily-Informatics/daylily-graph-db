@@ -1,5 +1,7 @@
 """Resource-policy regressions without database deployment or migration."""
 
+import hashlib
+import json
 from copy import deepcopy
 from types import SimpleNamespace
 
@@ -28,15 +30,15 @@ def capture(monkeypatch):
     )
     monkeypatch.setattr(inv, "_metadata", lambda *a: deepcopy(table))
 
-    def run(values, limits, *, keyed=True, **options):
-        table["primary_key"] = ["id"] if keyed else []
+    def run(values, limits, *, keyed=True, key_columns=("id",), **options):
+        table["primary_key"] = list(key_columns) if keyed else []
 
         class Cursor:
             closed = False
 
             def __iter__(self):
                 for row in values:
-                    yield (inv.canonical_json(row),)
+                    yield (row if isinstance(row, str) else inv.canonical_json(row),)
 
             def close(self):
                 self.closed = True
@@ -128,8 +130,6 @@ def test_complete_capture_above_original_128mib_roundtrips(capture, tmp_path):
     assert inv.verify_identity_inventory(receipt, receipt)["ok"]
     path = tmp_path / "large-inventory.json"
     write_json_receipt(path, receipt)
-    import json
-
     with path.open() as handle:
         restored = json.load(handle)
     assert restored["sha256"] == receipt["sha256"]
@@ -208,6 +208,81 @@ def test_streamed_row_and_column_hashes_retain_canonical_json_types(capture):
             column: inv.content_hash(value) for column, value in values.items()
         }
         assert row["identity"] == {"id": values["id"], "category": "α"}
+
+
+def test_canonical_inventory_bytes_and_digests_match_the_wire_format(capture):
+    def digest(token):
+        return hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+    def canonical(value):
+        return json.dumps(
+            value,
+            sort_keys=True,
+            separators=(",", ":"),
+            ensure_ascii=False,
+            allow_nan=False,
+        )
+
+    # Preserve numeric scale and distinguish adjacent equal-looking JSON
+    # scalars, including the composite primary key in its declared order.
+    tokens = ("1.200", '"1.200"', "true", "1", "false", "0", "null")
+    raw = [
+        '{"id": ' + token + ', "category": "α", "é": [{"v": ' + token + "}]} "
+        for token in tokens
+    ]
+    _, run = capture(raw, {}, key_columns=("id", "category"))
+    inventory = run()
+    expected = {}
+    for token in tokens:
+        key = digest("[" + token + ',"α"]')
+        nested = '[{"v":' + token + "}]"
+        expected[key] = {
+            "sha256": digest('{"category":"α","id":' + token + ',"é":' + nested + "}"),
+            "count": 1,
+            "columns": {
+                "category": digest('"α"'),
+                "id": digest(token),
+                "é": digest(nested),
+            },
+            "identity": {"category": "α", "id": json.loads(token, parse_float=str)},
+        }
+    table = inventory["tables"]["history"]
+    assert table["rows"] == expected
+    assert table["content_sha256"] == digest(canonical(expected))
+    unsigned = {key: value for key, value in inventory.items() if key != "sha256"}
+    assert inventory["sha256"] == digest(canonical(unsigned))
+    contract = {"identity_inventory": inventory, "source_version": "15.0.0"}
+    assert inv.content_hash(contract) == digest(canonical(contract))
+    assert inventory["usage"] == {
+        "rows": len(tokens),
+        "largest_source_row_bytes": max(len(row.encode("utf-8")) for row in raw),
+        "evidence_bytes": sum(
+            len(key) + len(canonical(row).encode("utf-8"))
+            for key, row in expected.items()
+        ),
+    }
+
+
+def test_loaded_rows_share_repeated_text_but_remain_independent(capture):
+    _, run = capture(
+        [
+            {"id": index, "category": "retained category", "type": ["object"]}
+            for index in (1, 2)
+        ],
+        {},
+    )
+    inventory = run()
+    restored = inv.decode_identity_inventory(json.dumps(inventory, sort_keys=True))
+    assert restored == inventory
+    first, second = restored["tables"]["history"]["rows"].values()
+    assert first["columns"]["category"] is second["columns"]["category"]
+    assert first["identity"]["category"] is second["identity"]["category"]
+    first["identity"]["type"].append("edited")
+    assert second["identity"]["type"] == ["object"]
+    with pytest.raises(inv.IdentityInventoryError, match="checksum mismatch"):
+        inv.verify_identity_inventory(inventory, restored)
+    with pytest.raises(inv.IdentityInventoryError, match="checksum mismatch"):
+        inv.verify_identity_inventory(restored, restored)
 
 
 def test_default_inventory_limits_remain_unchanged(capture):

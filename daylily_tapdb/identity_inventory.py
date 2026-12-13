@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 from typing import Any
@@ -206,24 +206,59 @@ def quote_identifier(value: str) -> str:
     return '"' + value.replace('"', '""') + '"'
 
 
+_CANONICAL = json.JSONEncoder(
+    sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False
+)
+
+
 def canonical_json(value: Any) -> str:
-    return json.dumps(
-        value,
-        sort_keys=True,
-        separators=(",", ":"),
-        ensure_ascii=False,
-        allow_nan=False,
-    )
+    return _CANONICAL.encode(value)
+
+
+_INVENTORY_ROWS = ("tables", None, "rows", None)
+
+
+def _canonical_parts(value: Any, row_path: tuple[str | None, ...]) -> Iterator[str]:
+    """Use the standard accelerated encoder on one complete evidence row.
+
+    A path component of None selects each table or row. Only split the
+    containing objects, so the entire receipt is never a single string.
+    Other values retain JSONEncoder's streaming behavior and key handling.
+    """
+    if (
+        not row_path
+        or not isinstance(value, dict)
+        or not all(isinstance(key, str) for key in value)
+    ):
+        yield from _CANONICAL.iterencode(value)
+        return
+    child, remaining = row_path[0], row_path[1:]
+    yield "{"
+    for index, key in enumerate(sorted(value)):
+        yield ("," if index else "") + _CANONICAL.encode(key) + ":"
+        if child is not None and key != child:
+            yield from _CANONICAL.iterencode(value[key])
+        elif remaining:
+            yield from _canonical_parts(value[key], remaining)
+        else:
+            yield _CANONICAL.encode(value[key])
+    yield "}"
+
+
+def _stream_hash(value: Any, row_path: tuple[str | None, ...]) -> str:
+    digest = hashlib.sha256()
+    for chunk in _canonical_parts(value, row_path):
+        digest.update(chunk.encode("utf-8"))
+    return digest.hexdigest()
 
 
 def content_hash(value: Any) -> str:
-    digest = hashlib.sha256()
-    encoder = json.JSONEncoder(
-        sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False
-    )
-    for chunk in encoder.iterencode(value):
-        digest.update(chunk.encode("utf-8"))
-    return digest.hexdigest()
+    if isinstance(value, dict):
+        if "identity_inventory" in value:
+            return _stream_hash(value, ("identity_inventory", *_INVENTORY_ROWS))
+        if "tables" in value:
+            return _stream_hash(value, _INVENTORY_ROWS)
+    return _stream_hash(value, ())
 
 
 class _DecimalToken(str):
@@ -232,13 +267,21 @@ class _DecimalToken(str):
 
 def _evidence_json(value: Any) -> str:
     """Preserve PostgreSQL numeric text as a JSON number, including scale."""
+    if type(value) is str:
+        return _CANONICAL.encode(value)
+    if value is None:
+        return "null"
+    if type(value) is int:
+        return str(value)
+    if type(value) is bool:
+        return "true" if value else "false"
     if isinstance(value, _DecimalToken):
         return str(value)
     if isinstance(value, dict):
         return (
             "{"
             + ",".join(
-                canonical_json(key) + ":" + _evidence_json(value[key])
+                _CANONICAL.encode(key) + ":" + _evidence_json(value[key])
                 for key in sorted(value)
             )
             + "}"
@@ -252,51 +295,127 @@ def _evidence_hash(value: Any) -> str:
     return hashlib.sha256(_evidence_json(value).encode("utf-8")).hexdigest()
 
 
-class _TableRowEvidence:
-    """Hash each field once, sharing repeated evidence across adjacent rows.
+_COMPOSITE = object()
 
-    A full receipt retains every row. Reuse its column names and repeated
-    digest strings without building a second index of all observed values.
-    Only the preceding row's encoded fields are kept for comparison.
-    """
+
+class _TableRowEvidence:
+    """Keep only one table layout and the preceding row's field encodings."""
 
     def __init__(self) -> None:
-        self._labels: dict[str, tuple[str, bytes]] = {}
-        self._previous: dict[str, tuple[bytes, str]] = {}
+        self._names: tuple[str, ...] | None = None
+        self._layout: list[tuple[str, bytes, bool]] = []
+        self._fields: dict[str, tuple[Any, bytes, str]] = {}
+        self._fixed_bytes: int | None = None
 
-    def encode(self, values: dict[str, Any]) -> dict[str, Any]:
-        fields: dict[str, tuple[bytes, str]] = {}
+    def encode(self, values: dict[str, Any], *, decimal_tokens: bool) -> dict[str, Any]:
+        names = tuple(values)
+        if names != self._names:
+            self._names = names
+            self._layout = [
+                (
+                    name,
+                    (("," if index else "") + canonical_json(name) + ":").encode(
+                        "utf-8"
+                    ),
+                    name in _DISPLAY_IDENTITIES
+                    or name.endswith(("_uid", "_euid", "_uuid")),
+                )
+                for index, name in enumerate(sorted(names))
+            ]
+            self._fields.clear()
+            self._fixed_bytes = None
+
         columns: dict[str, str] = {}
         identity: dict[str, Any] = {}
         digest = hashlib.sha256(b"{")
-        for index, key in enumerate(sorted(values)):
-            if key not in self._labels:
-                self._labels[key] = (key, canonical_json(key).encode("utf-8") + b":")
-            column, label = self._labels[key]
-            value = values[key]
-            encoded = _evidence_json(value).encode("utf-8")
-            if index:
-                digest.update(b",")
+        for column, label, display in self._layout:
+            value = values[column]
+            previous = self._fields.get(column)
+            # JSON equality alone conflates true with 1 and exact decimal
+            # tokens with text. Never compare a nested structure that way.
+            if (
+                previous is not None
+                and type(value) is type(previous[0])
+                and value == previous[0]
+            ):
+                value, encoded, field_hash = previous
+            else:
+                if isinstance(value, (dict, list)):
+                    encoded = (
+                        _evidence_json(value)
+                        if decimal_tokens
+                        else canonical_json(value)
+                    ).encode("utf-8")
+                    # Retain bytes only for containers, never a second object
+                    # graph or a mutable alias in a later row's identity.
+                    scalar = _COMPOSITE
+                else:
+                    encoded = _evidence_json(value).encode("utf-8")
+                    scalar = value
+                field_hash = (
+                    previous[2]
+                    if previous is not None and previous[1] == encoded
+                    else hashlib.sha256(encoded).hexdigest()
+                )
+                self._fields[column] = (scalar, encoded, field_hash)
             digest.update(label)
             digest.update(encoded)
-            previous = self._previous.get(column)
-            if previous is not None and previous[0] == encoded:
-                fields[column] = previous
-            else:
-                fields[column] = (encoded, hashlib.sha256(encoded).hexdigest())
-            columns[column] = fields[column][1]
-            if column in _DISPLAY_IDENTITIES or column.endswith(
-                ("_uid", "_euid", "_uuid")
-            ):
+            columns[column] = field_hash
+            if display:
                 identity[column] = value
         digest.update(b"}")
-        self._previous = fields
         return {
             "sha256": digest.hexdigest(),
             "count": 1,
             "columns": columns,
             "identity": identity,
         }
+
+    def primary_key_hash(self, primary_key: list[str]) -> str:
+        # Match the original canonical array in declared key order, using
+        # the same numeric tokens and bytes already hashed for the columns.
+        digest = hashlib.sha256(b"[")
+        for index, key in enumerate(primary_key):
+            if index:
+                digest.update(b",")
+            digest.update(self._fields[key][1])
+        digest.update(b"]")
+        return digest.hexdigest()
+
+    def initial_row_bytes(self, row: dict[str, Any]) -> int:
+        # The count starts at one and all SHA-256 hex strings have the
+        # same encoded length. Only identity varies for a fixed layout.
+        # Derive the constant from actual JSON, including UTF-8 column names.
+        if self._fixed_bytes is None:
+            empty = canonical_json(dict(row, identity={})).encode("utf-8")
+            self._fixed_bytes = len(empty) - len(b"{}")
+        return self._fixed_bytes + len(canonical_json(row["identity"]).encode("utf-8"))
+
+
+def decode_identity_inventory(raw: str) -> dict[str, Any]:
+    """Share adjacent repeated strings in archived rows without a value index.
+
+    JSON already shares object keys. Column digests, domains, and other
+    scalar identity values often repeat across many rows as well.
+    """
+    previous: dict[str, Any] = {"columns": {}, "identity": {}}
+
+    def share(row: dict[str, Any]) -> dict[str, Any]:
+        nonlocal previous
+        if isinstance(row.get("columns"), dict) and isinstance(
+            row.get("identity"), dict
+        ):
+            for field in ("columns", "identity"):
+                last = previous[field]
+                current = row[field]
+                for name, value in current.items():
+                    if isinstance(value, str) and value == last.get(name):
+                        current[name] = last[name]
+            previous = row
+        return row
+
+    document: dict[str, Any] = json.loads(raw, object_hook=share)
+    return document
 
 
 def _evidence_versions(compact: bool) -> tuple[str, str]:
@@ -628,6 +747,14 @@ def _capture_identity_inventory(
     if version not in versions:
         raise IdentityInventoryError("Unsupported identity evidence version")
     legacy = version == versions[1]
+    decimal_tokens = False
+
+    def decimal_token(token: str) -> _DecimalToken:
+        nonlocal decimal_tokens
+        decimal_tokens = True
+        return _DecimalToken(token)
+
+    decoder = json.JSONDecoder(parse_float=str if legacy else decimal_token)
     explicit_limits = (
         mode is not None or limits is not None or "inventory_limits" in target
     )
@@ -695,7 +822,7 @@ def _capture_identity_inventory(
         )
         try:
             for (raw,) in cursor:
-                raw_bytes = len(raw.encode("utf-8"))
+                raw_bytes = len(raw) if raw.isascii() else len(raw.encode("utf-8"))
                 for limit_name, attempted in (
                     ("max_rows", total_rows + 1),
                     ("max_row_bytes", raw_bytes),
@@ -712,10 +839,11 @@ def _capture_identity_inventory(
                         )
                 total_rows += 1
                 largest_source_row_bytes = max(largest_source_row_bytes, raw_bytes)
-                values = json.loads(raw, parse_float=str if legacy else _DecimalToken)
-                row = evidence.encode(values)
+                decimal_tokens = False
+                values = decoder.decode(raw)
+                row = evidence.encode(values, decimal_tokens=decimal_tokens)
                 key = (
-                    _evidence_hash([values[column] for column in entry["primary_key"]])
+                    evidence.primary_key_hash(entry["primary_key"])
                     if entry["primary_key"]
                     else row["sha256"]
                 )
@@ -740,7 +868,7 @@ def _capture_identity_inventory(
                     rows[key]["count"] = previous + 1
                     continue
                 attempted_bytes = (
-                    receipt_bytes + len(canonical_json(row).encode("utf-8")) + len(key)
+                    receipt_bytes + evidence.initial_row_bytes(row) + len(key)
                 )
                 if attempted_bytes > policy.max_receipt_bytes:
                     raise InventoryLimitExceededError(
@@ -759,7 +887,7 @@ def _capture_identity_inventory(
         entry.update(
             rows=rows,
             row_count=sum(row["count"] for row in rows.values()),
-            content_sha256=content_hash(rows),
+            content_sha256=_stream_hash(rows, (None,)),
         )
         tables[name] = entry
     if mode is not None and "audit_log" not in tables:
@@ -1011,10 +1139,13 @@ def verify_identity_inventory(
         mode is not None
     ):
         raise IdentityInventoryError("Unsupported identity evidence version")
-    validate_receipt(before, version)
-    validate_receipt(after, version)
+    # A source contract validates a single inventory by passing it on both
+    # sides. Every distinct input must still pass its own integrity checks.
+    inventories = (before,) if before is after else (before, after)
+    for inventory in inventories:
+        validate_receipt(inventory, version)
     if mode is not None:
-        for inventory in (before, after):
+        for inventory in inventories:
             if "limits" not in inventory or "audit_log" not in inventory["tables"]:
                 raise IdentityInventoryError(
                     "Compact inventory lacks limits/audit evidence"
@@ -1035,7 +1166,7 @@ def verify_identity_inventory(
         raise IdentityInventoryError(
             "Inventory limits differ between compared receipts"
         )
-    for inventory in (before, after):
+    for inventory in inventories:
         if "limits" not in inventory:
             continue  # Original v1 receipt contract; no configurable limits metadata.
         policy = InventoryLimits.parse(inventory["limits"])

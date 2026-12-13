@@ -2328,12 +2328,12 @@ def _post_restore_checks(
     This is what the in-place rollback decision reads: any failure here means
     the previous schema is renamed back and the restored one discarded.
     """
-    import json
     import tempfile
 
     from daylily_tapdb.backup import postrestore
     from daylily_tapdb.backup.manifest import sha256_file
     from daylily_tapdb.backup.source_contract import IDENTITY_ASSET
+    from daylily_tapdb.identity_inventory import decode_identity_inventory
     from daylily_tapdb.runtime_principal import operator_connection
 
     storage = service.storage_for(settings)
@@ -2355,7 +2355,7 @@ def _post_restore_checks(
         )
         if sha256_file(path) != asset.sha256:
             raise BackupVerificationError("identity inventory asset checksum mismatch")
-        identity = json.loads(path.read_text(encoding="utf-8"))
+        identity = decode_identity_inventory(path.read_text(encoding="utf-8"))
     if identity.get("sha256") != manifest.source_contract.get(
         "identity_inventory_sha256"
     ):
