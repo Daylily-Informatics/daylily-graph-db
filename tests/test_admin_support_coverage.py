@@ -268,9 +268,10 @@ def test_auth_helpers_cover_disabled_and_shared_auth(monkeypatch):
         "role": "user",
         "actor_issuer": None,
         "actor_subject": None,
+        "tenant_id": None,
+        "require_password_change": False,
     }
 
-    monkeypatch.setattr(auth_mod, "_shared_auth_enabled", lambda: True)
     monkeypatch.setattr(
         auth_mod,
         "_extract_bloom_user",
@@ -291,14 +292,15 @@ def test_auth_helpers_cover_disabled_and_shared_auth(monkeypatch):
         lambda email, *, role, attribution: {
             "uid": 42,
             "username": email,
+            "email": email,
             "role": role,
         },
     )
     request = SimpleNamespace(session={"cognito_challenge": "NEW_PASSWORD_REQUIRED"})
     user = auth_mod._resolve_shared_auth_user(request)
     assert user["uid"] == 42
-    assert request.session["user_uid"] == 42
-    assert "cognito_challenge" not in request.session
+    assert user["authentication_source"] == "host"
+    assert request.session == {}
 
 
 def test_auth_database_and_cognito_helpers_cover_error_paths(

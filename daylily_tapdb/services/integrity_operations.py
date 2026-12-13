@@ -5,7 +5,6 @@ from __future__ import annotations
 from dataclasses import asdict
 from datetime import datetime
 from typing import Any
-from uuid import UUID
 
 from daylily_tapdb.audit import query_audit_trail
 from daylily_tapdb.external_references import (
@@ -13,6 +12,7 @@ from daylily_tapdb.external_references import (
     ExternalLinkSpec,
     ExternalReferenceService,
     TapDBObjectTarget,
+    _tenant_uuid_from_json,
 )
 from daylily_tapdb.history import HistoryService
 from daylily_tapdb.services.object_operations import ObjectSelector, resolve_object
@@ -40,12 +40,12 @@ def target_from_payload(payload: dict[str, Any]):
     value = dict(payload)
     kind = value.pop("target_type")
     if kind == "tapdb_object":
-        if value.get("target_tenant_id") is not None:
-            value["target_tenant_id"] = UUID(value["target_tenant_id"])
+        value["target_tenant_id"] = _tenant_uuid_from_json(
+            value.get("target_tenant_id"), "target_tenant_id"
+        )
         return TapDBObjectTarget(**value)
     if kind == "opaque":
-        if value.get("tenant_id") is not None:
-            value["tenant_id"] = UUID(value["tenant_id"])
+        value["tenant_id"] = _tenant_uuid_from_json(value.get("tenant_id"), "tenant_id")
         return ExternalIdentifierTarget(**value)
     raise ValueError("target_type must be opaque or tapdb_object")
 
@@ -89,10 +89,10 @@ def execute_integrity_operation(
             if key in values:
                 values[key] = datetime.fromisoformat(values[key])
         if "cursor" in values:
-            values["cursor"] = (
-                datetime.fromisoformat(values["cursor"][0]),
-                int(values["cursor"][1]),
-            )
+            cursor = values["cursor"]
+            if not isinstance(cursor, (list, tuple)) or len(cursor) != 2:
+                raise ValueError("audit cursor requires a timestamp and audit UID")
+            values["cursor"] = (datetime.fromisoformat(cursor[0]), int(cursor[1]))
         return {"entries": [asdict(e) for e in query_audit_trail(session, **values)]}
     if operation in {"resolve", "register"}:
         return {

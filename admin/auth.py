@@ -128,7 +128,10 @@ def _extract_bloom_user(request: Request) -> Optional[dict]:
     if not raw_cookie:
         return None
 
-    signer = itsdangerous.TimestampSigner(_bloom_session_secret())
+    secret = _bloom_session_secret()
+    if not secret:
+        return None
+    signer = itsdangerous.TimestampSigner(secret)
     try:
         payload = signer.unsign(
             raw_cookie.encode("utf-8"), max_age=_bloom_session_max_age()
@@ -139,12 +142,14 @@ def _extract_bloom_user(request: Request) -> Optional[dict]:
     except Exception:
         return None
 
+    if not isinstance(data, dict):
+        return None
     user_data = data.get("user_data")
-    if not isinstance(user_data, dict):
+    if not isinstance(user_data, dict) or user_data.get("is_active", True) is not True:
         return None
 
-    email = str(user_data.get("email") or "").strip().lower()
-    if not email:
+    email = user_data.get("email")
+    if not isinstance(email, str) or not email.strip():
         return None
 
     role = str(user_data.get("role") or "user").strip().lower()
@@ -152,28 +157,36 @@ def _extract_bloom_user(request: Request) -> Optional[dict]:
         role = "user"
 
     return {
-        "email": email,
+        "email": email.strip().lower(),
         "role": role,
         "actor_issuer": user_data.get("actor_issuer"),
         "actor_subject": user_data.get("actor_subject"),
+        "tenant_id": user_data.get("tenant_id"),
+        "require_password_change": bool(user_data.get("require_password_change")),
     }
 
 
 def _resolve_shared_auth_user(request: Request) -> Optional[dict]:
-    """Resolve TAPDB user from Bloom session when shared auth is enabled."""
-    if not _shared_auth_enabled():
-        return None
+    """Project the signed shared identity for this request only."""
+    from daylily_tapdb.cli.db_config import get_db_config
 
+    _discard_native_session(request)
     bloom_user = _extract_bloom_user(request)
     if not bloom_user:
         return None
+
+    tenant = bloom_user.get("tenant_id")
+    if tenant is not None:
+        cfg = get_db_config()
+        allowed = (cfg.get("tenant_id"), *cfg.get("additional_tenant_ids", ()))
+        if not isinstance(tenant, str) or not tenant or tenant not in allowed:
+            raise HTTPException(403, "tapdb_gui_tenant_denied")
 
     email = bloom_user["email"]
     user = get_user_by_username(email)
     if not user:
         from uuid import uuid4
 
-        from daylily_tapdb.cli.db_config import get_db_config
         from daylily_tapdb.security_context import Attribution
 
         if not bloom_user.get("actor_issuer") or not bloom_user.get("actor_subject"):
@@ -194,12 +207,25 @@ def _resolve_shared_auth_user(request: Request) -> Optional[dict]:
             ),
         )
 
-    # The shared host owns authentication. Never promote its projection to a
-    # native login if a previous local session existed in this browser.
-    _discard_native_session(request)
-    request.session["user_uid"] = user["uid"]
-    request.session["cognito_username"] = email
-    return user
+    # A local account can restrict the signed role, never promote it. Keep
+    # host attribution explicit even when the local account has a native UID.
+    if (
+        user.get("is_active", True) is not True
+        or (user.get("email") or "").lower() != email
+    ):
+        return None
+    return {
+        **user,
+        "authentication_source": "host",
+        "actor_issuer": bloom_user.get("actor_issuer"),
+        "actor_subject": bloom_user.get("actor_subject"),
+        "tenant_id": tenant,
+        "role": "admin" if user["role"] == bloom_user["role"] == "admin" else "user",
+        "require_password_change": bool(
+            user.get("require_password_change")
+            or bloom_user.get("require_password_change")
+        ),
+    }
 
 
 def _tapdb_base_path(request: Request) -> str:
@@ -376,16 +402,15 @@ def update_last_login(user_uid: int | str) -> None:
 
 async def get_current_user(request: Request) -> Optional[dict]:
     """Get current user from session."""
-    host_user = normalize_host_user(request.scope.get("tapdb_host_user"))
-    if host_user:
-        return host_user if host_user["is_active"] else None
+    if request.scope.get("tapdb_host_user") is not None:
+        host_user = normalize_host_user(request.scope["tapdb_host_user"])
+        return host_user if host_user and host_user["is_active"] else None
 
     if _auth_disabled():
         return _disabled_auth_user()
 
-    shared_user = _resolve_shared_auth_user(request)
-    if shared_user:
-        return shared_user
+    if _shared_auth_enabled():
+        return _resolve_shared_auth_user(request)
 
     user_uid = request.session.get("user_uid")
     if not user_uid or not native_session_matches(request):

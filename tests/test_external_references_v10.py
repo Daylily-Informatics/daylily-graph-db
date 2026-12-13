@@ -861,10 +861,11 @@ def test_persisted_reference_contract_rejects_drift_and_projects_descriptors(
     extra_field.json_addl["properties"]["legacy"] = True
     with pytest.raises(ExternalReferenceContractError, match="canonical fields"):
         external_references._target_from_reference(extra_field)
-    bad_uuid = _reference_row(tapdb_target)
-    bad_uuid.json_addl["properties"]["target_tenant_id"] = "not-a-uuid"
-    with pytest.raises(ExternalReferenceContractError, match="canonical UUID"):
-        external_references._target_from_reference(bad_uuid)
+    for invalid_tenant in ("not-a-uuid", "", False, 0, [], 1, True, tenant_id.hex):
+        bad_uuid = _reference_row(tapdb_target)
+        bad_uuid.json_addl["properties"]["target_tenant_id"] = invalid_tenant
+        with pytest.raises(ExternalReferenceContractError, match="canonical UUID"):
+            external_references._target_from_reference(bad_uuid)
     wrong_identity = _reference_row(tapdb_target)
     wrong_identity.identity_key = "wrong"
     with pytest.raises(ExternalReferenceContractError, match="identity_key"):

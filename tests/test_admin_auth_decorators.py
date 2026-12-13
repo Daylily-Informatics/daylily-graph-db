@@ -34,6 +34,7 @@ async def test_get_current_user_returns_disabled_auth_user(
 async def test_get_current_user_prefers_shared_auth(monkeypatch: pytest.MonkeyPatch):
     expected = {"uid": 22, "username": "shared@example.com", "role": "user"}
     monkeypatch.setattr(auth, "_auth_disabled", lambda: False)
+    monkeypatch.setattr(auth, "_shared_auth_enabled", lambda: True)
     monkeypatch.setattr(auth, "_resolve_shared_auth_user", lambda _request: expected)
 
     user = await auth.get_current_user(_request())
@@ -46,7 +47,7 @@ async def test_get_current_user_marks_password_change_requirement(
     monkeypatch: pytest.MonkeyPatch,
 ):
     monkeypatch.setattr(auth, "_auth_disabled", lambda: False)
-    monkeypatch.setattr(auth, "_resolve_shared_auth_user", lambda _request: None)
+    monkeypatch.setattr(auth, "_shared_auth_enabled", lambda: False)
     monkeypatch.setattr(
         auth,
         "get_user_by_uid",

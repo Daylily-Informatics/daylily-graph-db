@@ -76,13 +76,14 @@ def test_admin_auth_configuration_and_cookie_rejection_branches(monkeypatch):
     assert auth._disabled_auth_user()["role"] == "user"
 
 
-def test_admin_auth_shared_disabled_and_url_normalization(monkeypatch):
+@pytest.mark.anyio
+async def test_admin_auth_shared_disabled_and_url_normalization(monkeypatch):
+    monkeypatch.setattr(auth, "_auth_disabled", lambda: False)
     monkeypatch.setattr(auth, "_shared_auth_enabled", lambda: False)
-    assert auth._resolve_shared_auth_user(_request()) is None
-
+    assert await auth.get_current_user(_request()) is None
     monkeypatch.setattr(auth, "_shared_auth_enabled", lambda: True)
     monkeypatch.setattr(auth, "_extract_bloom_user", lambda _request: None)
-    assert auth._resolve_shared_auth_user(_request()) is None
+    assert await auth.get_current_user(_request()) is None
 
     request = _request(root_path="/tapdb/")
     assert auth._tapdb_base_path(request) == "/tapdb"
@@ -228,7 +229,7 @@ def test_admin_auth_cognito_account_outcomes(monkeypatch):
 async def test_admin_auth_current_user_and_admin_redirect_branches(monkeypatch):
     monkeypatch.setattr(auth, "normalize_host_user", lambda _value: None)
     monkeypatch.setattr(auth, "_auth_disabled", lambda: False)
-    monkeypatch.setattr(auth, "_resolve_shared_auth_user", lambda _request: None)
+    monkeypatch.setattr(auth, "_shared_auth_enabled", lambda: False)
     assert await auth.get_current_user(_request()) is None
 
     monkeypatch.setattr(auth, "native_session_target", lambda: "local")

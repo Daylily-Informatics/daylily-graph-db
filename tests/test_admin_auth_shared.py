@@ -51,6 +51,8 @@ def test_extract_bloom_user_parses_signed_cookie(monkeypatch: pytest.MonkeyPatch
         "role": "admin",
         "actor_issuer": "host",
         "actor_subject": "subject",
+        "tenant_id": None,
+        "require_password_change": False,
     }
 
 
@@ -94,11 +96,12 @@ def test_extract_bloom_user_invalid_role_defaults_to_user(
         "role": "user",
         "actor_issuer": None,
         "actor_subject": None,
+        "tenant_id": None,
+        "require_password_change": False,
     }
 
 
 def test_resolve_shared_auth_user_reuses_existing_user(monkeypatch: pytest.MonkeyPatch):
-    monkeypatch.setattr(auth, "_shared_auth_enabled", lambda: True)
     monkeypatch.setattr(
         auth,
         "_extract_bloom_user",
@@ -125,16 +128,13 @@ def test_resolve_shared_auth_user_reuses_existing_user(monkeypatch: pytest.Monke
 
     assert user is not None
     assert user["uid"] == 42
-    assert request.session["user_uid"] == 42
-    assert request.session["cognito_username"] == "admin@example.com"
-    assert "cognito_challenge" not in request.session
-    assert "cognito_challenge_session" not in request.session
+    assert user["authentication_source"] == "host"
+    assert request.session == {}
 
 
 def test_resolve_shared_auth_user_creates_missing_user(monkeypatch: pytest.MonkeyPatch):
     created = {}
 
-    monkeypatch.setattr(auth, "_shared_auth_enabled", lambda: True)
     monkeypatch.setattr(
         auth,
         "_extract_bloom_user",
@@ -167,14 +167,14 @@ def test_resolve_shared_auth_user_creates_missing_user(monkeypatch: pytest.Monke
 
     assert user is not None
     assert created == {"email": "new@example.com", "role": "user"}
-    assert request.session["user_uid"] == 77
-    assert request.session["cognito_username"] == "new@example.com"
+    assert user["uid"] == 77
+    assert user["actor_issuer"] == "host" and user["actor_subject"] == "subject"
+    assert request.session == {}
 
 
 def test_resolve_shared_auth_user_handles_create_error(
     monkeypatch: pytest.MonkeyPatch,
 ):
-    monkeypatch.setattr(auth, "_shared_auth_enabled", lambda: True)
     monkeypatch.setattr(
         auth,
         "_extract_bloom_user",
@@ -203,7 +203,6 @@ def test_resolve_shared_auth_user_handles_create_error(
 
 
 def test_shared_user_provisioning_requires_stable_actor(monkeypatch):
-    monkeypatch.setattr(auth, "_shared_auth_enabled", lambda: True)
     monkeypatch.setattr(
         auth,
         "_extract_bloom_user",
@@ -218,3 +217,82 @@ def test_shared_user_provisioning_requires_stable_actor(monkeypatch):
         auth._resolve_shared_auth_user(request)
     assert error.value.status_code == 503
     assert request.session == {}
+
+
+@pytest.mark.anyio
+async def test_shared_auth_is_exclusive_and_keeps_host_actor(monkeypatch):
+    from daylily_tapdb.gui.integrity import authenticated_attribution
+
+    settings = {"auth_mode": "shared_host", "shared_host_session_secret": "host-secret"}
+    monkeypatch.setattr(auth, "_admin_settings", lambda: settings)
+    monkeypatch.setattr(auth, "native_session_target", lambda: "same-target")
+    monkeypatch.setattr(
+        auth, "get_user_by_uid", lambda uid: pytest.fail("native lookup")
+    )
+    request = SimpleNamespace(scope={}, cookies={}, session={})
+    claims = {
+        "email": "shared@example.com",
+        "role": "user",
+        "actor_issuer": "host",
+        "actor_subject": "subject",
+    }
+
+    def sign(data):
+        request.cookies["session"] = _signed_bloom_cookie(
+            secret="host-secret", payload=data
+        )
+
+    for payload in (None, [], {}, {"user_data": {**claims, "is_active": False}}):
+        request.session.update(user_uid=12, tapdb_target="same-target", host_ui="dark")
+        if payload is not None:
+            sign(payload)
+        assert await auth.get_current_user(request) is None
+        assert request.session == {"host_ui": "dark"}
+
+    account = {"uid": 12, "role": "admin", "email": claims["email"], "is_active": True}
+    monkeypatch.setattr(auth, "get_user_by_username", lambda email: account)
+    sign({"user_data": claims})
+    user = await auth.get_current_user(request)
+    assert user["role"] == "user" and account["role"] == "admin"
+    conn = SimpleNamespace(_bundle=SimpleNamespace(cfg={"client_id": "tapdb-test"}))
+    actor = authenticated_attribution(user, conn)
+    assert actor.actor_issuer == "host" and actor.actor_subject == "subject"
+    sign({"user_data": {**claims, "actor_subject": None}})
+    with pytest.raises(ValueError, match="actor_issuer and actor_subject"):
+        authenticated_attribution(await auth.get_current_user(request), conn)
+    sign({"user_data": {**claims, "role": "admin"}})
+    account["role"] = "user"
+    assert (await auth.get_current_user(request))["role"] == "user"
+    account["email"] = "other@example.com"
+    assert await auth.get_current_user(request) is None
+    settings["shared_host_session_secret"] = ""
+    assert auth._extract_bloom_user(request) is None
+
+
+@pytest.mark.anyio
+async def test_shared_auth_checks_tenant_before_user_provisioning(monkeypatch):
+    from uuid import uuid4
+
+    tenant = str(uuid4())
+    claims = {"email": "shared@example.com", "role": "admin"}
+    monkeypatch.setattr(auth, "_admin_settings", lambda: {"auth_mode": "shared_host"})
+    monkeypatch.setattr(auth, "_extract_bloom_user", lambda request: claims)
+    monkeypatch.setattr(
+        "daylily_tapdb.cli.db_config.get_db_config", lambda: {"tenant_id": tenant}
+    )
+    lookups = []
+    account = {"uid": 5, "role": "admin", "email": claims["email"]}
+    monkeypatch.setattr(
+        auth, "get_user_by_username", lambda email: lookups.append(email) or account
+    )
+    request = SimpleNamespace(scope={}, session={})
+    for invalid in (str(uuid4()), "", 0):
+        claims["tenant_id"] = invalid
+        with pytest.raises(HTTPException) as denied:
+            await auth.get_current_user(request)
+        assert denied.value.status_code == 403
+    assert not lookups
+    claims["tenant_id"] = tenant
+    user = await auth.get_current_user(request)
+    assert user["tenant_id"] == tenant and user["role"] == "admin"
+    assert lookups == [claims["email"]]

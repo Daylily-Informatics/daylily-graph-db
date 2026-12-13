@@ -248,7 +248,7 @@ def test_native_signed_cookie_requires_same_target_before_resolving_local_uid(
     set_cli_context(config_path=cfg)
     monkeypatch.setattr(auth_routes, "update_last_login", lambda uid: None)
     monkeypatch.setattr(auth, "_auth_disabled", lambda: False)
-    monkeypatch.setattr(auth, "_resolve_shared_auth_user", lambda req: None)
+    monkeypatch.setattr(auth, "_shared_auth_enabled", lambda: False)
     lookups = []
 
     def resolve(uid):
@@ -292,7 +292,9 @@ def test_native_signed_cookie_requires_same_target_before_resolving_local_uid(
         assert lookups == [54]
 
 
-def test_native_cookie_audience_tracks_endpoint_identity_not_credential_refresh(tmp_path, monkeypatch):
+def test_native_cookie_audience_tracks_endpoint_identity_not_credential_refresh(
+    tmp_path, monkeypatch
+):
     from admin import auth
     from daylily_tapdb.cli import db_config
 

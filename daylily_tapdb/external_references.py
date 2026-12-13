@@ -446,6 +446,22 @@ def _target_name(target: ExternalTarget) -> str:
     return f"External identifier: {target.namespace}/{target.kind}"
 
 
+def _tenant_uuid_from_json(value: Any, field_name: str) -> uuid.UUID | None:
+    """Match the native object reference policy's exact JSON UUID or null."""
+    if value is None:
+        return None
+    message = f"{field_name} must be a canonical UUID or null"
+    if not isinstance(value, str):
+        raise ExternalReferenceContractError(message)
+    try:
+        tenant_id = uuid.UUID(value)
+    except ValueError as exc:
+        raise ExternalReferenceContractError(message) from exc
+    if str(tenant_id) != value:
+        raise ExternalReferenceContractError(message)
+    return tenant_id
+
+
 def _target_from_reference(reference: generic_instance) -> ExternalTarget:
     kind = _reference_kind(reference)
     properties = _json_properties(reference)
@@ -470,13 +486,9 @@ def _target_from_reference(reference: generic_instance) -> ExternalTarget:
             raise ExternalReferenceContractError(
                 "TapDB-object XRF properties must contain only canonical fields"
             )
-        target_tenant = properties.get("target_tenant_id")
-        try:
-            target_tenant_id = uuid.UUID(target_tenant) if target_tenant else None
-        except (TypeError, ValueError) as exc:
-            raise ExternalReferenceContractError(
-                "target_tenant_id must be a canonical UUID"
-            ) from exc
+        target_tenant_id = _tenant_uuid_from_json(
+            properties["target_tenant_id"], "target_tenant_id"
+        )
         service_id = _require_service_id(properties.get("target_service_id"))
         object_euid = properties["target_object_euid"]
         object_kind_value = properties.get("target_object_kind")

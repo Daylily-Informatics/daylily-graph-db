@@ -1239,9 +1239,7 @@ def _complete_native_identity_bindings(connection, cfg):
                 "owner": cfg["owner_repo_name"],
                 "prefix": prefix,
             }
-            for entity, prefix in profile_from_config(cfg)
-            .identity_prefixes()
-            .items()
+            for entity, prefix in profile_from_config(cfg).identity_prefixes().items()
         ],
     )
 
@@ -1538,7 +1536,9 @@ def test_governed_issuer_can_grant_and_revoke_only_the_canonical_user_projection
                 ).scalar_one()
 
         assert projection() is None
-        with pytest.raises(rp.RuntimePrincipalError, match="already in the requested state"):
+        with pytest.raises(
+            rp.RuntimePrincipalError, match="already in the requested state"
+        ):
             rp.set_runtime_identity_access(cfg, **{**identity, "enabled": False})
         plan = rp.set_runtime_identity_access(cfg, **identity)
         assert plan["identity"]["issuer_app_code"] == "daylily-tapdb"
@@ -1581,8 +1581,12 @@ def test_governed_issuer_can_grant_and_revoke_only_the_canonical_user_projection
         with rp.operator_connection(cfg) as connection:
             apply_transaction_context(
                 connection,
-                replace(_context(cfg), owner_repo_name="daylily-tapdb",
-                        tenant_id=None, allow_global_rows=True),
+                replace(
+                    _context(cfg),
+                    owner_repo_name="daylily-tapdb",
+                    tenant_id=None,
+                    allow_global_rows=True,
+                ),
                 assert_runtime_role=False,
             )
             connection.execute(
@@ -1632,7 +1636,9 @@ def test_governed_reference_writer_upgrade_requires_explicit_revocation(
         rp.set_object_reference_access(cfg, **{**old, "reason": "changed"}, apply=True)
     applied = rp.set_object_reference_access(cfg, **old, apply=True)
     assert rp.set_object_reference_access(cfg, **old, apply=True) == applied
-    with pytest.raises(rp.RuntimePrincipalError, match="applied object-reference receipt"):
+    with pytest.raises(
+        rp.RuntimePrincipalError, match="applied object-reference receipt"
+    ):
         rp.set_object_reference_access(cfg, **{**old, "reason": "changed"}, apply=True)
     with pytest.raises(rp.RuntimePrincipalError, match="Revoke"):
         rp.set_object_reference_access(cfg, **new)
@@ -1655,7 +1661,9 @@ def test_governed_reference_writer_upgrade_requires_explicit_revocation(
     }
     assert result["enabled"] is True
     (tmp_path / "new.result.json").write_text("{}")
-    with pytest.raises(rp.RuntimePrincipalError, match="existing object-reference result"):
+    with pytest.raises(
+        rp.RuntimePrincipalError, match="existing object-reference result"
+    ):
         rp.set_object_reference_access(cfg, **new, apply=True)
 
 
@@ -1930,10 +1938,16 @@ def test_historical_template_and_reference_transitions_keep_independent_grants(
     owner = cfg["owner_repo_name"]
     names = set(profile_from_config(cfg).identity_prefixes().values()) | {"TA", "XC"}
     domains.write_text(json.dumps({"domains": {"Z": {"name": "local"}}}))
-    grants.write_text(json.dumps({
-        "version": "0.4.8",
-        "ownership": {"Z": {prefix: {"issuer_app_code": owner} for prefix in names}},
-    }))
+    grants.write_text(
+        json.dumps(
+            {
+                "version": "0.4.8",
+                "ownership": {
+                    "Z": {prefix: {"issuer_app_code": owner} for prefix in names}
+                },
+            }
+        )
+    )
     rp.bootstrap_runtime_principal(cfg, apply=True)
     _install_schema(cfg)
 
@@ -1951,7 +1965,9 @@ def test_historical_template_and_reference_transitions_keep_independent_grants(
         transition("template_prefix", "TA", attribution=None)
     with pytest.raises(IssuanceTransitionError, match="absolute"):
         transition("template_prefix", "TA", receipt_path=Path("relative.json"))
-    with pytest.raises(IssuanceTransitionError, match="Persisted native identity bindings"):
+    with pytest.raises(
+        IssuanceTransitionError, match="Persisted native identity bindings"
+    ):
         transition("template_prefix", "TA")
     with rp.operator_connection(cfg, isolation_level="REPEATABLE READ") as connection:
         _complete_native_identity_bindings(connection, cfg)
@@ -1979,11 +1995,13 @@ def test_historical_template_and_reference_transitions_keep_independent_grants(
     try:
         with engine.begin() as conn:
             apply_transaction_context(conn, _context(cfg))
-            assert conn.execute(text(
-                "SELECT tapdb_get_identity_prefix('generic_template'), "
-                "tapdb_issuance_policy()->>'external_reference_prefix', "
-                "has_sequence_privilege('ta_instance_seq', 'USAGE'), "
-                "has_sequence_privilege('xc_instance_seq', 'USAGE')"
-            )).one() == ("TA", "XC", True, True)
+            assert conn.execute(
+                text(
+                    "SELECT tapdb_get_identity_prefix('generic_template'), "
+                    "tapdb_issuance_policy()->>'external_reference_prefix', "
+                    "has_sequence_privilege('ta_instance_seq', 'USAGE'), "
+                    "has_sequence_privilege('xc_instance_seq', 'USAGE')"
+                )
+            ).one() == ("TA", "XC", True, True)
     finally:
         engine.dispose()

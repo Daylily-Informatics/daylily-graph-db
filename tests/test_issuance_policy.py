@@ -335,7 +335,9 @@ def test_explicit_profile_constructor_rejects_unvalidated_or_mixed_authority():
     with pytest.raises(ValueError, match="must not specify prefix"):
         IssuanceProfile(1, "canonical", prefix="PX")
     with pytest.raises(ValueError, match="explicit issuance profile and owner"):
-        install_engine_profile(object(), IssuanceProfile(1, "canonical"), owner_repo_name="")
+        install_engine_profile(
+            object(), IssuanceProfile(1, "canonical"), owner_repo_name=""
+        )
 
 
 def test_existing_role_claims_cannot_be_delegated_or_made_grantable():
@@ -355,10 +357,15 @@ def test_existing_role_claims_cannot_be_delegated_or_made_grantable():
         "grantable": False,
     }
     for invalid in (
-        {"owner": "other"}, {"grantor": "other"}, {"privilege": "UPDATE"}, {"grantable": True}
+        {"owner": "other"},
+        {"grantor": "other"},
+        {"privilege": "UPDATE"},
+        {"grantable": True},
     ):
         conn.execute.return_value.mappings.return_value = [{**grant, **invalid}]
-        with pytest.raises(IssuanceTransitionError, match="Unexpected existing allocator grant"):
+        with pytest.raises(
+            IssuanceTransitionError, match="Unexpected existing allocator grant"
+        ):
             _displaced_runtime_grants(conn, scope, {"SA"})
 
 
@@ -372,20 +379,32 @@ def test_legacy_cli_claim_is_attributed_and_assigned_only_exports_cannot_be_modi
     domain.write_text(json.dumps({"domains": {"Z": {"name": "local"}}}))
     owner.write_text(json.dumps({"version": "0.4.8", "ownership": {"Z": {}}}))
     cfg = {
-        "domain_code": "Z", "owner_repo_name": "lab-owner",
+        "domain_code": "Z",
+        "owner_repo_name": "lab-owner",
         "issuance_profile": CANONICAL,
-        "domain_registry_path": str(domain), "prefix_ownership_registry_path": str(owner),
+        "domain_registry_path": str(domain),
+        "prefix_ownership_registry_path": str(owner),
     }
     successes, errors = [], []
     monkeypatch.setattr(commands, "get_db_config", lambda: cfg)
     monkeypatch.setattr(commands.ccyo_out, "emit_json", successes.append)
-    monkeypatch.setattr(commands.ccyo_out, "emit_error_json", lambda *args: errors.append(args))
+    monkeypatch.setattr(
+        commands.ccyo_out, "emit_error_json", lambda *args: errors.append(args)
+    )
     commands.claim_external_reference_prefix("XC")
-    assert successes == [{
-        "status": "assigned", "domain": "Z", "prefix": "XC",
-        "issuer_app_code": "lab-owner", "registry": str(owner), "actor": attributed_write.actor_subject,
-    }]
-    assert json.loads(owner.read_text())["ownership"]["Z"]["XC"] == {"issuer_app_code": "lab-owner"}
+    assert successes == [
+        {
+            "status": "assigned",
+            "domain": "Z",
+            "prefix": "XC",
+            "issuer_app_code": "lab-owner",
+            "registry": str(owner),
+            "actor": attributed_write.actor_subject,
+        }
+    ]
+    assert json.loads(owner.read_text())["ownership"]["Z"]["XC"] == {
+        "issuer_app_code": "lab-owner"
+    }
     owner.write_text(json.dumps({"version": "1", "ownership": {"Z": {}}}))
     with pytest.raises(ValueError, match="read-only"):
         claim_issuer_prefixes(cfg, ["XC"])
@@ -393,7 +412,9 @@ def test_legacy_cli_claim_is_attributed_and_assigned_only_exports_cannot_be_modi
     with pytest.raises(ValueError, match="explicit ownership mapping"):
         claim_issuer_prefixes(cfg, ["XC"])
     with pytest.raises(ValueError, match="absolute"):
-        claim_issuer_prefixes({**cfg, "prefix_ownership_registry_path": "relative.json"}, ["XC"])
+        claim_issuer_prefixes(
+            {**cfg, "prefix_ownership_registry_path": "relative.json"}, ["XC"]
+        )
     cfg = versioned_issuance_config
     with pytest.raises(SystemExit) as rejected:
         commands.claim_external_reference_prefix("XC")

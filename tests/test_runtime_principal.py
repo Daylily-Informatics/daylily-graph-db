@@ -1120,18 +1120,24 @@ def test_identity_authority_rejects_ambiguous_requests_before_access(
         ({"tenant_id": "00000000000000000000000000000001"}, "exact canonical UUID"),
     ],
 )
-def test_runtime_principal_preserves_explicit_finite_tenant_scope(cfg, override, message):
+def test_runtime_principal_preserves_explicit_finite_tenant_scope(
+    cfg, override, message
+):
     with pytest.raises(rp.RuntimePrincipalError, match=message):
         rp.build_runtime_principal_bootstrap_plan({**cfg, **override})
 
 
-def test_object_writer_grants_require_specific_tenant_and_explicit_enrollment(cfg, tmp_path, monkeypatch):
+def test_object_writer_grants_require_specific_tenant_and_explicit_enrollment(
+    cfg, tmp_path, monkeypatch
+):
     def unexpected(*args, **kwargs):
         pytest.fail("Invalid grant cannot acquire an operator connection")
 
     monkeypatch.setattr(rp, "operator_connection", unexpected)
     request = {
-        "enabled": True, "template_version": "3.0", "reason": "Enroll selected role",
+        "enabled": True,
+        "template_version": "3.0",
+        "reason": "Enroll selected role",
         "receipt_path": tmp_path / "enroll.json",
     }
     scoped = {**cfg, "allow_global_claims": False}

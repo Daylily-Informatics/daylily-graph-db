@@ -49,6 +49,14 @@ Preserve integer precision, using decimal text across transports with limited
 integer precision. Surface VERSION, CHARACTER, STRUCTURE, NONCANONICAL,
 RANGE and CHECK errors separately from lookup, denial and availability.
 
+Treat the check letter as a transcription aid. In historical v3 a swap of the
+last body symbol and the check can pass. With the hyphens fixed, the
+[2.0.0 checksum](https://github.com/lsmc-bio/meridian-euid/blob/2.0.1/SPEC.md)
+detects every swap of unequal letters through 24 printed bytes. At the
+25-byte maximum the first SITE letter and CHECK have equal weight and can
+trade places undetected. Always resolve the complete, unchanged text against
+the authorized owner. Never correct a scan by guessing a nearby key.
+
 ## Prepare a database
 
 1. Keep the explicit runtime and operator target configurations separate.
