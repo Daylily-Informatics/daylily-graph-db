@@ -10,13 +10,22 @@
     <tr><th>Prefix Registry</th><td>{{ governance.prefix_ownership_registry_path }}</td></tr>
     <tr><th>Public Registry</th><td>{{ governance.public_domain_registry_repository }}</td></tr>
     <tr><th>Public Registry Version</th><td>{{ governance.public_domain_registry_version }}</td></tr>
+    {% if governance.registry_revision %}<tr><th>Issuance registry revision</th><td>{{ governance.registry_revision }}</td></tr>{% endif %}
   </table>
   <form method="get" action="{{ tapdb_gui_url(request, '/admin/meridian') }}" class="toolbar">
+    <label>Declared EUID specification
+      <select name="spec_version">
+        <option value="">Select a contract</option>
+        {% for version in ['1.0.1', '2.0.0'] %}
+        <option value="{{ version }}" {% if spec_version == version %}selected{% endif %}>{{ version }}</option>
+        {% endfor %}
+      </select>
+    </label>
     <input name="euid" value="{{ euid }}" placeholder="EUID">
     <input name="prefix" value="{{ prefix }}" placeholder="prefix">
     <button type="submit">Validate</button>
   </form>
-  {% if euid %}<div class="notice {{ 'ok' if euid_valid else 'bad' }}">EUID valid for {{ governance.domain_code }}: {{ euid_valid }}</div>{% endif %}
+  {% if euid %}<div class="notice {{ 'ok' if euid_valid else 'bad' }}">EUID syntax {{ 'valid' if euid_valid else euid_error }}. This does not establish ownership.</div>{% endif %}
   {% if prefix_owner %}<div class="notice ok">Prefix owner: {{ prefix_owner }}</div>{% endif %}
   {% if prefix_error %}<div class="notice bad">{{ prefix_error }}</div>{% endif %}
 </section>

@@ -1,7 +1,6 @@
 """Resource-policy regressions without database deployment or migration."""
 
 from copy import deepcopy
-from dataclasses import asdict
 from types import SimpleNamespace
 
 import pytest
@@ -133,12 +132,30 @@ def test_receipt_policy_is_retained_and_conflicting_config_rejected(
     assert cli._resolve()[1]["inventory_limits"] == original["limits"]
 
 
-def test_selected_limits_preserve_default_v1_hash_contract(capture):
+def test_decimal_evidence_is_distinct_from_a_string_in_nested_json(capture):
+    _, numbers = capture([{"id": "one", "evidence": [1.25]}], None)
+    _, strings = capture([{"id": "one", "evidence": ["1.25"]}], None)
+    first, second = numbers(), strings()
+    assert first["schema_version"] == inv.INVENTORY_VERSION
+    assert (
+        first["tables"]["history"]["content_sha256"]
+        != second["tables"]["history"]["content_sha256"]
+    )
+    legacy = dict(first, schema_version=inv.LEGACY_INVENTORY_VERSION)
+    target = inv.with_inventory_limits(first["target"], legacy)
+    assert target["inventory_evidence_version"] == inv.LEGACY_INVENTORY_VERSION
+    with pytest.raises(inv.IdentityInventoryError, match="receipt format"):
+        inv.verify_identity_inventory(first, legacy)
+
+
+def test_default_inventory_limits_remain_unchanged(capture):
     _, run = capture([{"id": "one"}], None)
     receipt = run()
     assert "limits" not in receipt
     assert inv.with_inventory_limits(receipt["target"], receipt) == receipt["target"]
-    assert asdict(inv.InventoryLimits.parse()) == {
+    defaults = inv.InventoryLimits.parse()
+    assert defaults.max_audit_source_bytes == 16 * 1024**3
+    assert defaults.as_mapping() == {
         "max_rows": 250000,
         "max_row_bytes": 8388608,
         "max_receipt_bytes": 134217728,

@@ -15,8 +15,8 @@ Example::
     # Recursive traversal
     from daylily_tapdb.lineage import get_all_descendants, get_lineage_graph
 
-    descendants = get_all_descendants(session, "GT-00001-BXKQ7")
-    graph = get_lineage_graph(session, "GT-00001-BXKQ7", max_depth=3)
+    descendants = get_all_descendants(session, my_instance.euid)
+    graph = get_lineage_graph(session, my_instance.euid, max_depth=3)
 """
 
 from __future__ import annotations
@@ -170,22 +170,18 @@ class LineageGraph:
 
 
 _DESCENDANTS_SQL = """
-WITH RECURSIVE descendants AS (
-    SELECT gi.uid, gi.euid, gi.json_addl, gi.created_dt
-    FROM generic_instance gi
-    WHERE gi.euid = :root_euid
-
-    UNION ALL
-
-    SELECT child_gi.uid, child_gi.euid, child_gi.json_addl, child_gi.created_dt
-    FROM generic_instance_lineage gil
-    JOIN descendants d ON gil.parent_instance_uid = d.uid
-    JOIN generic_instance child_gi ON gil.child_instance_uid = child_gi.uid
-    WHERE NOT child_gi.is_deleted
+WITH RECURSIVE descendants(uid) AS (
+    SELECT uid FROM generic_instance WHERE euid = :root_euid AND NOT is_deleted
+    UNION
+    SELECT child.uid
+    FROM descendants d
+    JOIN generic_instance_lineage edge ON edge.parent_instance_uid = d.uid
+    JOIN generic_instance child ON child.uid = edge.child_instance_uid
+    WHERE NOT edge.is_deleted AND NOT child.is_deleted
 )
-SELECT d.uid, d.euid, d.json_addl
-FROM descendants d
-ORDER BY d.created_dt DESC
+SELECT obj.uid, obj.euid, obj.json_addl
+FROM descendants d JOIN generic_instance obj USING (uid)
+ORDER BY obj.created_dt DESC, obj.uid DESC
 LIMIT :max_rows
 """
 
@@ -196,7 +192,7 @@ def get_all_descendants(
     *,
     max_rows: int = 10000,
 ) -> list[DescendantRow]:
-    """Recursively walk child lineages and return all descendant instances.
+    """Return the active root and each reachable active child once, including cycles.
 
     Args:
         session: Active SQLAlchemy session.
@@ -221,37 +217,35 @@ def get_all_descendants(
 
 
 _GRAPH_SQL = """
-WITH RECURSIVE graph_data AS (
-    SELECT
-        gi.euid, gi.uid, gi.name, gi.type, gi.category, gi.subtype, gi.version,
-        0 AS depth,
-        NULL::text AS lineage_euid,
-        NULL::text AS lineage_parent_euid,
-        NULL::text AS lineage_child_euid,
-        NULL::text AS relationship_type
-    FROM generic_instance gi
-    WHERE gi.euid = :start_euid AND gi.is_deleted = FALSE
-
+WITH RECURSIVE walk(uid, depth) AS (
+    SELECT uid, 0 FROM generic_instance WHERE euid = :start_euid AND NOT is_deleted
     UNION
-
-    SELECT
-        gi.euid, gi.uid, gi.name, gi.type, gi.category, gi.subtype, gi.version,
-        gd.depth + 1,
-        gil.euid AS lineage_euid,
-        parent_inst.euid AS lineage_parent_euid,
-        child_inst.euid AS lineage_child_euid,
-        gil.relationship_type
-    FROM generic_instance_lineage gil
-    JOIN generic_instance gi
-        ON gi.uid = gil.child_instance_uid OR gi.uid = gil.parent_instance_uid
-    JOIN generic_instance parent_inst ON gil.parent_instance_uid = parent_inst.uid
-    JOIN generic_instance child_inst ON gil.child_instance_uid = child_inst.uid
-    JOIN graph_data gd
-        ON (gil.parent_instance_uid = gd.uid AND gi.uid = gil.child_instance_uid)
-        OR (gil.child_instance_uid = gd.uid AND gi.uid = gil.parent_instance_uid)
-    WHERE gi.is_deleted = FALSE AND gil.is_deleted = FALSE AND gd.depth < :max_depth
+    SELECT neighbor.uid, walk.depth + 1
+    FROM walk
+    JOIN generic_instance_lineage edge
+      ON (edge.parent_instance_uid = walk.uid OR edge.child_instance_uid = walk.uid)
+    JOIN generic_instance neighbor ON neighbor.uid = CASE
+      WHEN edge.parent_instance_uid = walk.uid THEN edge.child_instance_uid
+      ELSE edge.parent_instance_uid END
+    WHERE NOT edge.is_deleted AND NOT neighbor.is_deleted AND walk.depth < :max_depth
+), reached AS (
+    SELECT uid, min(depth) AS depth FROM walk GROUP BY uid
+), links AS (
+    SELECT edge.euid, edge.relationship_type, parent.euid AS parent_euid,
+           child.euid AS child_euid, edge.child_instance_uid
+    FROM generic_instance_lineage edge
+    JOIN reached p ON p.uid = edge.parent_instance_uid
+    JOIN reached c ON c.uid = edge.child_instance_uid
+    JOIN generic_instance parent ON parent.uid = p.uid
+    JOIN generic_instance child ON child.uid = c.uid
+    WHERE NOT edge.is_deleted AND least(p.depth, c.depth) < :max_depth
 )
-SELECT DISTINCT * FROM graph_data
+SELECT obj.euid, obj.uid, obj.name, obj.type, obj.category, obj.subtype, obj.version,
+       reached.depth, links.euid AS lineage_euid, links.parent_euid AS lineage_parent_euid,
+       links.child_euid AS lineage_child_euid, links.relationship_type
+FROM reached JOIN generic_instance obj USING (uid)
+LEFT JOIN links ON links.child_instance_uid = reached.uid
+ORDER BY reached.depth, obj.uid, links.euid
 """
 
 
@@ -280,14 +274,15 @@ def get_lineage_graph(
         .all()
     )
 
-    seen_euids: set[str] = set()
+    seen_uids: set[int] = set()
+    seen_edges: set[str] = set()
     nodes: list[GraphNode] = []
     edges: list[GraphEdge] = []
 
     for r in rows:
         euid = r["euid"]
-        if euid not in seen_euids:
-            seen_euids.add(euid)
+        if r["uid"] not in seen_uids:
+            seen_uids.add(r["uid"])
             nodes.append(
                 GraphNode(
                     euid=euid,
@@ -300,7 +295,8 @@ def get_lineage_graph(
                     depth=r["depth"],
                 )
             )
-        if r["lineage_euid"] is not None:
+        if r["lineage_euid"] is not None and r["lineage_euid"] not in seen_edges:
+            seen_edges.add(r["lineage_euid"])
             edges.append(
                 GraphEdge(
                     lineage_euid=r["lineage_euid"],

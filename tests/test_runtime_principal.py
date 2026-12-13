@@ -384,7 +384,7 @@ class CatalogConnection(Connection):
                 "force_rls": name != "_tapdb_migrations",
                 "acl": None,
             }
-            for i, name in enumerate(sorted(rp._WRITABLE | rp._READABLE | {rp._SCOPE}))
+            for i, name in enumerate(sorted(rp._WRITABLE | rp._READABLE | rp._PRIVATE))
         ] + [
             {
                 "oid": 200,
@@ -417,15 +417,32 @@ class CatalogConnection(Connection):
             if row["rls"]
             for name in (
                 ["tapdb_operator_access"]
-                if row["name"] == rp._SCOPE
+                if row["name"] in rp._PRIVATE
                 else ["tapdb_operator_access", row["name"] + "_scope_isolation"]
             )
         ]
+        for (relation, name), check in contract["insert_policies"].items():
+            self.policies.append(
+                {
+                    "relation": relation,
+                    "name": name,
+                    "command": "a",
+                    "permissive": True,
+                    "roles": "{0}",
+                    "using": None,
+                    "with_check": check,
+                }
+            )
         self.functions = [
             {
                 "oid": i + 300,
                 **expected,
-                "owner": cfg["operator_user"],
+                "owner": (
+                    rp.audit_writer_role(cfg["database"], cfg["schema_name"])
+                    if expected["name"] in {"record_insert", "record_update"}
+                    else cfg["operator_user"]
+                ),
+                "public_execute": False,
                 "acl": None,
                 "definition_hash": str(i),
             }
@@ -893,6 +910,12 @@ def test_operator_connection_pins_tls_profile_identity_and_isolation(
         return engine
 
     monkeypatch.setattr(rp, "create_engine", build)
+    listeners = {}
+    monkeypatch.setattr(
+        rp.event,
+        "listens_for",
+        lambda engine, name: lambda fn: listeners.setdefault(name, fn),
+    )
     monkeypatch.setattr(
         rp, "_credential", lambda *args, **kwargs: "unit-only-operator-credential"
     )
@@ -900,6 +923,10 @@ def test_operator_connection_pins_tls_profile_identity_and_isolation(
         pass
     url, options = captured[0]
     assert url.username == cfg["operator_user"] and url.database == cfg["database"]
+    assert url.password is None
+    params = {}
+    listeners["do_connect"](None, None, [], params)
+    assert params["password"] == "unit-only-operator-credential"
     assert url.query["sslmode"] == "verify-full"
     assert url.query["sslrootcert"] == str(cert)
     assert url.query["hostaddr"] == "127.0.0.1"

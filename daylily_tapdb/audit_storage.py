@@ -56,6 +56,16 @@ BEGIN
     ) IS NOT NULL THEN
         GRANT EXECUTE ON FUNCTION {ns}.tapdb_can_register_object_reference(jsonb) TO {role};
     END IF;
+    IF pg_catalog.to_regprocedure(
+        pg_catalog.format('%I.tapdb_issuance_policy()', {_literal(schema)})
+    ) IS NOT NULL THEN
+        GRANT EXECUTE ON FUNCTION
+            {ns}.tapdb_issuance_policy(),
+            {ns}.tapdb_policy_identity_prefix(text, jsonb),
+            {ns}.tapdb_profile_prefix(text, jsonb),
+            {ns}.meridian_generate_base23(text, text, bigint)
+        TO {role};
+    END IF;
 END;
 $audit_reference$;
 GRANT SELECT ON TABLE {ns}.generic_template, {ns}.tapdb_history_epoch, {ns}.tapdb_identity_prefix_config, {ns}.tapdb_issuance_profile TO {role};

@@ -146,7 +146,9 @@ def test_additive_xrf_version_preserves_history_and_public_paths(
                 "persisted target",
                 create_children=False,
             )
-            target = TapDBObjectTarget("remote-catalog", remote.euid)
+            target = TapDBObjectTarget(
+                "remote-catalog", remote.euid, target_euid_spec_version="1.0.1"
+            )
             spec = ExternalLinkSpec(
                 target,
                 "references",

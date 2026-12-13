@@ -28,11 +28,18 @@ RECOVERY_FAMILY_VERSION = "tapdb-recovery-family/v1"
 
 
 def _history(directory: Path) -> list[Receipt]:
+    return _journal_snapshot(directory)[0]
+
+
+def _journal_snapshot(directory: Path) -> tuple[list[Receipt], dict[str, Any] | None]:
     if not directory.is_absolute():
         raise BackupVerificationError("recovery receipts directory must be absolute")
-    receipts: list[Receipt] = read_receipts(directory)
-    head = read_head(directory)
-    paths = list(directory.glob("[0-9]*.json")) if directory.exists() else []
+    from daylily_tapdb.backup.receipts import journal_publication
+
+    with journal_publication(directory):
+        receipts: list[Receipt] = read_receipts(directory)
+        head = read_head(directory)
+        paths = list(directory.glob("[0-9]*.json")) if directory.exists() else []
     if len(paths) != len(receipts) or (receipts and not head):
         raise BackupVerificationError(
             "recovery receipt chain is unreadable or lacks its head"
@@ -45,7 +52,7 @@ def _history(directory: Path) -> list[Receipt]:
         )
     if receipts and head is not None and int(head["sequence"]) != receipts[-1].sequence:
         raise BackupVerificationError("recovery receipt head is stale")
-    return receipts
+    return receipts, head
 
 
 def _member_identity(value: Mapping[str, Any]) -> dict[str, Any]:
@@ -200,12 +207,7 @@ def recovery_family_state(
     intents: dict[str, Receipt] = {}
     pending: dict[str, str] = {}
     for root in family["receipts_dirs"]:
-        heads[root] = read_head(Path(root))
-        history = _history(Path(root))
-        if read_head(Path(root)) != heads[root]:
-            raise BackupVerificationError(
-                "recovery family journal changed during capture"
-            )
+        history, heads[root] = _journal_snapshot(Path(root))
         receipt_ids[root] = [receipt.receipt_id for receipt in history]
         for receipt in history:
             rows.append((root, receipt))
@@ -392,9 +394,9 @@ def recovery_family_state(
         (item["name"], item["value"], item["source"]): item for item in floors
     }
     for root in family["receipts_dirs"]:
-        final_history = _history(Path(root))
+        final_history, final_head = _journal_snapshot(Path(root))
         if (
-            read_head(Path(root)) != heads[root]
+            final_head != heads[root]
             or [receipt.receipt_id for receipt in final_history] != receipt_ids[root]
         ):
             raise BackupVerificationError(

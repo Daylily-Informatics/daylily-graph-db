@@ -411,6 +411,7 @@ def test_ensure_instance_prefix_sequence_delegates_and_grants(monkeypatch):
 
 def test_prepare_seed_templates_accepts_core_operational_templates(tmp_path: Path):
     import daylily_tapdb.templates.loader as m
+    from daylily_tapdb.issuance import IssuanceProfile
 
     core_dir = m.find_tapdb_core_config_dir()
     client_dir = tmp_path / "client"
@@ -432,6 +433,7 @@ def test_prepare_seed_templates_accepts_core_operational_templates(tmp_path: Pat
             },
         ],
         core_config_dir=core_dir,
+        issuance_profile=IssuanceProfile(version=1, mode="canonical"),
     )
 
     assert prepared[0]["instance_prefix"] == "SYS"
@@ -440,6 +442,7 @@ def test_prepare_seed_templates_accepts_core_operational_templates(tmp_path: Pat
 
 def test_prepare_seed_templates_rejects_client_reserved_prefix(tmp_path: Path):
     import daylily_tapdb.templates.loader as m
+    from daylily_tapdb.issuance import IssuanceProfile
 
     client_dir = tmp_path / "client"
     client_file = client_dir / "generic" / "client.json"
@@ -456,4 +459,5 @@ def test_prepare_seed_templates_rejects_client_reserved_prefix(tmp_path: Path):
                 }
             ],
             core_config_dir=tmp_path / "core",
+            issuance_profile=IssuanceProfile(version=1, mode="canonical"),
         )

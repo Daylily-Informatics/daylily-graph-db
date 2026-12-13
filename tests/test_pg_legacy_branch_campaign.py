@@ -6,7 +6,6 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-import typer
 
 from daylily_tapdb.cli import pg
 
@@ -211,7 +210,7 @@ def test_pg_legacy_branch_campaign_system_start_states(
         "_get_pg_service_cmd",
         lambda: ("unknown", [], [], Path("/definitely/missing/system.log")),
     )
-    with pytest.raises(typer.Exit):
+    with pytest.raises(SystemExit):
         pg.pg_start()
     assert output.contains("No system PostgreSQL service")
 
@@ -248,7 +247,7 @@ def test_pg_legacy_branch_campaign_system_start_process_outcomes(
 
     monkeypatch.setattr(pg.subprocess, "run", run)
     if raises:
-        with pytest.raises(typer.Exit):
+        with pytest.raises(SystemExit):
             pg.pg_start()
     else:
         pg.pg_start()
@@ -268,7 +267,7 @@ def test_pg_legacy_branch_campaign_system_stop_states(
         "_get_pg_service_cmd",
         lambda: ("unknown", [], [], Path("/definitely/missing/system.log")),
     )
-    with pytest.raises(typer.Exit):
+    with pytest.raises(SystemExit):
         pg.pg_stop()
     assert output.contains("No system PostgreSQL service")
 
@@ -304,7 +303,7 @@ def test_pg_legacy_branch_campaign_system_stop_process_outcomes(
 
     monkeypatch.setattr(pg.subprocess, "run", run)
     if raises:
-        with pytest.raises(typer.Exit):
+        with pytest.raises(SystemExit):
             pg.pg_stop()
     else:
         pg.pg_stop()
@@ -495,7 +494,7 @@ def test_pg_legacy_branch_campaign_init_missing_and_existing(
 ) -> None:
     paths = _patch_local_paths(monkeypatch, tmp_path)
     monkeypatch.setattr(pg.shutil, "which", lambda _name: None)
-    with pytest.raises(typer.Exit):
+    with pytest.raises(SystemExit):
         pg.pg_init(force=False)
     assert output.contains("initdb not found")
 
@@ -535,7 +534,7 @@ def test_pg_legacy_branch_campaign_init_process_outcomes(
 
     monkeypatch.setattr(pg.subprocess, "run", run)
     if raises:
-        with pytest.raises(typer.Exit):
+        with pytest.raises(SystemExit):
             pg.pg_init(force=True)
     else:
         pg.pg_init(force=True)
@@ -567,7 +566,7 @@ def test_pg_legacy_branch_campaign_start_local_preconditions(
         paths.data.mkdir(parents=True)
         (paths.data / "PG_VERSION").write_text("16", encoding="utf-8")
     monkeypatch.setattr(pg.shutil, "which", lambda _name: None)
-    with pytest.raises(typer.Exit):
+    with pytest.raises(SystemExit):
         pg.pg_start_local(port=port)
     assert output.contains(message)
 
@@ -586,7 +585,7 @@ def test_pg_legacy_branch_campaign_start_local_pid_and_port_conflict(
     (paths.data / "postmaster.pid").unlink()
     monkeypatch.setattr(pg, "_is_port_available", lambda _port: False)
     monkeypatch.setattr(pg, "_port_conflict_details", lambda port: f"conflict:{port}")
-    with pytest.raises(typer.Exit):
+    with pytest.raises(SystemExit):
         pg.pg_start_local(port=5544)
     assert output.contains("conflict:5544")
 
@@ -626,7 +625,7 @@ def test_pg_legacy_branch_campaign_start_local_failures(
             return effect
 
         monkeypatch.setattr(pg.subprocess, "run", run)
-    with pytest.raises(typer.Exit):
+    with pytest.raises(SystemExit):
         pg.pg_start_local(port=5544)
     assert output.contains(message)
 
@@ -668,7 +667,7 @@ def test_pg_legacy_branch_campaign_stop_local_preconditions(
 
     paths.data.mkdir(parents=True)
     monkeypatch.setattr(pg.shutil, "which", lambda _name: None)
-    with pytest.raises(typer.Exit):
+    with pytest.raises(SystemExit):
         pg.pg_stop_local()
     assert output.contains("pg_ctl not found")
 
@@ -703,7 +702,7 @@ def test_pg_legacy_branch_campaign_stop_local_process_outcomes(
 
     monkeypatch.setattr(pg.subprocess, "run", run)
     if raises:
-        with pytest.raises(typer.Exit):
+        with pytest.raises(SystemExit):
             pg.pg_stop_local()
     else:
         pg.pg_stop_local()

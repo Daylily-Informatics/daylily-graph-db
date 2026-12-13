@@ -451,6 +451,7 @@ def test_branch_campaign_lineage_direction_and_integrity_error(monkeypatch):
 def test_branch_campaign_meridian_payload_reports_prefix_error(monkeypatch):
     governance = SimpleNamespace(
         domain_code="A",
+        registry_revision="fixture-revision",
         public_domain_registry_repository="registry",
         public_domain_registry_version="1",
         public_domain_registry_index_url="https://registry.example/index.json",
@@ -463,19 +464,22 @@ def test_branch_campaign_meridian_payload_reports_prefix_error(monkeypatch):
         "get_db_config",
         lambda **_kwargs: {
             "domain_code": "A",
+            "issuance_profile": {"version": 2},
             "owner_repo_name": "owner",
             "domain_registry_path": "/registry.json",
             "prefix_ownership_registry_path": "/prefixes.json",
         },
     )
     monkeypatch.setattr(router.GovernanceContext, "load", lambda **_kwargs: governance)
-    monkeypatch.setattr(router, "validate_euid", lambda *_args, **_kwargs: True)
     payload = router._meridian_validation_payload(
         config_path="/config.yaml",
         euid="persisted-object",
         prefix="ABC",
+        spec_version="2.0.0",
     )
-    assert payload["euid_valid"] is True
+    assert payload["euid_valid"] is False
+    assert payload["euid_error"] == "CHARACTER"
+    assert payload["public_domain_registry"]["revision"] == "fixture-revision"
     assert payload["prefix_error"] == "unowned prefix"
 
 

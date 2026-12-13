@@ -10,7 +10,7 @@ from enum import Enum
 from typing import Any, Dict, Optional
 
 from pydantic import ValidationError
-from sqlalchemy import and_, select, text
+from sqlalchemy import and_, func, select, text
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session
 
@@ -52,6 +52,14 @@ def _instance_model_for_template(template: generic_template) -> type[generic_ins
             f"Unknown native instance polymorphic identity: {discriminator!r}"
         )
     return mapper.class_
+
+
+class SingletonRetiredError(RuntimeError):
+    """The lifetime singleton is retired. Its original identity is retained."""
+
+    def __init__(self, instance: generic_instance):
+        super().__init__("The singleton for this template and scope is retired")
+        self.instance = instance
 
 
 class IdentityClaimOutcome(str, Enum):
@@ -687,6 +695,7 @@ class InstanceFactory:
         query = session.query(generic_template).filter(
             generic_template.is_deleted.is_(False),
             generic_template.domain_code == self.domain_code,
+            generic_template.issuer_app_code == func.tapdb_current_owner_repo_name(),
         )
         if category != "*":
             query = query.filter(generic_template.category == category)
@@ -781,35 +790,84 @@ class InstanceFactory:
         name: str,
         properties: Optional[Dict[str, Any]] = None,
         create_children: bool = True,
+        *,
+        tenant_id: Optional[uuid.UUID] = None,
     ) -> generic_instance:
-        """Get or create the singleton instance for a singleton template.
+        """Claim one lifetime singleton in this template, owner and tenant scope.
 
-        Semantics (per Major): do not resurrect soft-deleted rows.
+        Retiring the singleton never releases its identity. On a concurrent
+        insert the unique index selects the winner and only that caller creates
+        children. The caller owns the transaction, including serialization retry.
         """
+        code = normalize_template_code_str(template_code)
         template = self.template_manager.get_template(
-            session, template_code, **self._scope_kwargs
+            session, code, **self._scope_kwargs
         )
         if template is None:
-            raise ValueError(f"Template not found: {template_code}")
+            raise ValueError(f"Template not found: {code}")
         if not bool(template.is_singleton):
-            raise ValueError(f"Template is not singleton: {template_code}")
+            raise ValueError(f"Template is not singleton: {code}")
+        _require_generic_template_write_allowed(template)
+        _require_active_postgresql_transaction(session)
+        if tenant_id is not None and not isinstance(tenant_id, uuid.UUID):
+            raise ValueError("tenant_id must be a UUID or None for a global singleton")
 
-        existing = (
-            session.query(generic_instance)
-            .filter(
-                generic_instance.template_uid == template.uid,
-                generic_instance.is_deleted.is_(False),
-            )
-            .order_by(generic_instance.created_dt.desc())
-            .first()
+        key = ["domain_code", "issuer_app_code", "template_uid"]
+        if tenant_id is not None:
+            key.append("tenant_id")
+        predicate = and_(
+            generic_instance.is_singleton == True,  # noqa: E712 - partial index predicate
+            generic_instance.tenant_id.is_(None)
+            if tenant_id is None
+            else generic_instance.tenant_id.is_not(None),
         )
+        lookup = (
+            select(generic_instance)
+            .where(
+                predicate,
+                generic_instance.domain_code == self.domain_code,
+                generic_instance.issuer_app_code
+                == func.tapdb_current_owner_repo_name(),
+                generic_instance.template_uid == template.uid,
+                generic_instance.tenant_id == tenant_id,
+            )
+            .execution_options(populate_existing=True)
+        )
+
+        def current() -> generic_instance | None:
+            row = session.execute(lookup).scalar_one_or_none()
+            if row is not None and row.is_deleted:
+                raise SingletonRetiredError(row)
+            return row
+
+        existing = current()
         if existing is not None:
             return existing
-
-        return self.create_instance(
-            session=session,
-            template_code=template_code,
-            name=name,
-            properties=properties,
-            create_children=create_children,
+        payload = self._build_json_addl(session, template, properties)
+        self._normalize_system_user_json_addl(template, payload)
+        model = _instance_model_for_template(template)
+        claim = (
+            pg_insert(generic_instance.__table__)
+            .values(
+                name=name,
+                tenant_id=tenant_id,
+                polymorphic_discriminator=model.__mapper__.polymorphic_identity,
+                category=template.category,
+                type=template.type,
+                subtype=template.subtype,
+                version=template.version,
+                template_uid=template.uid,
+                json_addl=payload,
+                bstatus=template.json_addl.get("default_status", "created"),
+                is_singleton=True,
+            )
+            .on_conflict_do_nothing(index_elements=key, index_where=predicate)
+            .returning(generic_instance.uid)
         )
+        inserted = session.execute(claim).scalar_one_or_none()
+        instance = current()
+        if instance is None:
+            raise RuntimeError("The singleton claim is not visible in this transaction")
+        if inserted is not None and create_children:
+            self._create_children(session, instance, template, 0, {code})
+        return instance

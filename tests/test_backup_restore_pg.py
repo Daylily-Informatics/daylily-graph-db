@@ -48,7 +48,7 @@ pytestmark = pytest.mark.skipif(
 
 
 @pytest.fixture(autouse=True)
-def _context(pg_instance, monkeypatch):
+def _context(pg_instance, monkeypatch, attributed_write):
     monkeypatch.setenv("HOME", str(pg_instance["base"]))
     clear_cli_context()
     set_cli_context(
@@ -64,6 +64,10 @@ def _context(pg_instance, monkeypatch):
 
 @pytest.fixture(scope="module")
 def _schema_applied(pg_instance):
+    return _install_backup_schema(pg_instance)
+
+
+def _install_backup_schema(pg_instance):
     config = str(pg_instance["config_path"])
     applied = runner.invoke(app, ["--config", config, "db", "schema", "apply"])
     assert applied.exit_code == 0, applied.output
@@ -75,7 +79,17 @@ def _schema_applied(pg_instance):
 
 
 @pytest.fixture
-def env(pg_instance, _schema_applied, tmp_path):
+def env(pg_instance, _schema_applied, tmp_path, request):
+    if "recovery_backup" in request.fixturenames:
+        from tests.postgres_fences import disposable_postgres_target
+
+        target = disposable_postgres_target(pg_instance, tmp_path)
+        set_cli_context(
+            client_id="testclient",
+            database_name="testdb",
+            config_path=target["config_path"],
+        )
+        _install_backup_schema(target)
     cfg = dict(get_db_config())
     settings = dict(get_backup_settings())
     settings["config_dir"] = str(tmp_path)

@@ -8,7 +8,7 @@ The short version is:
 - `uid` is the internal database primary key.
 - `euid` is the external Meridian identifier used for labels, URLs, and
   user-facing references.
-- `domain_code` is the required Meridian domain namespace.
+- `domain_code` is the required database scope. Allocation site is a separate profile field.
 - `issuer_app_code` is the persisted owner token column used by row-level scope.
   In TapDB 0.4.1 the value stored there is the repo-name ownership token.
 - `tenant_id` is the tenant UUID and is independent from Meridian identity.
@@ -36,38 +36,22 @@ These layers are used together:
 
 ## Meridian EUIDs
 
-TapDB uses `meridian-euid==1.0.0` for canonical Meridian formatting and
-checksum validation. New issuance uses the abstract grammar
-`DOMAIN-PREFIX-BODY-CHECKSUM` (three hyphens). Existing
-`DOMAIN-PREFIX-BODYCHECKSUM` (two hyphens) uses its original checksum and stays
-unchanged. Single-hyphen legacy strings and empty components fail.
+TapDB pins `meridian-euid==2.0.1`. The Python package implements wire
+specification `2.0.0`. A persisted key is opaque. Use the complete value
+returned by the owner. Do not trim, change case, derive rights from tokens,
+or infer the contract from hyphen count. A scoped historical binding selects
+the original 1.0.1 reader for the two established encodings. The new codec
+accepts only a declared 2.0.0 key. Missing provenance remains unresolved.
 
-The three-hyphen payload is `DOMAIN-PREFIX-BODY-`: each hyphen contributes zero
-and advances the MOD 32 weight. Syntax selects one algorithm; no retry with the
-other checksum occurs. The new SQL migration changes functions only, preserving
-stored identity and sequence positions. See [operator migrations](operator-migrations.md).
-
-When documentation needs an example, capture the value returned after the
-owning service persists the object:
-
-```text
-<persisted-euid>
-```
-
-Important rules:
-
-- Domain is required.
-- Prefix is required.
-- `:` forms and domainless forms are rejected.
-- EUIDs are opaque.
-- Do not infer object type, tenant, workflow state, or routing from the string.
-- Do not handcraft EUIDs.
-- Do not substitute UUIDs for EUIDs.
+For new issuance, profile version 2 requires canonical mode, explicit site,
+registry revision, role allocations, deployment environment and current
+holder authorization. The issuing application token is independent from the
+database owner and tenant. See [the 15.0.0 upgrade guide](upgrading-to-15.md).
 
 ## Explicit issuance profiles
 
 Every config must declare `meta.issuance_profile`. There is no omitted-profile
-default. Select canonical allocation explicitly to retain TapDB's canonical
+default. For version 1, select canonical allocation explicitly to retain TapDB's canonical
 core prefixes and each application template's declared prefix:
 
 ```yaml
@@ -251,14 +235,10 @@ The config metadata must include:
 There is no client-code-derived prefix behavior, no passive prefix inheritance,
 and no compatibility path for missing governance metadata.
 
-The public Meridian domain-code authority is
-[`lsmc-bio/meridian-registry`](https://github.com/lsmc-bio/meridian-registry).
-TapDB consumes it through `meridian-euid==1.0.0`, which pins public registry
-version `0.1.1` and exposes `meridian-euid domain-check ... --registry-index`.
-The configured `meta.domain_registry_path` is still a local runtime fixture used
-to assert that the selected deployment domain is registered for that runtime.
-The configured `meta.prefix_ownership_registry_path` remains the only prefix
-ownership input; `meridian-registry` does not centralize prefixes.
+For profile version 2, `meta.domain_registry_path` provides the local policy
+and `meta.prefix_ownership_registry_path` provides the assigned-only export.
+Both must come from the accepted registry revision. The configured scope
+and authenticated principal remain authoritative for data access.
 
 ### PostgreSQL Session Context
 

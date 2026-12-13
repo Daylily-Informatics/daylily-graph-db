@@ -23,7 +23,7 @@ from pydantic import (
 )
 from sqlalchemy import select
 
-from daylily_tapdb.euid import validate_euid
+from daylily_tapdb.euid import HISTORICAL_SPEC_VERSION, binding_spec_version, parse_euid
 from daylily_tapdb.factory import InstanceFactory
 from daylily_tapdb.models.instance import generic_instance
 from daylily_tapdb.models.lineage import generic_instance_lineage
@@ -80,12 +80,14 @@ class ViewElement(DefinitionModel):
     service_id: str = Field(min_length=1, pattern=r"^[a-z][a-z0-9_.-]*$")
     euid: str = Field(min_length=1)
 
-    @field_validator("euid")
-    @classmethod
-    def canonical_euid(cls, value: str) -> str:
-        if not validate_euid(value):
-            raise ValueError("presentation selectors require a canonical native EUID")
-        return value
+    # The original v2 element field was explicitly historical. A new
+    # projection supplies its declaration along with its owning service.
+    euid_spec_version: str = HISTORICAL_SPEC_VERSION
+
+    @model_validator(mode="after")
+    def canonical_euid(self):
+        parse_euid(self.euid, spec_version=self.euid_spec_version)
+        return self
 
 
 class ViewGroupOffset(DefinitionModel):
@@ -351,6 +353,7 @@ class SavedQueryService:
         obj = self.session.execute(stmt).scalar_one_or_none()
         if obj is None:
             raise LookupError(f"saved {kind} is not available in this tenant")
+        parse_euid(obj.euid, spec_version=binding_spec_version(obj.euid_spec_version))
         return obj
 
     @staticmethod
@@ -415,6 +418,7 @@ class SavedQueryService:
             "contract": "tapdb.saved-definition/v1",
             "kind": kind,
             "euid": obj.euid,
+            "euid_spec_version": binding_spec_version(obj.euid_spec_version),
             "record_revision": obj.record_revision,
             "tenant_id": str(obj.tenant_id),
             "name": obj.name,
@@ -427,6 +431,7 @@ class SavedQueryService:
             "relationships": [
                 {
                     "euid": edge.euid,
+                    "euid_spec_version": binding_spec_version(edge.euid_spec_version),
                     "record_revision": edge.record_revision,
                     "relationship_type": edge.relationship_type,
                     "parent_euid": edge.parent_instance.euid,

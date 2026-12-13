@@ -8,13 +8,15 @@ from collections import deque
 from datetime import datetime, timezone
 from typing import Any
 
-from sqlalchemy import or_
+from sqlalchemy import or_, tuple_
 from sqlalchemy.orm import joinedload, load_only, selectinload
 
+from daylily_tapdb.euid import binding_spec_version
 from daylily_tapdb.external_references import (
     OPAQUE_IDENTIFIER_TEMPLATE_CODE,
     TAPDB_OBJECT_TEMPLATE_CODE,
     ExternalReferenceContractError,
+    _canonical_xrf_filter,
     _is_xrf_coordinates,
     _project_outbound_external_references,
     _target_from_reference,
@@ -50,6 +52,8 @@ def _unsupported_reference_boundary(obj: Any) -> dict[str, str] | None:
             "version",
         )
     )
+    if _is_xrf_coordinates(obj):
+        return None
     for code in (TAPDB_OBJECT_TEMPLATE_CODE, OPAQUE_IDENTIFIER_TEMPLATE_CODE):
         current = tuple(code.rstrip("/").split("/"))
         if coordinates[:3] == current[:3] and coordinates[3] != current[3]:
@@ -116,64 +120,105 @@ class GraphLineageReader:
     def __init__(self, session: Any):
         self.session = session
         self.outgoing: dict[int, list[Any]] = {}
-        self.incoming: dict[int, list[Any]] = {}
+        self._pending: dict[int, list[Any]] = {}
+        self._more: set[int] = set()
+        self._retained: frozenset[int] | None = None
+
+    def restrict_to(self, objects: list[Any]) -> None:
+        """Once full, future pages need only edges between admitted nodes."""
+        if self._retained is None:
+            self._retained = frozenset(int(obj.uid) for obj in objects)
+
+    def _page(
+        self, uids: list[int], cursor: tuple[str, int] | None = None
+    ) -> list[Any]:
+        model = generic_instance_lineage
+        endpoint = generic_instance
+        endpoint_fields = [
+            endpoint.uid,
+            endpoint.euid,
+            endpoint.euid_spec_version,
+            endpoint.domain_code,
+            endpoint.issuer_app_code,
+            endpoint.tenant_id,
+            endpoint.is_deleted,
+            endpoint.category,
+            endpoint.type,
+            endpoint.subtype,
+            endpoint.version,
+        ]
+        key = model.euid.collate("C")
+        query = self.session.query(model).filter(
+            model.is_deleted.is_(False),
+            or_(
+                model.parent_instance_uid.in_(uids), model.child_instance_uid.in_(uids)
+            ),
+        )
+        if cursor is not None:
+            query = query.filter(tuple_(key, model.uid) > cursor)
+        if self._retained is not None:
+            query = query.filter(
+                model.parent_instance_uid.in_(self._retained),
+                model.child_instance_uid.in_(self._retained),
+            )
+        return list(
+            query.options(
+                load_only(
+                    model.uid,
+                    model.euid,
+                    model.euid_spec_version,
+                    model.parent_instance_uid,
+                    model.child_instance_uid,
+                    model.domain_code,
+                    model.issuer_app_code,
+                    model.tenant_id,
+                    model.is_deleted,
+                ),
+                joinedload(model.parent_instance).load_only(*endpoint_fields),
+                joinedload(model.child_instance).load_only(*endpoint_fields),
+            )
+            .order_by(key, model.uid)
+            .limit(self.batch_size)
+            .all()
+        )
 
     def prefetch(self, objects: list[Any]) -> None:
-        pending = sorted({int(obj.uid) for obj in objects} - self.outgoing.keys())
+        pending = sorted({int(obj.uid) for obj in objects} - self._pending.keys())
         for offset in range(0, len(pending), self.batch_size):
             uids = pending[offset : offset + self.batch_size]
+            page = self._page(uids)
             for uid in uids:
-                self.outgoing[uid] = []
-                self.incoming[uid] = []
-            model = generic_instance_lineage
-            endpoint = generic_instance
-            endpoint_fields = [
-                getattr(endpoint, name)
-                for name in (
-                    "uid",
-                    "euid",
-                    "domain_code",
-                    "issuer_app_code",
-                    "tenant_id",
-                    "is_deleted",
-                    "category",
-                    "type",
-                    "subtype",
-                    "version",
-                )
-            ]
-            rows = (
-                self.session.query(model)
-                .filter(
-                    model.is_deleted.is_(False),
-                    or_(
-                        model.parent_instance_uid.in_(uids),
-                        model.child_instance_uid.in_(uids),
-                    ),
-                )
-                .options(
-                    load_only(
-                        model.uid,
-                        model.euid,
-                        model.parent_instance_uid,
-                        model.child_instance_uid,
-                        model.domain_code,
-                        model.issuer_app_code,
-                        model.tenant_id,
-                        model.is_deleted,
-                    ),
-                    joinedload(model.parent_instance).load_only(*endpoint_fields),
-                    joinedload(model.child_instance).load_only(*endpoint_fields),
-                )
-                .order_by(model.euid)
-                .all()
-            )
+                self._pending[uid] = []
             selected = set(uids)
-            for row in rows:
-                if row.parent_instance_uid in selected:
-                    self.outgoing[row.parent_instance_uid].append(row)
-                if row.child_instance_uid in selected:
-                    self.incoming[row.child_instance_uid].append(row)
+            for edge in page:
+                for uid in selected.intersection(
+                    (edge.parent_instance_uid, edge.child_instance_uid)
+                ):
+                    self._pending[uid].append(edge)
+            if len(page) == self.batch_size:
+                # An endpoint may have no rows on the shared page. Resume
+                # that endpoint independently, including its first edge.
+                self._more.update(uids)
+
+    def neighbors(self, uid: int):
+        page = self._pending.pop(uid)
+        more = uid in self._more
+        self._more.discard(uid)
+        while True:
+            for row in page:
+                yield (
+                    row,
+                    (
+                        row.child_instance
+                        if row.parent_instance_uid == uid
+                        else row.parent_instance
+                    ),
+                )
+            if not more:
+                return
+            cursor = (page[-1].euid, page[-1].uid) if page else None
+            page = self._page([uid], cursor)
+            more = len(page) == self.batch_size
 
     def materialize(self, nodes: list[Any], edges: list[Any]) -> None:
         """Hydrate retained payloads without decoding every boundary neighbor.
@@ -185,12 +230,35 @@ class GraphLineageReader:
         """
         selected_nodes = {int(node.uid): node for node in nodes}
         selected_edges = {int(edge.uid): edge for edge in edges}
-        for node in nodes:
-            for edge in self.outgoing.get(int(node.uid), []):
+        # A boundary node can still have external references. Load exactly
+        # those typed assertions even if traversal stopped on the first page.
+        parents = [
+            int(node.uid) for node in nodes if not _unsupported_reference_boundary(node)
+        ]
+        self.outgoing = {int(node.uid): [] for node in nodes}
+        edge_model = generic_instance_lineage
+        for offset in range(0, len(parents), self.batch_size):
+            references = (
+                self.session.query(edge_model)
+                .filter(
+                    edge_model.parent_instance_uid.in_(
+                        parents[offset : offset + self.batch_size]
+                    ),
+                    edge_model.is_deleted.is_(False),
+                    edge_model.child_instance.has(
+                        _canonical_xrf_filter(generic_instance)
+                        & generic_instance.is_deleted.is_(False)
+                    ),
+                )
+                .options(joinedload(edge_model.child_instance))
+                .order_by(edge_model.euid, edge_model.uid)
+                .yield_per(self.batch_size)
+            )
+            for edge in references:
+                self.outgoing[int(edge.parent_instance_uid)].append(edge)
                 reference = edge.child_instance
-                if reference is not None and _is_xrf_coordinates(reference):
-                    selected_nodes[int(reference.uid)] = reference
-                    selected_edges[int(edge.uid)] = edge
+                selected_nodes[int(reference.uid)] = reference
+                selected_edges[int(edge.uid)] = edge
         for model, selected in (
             (generic_instance, selected_nodes),
             (generic_instance_lineage, selected_edges),
@@ -333,6 +401,7 @@ def _v2_node(
     data: dict[str, Any] = {
         "id": euid,
         "euid": euid,
+        "euid_spec_version": binding_spec_version(obj.euid_spec_version),
         "display_label": getattr(obj, "name", None) or euid,
         "service_id": service_id,
         "record_type": record_type,
@@ -507,6 +576,7 @@ def _v2_edge(lineage: Any, *, service_id: str) -> dict[str, Any]:
         "data": {
             "id": getattr(lineage, "euid", None),
             "euid": getattr(lineage, "euid", None),
+            "euid_spec_version": binding_spec_version(lineage.euid_spec_version),
             "source": parent_euid,
             "target": child_euid,
             "service_id": service_id,
@@ -641,7 +711,6 @@ def build_graph_v2_payload(
             # its old target fields or use it to reach another local/remote node.
             if _unsupported_reference_boundary(current):
                 continue
-            relations: list[tuple[Any, Any]] = []
             if lineage_reader is not None:
                 lineage_reader.prefetch(
                     [
@@ -655,19 +724,18 @@ def build_graph_v2_payload(
                         ),
                     ]
                 )
-                outgoing = lineage_reader.outgoing[int(current.uid)]
-                incoming = lineage_reader.incoming[int(current.uid)]
+                relations = lineage_reader.neighbors(int(current.uid))
             else:
                 outgoing = _active_related(getattr(current, "parent_of_lineages", None))
                 incoming = _active_related(getattr(current, "child_of_lineages", None))
-            for lineage in outgoing:
-                relations.append((lineage, getattr(lineage, "child_instance", None)))
-            for lineage in incoming:
-                relations.append((lineage, getattr(lineage, "parent_instance", None)))
-            for lineage, neighbor in sorted(
-                relations,
-                key=lambda pair: str(getattr(pair[0], "euid", "") or ""),
-            ):
+                relations = sorted(
+                    [(row, getattr(row, "child_instance", None)) for row in outgoing]
+                    + [
+                        (row, getattr(row, "parent_instance", None)) for row in incoming
+                    ],
+                    key=lambda pair: str(getattr(pair[0], "euid", "") or ""),
+                )
+            for lineage, neighbor in relations:
                 if neighbor is None:
                     # Do not expose the identity of an inaccessible endpoint.
                     traversal_issues.setdefault(current_euid, []).append(
@@ -684,6 +752,7 @@ def build_graph_v2_payload(
                     if neighbor_euid not in visited:
                         truncated = True
                         reasons.add("max_depth")
+                        break
                     continue
                 neighbor_euid = str(getattr(neighbor, "euid", "") or "")
                 if (
@@ -693,6 +762,10 @@ def build_graph_v2_payload(
                 ):
                     truncated = True
                     reasons.add("max_nodes")
+                    if lineage_reader is not None and lineage_reader._retained is None:
+                        lineage_reader.restrict_to(
+                            [*visited.values(), *(item for item, _ in queue)]
+                        )
                     continue
                 edge_euid = str(getattr(lineage, "euid", "") or "")
                 if not edge_euid:
@@ -708,7 +781,7 @@ def build_graph_v2_payload(
                 ):
                     truncated = True
                     reasons.add("max_edges")
-                    continue
+                    break
                 if edge_euid:
                     included_edges[edge_euid] = lineage
                 if neighbor_euid not in visited and neighbor_euid not in queued:

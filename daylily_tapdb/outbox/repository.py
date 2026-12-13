@@ -328,7 +328,8 @@ def _build_claim_select(
         q = q.where(outbox_event.issuer_app_code == issuer_app_code)
     return (
         q.options(selectinload(outbox_event.message))
-        .order_by(outbox_event.created_dt.asc())
+        .execution_options(populate_existing=True)
+        .order_by(outbox_event.created_dt.asc(), outbox_event.id.asc())
         .limit(batch_size)
         .with_for_update(skip_locked=True)
     )
@@ -385,14 +386,36 @@ def claim_events(
     return rows
 
 
+def _complete(
+    session: Session, row_id: int, claim_token: uuid.UUID, attempt_no: int, **values
+) -> bool:
+    """Compare and set under the row lock. False means this claim lost ownership."""
+    if claim_token is None or attempt_no < 1:
+        raise ValueError("a delivery requires its claim_token and positive attempt_no")
+    result = session.execute(
+        update(outbox_event)
+        .where(
+            outbox_event.id == row_id,
+            outbox_event.status == "delivering",
+            outbox_event.claim_token == claim_token,
+            outbox_event.attempt_count == attempt_no,
+        )
+        .values(last_attempt_dt=func.now(), **values)
+        .returning(outbox_event.id)
+    )
+    return result.scalar_one_or_none() is not None
+
+
 def mark_received(
     session: Session,
     row_id: int,
     *,
+    claim_token: uuid.UUID,
+    attempt_no: int,
     receipt_machine_uuid: uuid.UUID | None = None,
     receipt_status: str = "received",
-) -> None:
-    """Mark an outbox row received (receiver durably persisted the message)."""
+) -> bool:
+    """Record durable receipt if the worker still owns the claim."""
     values: dict = {
         "status": "received",
         "receipt_status": receipt_status,
@@ -400,19 +423,18 @@ def mark_received(
     }
     if receipt_machine_uuid is not None:
         values["receipt_machine_uuid"] = receipt_machine_uuid
-    session.execute(
-        update(outbox_event).where(outbox_event.id == row_id).values(**values)
-    )
-    session.flush()
+    return _complete(session, row_id, claim_token, attempt_no, **values)
 
 
 def mark_processed(
     session: Session,
     row_id: int,
     *,
+    claim_token: uuid.UUID,
+    attempt_no: int,
     receipt_machine_uuid: uuid.UUID | None = None,
-) -> None:
-    """Mark an outbox row processed (receiver completed business processing)."""
+) -> bool:
+    """Record completed processing if the worker still owns the claim."""
     values: dict = {
         "status": "processed",
         "receipt_status": "processed",
@@ -420,39 +442,48 @@ def mark_processed(
     }
     if receipt_machine_uuid is not None:
         values["receipt_machine_uuid"] = receipt_machine_uuid
-    session.execute(
-        update(outbox_event).where(outbox_event.id == row_id).values(**values)
+    return _complete(session, row_id, claim_token, attempt_no, **values)
+
+
+def mark_rejected(
+    session: Session,
+    row_id: int,
+    *,
+    claim_token: uuid.UUID,
+    attempt_no: int,
+    error: str = "",
+) -> bool:
+    """Record explicit receiver rejection for a current delivery."""
+    return _complete(
+        session,
+        row_id,
+        claim_token,
+        attempt_no,
+        status="rejected",
+        receipt_status="rejected",
+        rejected_dt=func.now(),
+        last_error=error[:10_000] or None,
     )
-    session.flush()
 
 
-def mark_rejected(session: Session, row_id: int, *, error: str = "") -> None:
-    """Mark an outbox row rejected (receiver explicitly rejected)."""
-    session.execute(
-        update(outbox_event)
-        .where(outbox_event.id == row_id)
-        .values(
-            status="rejected",
-            receipt_status="rejected",
-            rejected_dt=func.now(),
-            last_error=error[:10_000] if error else None,
-        )
+def mark_dead_letter(
+    session: Session,
+    row_id: int,
+    *,
+    claim_token: uuid.UUID,
+    attempt_no: int,
+    error: str = "",
+) -> bool:
+    """Stop retrying a terminal or exhausted current delivery."""
+    return _complete(
+        session,
+        row_id,
+        claim_token,
+        attempt_no,
+        status="dead_letter",
+        dead_letter_dt=func.now(),
+        last_error=error[:10_000] or None,
     )
-    session.flush()
-
-
-def mark_dead_letter(session: Session, row_id: int, *, error: str = "") -> None:
-    """Mark an outbox row as dead-lettered (retries exhausted)."""
-    session.execute(
-        update(outbox_event)
-        .where(outbox_event.id == row_id)
-        .values(
-            status="dead_letter",
-            dead_letter_dt=func.now(),
-            last_error=error[:10_000] if error else None,
-        )
-    )
-    session.flush()
 
 
 def requeue_dead_letter(
@@ -489,21 +520,21 @@ def mark_failed(
     session: Session,
     row_id: int,
     *,
+    claim_token: uuid.UUID,
+    attempt_no: int,
     error: str,
     next_attempt_at: datetime,
-) -> None:
-    """Mark an outbox row failed and schedule a retry."""
-    session.execute(
-        update(outbox_event)
-        .where(outbox_event.id == row_id)
-        .values(
-            status="failed",
-            last_error=error,
-            next_attempt_at=next_attempt_at,
-            last_attempt_dt=func.now(),
-        )
+) -> bool:
+    """Schedule another attempt only for the current delivery."""
+    return _complete(
+        session,
+        row_id,
+        claim_token,
+        attempt_no,
+        status="failed",
+        last_error=error[:10_000],
+        next_attempt_at=next_attempt_at,
     )
-    session.flush()
 
 
 def record_attempt(

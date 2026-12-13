@@ -149,9 +149,9 @@ class HistoryService:
         outer = []
         if uids is not None:
             params["uids"] = uids
-            outer.append(
-                "(json_addl->'after'->>'uid')::bigint = ANY(CAST(:uids AS bigint[]))"
-            )
+            # UID is immutable. Restrict the candidate set before ranking revisions.
+            # Endpoint state stays outside the rank so an old link cannot reappear.
+            selection += " AND rel_table_uid_fk = ANY(CAST(:uids AS bigint[]))"
         if endpoints is not None:
             params["endpoints"] = endpoints
             outer.append(

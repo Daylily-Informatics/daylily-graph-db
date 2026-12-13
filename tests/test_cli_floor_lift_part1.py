@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 from pathlib import Path
 from types import SimpleNamespace
@@ -155,11 +156,17 @@ def test_runtime_connection_sets_search_path_and_audit_username(
         pass
 
     assert ("commit", None) in events
-    settings = {
-        params["name"]: params["value"]
-        for event, params in events
-        if event == "execute" and isinstance(params, dict) and "name" in params
-    }
+    settings = dict(
+        json.loads(
+            next(
+                params["settings"]
+                for event, params in events
+                if event == "execute"
+                and isinstance(params, dict)
+                and "settings" in params
+            )
+        )
+    )
     assert settings["search_path"] == "tapdb_testdb"
     assert settings["session.current_domain_code"] == "Z"
     assert settings["session.current_owner_repo_name"] == "lsmc-atlas"

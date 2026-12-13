@@ -7,7 +7,6 @@ from types import SimpleNamespace
 import pytest
 
 import daylily_tapdb.backup.postrestore as postrestore
-import daylily_tapdb.euid as euid_mod
 import daylily_tapdb.schema_inventory as schema_inventory
 from daylily_tapdb.backup.service import STATUS_FAIL, STATUS_SKIP, STATUS_WARN
 from daylily_tapdb.identity_inventory import seal_receipt
@@ -96,17 +95,21 @@ def test_euid_checks_skip_and_report_validation_failures(
         postrestore.introspect, "euid_bearing_tables", lambda *_args: ["objects"]
     )
 
-    def _validate(value: str) -> bool:
-        if value == "raises":
-            raise ValueError("bad encoding")
-        return value == "valid"
-
-    monkeypatch.setattr(euid_mod, "validate_euid", _validate)
-    session = _Session([_Result(scalars=["valid", "invalid", "raises"])])
+    session = _Session(
+        [
+            _Result(
+                all_rows=[
+                    ("invalid", None),
+                    ("no contract", "unknown"),
+                    ("lowercase", "2.0.0"),
+                ]
+            )
+        ]
+    )
     result = postrestore.check_euid_format(session, "schema")
     assert result.status == STATUS_FAIL
     assert result.data["sampled"] == 3
-    assert result.data["invalid"] == ["invalid", "raises"]
+    assert result.data["invalid"] == ["invalid", "no contract", "lowercase"]
 
 
 def test_sequence_high_water_covers_missing_old_and_current_sequences(

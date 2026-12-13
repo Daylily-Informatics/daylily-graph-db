@@ -126,8 +126,9 @@ def reconcile(
     result: Path = typer.Option(...),
 ) -> None:
     try:
+        _cfg, target = _resolve()
         outcome = reconcile_run(
-            _read(plan), receipts_dir=receipts_dir, result_path=result
+            _read(plan), target=target, receipts_dir=receipts_dir, result_path=result
         )
     except Exception as exc:
         _fail(exc)

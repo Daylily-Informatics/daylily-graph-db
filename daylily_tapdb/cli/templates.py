@@ -54,7 +54,8 @@ def templates_export(
                 issuer_app_code=cfg["owner_repo_name"],
                 prefix_registry_path=cfg["prefix_ownership_registry_path"],
                 actor=effective_actor,
-                template_euid=euid.strip() or None,
+                issuance_profile=profile_from_config(cfg),
+                template_euid=euid or None,
             )
     _emit(receipt)
 

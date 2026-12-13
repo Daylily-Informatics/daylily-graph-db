@@ -1,4 +1,4 @@
-"""Release-level contracts that must hold for the TapDB 10.1 candidate."""
+"""Release-level contracts that must hold for the TapDB 15 candidate."""
 
 from __future__ import annotations
 
@@ -33,56 +33,15 @@ def _pyproject() -> dict:
         return tomllib.load(handle)
 
 
-def test_meridian_048_is_exact_and_uses_verified_artifacts() -> None:
-    project = _pyproject()
-    dependencies = project["project"]["dependencies"]
-    assert "meridian-euid==0.4.8" in dependencies
-    assert not any(
-        dependency.startswith("meridian-euid") and dependency != "meridian-euid==0.4.8"
-        for dependency in dependencies
-    )
+def test_meridian_dependency_and_wire_contract_are_distinct() -> None:
+    from meridian_euid import base23
 
-    lock = LOCK.read_text(encoding="utf-8")
-    assert 'name = "meridian-euid"\nversion = "0.4.8"' in lock
-    assert "c36e96b36c78da427b200bda7f76c23bd7db74dbe32b54a473134e2f1f61b946" in lock
-    assert "54a67bf831088f52c395119d2cacac9354a60c3a1b084817d9b1d90f718a4b3d" in lock
-
-
-def test_every_meridian_api_imported_by_tapdb_is_available_at_048() -> None:
-    from meridian_euid import (
-        MERIDIAN_REGISTRY_INDEX_URL,
-        MERIDIAN_REGISTRY_REPOSITORY,
-        MERIDIAN_REGISTRY_VERSION,
-        assert_registered_domain,
-        compute_check_character,
-        load_domain_registry,
-        load_domain_registry_metadata,
-        load_prefix_ownership_registry,
-        validate_issuer_app_code,
-        validate_registries_consistent,
-    )
-
-    assert importlib.metadata.version("meridian-euid") == "0.4.8"
-    assert all(
-        isinstance(value, str) and value
-        for value in (
-            MERIDIAN_REGISTRY_INDEX_URL,
-            MERIDIAN_REGISTRY_REPOSITORY,
-            MERIDIAN_REGISTRY_VERSION,
-        )
-    )
-    assert all(
-        callable(value)
-        for value in (
-            assert_registered_domain,
-            compute_check_character,
-            load_domain_registry,
-            load_domain_registry_metadata,
-            load_prefix_ownership_registry,
-            validate_issuer_app_code,
-            validate_registries_consistent,
-        )
-    )
+    requirements = _pyproject()["project"]["dependencies"]
+    assert [r for r in requirements if r.startswith("meridian-euid")] == [
+        "meridian-euid==2.0.1"
+    ]
+    assert importlib.metadata.version("meridian-euid") == "2.0.1"
+    assert base23.SPEC_VERSION == "2.0.0"
 
 
 def test_release_quality_configuration_is_strict() -> None:
@@ -96,7 +55,7 @@ def test_release_quality_configuration_is_strict() -> None:
     mypy = project["tool"]["mypy"]
     assert mypy["python_version"] == "3.12"
     assert mypy["follow_imports"] == "skip"
-    assert len(mypy["files"]) == 24
+    assert "daylily_tapdb/runtime_principal.py" in mypy["files"]
     assert project["project"]["urls"]["Repository"].endswith(
         "/Daylily-Informatics/daylily-tapdb.git"
     )
@@ -129,22 +88,15 @@ def test_consumer_and_service_readiness_guides_are_public_safe() -> None:
     assert "<persisted-euid>" in guide
     for text in (readme, directive, guide, readiness):
         assert "/Users/" not in text
-    assert "meridian-euid==0.4.8" in readme
+    assert "meridian-euid==2.0.1" in readme
     for text in (readme, directive):
         normalized = " ".join(text.split())
-        assert "TapDB 10.0.0 is the latest verified public release" in normalized
-        assert "TapDB 10.1.0" in normalized
-        assert "unreleased candidate" in normalized
         assert "PostgreSQL 16.13" in normalized
         assert "Aurora PostgreSQL 16.13" in normalized
 
 
 def test_service_readiness_requires_complete_explicit_recovery_evidence() -> None:
     readiness = (ROOT / "docs/service-readiness.md").read_text(encoding="utf-8")
-    handoff = (
-        ROOT / "docs/plans/20260910_tapdb_service_readiness_handoff.md"
-    ).read_text(encoding="utf-8")
-
     for required in (
         "Exact TapDB config",
         "Domain-code and prefix-ownership registries",
@@ -174,11 +126,6 @@ def test_service_readiness_requires_complete_explicit_recovery_evidence() -> Non
     )
     offsets = [readiness.index(label) for label in lifecycle]
     assert offsets == sorted(offsets)
-    assert "**Candidate only. Not released. Not independently accepted.**" in handoff
-    assert (
-        "The release is not complete while any required field is `PENDING`." in handoff
-    )
-    assert "Production changed: **no**" in handoff
 
 
 def test_active_guides_use_the_current_repository_identity() -> None:
@@ -209,8 +156,8 @@ def test_ci_runs_the_complete_release_matrix() -> None:
         "--cov-report=json:coverage.json",
         "verify_changed_coverage.py",
         "verify_wheel_assets.py",
-        "SETUPTOOLS_SCM_PRETEND_VERSION: '10.1.0'",
-        "verify_wheel_assets.py --expected-version 10.1.0",
+        "verify_wheel_assets.py --expected-version",
+        "python -m setuptools_scm",
         "python -m build",
         "python -m twine check dist/*",
         '"${wheels[0]}[gui]"',
@@ -223,6 +170,4 @@ def test_ci_runs_the_complete_release_matrix() -> None:
     assert "--deselect" not in workflow
     assert "PostgreSQL 17 full suite" not in workflow
     assert "postgresql-17 postgresql-client-17" not in workflow
-    assert "SETUPTOOLS_SCM_PRETEND_VERSION: '9.2.0'" not in workflow
-    assert "SETUPTOOLS_SCM_PRETEND_VERSION: '9.2.1'" not in workflow
-    assert "SETUPTOOLS_SCM_PRETEND_VERSION: '9.2.2'" not in workflow
+    assert "SETUPTOOLS_SCM_PRETEND_VERSION" not in workflow

@@ -54,9 +54,14 @@ def test_runtime_database_probe_rejects_ambient_libpq_and_tapdb_targeting(
 
 
 def test_v2_edge_projects_persisted_lineage_as_authoritative_provenance() -> None:
-    parent = SimpleNamespace(uid=1, euid="<persisted-parent-euid>")
-    child = SimpleNamespace(uid=2, euid="<persisted-child-euid>")
+    parent = SimpleNamespace(
+        euid_spec_version=None, uid=1, euid="<persisted-parent-euid>"
+    )
+    child = SimpleNamespace(
+        euid_spec_version=None, uid=2, euid="<persisted-child-euid>"
+    )
     lineage = SimpleNamespace(
+        euid_spec_version=None,
         uid=3,
         euid="<persisted-lineage-euid>",
         parent_instance=parent,
@@ -109,26 +114,27 @@ def test_named_adopter_path_uses_exact_v2_manifests_and_typed_xrf_lineage(
         is dag_v2.DagV2EligibilityReason.SERVICE_IDENTITY_MISMATCH
     )
 
-    real_validator = external_references.validate_euid
+    from daylily_tapdb.issuance import IssuanceProfile
+
     monkeypatch.setattr(
         external_references,
-        "validate_euid",
-        lambda value: (
-            (
-                isinstance(value, str)
-                and value.startswith("<persisted-")
-                and value.endswith("-euid>")
-            )
-            or real_validator(value)
-        ),
+        "parse_euid",
+        lambda value, *, spec_version: SimpleNamespace(canonical=value),
+    )
+    monkeypatch.setattr("sqlalchemy.orm.object_session", lambda row: None)
+    monkeypatch.setattr(
+        "daylily_tapdb.issuance.profile_for_session",
+        lambda session: IssuanceProfile(version=1, mode="canonical"),
     )
 
     def _typed_projection(source_service: str, target_service: str) -> dict:
         target = external_references.TapDBObjectTarget(
             target_service_id=target_service,
             target_object_euid=f"<persisted-{target_service}-object-euid>",
+            target_euid_spec_version="1.0.1",
         )
         reference = SimpleNamespace(
+            euid_spec_version=None,
             euid=f"<persisted-{source_service}-to-{target_service}-xrf-euid>",
             identity_key=target.identity_key,
             tenant_id=None,
@@ -136,9 +142,11 @@ def test_named_adopter_path_uses_exact_v2_manifests_and_typed_xrf_lineage(
             category="reference",
             type="external_identifier",
             subtype="tapdb_object",
-            version="1.0",
+            version="2.0",
             parent_template=SimpleNamespace(
-                **external_references._canonical_template_definition("tapdb_object"),
+                **external_references._canonical_template_definition(
+                    "tapdb_object", "2.0"
+                ),
                 domain_code="Z",
                 issuer_app_code=source_service,
             ),
@@ -154,6 +162,7 @@ def test_named_adopter_path_uses_exact_v2_manifests_and_typed_xrf_lineage(
             },
         )
         lineage = SimpleNamespace(
+            euid_spec_version=None,
             euid=f"<persisted-{source_service}-to-{target_service}-lineage-euid>",
             relationship_type="references",
             is_deleted=False,
@@ -207,7 +216,7 @@ def test_active_docs_state_identity_system_user_and_adopter_hard_cuts() -> None:
     assert "reference/external_identifier/tapdb_object/2.0" in templates
     assert "reference/external_identifier/opaque/1.0" in templates
     assert "Z-AGX-1AD" not in identity
-    assert "meridian-euid==0.4.8" in identity
+    assert "meridian-euid==2.0.1" in identity
     assert "`truncated`" in consumer
     assert "`truncation_reason`" in consumer
     assert "Kahlo remains the global visualization layer" in consumer

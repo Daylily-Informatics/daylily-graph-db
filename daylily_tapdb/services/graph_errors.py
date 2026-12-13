@@ -35,6 +35,7 @@ def stop_node(data: dict[str, Any], code: str) -> dict[str, Any]:
         for key in (
             "id",
             "euid",
+            "euid_spec_version",
             "global_id",
             "service_id",
             "record_type",

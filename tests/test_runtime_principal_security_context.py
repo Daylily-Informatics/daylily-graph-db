@@ -1,5 +1,6 @@
 """Fail-closed transaction inputs and purpose-specific operator authority."""
 
+import json
 from types import SimpleNamespace
 
 import pytest
@@ -56,14 +57,14 @@ def test_context_is_atomic_explicit_and_transaction_local():
         execute=lambda sql, params=None: calls.append((str(sql), params)),
     )
     apply_transaction_context(session, context())
-    settings = {params["name"]: params["value"] for _, params in calls if params}
+    assert len(calls) == 2
+    settings = dict(json.loads(calls[0][1]["settings"]))
     assert settings["session.current_config_identity"] == "/explicit path/target.yaml"
     assert settings["session.current_tenant_id"] == ""
     assert settings["session.additional_tenant_ids"] == "{}"
     assert settings["session.allow_global_rows"] == "false"
-    assert all(
-        "set_config(:name, :value, true)" in sql for sql, params in calls if params
-    )
+    assert "pg_catalog.set_config(setting->>0, setting->>1, true)" in calls[0][0]
+    assert "ORDER BY ordinal" in calls[0][0]
     assert calls[-1][0] == "SELECT tapdb_assert_runtime_role()"
     calls.clear()
     apply_transaction_context(

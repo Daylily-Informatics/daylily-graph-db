@@ -1,0 +1,150 @@
+# Upgrading to TapDB 15
+
+TapDB 15.0.0 is a breaking Python and operator release for Python 3.12 or newer.
+It requires `meridian-euid==2.0.1`. That package implements specification
+`2.0.0`. Neither number is a registry revision. Installing the package alone
+leaves the database, allocation policy and every persisted identifier unchanged.
+
+## Select the contract before decoding
+
+```mermaid
+flowchart LR
+  A[Exact input] --> B{Authorized binding}
+  B -->|Historical row| C[Original 1.0.1 reader]
+  B -->|Declared 2.0.0| D[Meridian Base23]
+  B -->|Unavailable or ambiguous| E[Unresolved]
+  C --> F[Typed record and lineage]
+  D --> F
+  G[Local policy and assigned grants] --> H[Prospective allocation]
+  H --> I[Persist declared key with owner]
+```
+
+Use a typed selector and fetch by the exact persisted string in the caller's
+authenticated scope. UID and machine UUID remain separate selectors. Do not
+trim the input, case-fold it, infer a type from a prefix, pick an algorithm
+by counting hyphens or retry another parser on error. A SITE is allocation
+provenance. It cannot select the database, owner, tenant or principal.
+
+| Prior call or assumption | TapDB 15 contract |
+| --- | --- |
+| `parse_euid(value)` | `parse_euid(value, spec_version=declaration)` returns immutable parts |
+| Unqualified validation | `validate_euid(value, spec_version=declaration)` checks syntax. Use authorized lookup for access. An explicitly empty allowed domain set denies all. |
+| Prefix-based formatting | `format_euid(site=site, app=app, x=allocated_integer, spec_version="2.0.0")` formats an already allocated integer. Only the native writer issues a key. |
+| Assumed external object format | Supply `target_euid_spec_version` to `TapDBObjectTarget` and `external_euid_spec_version` to exact reverse search. Carry the declaration with the remote projection. |
+| CLI identifier cleanup | Pass the exact value from the owner to `objects get --euid` or `templates export --euid` with root `--config`. Unpadded, case-sensitive input is required. |
+
+Use the scoped database binding for a native row. Its nullable historical
+column reserves SQL NULL for the specifically retained 1.0.1 reader. This
+rule is local to migrated native records. An absent declaration in a foreign
+payload gives no such authority. Historical two- and three-separator keys
+retain their original checksums. The new reader uses the declared 2.0.0
+alphabet, including L, with one to four uppercase letters per SITE and APP,
+a positive signed BIGINT encoded without padding, and a check letter.
+Preserve integer precision, using decimal text across transports with limited
+integer precision. Surface VERSION, CHARACTER, STRUCTURE, NONCANONICAL,
+RANGE and CHECK errors separately from lookup, denial and availability.
+
+## Prepare a database
+
+1. Keep the explicit runtime and operator target configurations separate.
+   Preserve the issuer, holder, registry revision, allocation floors and
+   receipts with the recovery set. Check the constraints in
+   [service readiness](service-readiness.md) for the selected database path.
+2. For an empty database use `db create`, `db schema apply` and `db data seed`
+   against the selected configuration. For an existing database use the
+   [operator migration procedure](operator-migrations.md) with the existing
+   writer fence, preflight, receipts and recovery authority. Older supported
+   databases first reach the pre-adoption boundary using the packaged
+   10.1.11 SQL dependencies. Complete explicit integrity adoption before
+   applying later migrations. Never bootstrap over unadopted history.
+3. Keep all original keys, references, audit rows and sequence positions.
+   The migration installs versioned allocation support. It does not switch
+   profiles. Keep existing services on their explicit version 1 profiles until
+   all of their readers can accept declared 2.0.0 keys. A version 1 profile
+   still requires its historical policy and prefix inputs.
+4. When separately authorized, specify profile version 2, mode `canonical`,
+   `spec_version` equal to `2.0.0`, `site`, `registry_revision` and
+   `role_prefixes` with `generic`, `template`, `lineage` and `instances`.
+   Obtain the exact local domain policy and assigned-only prefix export for
+   that revision. Include the deployment environment and required holder
+   authorization. The assigned APP must match the issuer and environment for
+   every role. Do not reuse version 1 override fields or edit the export to
+   create a grant.
+5. Use the native `db issuance-profile transition` plan and apply process.
+   Supply root `--config` and `--attribution`, the old
+   `--expected-profile-json`, the proposed `--new-profile-json` and an
+   absolute `--receipt`. Keep the old configuration through review and apply.
+   Use the same arguments plus `--apply` for an approved plan. Update the
+   operator and runtime profiles only after success. Do not switch an
+   established version 2 issuer back to historical issuance.
+
+The version 2.0 object-reference template retains the historical target
+contract. Version 3.0 explicitly carries the remote 2.0.0 declaration.
+Opaque identifiers remain distinct. Use typed external-reference instances
+and `generic_instance_lineage` for cross-service assertions. The operator
+command `db runtime-principal object-reference-access` requires an explicit
+`--template-version` and reviewed grant or revoke receipt. Revoke the old
+writer enrollment before granting a different one. Do not rewrite old links.
+
+## Runtime ownership
+
+Keep one explicitly configured engine per target and credential policy.
+Use `TAPDBConnection.session_scope(commit=True)` for a bounded write and
+the normal read scope for reads. Provide an explicit issuance profile and
+attribution for native writes. Do not retain an ORM session, actor or template
+row across requests or targets. The web runtime owns pooled engines and
+disposes them at shutdown. IAM authentication resolves credentials when a
+physical connection opens. Transaction-local settings are installed together
+before a separate runtime role assertion. An error aborts the transaction.
+
+An exact natural-identity replay returns the original winner. A lifetime
+singleton that has been retired raises `SingletonRetiredError` with the
+original instance. Do not allocate a replacement on retry. Resolve an
+uncertain commit against the original request before trying another write.
+
+Descendant walks include the visible active root and each active reachable
+child once. The undirected lineage result retains unique edges and minimum
+hop depths. DAG rendering retains the documented cycle and truncation rules.
+The native graph routes open a read-only repeatable-read transaction before
+lookup. A caller supplying a session owns its isolation and lifetime. Keep
+the snapshot short and materialize the result before releasing it.
+
+## Outbox workers
+
+`dispatch_batch` returns a claim count. Zero means an idle poll. A failed
+claim raises. Each destination has an independent result, even when several
+share one payload. The transport must return `DeliveryResult`. A rejection
+is distinct from a non-retryable transport failure, which goes directly to
+dead letter. A retryable transport failure observes the existing attempt limit.
+
+Custom workers must replace unconditional `mark_received(session, row_id)`
+and the other `mark_*` completion calls. Capture the token and attempt before
+committing the claim and delivering outside the claim transaction.
+
+```python
+applied = mark_received(
+    session, row_id, claim_token=token, attempt_no=attempt,
+    receipt_machine_uuid=receipt_uuid,
+)
+```
+
+The boolean is false for a stale claim. The dispatcher records the original
+attempt and token in the same transaction, even if another worker already
+owns the row. Never reapply an old receipt or schedule a retry after a false
+result. The execution row records the winning outcome. Consumers still need
+idempotent handling for a repeated external delivery.
+
+## Recovery and publication
+
+Continue using the native backup and restore procedures and the original
+receipt journal. A refused backup provides no restore point. Preserve the
+declared evidence version, including the historical representation of decimal
+values. Reconcile a migration interruption against the original target, plan,
+command index and attempt through `migration-run reconcile` before any retry.
+A restore requires its own runtime binding and acceptance. Do not reopen a
+quarantined database outside the native recovery controls.
+
+Release maintainers pass the exact annotated numeric tag and a new absolute
+output directory to `bin/release_build.sh`. The script builds the selected
+Git archive through setuptools-scm and emits a wheel and a source distribution.
+Publication changes no consumer pin, service or live database.

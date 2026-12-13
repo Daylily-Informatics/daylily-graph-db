@@ -14,9 +14,11 @@ back. The chain is what detects it.
 
 from __future__ import annotations
 
+import fcntl
 import json
 import os
 import tempfile
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -267,6 +269,50 @@ def last_receipt(directory: Path) -> Optional[Receipt]:
     return None
 
 
+_PENDING_RECEIPT = ".receipt-pending"
+
+
+@contextmanager
+def journal_publication(directory: Path):
+    """Serialize one directory's numbered files, recovery reads and head."""
+    base = Path(directory)
+    if not base.is_dir():
+        yield
+        return
+    with (base / ".receipt.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        pending = base / _PENDING_RECEIPT
+        if pending.exists():
+            # A previous process stopped after staging a complete receipt.
+            # Only the staged inode can finish its outstanding publication.
+            receipt = _try_parse(pending)
+            if receipt is None:
+                raise BackupVerificationError("Interrupted receipt is unreadable")
+            target = base / f"{receipt.sequence:06d}.json"
+            head = read_head(base)
+            if head and int(head["sequence"]) > receipt.sequence:
+                raise BackupVerificationError("Interrupted receipt is behind the head")
+            if not target.exists():
+                if head and head["sequence"] == receipt.sequence:
+                    raise BackupVerificationError("Anchored receipt is missing")
+                os.link(pending, target)
+            elif not pending.samefile(target):
+                raise BackupVerificationError("Interrupted receipt number is occupied")
+            if not _write_head(base, receipt):
+                raise BackupVerificationError("Cannot resume receipt head publication")
+            pending.unlink()
+            _sync_directory(base)
+        yield
+
+
+def _sync_directory(base: Path) -> None:
+    descriptor = os.open(base, os.O_RDONLY)
+    try:
+        os.fsync(descriptor)
+    finally:
+        os.close(descriptor)
+
+
 def write_receipt(
     directory: Path,
     *,
@@ -280,27 +326,39 @@ def write_receipt(
     receipt_mirror: Optional[dict[str, Any]] = None,
     now: Optional[datetime] = None,
 ) -> Receipt:
-    """Append one immutable receipt, chained to its predecessor.
-
-    Concurrency is handled by the filesystem rather than a lock. The filename
-    is the zero-padded sequence number and nothing else, so the sequence *is*
-    the exclusive resource: ``os.link`` publishes the receipt atomically and
-    fails with ``FileExistsError`` if another writer already claimed that
-    number, in which case this writer re-reads the tail and retries. That makes
-    duplicate sequences impossible rather than merely detectable.
-
-    ``os.link`` -- not ``os.replace`` -- is the primitive that makes this work.
-    ``os.replace`` overwrites unconditionally and so cannot detect the race.
-    (``os.link`` is reliable on local filesystems; the receipts directory lives
-    under the local config directory. It is historically unreliable on NFS.)
-
-    ``receipt_mirror`` is *recorded* in the receipt, never acted on -- shipping
-    receipts to a remote mirror is standing-infrastructure work owned by the
-    dayhoff CDK companion issue. Nothing here imports an AWS SDK.
-    """
+    """Append immutable evidence and its anchor in one serialized publication."""
     base = Path(directory)
     base.mkdir(parents=True, exist_ok=True)
+    with journal_publication(base):
+        return _append_receipt(
+            base,
+            operation=operation,
+            status=status,
+            actor=actor,
+            backup_id=backup_id,
+            backup_class=backup_class,
+            target_label=target_label,
+            detail=detail,
+            receipt_mirror=receipt_mirror,
+            now=now,
+        )
 
+
+def _append_receipt(
+    directory: Path,
+    *,
+    operation: str,
+    status: str,
+    actor: Actor,
+    backup_id: Optional[str] = None,
+    backup_class: Optional[str] = None,
+    target_label: Optional[str] = None,
+    detail: Optional[dict[str, Any]] = None,
+    receipt_mirror: Optional[dict[str, Any]] = None,
+    now: Optional[datetime] = None,
+) -> Receipt:
+    base = Path(directory)
+    pending = base / _PENDING_RECEIPT
     moment = now or _utcnow()
     stamp = _stamp(moment)
 
@@ -311,7 +369,10 @@ def write_receipt(
         # forever while os.link kept refusing the occupied name. Skipping the
         # number instead leaves the damage visible to verify_receipt_chain
         # rather than silently blocking backups.
-        sequence = _next_sequence(base)
+        anchor = read_head(base)
+        sequence = max(
+            _next_sequence(base), int(anchor["sequence"]) + 1 if anchor else 1
+        )
         previous = last_receipt(base)
         prev_hash = previous.checksum() if previous else None
 
@@ -342,27 +403,20 @@ def write_receipt(
                 stream.write(canonical_bytes(receipt.to_payload()))
                 stream.flush()
                 os.fsync(stream.fileno())
+            os.chmod(tmp, 0o400)
+            os.replace(tmp, pending)
             try:
-                # Atomic publish that fails rather than clobbers.
-                os.link(tmp, target)
+                os.link(pending, target)
             except FileExistsError:
+                pending.unlink()
                 continue
         finally:
             tmp.unlink(missing_ok=True)
 
-        # Read-only once published: the content is final at this point.
-        os.chmod(target, 0o400)
         receipt.path = target
-        _write_head(base, receipt)
-        directory_fd = os.open(base, os.O_RDONLY)
-        try:
-            os.fsync(directory_fd)
-        finally:
-            os.close(directory_fd)
-        # After the local anchor, not before: at the chmod above the local head
-        # still records sequence N-1, so mirroring there would publish a stale
-        # anchor -- or, computed from `receipt` directly, one running ahead of
-        # local, since `_write_head` swallows its own failures.
+        if _write_head(base, receipt):
+            pending.unlink()
+        _sync_directory(base)
         mirror_receipt(receipt, receipt_mirror or {})
         return receipt
 
@@ -496,7 +550,7 @@ class ChainVerification:
 HEAD_FILENAME = ".head"
 
 
-def _write_head(directory: Path, receipt: Receipt) -> None:
+def _write_head(directory: Path, receipt: Receipt) -> bool:
     """Record the newest receipt, atomically and best-effort.
 
     Never raises: a receipt that was published successfully must not be
@@ -524,8 +578,11 @@ def _write_head(directory: Path, receipt: Receipt) -> None:
             os.replace(tmp, directory / HEAD_FILENAME)
         finally:
             tmp.unlink(missing_ok=True)
-    except Exception:  # pragma: no cover - anchor is advisory, never fatal
-        pass
+    except OSError:
+        # The numbered receipt was published. Leave its exact staged inode
+        # available to resume the head update without repeating the command.
+        return False
+    return True
 
 
 def read_head(directory: Path) -> Optional[dict[str, Any]]:

@@ -1020,7 +1020,11 @@ def test_competing_owner_bindings_are_serialized(db):
                         raise ValueError("consumer permits only one binding")
 
                 spec = ExternalLinkSpec(
-                    TapDBObjectTarget("qualification-owner", target_id),
+                    TapDBObjectTarget(
+                        "qualification-owner",
+                        target_id,
+                        target_euid_spec_version="1.0.1",
+                    ),
                     "verified_same_object",
                     "tapdb-test",
                     datetime.now(UTC),

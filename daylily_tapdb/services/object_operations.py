@@ -9,6 +9,7 @@ from uuid import UUID
 
 from sqlalchemy import select
 
+from daylily_tapdb.euid import binding_spec_version, exact_euid_key, parse_euid
 from daylily_tapdb.external_references import _is_xrf_coordinates
 from daylily_tapdb.models.instance import generic_instance
 from daylily_tapdb.models.lineage import generic_instance_lineage
@@ -39,7 +40,7 @@ class ObjectSelector:
 
     def validated(self) -> "ObjectSelector":
         supplied = [
-            self.euid is not None and str(self.euid).strip() != "",
+            self.euid is not None,
             self.machine_uuid is not None and str(self.machine_uuid).strip() != "",
             self.uid is not None,
         ]
@@ -57,7 +58,7 @@ class ObjectSelector:
         if self.machine_uuid is not None:
             UUID(str(self.machine_uuid))
         return ObjectSelector(
-            euid=str(self.euid).strip() if self.euid is not None else None,
+            euid=exact_euid_key(self.euid) if self.euid is not None else None,
             machine_uuid=(
                 str(UUID(str(self.machine_uuid)))
                 if self.machine_uuid is not None
@@ -96,6 +97,7 @@ def object_payload(obj: Any, record_type: str) -> dict[str, Any]:
         "uid": getattr(obj, "uid", None),
         "record_revision": getattr(obj, "record_revision", None),
         "euid": getattr(obj, "euid", None),
+        "euid_spec_version": binding_spec_version(obj.euid_spec_version),
         "machine_uuid": (
             str(getattr(obj, "machine_uuid"))
             if getattr(obj, "machine_uuid", None) is not None
@@ -179,7 +181,9 @@ def resolve_object(session: Any, selector: ObjectSelector) -> tuple[Any, str]:
         raise LookupError("object not found for exact euid selector")
     if len(matches) > 1:
         raise RuntimeError("euid selector is ambiguous across record types")
-    return matches[0]
+    row, kind = matches[0]
+    parse_euid(row.euid, spec_version=binding_spec_version(row.euid_spec_version))
+    return row, kind
 
 
 def get_object(
@@ -210,6 +214,7 @@ def _mutation_receipt(
         "selector": selector.validated().to_dict(),
         "record_type": record_type,
         "euid": getattr(obj, "euid", None),
+        "euid_spec_version": binding_spec_version(obj.euid_spec_version),
         "actor": str(actor or "").strip(),
         "record_revision": obj.record_revision,
         "recorded_at": datetime.now(UTC).isoformat(),

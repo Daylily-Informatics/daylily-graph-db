@@ -10,11 +10,11 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Generator, Optional
 
-from sqlalchemy import create_engine, event, text
+from sqlalchemy import create_engine, text
 from sqlalchemy.engine import URL, Engine
 from sqlalchemy.orm import Session, sessionmaker
 
-from daylily_tapdb.aurora.connection import AuroraConnectionBuilder
+from daylily_tapdb.aurora.connection import _attach_aurora_password_provider
 from daylily_tapdb.cli.db_config import (
     get_admin_settings,
     get_db_config,
@@ -204,10 +204,10 @@ def _create_engine(
     owner_repo_name: str,
 ) -> Engine:
     settings = get_admin_settings(config_path=config_path)
-    pool_size = int(settings.get("db_pool_size") or 5)
-    max_overflow = int(settings.get("db_max_overflow") or 10)
-    pool_timeout = int(settings.get("db_pool_timeout") or 30)
-    pool_recycle = int(settings.get("db_pool_recycle") or 1800)
+    pool_size = int(settings.get("db_pool_size", 5))
+    max_overflow = int(settings.get("db_max_overflow", 10))
+    pool_timeout = int(settings.get("db_pool_timeout", 30))
+    pool_recycle = int(settings.get("db_pool_recycle", 1800))
 
     engine = create_engine(
         url,
@@ -225,46 +225,6 @@ def _create_engine(
 
     maybe_install_engine_metrics(engine, env_name="target")
     return engine
-
-
-def _attach_aurora_password_provider(
-    engine: Engine,
-    *,
-    region: str,
-    host: str,
-    port: int,
-    user: str,
-    aws_profile: Optional[str],
-    iam_auth: bool,
-    secret_arn: Optional[str],
-    password: str,
-) -> None:
-    """Ensure each new pooled Aurora connection gets a fresh credential."""
-
-    def _on_do_connect(dialect, conn_rec, cargs, cparams):
-        _ = dialect, conn_rec, cargs
-        if iam_auth:
-            cparams["password"] = AuroraConnectionBuilder.get_iam_auth_token(
-                region=region,
-                host=host,
-                port=port,
-                user=user,
-                profile=aws_profile,
-            )
-            return
-        if secret_arn:
-            cparams["password"] = AuroraConnectionBuilder.get_secret_password(
-                secret_arn=secret_arn,
-                region=region,
-            )
-            return
-        if not password:
-            raise ValueError(
-                "Aurora connection requires a password or secret_arn when iam_auth is disabled"
-            )
-        cparams["password"] = password
-
-    event.listen(engine, "do_connect", _on_do_connect)
 
 
 def _build_engine_for_cfg(
@@ -326,7 +286,7 @@ def _build_engine_for_cfg(
             engine,
             region=region,
             host=host,
-            port=port,
+            port=int(cfg["server_port"]) if "server_port" in cfg else port,
             user=user,
             aws_profile=aws_profile,
             iam_auth=iam_auth,
@@ -359,10 +319,11 @@ def get_db(config_path: str) -> RuntimeDBConnection:
     schema_name = _require_schema_name(cfg)
     resolved_config_path = str(cfg["config_path"]).strip()
     key = (resolved_config_path, schema_name)
-
+    displaced = None
     with _bundle_lock:
         bundle = _bundles.get(key)
-        if bundle is None:
+        if bundle is None or bundle.cfg != cfg:
+            displaced = bundle
             engine = _build_engine_for_cfg(
                 cfg,
                 config_path=resolved_config_path,
@@ -377,6 +338,8 @@ def get_db(config_path: str) -> RuntimeDBConnection:
             )
             _bundles[key] = bundle
 
+    if displaced is not None:
+        displaced.engine.dispose()
     return RuntimeDBConnection(bundle)
 
 

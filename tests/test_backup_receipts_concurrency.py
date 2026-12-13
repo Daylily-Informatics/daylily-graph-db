@@ -159,10 +159,30 @@ def test_concurrent_writers_leave_a_verifiable_chain(tmp_path: Path):
         list(pool.map(lambda i: _write(tmp_path, i), range(8)))
 
     stored = read_receipts(tmp_path)
-    verification = verify_receipt_chain(stored)
+    head = receipts_mod.read_head(tmp_path)
+    assert head["sequence"] == stored[-1].sequence
+    verification = verify_receipt_chain(stored, head=head)
 
     assert verification.count == 8
     assert verification.ok, verification.findings
+
+
+def test_interrupted_head_resumes_from_the_published_receipt(tmp_path, monkeypatch):
+    with monkeypatch.context() as patch:
+        patch.setattr(receipts_mod, "_write_head", lambda *_: False)
+        published = _write(tmp_path)
+    with receipts_mod.journal_publication(tmp_path):
+        assert receipts_mod.read_head(tmp_path)["receipt_id"] == published.receipt_id
+        assert len(read_receipts(tmp_path)) == 1
+    assert _write(tmp_path, 1).prev_receipt_sha256 == published.checksum()
+
+
+def test_interrupted_head_does_not_reuse_a_previously_anchored_number(tmp_path):
+    _write(tmp_path)
+    newest = _write(tmp_path, 1)
+    newest.path.unlink()
+    assert _write(tmp_path, 2).sequence == 3
+    assert not verify_receipt_chain(read_receipts(tmp_path)).ok
 
 
 def test_concurrent_writers_leave_no_temp_files(tmp_path: Path):

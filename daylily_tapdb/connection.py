@@ -191,9 +191,16 @@ class TAPDBConnection:
 
         # Build database URL
         if db_url:
+            if engine_type == "aurora":
+                raise ValueError(
+                    "Aurora requires an explicit endpoint and credential mode"
+                )
             self._db_url = db_url
         elif engine_type == "aurora":
-            from daylily_tapdb.aurora.connection import AuroraConnectionBuilder
+            from daylily_tapdb.aurora.connection import (
+                AuroraConnectionBuilder,
+                _attach_aurora_password_provider,
+            )
 
             # For Aurora, db_hostname must be the cluster endpoint (host:port
             # or just host).
@@ -220,6 +227,7 @@ class TAPDBConnection:
                 profile=aws_profile,
                 sslrootcert=sslrootcert,
                 server_port=server_port,
+                defer_credentials=True,
             )
         elif engine_type in {"local", "compose"}:
             if not db_hostname:
@@ -250,6 +258,18 @@ class TAPDBConnection:
             pool_recycle=pool_recycle,
             pool_pre_ping=True,
         )
+        if engine_type == "aurora":
+            _attach_aurora_password_provider(
+                self.engine,
+                region=region,
+                host=host,
+                port=server_port if server_port is not None else port,
+                user=db_user,
+                aws_profile=aws_profile,
+                iam_auth=iam_auth,
+                secret_arn=secret_arn,
+                password=db_pass,
+            )
         install_engine_profile(
             self.engine, self.issuance_profile, owner_repo_name=self.owner_repo_name
         )

@@ -222,7 +222,7 @@ class TestSenderReceiverRoundTrip:
 
         # 3. mark received
         session.reset_mock()
-        mark_received(session, row_id=1)
+        mark_received(session, row_id=1, claim_token=uuid.uuid4(), attempt_no=1)
         session.execute.assert_called_once()
 
         # 4. receive on inbox side

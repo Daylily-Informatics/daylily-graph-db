@@ -218,7 +218,7 @@ def pg_start():
             " are on PATH (conda recommended):[/dim]"
         )
         ccyo_out.print_text("  [dim]conda install -c conda-forge postgresql[/dim]")
-        raise typer.Exit(1)
+        raise SystemExit(1)
 
     ccyo_out.warning(f"► Starting PostgreSQL ({method})...")
 
@@ -242,12 +242,12 @@ def pg_start():
         else:
             ccyo_out.error("Failed to start PostgreSQL")
             ccyo_out.print_text(f"  {result.stderr}")
-            raise typer.Exit(1)
+            raise SystemExit(1)
     except subprocess.TimeoutExpired:
         ccyo_out.warning("Start command timed out")
     except Exception as e:
         ccyo_out.error(f"Error: {e}")
-        raise typer.Exit(1)
+        raise SystemExit(1)
 
 
 @pg_app.command("stop")
@@ -268,7 +268,7 @@ def pg_stop():
         ccyo_out.print_text(
             "  For local instances, use: [cyan]tapdb --config <path> pg stop-local[/cyan]"
         )
-        raise typer.Exit(1)
+        raise SystemExit(1)
 
     ccyo_out.warning(f"► Stopping PostgreSQL ({method})...")
 
@@ -290,10 +290,10 @@ def pg_stop():
         else:
             ccyo_out.error("Failed to stop PostgreSQL")
             ccyo_out.print_text(f"  {result.stderr}")
-            raise typer.Exit(1)
+            raise SystemExit(1)
     except Exception as e:
         ccyo_out.error(f"Error: {e}")
-        raise typer.Exit(1)
+        raise SystemExit(1)
 
 
 @pg_app.command("status")
@@ -441,7 +441,7 @@ def pg_init(
         ccyo_out.error("initdb not found")
         ccyo_out.print_text("  Install PostgreSQL and ensure 'initdb' is on PATH")
         ccyo_out.print_text("  [cyan]conda install -c conda-forge postgresql[/cyan]")
-        raise typer.Exit(1)
+        raise SystemExit(1)
 
     # Check if already initialized
     if data_dir.exists() and (data_dir / "PG_VERSION").exists():
@@ -471,7 +471,7 @@ def pg_init(
             "Local PostgreSQL initialization requires explicit, distinct "
             "target.operator.user credentials"
         )
-        raise typer.Exit(1)
+        raise SystemExit(1)
 
     # Run initdb
     try:
@@ -499,15 +499,13 @@ def pg_init(
         else:
             ccyo_out.error("initdb failed")
             ccyo_out.print_text(f"  {result.stderr}")
-            raise typer.Exit(1)
+            raise SystemExit(1)
     except subprocess.TimeoutExpired:
         ccyo_out.error("initdb timed out")
-        raise typer.Exit(1)
-    except typer.Exit:
-        raise
+        raise SystemExit(1)
     except Exception as e:
         ccyo_out.error(f"Error: {e}")
-        raise typer.Exit(1)
+        raise SystemExit(1)
 
 
 @pg_app.command("start-local")
@@ -529,14 +527,14 @@ def pg_start_local(
     if configured_port < 1:
         ccyo_out.error("Missing/invalid configured target.port.")
         ccyo_out.print_text("  Set target.port in the explicit TAPDB config.")
-        raise typer.Exit(1)
+        raise SystemExit(1)
 
     if port is None:
         port = configured_port
     elif port != configured_port:
         ccyo_out.error("--port override does not match configured TAPDB target port.")
         ccyo_out.print_text(f"  Configured target.port = {configured_port}")
-        raise typer.Exit(1)
+        raise SystemExit(1)
 
     data_dir = _get_postgres_data_dir(env)
     lock_file = _get_instance_lock_file(env)
@@ -547,7 +545,7 @@ def pg_start_local(
     if not data_dir.exists() or not (data_dir / "PG_VERSION").exists():
         ccyo_out.error("Data directory not initialized")
         ccyo_out.print_text("  Run: [cyan]tapdb --config <path> pg init[/cyan]")
-        raise typer.Exit(1)
+        raise SystemExit(1)
 
     # Find pg_ctl (must be in PATH)
     pg_ctl_path = shutil.which("pg_ctl")
@@ -555,7 +553,7 @@ def pg_start_local(
         ccyo_out.error("pg_ctl not found")
         ccyo_out.print_text("  Install PostgreSQL and ensure 'pg_ctl' is on PATH")
         ccyo_out.print_text("  [cyan]conda install -c conda-forge postgresql[/cyan]")
-        raise typer.Exit(1)
+        raise SystemExit(1)
 
     # Check if already running
     pid_file = data_dir / "postmaster.pid"
@@ -569,7 +567,7 @@ def pg_start_local(
         ccyo_out.print_text(
             "  Update target.port in the explicit TAPDB config to a free port."
         )
-        raise typer.Exit(1)
+        raise SystemExit(1)
 
     ccyo_out.warning(f"► Starting PostgreSQL explicit target on port {port}...")
 
@@ -580,7 +578,7 @@ def pg_start_local(
         _ensure_linux_local_postgres_conf(data_dir)
     except Exception as e:
         ccyo_out.error(f"Error preparing PostgreSQL config: {e}")
-        raise typer.Exit(1)
+        raise SystemExit(1)
 
     try:
         result = subprocess.run(
@@ -623,12 +621,10 @@ def pg_start_local(
             ccyo_out.error("Failed to start PostgreSQL")
             ccyo_out.print_text(f"  {result.stderr}")
             ccyo_out.print_text(f"  Check log: {log_file}")
-            raise typer.Exit(1)
-    except typer.Exit:
-        raise
+            raise SystemExit(1)
     except Exception as e:
         ccyo_out.error(f"Error: {e}")
-        raise typer.Exit(1)
+        raise SystemExit(1)
 
 
 @pg_app.command("stop-local")
@@ -648,7 +644,7 @@ def pg_stop_local():
         ccyo_out.error("pg_ctl not found")
         ccyo_out.print_text("  Install PostgreSQL and ensure 'pg_ctl' is on PATH")
         ccyo_out.print_text("  [cyan]conda install -c conda-forge postgresql[/cyan]")
-        raise typer.Exit(1)
+        raise SystemExit(1)
 
     ccyo_out.warning("► Stopping PostgreSQL explicit target...")
 
@@ -668,4 +664,4 @@ def pg_stop_local():
             ccyo_out.warning(f"{err}")
     except Exception as e:
         ccyo_out.error(f"Error: {e}")
-        raise typer.Exit(1)
+        raise SystemExit(1)

@@ -18,7 +18,8 @@ from sqlalchemy import text
 from sqlalchemy.engine import Connection
 from sqlalchemy.exc import DBAPIError
 
-INVENTORY_VERSION = "tapdb-identity-inventory/v1"
+LEGACY_INVENTORY_VERSION = "tapdb-identity-inventory/v1"
+INVENTORY_VERSION = "tapdb-identity-inventory/v2"
 CONVERSION_VERSION = "tapdb-identity-conversion/v1"
 MAX_ROWS = 250_000
 MAX_ROW_BYTES = 8 * 1024 * 1024
@@ -41,6 +42,9 @@ _IDENTITY_COLUMNS = frozenset(
         "euid",
         "euid_prefix",
         "euid_seq",
+        "euid_spec_version",
+        "euid_site",
+        "euid_registry_revision",
         "tenant_id",
         "domain_code",
         "issuer_app_code",
@@ -167,11 +171,14 @@ def with_inventory_limits(
     Existing v1 receipts without a limits field have the original v1 constants.
     Limits are resource policy, not part of the physical database identity.
     """
-    from daylily_tapdb.audit_inventory import MODE, VERSION
+    from daylily_tapdb.audit_inventory import LEGACY_VERSION, MODE, VERSION
 
     mode = inventory.get("inventory_mode")
+    declared = inventory.get("schema_version")
+    if declared in (LEGACY_INVENTORY_VERSION, LEGACY_VERSION):
+        target = dict(target, inventory_evidence_version=declared)
     if mode is not None:
-        if mode != MODE or inventory.get("schema_version") != VERSION:
+        if mode != MODE or declared not in (LEGACY_VERSION, VERSION):
             raise IdentityInventoryError("Invalid compact inventory format")
         if target.get("inventory_mode", mode) != mode:
             raise IdentityInventoryError(
@@ -217,6 +224,40 @@ def content_hash(value: Any) -> str:
     for chunk in encoder.iterencode(value):
         digest.update(chunk.encode("utf-8"))
     return digest.hexdigest()
+
+
+class _DecimalToken(str):
+    """An exact numeric token constructed only by the JSON decoder."""
+
+
+def _evidence_json(value: Any) -> str:
+    """Preserve PostgreSQL numeric text as a JSON number, including scale."""
+    if isinstance(value, _DecimalToken):
+        return str(value)
+    if isinstance(value, dict):
+        return (
+            "{"
+            + ",".join(
+                canonical_json(key) + ":" + _evidence_json(value[key])
+                for key in sorted(value)
+            )
+            + "}"
+        )
+    if isinstance(value, list):
+        return "[" + ",".join(_evidence_json(item) for item in value) + "]"
+    return canonical_json(value)
+
+
+def _evidence_hash(value: Any) -> str:
+    return hashlib.sha256(_evidence_json(value).encode("utf-8")).hexdigest()
+
+
+def _evidence_versions(compact: bool) -> tuple[str, str]:
+    from daylily_tapdb import audit_inventory as audit
+
+    if compact:
+        return audit.VERSION, audit.LEGACY_VERSION
+    return INVENTORY_VERSION, LEGACY_INVENTORY_VERSION
 
 
 def seal_receipt(payload: Mapping[str, Any]) -> dict[str, Any]:
@@ -503,6 +544,11 @@ def _capture_identity_inventory(
     mode = target.get("inventory_mode")
     if mode is not None:
         audit.validate_mode(mode)
+    versions = _evidence_versions(mode is not None)
+    version = target.get("inventory_evidence_version", versions[0])
+    if version not in versions:
+        raise IdentityInventoryError("Unsupported identity evidence version")
+    legacy = version == versions[1]
     explicit_limits = (
         mode is not None or limits is not None or "inventory_limits" in target
     )
@@ -539,6 +585,7 @@ def _capture_identity_inventory(
                 item["roles"] = roles[item["name"]]
             summary = audit.capture(
                 connection,
+                legacy=legacy,
                 schema=schema_name,
                 entry=entry,
                 limits=policy,
@@ -585,10 +632,10 @@ def _capture_identity_inventory(
                         )
                 total_rows += 1
                 largest_source_row_bytes = max(largest_source_row_bytes, raw_bytes)
-                values = json.loads(raw, parse_float=str)
-                row_hash = content_hash(values)
+                values = json.loads(raw, parse_float=str if legacy else _DecimalToken)
+                row_hash = _evidence_hash(values)
                 key = (
-                    content_hash([values[column] for column in entry["primary_key"]])
+                    _evidence_hash([values[column] for column in entry["primary_key"]])
                     if entry["primary_key"]
                     else row_hash
                 )
@@ -616,7 +663,8 @@ def _capture_identity_inventory(
                     "sha256": row_hash,
                     "count": 1,
                     "columns": {
-                        column: content_hash(value) for column, value in values.items()
+                        column: _evidence_hash(value)
+                        for column, value in values.items()
                     },
                     "identity": {
                         column: value
@@ -652,7 +700,7 @@ def _capture_identity_inventory(
         raise IdentityInventoryError("Explicit audit inventory requires audit_log")
     return seal_receipt(
         {
-            "schema_version": audit.VERSION if mode is not None else INVENTORY_VERSION,
+            "schema_version": version,
             **({"inventory_mode": mode} if mode is not None else {}),
             "schema_name": schema_name,
             "target": target,
@@ -892,7 +940,11 @@ def verify_identity_inventory(
         audit.validate_mode(mode)
     if after.get("inventory_mode") != mode:
         raise IdentityInventoryError("Identity inventory modes differ")
-    version = audit.VERSION if mode is not None else INVENTORY_VERSION
+    version = before.get("schema_version")
+    if not isinstance(version, str) or version not in _evidence_versions(
+        mode is not None
+    ):
+        raise IdentityInventoryError("Unsupported identity evidence version")
     validate_receipt(before, version)
     validate_receipt(after, version)
     if mode is not None:

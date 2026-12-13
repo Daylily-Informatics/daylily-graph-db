@@ -19,7 +19,7 @@ from uuid import UUID
 
 from sqlalchemy import select, text
 
-from daylily_tapdb.euid import validate_euid
+from daylily_tapdb.euid import binding_spec_version, exact_euid_key, parse_euid
 from daylily_tapdb.external_references import ExternalReferenceService
 from daylily_tapdb.factory.instance import (
     IdentityClaimOutcome,
@@ -40,7 +40,7 @@ SETTING = "tapdb.reviewed_scope_correction"
 MAX_SOURCES = 96
 MAX_EDGES = 1024
 _HASH = "encode(sha256(convert_to((to_jsonb(r) - ARRAY['tenant_id','modified_dt'])::text, 'UTF8')), 'hex')"
-_COMMON = "r.uid, r.euid, r.tenant_id, r.domain_code, r.issuer_app_code, r.is_deleted, r.category, r.type, r.subtype, r.version, r.euid_prefix"
+_COMMON = "r.uid, r.euid, r.euid_spec_version, r.tenant_id, r.domain_code, r.issuer_app_code, r.is_deleted, r.category, r.type, r.subtype, r.version, r.euid_prefix"
 
 
 def _canonical(value: Any) -> str:
@@ -112,8 +112,8 @@ def validate_request(request: Mapping[str, Any]) -> dict[str, Any]:
             or len(set(items)) != len(items)
         ):
             raise ValueError(f"{key} must be a unique bounded list")
-        if any(not isinstance(item, str) or not validate_euid(item) for item in items):
-            raise ValueError(f"{key} must contain owner-issued canonical EUIDs")
+        for item in items:
+            exact_euid_key(item)
         value[key] = sorted(items)
     if not value["source_euids"]:
         raise ValueError("source cohort must not be empty")
@@ -218,6 +218,10 @@ def _rows(
     )
     if len(result) > limit:
         raise ValueError("scope correction inventory exceeds its bounded cohort")
+    for row in result:
+        parse_euid(
+            row["euid"], spec_version=binding_spec_version(row["euid_spec_version"])
+        )
     return json.loads(_canonical([dict(row) for row in result]))
 
 

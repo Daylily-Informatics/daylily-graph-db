@@ -86,6 +86,9 @@ def identity_access(
 
 @runtime_principal_app.command("object-reference-access")
 def object_reference_access(
+    template_version: str = typer.Option(
+        ..., "--template-version", help="Exact canonical template version, 2.0 or 3.0"
+    ),
     enabled: bool = typer.Option(..., "--grant/--revoke"),
     reason: str = typer.Option(..., "--reason"),
     receipt: Path = typer.Option(..., "--receipt"),
@@ -97,6 +100,7 @@ def object_reference_access(
     try:
         result = set_object_reference_access(
             get_db_config(),
+            template_version=template_version,
             enabled=enabled,
             reason=reason,
             receipt_path=receipt,

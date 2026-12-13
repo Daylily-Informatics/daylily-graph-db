@@ -1,35 +1,17 @@
-# Native operator migrations — TapDB 14.0.0
+# Native operator migrations for TapDB 15
 
-TapDB 14.0.0 pins `meridian-euid==1.0.0`. Package installation and image
-publication do not apply a database migration or activate an application.
-
-## Meridian transition
-
-| Stored/input shape (abstract grammar) | Behavior |
-| --- | --- |
-| `DOMAIN-PREFIX-BODYCHECKSUM` | Two hyphens select the original checksum; keep the exact ID |
-| `DOMAIN-PREFIX-BODY-CHECKSUM` | Three hyphens select the new checksum |
-| Single-hyphen legacy input or empty components | Fail |
-
-New Python and PostgreSQL issuance uses the three-hyphen form. The new payload
-is `DOMAIN-PREFIX-BODY-`; all three hyphens have value zero and consume a MOD 32
-weight position. The old payload and calculation are unchanged. Readers select
-one algorithm from syntax and never try the other after failure.
-
-The packaged migration `20261114_180000_meridian_separated_checksum.sql`
-replaces functions only. It preserves stored EUIDs, UIDs, lineage, audit rows,
-sequence positions, and retained floors. Supplied old IDs are checked against
-their own format, instead of compared to the output of the new issuer.
-
-Upgrade every reader that will receive new IDs before switching native issuance.
-Apply the packaged migration through the existing explicit-target native schema
-migration command and its receipt/fence controls. Both formats can coexist in
-one database. Rewriting existing IDs or merely inserting a hyphen is not an upgrade.
+TapDB pins `meridian-euid==2.0.1` for wire specification `2.0.0`.
+Install the scoped historical readers before authorizing new issuance.
+Use the explicit operator target and the reviewed migration receipts.
+The migration `20261213_150000_versioned_meridian_issuance.sql` installs
+the versioned allocator. Historical keys retain their original bytes, ownership,
+allocation history, lineage and audit evidence. An existing profile stays
+on its declared contract until a separately authorized transition.
+Never choose a codec by counting separators. See [Upgrading to TapDB 15](upgrading-to-15.md).
 
 ## Complete operator environment
 
-`ghcr.io/daylily-informatics/tapdb-operator:14.0.0` is the release's operator
-image destination. Its build recipe is `docker/operator.Dockerfile`; the release
+Operator images have their own release lifecycle. Its build recipe is `docker/operator.Dockerfile`; the release
 publication records whether the image has actually been pushed and its digest.
 
 - PostgreSQL 16.15 clients and their Debian Bookworm runtime dependencies come

@@ -38,6 +38,7 @@ def _fail(message: str) -> NoReturn:
 
 def read_fence_history(directory: Path) -> tuple[list[Any], Any]:
     from daylily_tapdb.backup.receipts import (
+        journal_publication,
         read_head,
         read_receipts,
         verify_receipt_chain,
@@ -45,11 +46,13 @@ def read_fence_history(directory: Path) -> tuple[list[Any], Any]:
 
     if not directory.is_absolute():
         _fail("Fence reconciliation requires an absolute external receipt directory")
-    receipts, head = read_receipts(directory), read_head(directory)
+    with journal_publication(directory):
+        receipts, head = read_receipts(directory), read_head(directory)
+        file_count = len(list(directory.glob("*.json")))
     if (
         not verify_receipt_chain(receipts, head=head).ok
         or (receipts and head is None)
-        or len(list(directory.glob("*.json"))) != len(receipts)
+        or file_count != len(receipts)
     ):
         _fail("Fence reconciliation receipt chain is incomplete or corrupt")
     return receipts, head

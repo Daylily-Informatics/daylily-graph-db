@@ -24,7 +24,6 @@ from daylily_tapdb.runtime_principal import (
     grant_proven_runtime_sequences,
     operator_connection,
 )
-from daylily_tapdb.schema_inventory import find_schema_root
 from daylily_tapdb.security_context import (
     Attribution,
     TapdbTransactionContext,
@@ -54,6 +53,16 @@ def _profiles(
         raise IssuanceTransitionError(
             "The config must retain the expected old profile until apply succeeds"
         )
+    if before.version == 2 and after.version != 2:
+        raise IssuanceTransitionError(
+            "A Meridian 2 issuer cannot downgrade to historical issuance"
+        )
+    if after.version == 2:
+        if before == after:
+            raise IssuanceTransitionError(
+                "An issuance transition requires a changed profile"
+            )
+        return before, after
     if before.role_prefixes is not None or after.role_prefixes is not None:
         base_before, base_after = before.to_dict(), after.to_dict()
         old = base_before.pop("role_prefixes", None)
@@ -92,8 +101,9 @@ def _profiles(
     return before, after
 
 
-def _governance(cfg: Mapping[str, Any], after: IssuanceProfile) -> list[dict[str, str]]:
-    claims = []
+def _governance(cfg: Mapping[str, Any], after: IssuanceProfile) -> dict[str, Any]:
+    governance = GovernanceContext.for_config(cfg, after)
+    governance.require_profile(after)
     owners = {
         entity: (prefix, after.identity_prefix_owner(entity, cfg["owner_repo_name"]))
         for entity, prefix in after.identity_prefixes().items()
@@ -106,24 +116,27 @@ def _governance(cfg: Mapping[str, Any], after: IssuanceProfile) -> list[dict[str
             after.external_reference_prefix,
             cfg["owner_repo_name"],
         )
-    for entity, (prefix, owner) in sorted(owners.items()):
-        governance = GovernanceContext.load(
-            domain_code=cfg["domain_code"],
-            owner_repo_name=owner,
-            domain_registry_path=cfg["domain_registry_path"],
-            prefix_ownership_registry_path=cfg["prefix_ownership_registry_path"],
-            governance_authorization=cfg.get("governance_authorization"),
-        )
-        governance.require_prefix(prefix)
-        claims.append(
+    return {
+        "governed_claims": [
             {
                 "entity": entity,
                 "domain_code": governance.domain_code,
+                "site": governance.site,
                 "prefix": prefix,
-                "owner_repo_name": governance.owner_repo_name,
+                "owner_repo_name": owner,
             }
-        )
-    return claims
+            for entity, (prefix, owner) in sorted(owners.items())
+        ],
+        "issuance_policy": governance.effective_policy(),
+        "effective_roles": (
+            after.role_prefixes.effective_policy()
+            if after.role_prefixes
+            else {
+                "identity_prefixes": after.identity_prefixes(),
+                "external_reference": after.external_reference_prefix,
+            }
+        ),
+    }
 
 
 def _displaced_runtime_grants(
@@ -231,6 +244,9 @@ def _plan(
     ).scalar_one_or_none()
     expected_fields = {
         "version": before.version,
+        "spec_version": before.spec_version,
+        "site": before.site,
+        "registry_revision": before.registry_revision,
         "mode": before.mode,
         "prefix": before.prefix,
         "template_prefix": before.template_prefix,
@@ -243,16 +259,13 @@ def _plan(
         raise IssuanceTransitionError(
             "Persisted issuance profile does not match the exact expected old profile"
         )
+    if not expected_fields.keys() <= profile.keys():
+        raise IssuanceTransitionError(
+            "Apply the TapDB 15 versioned issuance migration before changing a profile"
+        )
     profile_oid = next(
         row["oid"] for row in controls if row["name"] == "tapdb_issuance_profile"
     )
-    has_template_prefix = connection.execute(
-        text("""
-        SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_attribute
-          WHERE attrelid=:oid AND attname='template_prefix' AND attnum>0 AND NOT attisdropped)
-    """),
-        {"oid": profile_oid},
-    ).scalar_one()
     constraints = [
         dict(row)
         for row in connection.execute(
@@ -284,7 +297,7 @@ def _plan(
     reference_change = (
         before.external_reference_prefix != after.external_reference_prefix
     )
-    role_change = before.role_prefixes != after.role_prefixes
+    role_change = after.version == 2 or before.role_prefixes != after.role_prefixes
     if role_change:
         allocators = set(after.identity_prefixes().values())
         if after.role_prefixes is not None:
@@ -352,6 +365,8 @@ def _plan(
             previous.update(before.role_prefixes.prefixes())
         if before.external_reference_prefix:
             previous.add(before.external_reference_prefix)
+        if before.prefix:
+            previous.add(before.prefix)
         displaced = previous - allocators
         if after.prefix:
             displaced.discard(after.prefix)
@@ -373,20 +388,13 @@ def _plan(
             "attribution": asdict(attribution),
             "expected_profile": before.to_dict(),
             "new_profile": after.to_dict(),
-            "governed_claims": _governance(cfg, after),
+            **_governance(cfg, after),
             "controls": controls,
             "profile_row": profile,
             "identity_bindings": bindings,
-            "schema_upgrade": {
-                "add_template_prefix_column": not has_template_prefix,
-                "add_external_reference_prefix_column": "external_reference_prefix"
-                not in profile,
-                "existing_constraints": constraints,
-                "install_allocator_asset": "allocator_functions.sql",
-            },
+            "profile_constraints": constraints,
             **details,
             "changes": [
-                "Install native unified issuance profile constraints and allocator routines",
                 *changes,
                 "Grant proven native allocator usage to the existing constrained runtime",
             ],
@@ -399,49 +407,6 @@ def _plan(
                 "runtime scope and producer",
             ],
         }
-    )
-
-
-def _upgrade_profile_schema(
-    connection: Any, schema_name: str, *, add_column: bool, add_reference_column: bool
-) -> None:
-    table = f"{_ident(schema_name)}.tapdb_issuance_profile"
-    connection.execute(
-        text(f"""
-        ALTER TABLE {table} ADD COLUMN IF NOT EXISTS role_prefixes JSONB
-          CONSTRAINT tapdb_issuance_role_prefixes_check CHECK (
-            role_prefixes IS NULL OR (jsonb_typeof(role_prefixes) = 'object'
-            AND role_prefixes ?& ARRAY['generic', 'template', 'lineage', 'instances']))
-    """)
-    )
-    if add_reference_column:
-        connection.execute(
-            text(f"""
-            ALTER TABLE {table} ADD COLUMN external_reference_prefix TEXT
-              CONSTRAINT tapdb_issuance_profile_reference_prefix_check CHECK (
-                external_reference_prefix IS NULL OR
-                (mode = 'canonical' AND external_reference_prefix ~ '^[0-9A-HJ-KMNP-TV-Z]{{1,4}}$'))
-        """)
-        )
-    if add_column:
-        connection.execute(text(f"ALTER TABLE {table} ADD COLUMN template_prefix TEXT"))
-    connection.execute(
-        text(f"""
-        ALTER TABLE {table}
-          DROP CONSTRAINT tapdb_issuance_profile_mode_check,
-          DROP CONSTRAINT tapdb_issuance_profile_check,
-          DROP CONSTRAINT IF EXISTS tapdb_issuance_profile_template_prefix_check,
-          ADD CONSTRAINT tapdb_issuance_profile_mode_check
-            CHECK (mode IN ('canonical', 'single_prefix', 'template_split')),
-          ADD CONSTRAINT tapdb_issuance_profile_check CHECK (
-            (mode='canonical' AND prefix IS NULL
-                AND (template_prefix IS NULL OR template_prefix ~ '^[0-9A-HJ-KMNP-TV-Z]{{1,4}}$'))
-            OR (mode='single_prefix' AND prefix IS NOT NULL AND prefix ~ '^[0-9A-HJ-KMNP-TV-Z]{{1,4}}$'
-                AND template_prefix IS NULL)
-            OR (mode='template_split' AND prefix IS NOT NULL AND prefix ~ '^[0-9A-HJ-KMNP-TV-Z]{{1,4}}$'
-                AND template_prefix IS NOT NULL AND template_prefix ~ '^[0-9A-HJ-KMNP-TV-Z]{{1,4}}$'
-                AND template_prefix <> prefix))
-    """)
     )
 
 
@@ -512,23 +477,15 @@ def transition_issuance_profile(
             raise IssuanceTransitionError(
                 "Issuance transition receipt is stale or does not match the exact request"
             )
-        _upgrade_profile_schema(
-            connection,
-            target["schema_name"],
-            add_column=plan["schema_upgrade"]["add_template_prefix_column"],
-            add_reference_column=plan["schema_upgrade"][
-                "add_external_reference_prefix_column"
-            ],
-        )
-        asset = (
-            find_schema_root(Path("allocator_functions.sql"))
-            / "allocator_functions.sql"
-        )
-        connection.execute(text(asset.read_text(encoding="utf-8")))
         params = {
             "domain": target["domain_code"],
             "owner": target["owner_repo_name"],
             "mode": after.mode,
+            "version": after.version,
+            "spec_version": after.spec_version,
+            "site": after.site,
+            "registry_revision": after.registry_revision,
+            "prefix": after.prefix,
             "template_prefix": after.template_prefix,
             "reference_prefix": after.external_reference_prefix,
             "roles": json.dumps(after.role_prefixes.to_dict())
@@ -562,7 +519,9 @@ def transition_issuance_profile(
         connection.execute(
             text(f"""
             UPDATE {schema}.tapdb_issuance_profile
-              SET mode=:mode, template_prefix=:template_prefix, external_reference_prefix=:reference_prefix,
+              SET version=:version, spec_version=:spec_version, site=:site,
+                  registry_revision=:registry_revision, prefix=:prefix, mode=:mode,
+                  template_prefix=:template_prefix, external_reference_prefix=:reference_prefix,
                   role_prefixes=CAST(:roles AS jsonb)
             WHERE domain_code=:domain AND issuer_app_code=:owner
         """),

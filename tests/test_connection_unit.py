@@ -1,11 +1,19 @@
 import types
+from unittest.mock import create_autospec
 
 import pytest
 
 
 @pytest.fixture(autouse=True)
 def _preset_domain_env(monkeypatch):
-    """All connection tests default to Z/daylily-tapdb domain/owner values."""
+    """The engine doubles in this module have no SQLAlchemy event dispatcher."""
+    from daylily_tapdb import connection
+
+    monkeypatch.setattr(
+        connection,
+        "install_engine_profile",
+        create_autospec(connection.install_engine_profile),
+    )
     monkeypatch.setenv("MERIDIAN_DOMAIN_CODE", "Z")
     monkeypatch.setenv("TAPDB_OWNER_REPO", "daylily-tapdb")
 
@@ -433,81 +441,24 @@ def test_set_session_search_path_requires_schema_for_postgresql(monkeypatch):
         conn._set_session_search_path(Sess(), local=True)
 
 
-def test_session_scope_domain_setup_failure_does_not_abort_outer_transaction(
-    monkeypatch,
-):
+def test_session_scope_context_failure_aborts_before_business_work(monkeypatch):
+    from unittest.mock import MagicMock
+
     from daylily_tapdb import connection as m
 
-    monkeypatch.setattr(
-        m, "create_engine", lambda *a, **k: types.SimpleNamespace(dispose=lambda: None)
+    monkeypatch.setattr(m, "create_engine", lambda *a, **k: MagicMock())
+    session = MagicMock()
+    session.bind.dialect.name = "postgresql"
+    session.execute.side_effect = RuntimeError(
+        "could not set session.current_domain_code"
     )
-    monkeypatch.setattr(m, "sessionmaker", lambda bind: lambda: None)
+    monkeypatch.setattr(m, "sessionmaker", lambda bind: lambda: session)
     conn = m.TAPDBConnection(
         **_conn_kwargs(db_url="sqlite:///:memory:", schema_name="tapdb_unit")
     )
-
-    class Trans:
-        def __init__(self):
-            self.committed = False
-            self.rolled_back = False
-
-        def commit(self):
-            self.committed = True
-
-        def rollback(self):
-            self.rolled_back = True
-
-    class Nested:
-        def __init__(self, owner):
-            self.owner = owner
-
-        def commit(self):
-            self.owner.in_savepoint = False
-
-        def rollback(self):
-            self.owner.in_savepoint = False
-            self.owner.poisoned = False
-
-    class Sess:
-        def __init__(self):
-            self.bind = types.SimpleNamespace(
-                dialect=types.SimpleNamespace(name="postgresql")
-            )
-            self.trans = Trans()
-            self.closed = False
-            self.poisoned = False
-            self.in_savepoint = False
-            self.fail_domain_once = True
-            self.body_executed = False
-
-        def begin(self):
-            return self.trans
-
-        def begin_nested(self):
-            self.in_savepoint = True
-            return Nested(self)
-
-        def execute(self, stmt, *_a, **_k):
-            sql = str(stmt)
-            if self.poisoned and not self.in_savepoint:
-                raise RuntimeError("current transaction is aborted")
-            if "current_domain_code" in sql and self.fail_domain_once:
-                self.fail_domain_once = False
-                self.poisoned = True
-                raise RuntimeError("could not set session.current_domain_code")
-            if sql == "SELECT 1":
-                self.body_executed = True
-
-        def close(self):
-            self.closed = True
-
-    s = Sess()
-    conn._Session = lambda: s
-
-    with conn.session_scope(commit=True) as session:
-        session.execute("SELECT 1")
-
-    assert s.body_executed is True
-    assert s.trans.committed is True
-    assert s.trans.rolled_back is False
-    assert s.closed is True
+    with pytest.raises(RuntimeError, match="current_domain_code"):
+        with conn.session_scope(commit=True):
+            pytest.fail("business work ran without a complete authorization context")
+    session.begin.return_value.rollback.assert_called_once_with()
+    session.begin.return_value.commit.assert_not_called()
+    session.close.assert_called_once_with()

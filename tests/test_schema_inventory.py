@@ -59,6 +59,29 @@ def test_build_expected_schema_inventory_parses_repo_assets():
     )
 
 
+def test_inventory_splits_table_entries_without_inventing_constraint_columns(tmp_path):
+    asset = tmp_path / "schema.sql"
+    asset.write_text(
+        """
+        CREATE TABLE allocation (
+            version INTEGER, label TEXT DEFAULT 'x,y''s',
+            counter NUMERIC(20, 0),
+            CONSTRAINT check_shape CHECK (
+                version IN (1, 2)
+                AND counter > 0
+                OR label IS NULL
+            ),
+            CONSTRAINT unique_counter
+                UNIQUE (version, counter)
+        );
+        """,
+        encoding="utf-8",
+    )
+    inventory = load_expected_schema_inventory([asset], dynamic_sequence_name="")
+    assert inventory.columns["allocation"] == {"version", "label", "counter"}
+    assert inventory.indexes["allocation"] == {"unique_counter"}
+
+
 def test_diff_schema_inventory_strict_mode_flags_only_tapdb_owned_extras():
     expected = TapdbSchemaInventory(schema_name="public")
     expected.add_table("generic_template")

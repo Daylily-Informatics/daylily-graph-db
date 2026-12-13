@@ -52,7 +52,11 @@ from daylily_tapdb.sequence_fence import (
     validate_writer_quarantine as validate_writer_quarantine,
 )
 
-_INSTANCE_PREFIX_RE = re.compile(r"[0-9A-HJ-KMNP-TV-Z]{1,4}")
+# The same native sequence may span historical formats. Accept a complete
+# Crockford token or a complete Base23 token, never a hybrid such as L + digit.
+_INSTANCE_PREFIX_RE = re.compile(
+    r"(?:[0-9A-HJ-KMNP-TV-Z]{1,4}|[ABCDEFGHJKLMNPQRSTVWXYZ]{1,4})"
+)
 
 INVENTORY_VERSION = "tapdb-sequence-inventory/v1"
 PLAN_VERSION = "tapdb-sequence-advance/v1"

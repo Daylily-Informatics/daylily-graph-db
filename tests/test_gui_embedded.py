@@ -70,6 +70,12 @@ class _Query:
     def limit(self, value):
         return _Query(self._rows[: int(value)])
 
+    def options(self, *args):
+        return self
+
+    def yield_per(self, size):
+        return iter(self.all())
+
     def first(self):
         return self._rows[0] if self._rows else None
 
@@ -122,13 +128,14 @@ class _Session:
             if getattr(obj, "uid", None) is None:
                 obj.uid = index
             if getattr(obj, "euid", None) is None:
-                obj.euid = f"Z-XRF-{index}Q"
+                obj.euid = f"reference-row-{index}"
 
 
 class _Conn:
     def __init__(self, session):
         self.session = session
         self.app_username = None
+        self._bundle = SimpleNamespace(cfg={"client_id": "testclient"})
 
     def __enter__(self):
         return self
@@ -137,13 +144,14 @@ class _Conn:
         return False
 
     @contextmanager
-    def session_scope(self, commit=False):
+    def session_scope(self, commit=False, *, isolation_level=None, read_only=False):
         del commit
         yield self.session
 
 
 def _instance(euid, name, *, category="SMP", type_name="sample", subtype="tube"):
     obj = SimpleNamespace(
+        euid_spec_version=None,
         uid=len(euid),
         euid=euid,
         name=name,
@@ -178,6 +186,7 @@ def _template(
     version="1.0",
 ):
     return SimpleNamespace(
+        euid_spec_version=None,
         uid=uid,
         euid=euid,
         name=name,
@@ -288,6 +297,8 @@ def _client(monkeypatch, *, role="admin", session=None, nav_links=()):
         nav_links=tuple(nav_links),
         resolve_user=lambda _request: {
             "username": f"{role}@example.com",
+            "actor_issuer": "host_fixture",
+            "actor_subject": role,
             "email": f"{role}@example.com",
             "role": role,
         },
@@ -467,6 +478,7 @@ def test_gui_object_page_links_visible_euids_to_canonical_details(monkeypatch):
     source = _instance("persisted-sample-euid", "Sample 1")
     child = _instance("Z-CHD-2Q", "Child 1")
     lineage = SimpleNamespace(
+        euid_spec_version=None,
         euid="Z-LIN-3Q",
         relationship_type="contains",
         is_deleted=False,
@@ -737,121 +749,64 @@ def test_gui_template_seed_requires_existing_template(monkeypatch):
     assert response.json()["detail"] == "Template seed not found: Z-NONE-1Q"
 
 
-def test_gui_template_save_renders_seed_validation_error(monkeypatch):
+def test_gui_template_authoring_validation_and_success(monkeypatch):
     client = _client(monkeypatch)
+    payload = {
+        "templates": [
+            {
+                "name": "Good",
+                "polymorphic_discriminator": "generic_template",
+                "category": "GUD",
+                "type": "container",
+                "subtype": "thing",
+                "version": "1.0",
+                "instance_prefix": "GUD",
+                "instance_polymorphic_identity": "generic_instance",
+                "json_addl": {},
+            }
+        ]
+    }
 
-    def fail_seed(*_args, **_kwargs):
-        raise ValueError("prefix ZZZ is not claimed by atlas")
+    def fail_author(*args, **kwargs):
+        raise ValueError("prefix is not assigned")
 
-    monkeypatch.setattr("daylily_tapdb.gui.router.seed_templates", fail_seed)
+    monkeypatch.setattr("daylily_tapdb.gui.router.author_templates", fail_author)
+    denied = client.post("/api/templates", json=payload)
+    assert denied.status_code == 422
+    assert "prefix is not assigned" in denied.text
 
-    response = client.post(
-        "/templates/save",
-        data={
-            "template_json": (
-                '{"templates":[{"name":"Bad","polymorphic_discriminator":"generic_template",'
-                '"category":"ZZZ","type":"container","subtype":"bad","version":"1.0",'
-                '"instance_prefix":"ZZZ","instance_polymorphic_identity":"generic_instance",'
-                '"json_addl":{}}]}'
-            )
-        },
-    )
+    def author(session, pack, *, governance, issuance_profile):
+        assert issuance_profile.version == 1
+        assert pack["templates"][0]["name"] == "Good"
+        return {"templates": [], "inserted": 1}
 
-    assert response.status_code == 200
-    assert "prefix ZZZ is not claimed by atlas" in response.text
+    monkeypatch.setattr("daylily_tapdb.gui.router.author_templates", author)
+    created = client.post("/api/templates", json=payload)
+    assert created.status_code == 201
+    assert created.json()["inserted"] == 1
 
-
-def test_gui_template_save_renders_config_registry_error(monkeypatch):
-    client = _client(monkeypatch)
-
-    def fail_config(*_args, **_kwargs):
+    def invalid_registry(**kwargs):
         raise ValueError("prefix_ownership_registry.json is invalid JSON")
 
-    monkeypatch.setattr("daylily_tapdb.gui.router.get_db_config", fail_config)
-
-    response = client.post(
-        "/templates/save",
-        data={
-            "template_json": (
-                '{"templates":[{"name":"Good","polymorphic_discriminator":"generic_template",'
-                '"category":"GUD","type":"container","subtype":"thing","version":"1.0",'
-                '"instance_prefix":"GUD","instance_polymorphic_identity":"generic_instance",'
-                '"json_addl":{}}]}'
-            )
-        },
-    )
-
-    assert response.status_code == 200
-    assert (
-        "Template save failed: prefix_ownership_registry.json is invalid JSON"
-        in response.text
-    )
+    monkeypatch.setattr("daylily_tapdb.gui.router.get_db_config", invalid_registry)
+    invalid = client.post("/api/templates", json=payload)
+    assert invalid.status_code == 422
+    assert "invalid JSON" in invalid.text
 
 
-def test_gui_template_save_renders_success(monkeypatch):
-    client = _client(monkeypatch)
+def test_gui_create_api_reports_factory_error(monkeypatch):
+    def fail_factory(*args, **kwargs):
+        raise ValueError("Missing login_identifier")
 
     monkeypatch.setattr(
-        "daylily_tapdb.gui.router.seed_templates",
-        lambda *_args, **_kwargs: SimpleNamespace(inserted=1, skipped=0),
+        "daylily_tapdb.gui.router._create_instance_from_template", fail_factory
     )
-
-    response = client.post(
-        "/templates/save",
-        data={
-            "template_json": (
-                '{"templates":[{"name":"Good","polymorphic_discriminator":"generic_template",'
-                '"category":"GUD","type":"container","subtype":"thing","version":"1.0",'
-                '"instance_prefix":"GUD","instance_polymorphic_identity":"generic_instance",'
-                '"json_addl":{}}]}'
-            )
-        },
+    response = _client(monkeypatch).post(
+        "/api/create/template-row",
+        json={"name": "No Login", "properties": {}, "create_children": True},
     )
-
-    assert response.status_code == 200
-    assert "Saved 1 template(s); skipped 0." in response.text
-
-
-def test_gui_create_form_renders_factory_validation_error(monkeypatch):
-    session = _Session(
-        {
-            generic_template: [
-                _template(
-                    euid="Z-SYS-1Q",
-                    name="System User",
-                    category="actor",
-                    type_name="user",
-                    subtype="system",
-                    prefix="USR",
-                )
-            ],
-            generic_instance: [],
-            generic_instance_lineage: [],
-            audit_log: [],
-        }
-    )
-
-    class _Factory:
-        def __init__(self, *_args, **_kwargs):
-            pass
-
-        def create_instance(self, *_args, **_kwargs):
-            raise ValueError(
-                "system_user requires a non-empty login_identifier "
-                "(or email/cognito_username)."
-            )
-
-    monkeypatch.setattr("daylily_tapdb.gui.router.InstanceFactory", _Factory)
-    client = _client(monkeypatch, session=session)
-
-    response = client.post(
-        "/create/Z-SYS-1Q",
-        data={"name": "No Login", "properties_json": "{}", "create_children": "true"},
-    )
-
-    assert response.status_code == 200
-    assert "system_user requires a non-empty login_identifier" in response.text
-    assert 'value="No Login"' in response.text
+    assert response.status_code == 422
+    assert "login_identifier" in response.text
 
 
 def test_gui_home_is_the_operator_overview(monkeypatch):
@@ -863,79 +818,6 @@ def test_gui_home_is_the_operator_overview(monkeypatch):
     assert "Search" in response.text
     assert "Overview" in response.text
     assert "active templates" in response.text
-
-
-def test_gui_create_from_template_passes_child_instantiation_flag(monkeypatch):
-    template = _template(
-        "Z-PAT-T1Q",
-        name="Plate Template",
-        category="container",
-        type_name="plate",
-        subtype="96well-generic",
-        prefix="PAT",
-        json_addl={
-            "properties": {},
-            "instantiation_layouts": [
-                {
-                    "relationship_type": "contains",
-                    "child_templates": [
-                        {"template_code": "container/well/generic/1.0", "count": 96}
-                    ],
-                }
-            ],
-        },
-    )
-    session = _Session(
-        {
-            generic_template: [template],
-            generic_instance: [],
-            generic_instance_lineage: [],
-            audit_log: [],
-        }
-    )
-    created = SimpleNamespace(euid="Z-PAT-2Q")
-    calls = []
-
-    class _Factory:
-        def __init__(self, template_manager, *, domain_code):
-            self.domain_code = domain_code
-
-        def create_instance(
-            self, session, template_code, name, properties, create_children
-        ):
-            calls.append(
-                {
-                    "template_code": template_code,
-                    "name": name,
-                    "properties": properties,
-                    "create_children": create_children,
-                }
-            )
-            return created
-
-    monkeypatch.setattr("daylily_tapdb.gui.router.InstanceFactory", _Factory)
-    client = _client(monkeypatch, session=session)
-
-    response = client.post(
-        "/create/Z-PAT-T1Q",
-        data={
-            "name": "Plate 1",
-            "properties_json": '{"plate_type": "96-well"}',
-            "create_children": "true",
-        },
-        follow_redirects=False,
-    )
-
-    assert response.status_code == 303
-    assert response.headers["location"] == "/object/Z-PAT-2Q?notice=instance_created"
-    assert calls == [
-        {
-            "template_code": "container/plate/96well-generic/1.0/",
-            "name": "Plate 1",
-            "properties": {"plate_type": "96-well"},
-            "create_children": True,
-        }
-    ]
 
 
 def test_gui_create_non_template_euid_returns_clear_404(monkeypatch):
@@ -972,7 +854,7 @@ def test_gui_create_api_passes_child_instantiation_flag(monkeypatch):
             audit_log: [],
         }
     )
-    created = SimpleNamespace(euid="Z-PAT-2Q")
+    created = SimpleNamespace(euid_spec_version=None, euid="Z-PAT-2Q")
 
     class _Factory:
         def __init__(self, template_manager, *, domain_code):
@@ -1132,60 +1014,6 @@ def test_gui_meridian_validation_api_reports_prefix(monkeypatch):
     assert payload["prefix"] == "XRF"
     assert payload["prefix_owner"] == "daylily-tapdb"
     assert payload["public_domain_registry"]["version"] == "0.1.1"
-
-
-def test_gui_status_redirect_adds_success_notice(monkeypatch):
-    session = _Session(
-        {
-            generic_template: [_template()],
-            generic_instance: [_instance("persisted-sample-euid", "Sample 1")],
-            generic_instance_lineage: [],
-            audit_log: [],
-        }
-    )
-    client = _client(monkeypatch, session=session)
-
-    response = client.post(
-        "/object/persisted-sample-euid/status",
-        data={"bstatus": "paused", "apply": "true"},
-        follow_redirects=False,
-    )
-    notice_page = client.get("/object/persisted-sample-euid?notice=status_updated")
-
-    assert response.status_code == 303
-    assert (
-        response.headers["location"]
-        == "/object/persisted-sample-euid?notice=status_updated"
-    )
-    assert session.rows[generic_instance][0].bstatus == "paused"
-    assert "Status updated." in notice_page.text
-
-
-def test_gui_name_redirect_adds_success_notice(monkeypatch):
-    session = _Session(
-        {
-            generic_template: [_template()],
-            generic_instance: [_instance("persisted-sample-euid", "Sample 1")],
-            generic_instance_lineage: [],
-            audit_log: [],
-        }
-    )
-    client = _client(monkeypatch, session=session)
-
-    response = client.post(
-        "/object/persisted-sample-euid/name",
-        data={"name": "Updated Sample", "apply": "true"},
-        follow_redirects=False,
-    )
-    notice_page = client.get("/object/persisted-sample-euid?notice=name_updated")
-
-    assert response.status_code == 303
-    assert (
-        response.headers["location"]
-        == "/object/persisted-sample-euid?notice=name_updated"
-    )
-    assert session.rows[generic_instance][0].name == "Updated Sample"
-    assert "Name updated." in notice_page.text
 
 
 def test_gui_object_mutation_apis_preview_then_apply_with_receipts(monkeypatch):
@@ -1378,107 +1206,6 @@ def test_gui_repair_api_previews_then_applies_without_mutating_subject(monkeypat
         "properties": {"color": "green"}
     }
     assert source.json_addl == {"properties": {"color": "blue"}}
-
-
-def test_gui_repair_form_redirects_with_notice(monkeypatch):
-    source = _instance("persisted-sample-euid", "Sample 1")
-    session = _Session(
-        {
-            generic_template: [_template(), _repair_template()],
-            generic_instance: [source],
-            generic_instance_lineage: [],
-            audit_log: [],
-        }
-    )
-    client = _client(monkeypatch, session=session)
-
-    response = client.post(
-        "/object/persisted-sample-euid/repairs",
-        data={
-            "reason": "correct payload",
-            "repair_payload": '{"properties":{"color":"yellow"}}',
-            "apply": "true",
-        },
-        follow_redirects=False,
-    )
-    notice_page = client.get("/object/persisted-sample-euid?notice=repair_created")
-
-    assert response.status_code == 303
-    assert (
-        response.headers["location"]
-        == "/object/persisted-sample-euid?notice=repair_created"
-    )
-    assert "Repair evidence created." in notice_page.text
-    assert source.json_addl == {"properties": {"color": "blue"}}
-
-
-def test_gui_mutation_forms_require_clicked_apply_and_do_not_mutate(monkeypatch):
-    source = _instance("persisted-sample-euid", "Sample 1")
-    session = _Session(
-        {
-            generic_template: [_template(), _repair_template()],
-            generic_instance: [source],
-            generic_instance_lineage: [],
-            audit_log: [],
-        }
-    )
-    client = _client(monkeypatch, session=session)
-
-    responses = [
-        client.post("/object/persisted-sample-euid/name", data={"name": "Not applied"}),
-        client.post("/object/persisted-sample-euid/status", data={"bstatus": "paused"}),
-        client.post(
-            "/object/persisted-sample-euid/repairs",
-            data={"reason": "not applied", "repair_payload": "{}"},
-        ),
-        client.post(
-            "/object/persisted-sample-euid/edit-json",
-            data={"json_addl": '{"properties":{"color":"red"}}'},
-        ),
-    ]
-
-    assert [response.status_code for response in responses] == [400, 400, 400, 400]
-    assert all(
-        "clicked Apply button" in response.json()["detail"] for response in responses
-    )
-    assert source.name == "Sample 1"
-    assert source.bstatus == "active"
-    assert source.json_addl == {"properties": {"color": "blue"}}
-    assert session.added == []
-
-
-def test_gui_legacy_edit_json_form_applies_repair_evidence_only(monkeypatch):
-    source = _instance("persisted-sample-euid", "Sample 1")
-    identity_before = (source.uid, source.euid, source.template_uid, source.created_dt)
-    session = _Session(
-        {
-            generic_template: [_template(), _repair_template()],
-            generic_instance: [source],
-            generic_instance_lineage: [],
-            audit_log: [],
-        }
-    )
-    client = _client(monkeypatch, session=session)
-
-    response = client.post(
-        "/object/persisted-sample-euid/edit-json",
-        data={
-            "json_addl": '{"properties":{"color":"red"}}',
-            "apply": "true",
-        },
-        follow_redirects=False,
-    )
-
-    assert response.status_code == 303
-    assert (
-        response.headers["location"]
-        == "/object/persisted-sample-euid?notice=repair_created"
-    )
-    assert source.json_addl == {"properties": {"color": "blue"}}
-    assert (source.uid, source.euid, source.template_uid, source.created_dt) == (
-        identity_before
-    )
-    assert session.added[0].json_addl["properties"]["subject_mutated"] is False
 
 
 def test_gui_mutation_apis_reject_templates_even_when_apply_is_explicit(monkeypatch):
@@ -1696,3 +1423,19 @@ def test_gui_extra_and_package_data_contracts_are_declared():
     assert "gui/static/css/*.css" in package_data
     assert "gui/static/js/*.js" in package_data
     assert "gui/templates/*.html" in package_data
+
+
+def test_retired_form_posts_cannot_mutate_records(monkeypatch):
+    session = _Session(
+        {
+            generic_instance: [],
+            generic_template: [],
+            generic_instance_lineage: [],
+            audit_log: [],
+        }
+    )
+    client = _client(monkeypatch, session=session)
+    for endpoint in ("name", "status", "lineage", "edit-json", "repairs"):
+        response = client.post(f"/object/unit-row/{endpoint}", data={"apply": "true"})
+        assert response.status_code in {404, 405}
+    assert not session.added

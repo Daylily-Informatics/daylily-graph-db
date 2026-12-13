@@ -598,87 +598,76 @@ def test_resolve_template_code_pattern_handles_wildcards_and_errors():
         factory._resolve_template_code_pattern(Sess([]), "container/*/1.0")
 
 
-def test_get_or_create_singleton_instance_existing_is_returned_and_filters_is_deleted():
-    from daylily_tapdb.factory.instance import InstanceFactory
+@pytest.mark.parametrize("tenant", [False, True])
+@pytest.mark.parametrize("outcome", ["created", "concurrent", "existing", "retired"])
+def test_singleton_claim_preserves_lifetime_identity(monkeypatch, tenant, outcome):
+    from unittest.mock import MagicMock
 
-    existing = SimpleNamespace(uid=uuid.uuid4(), is_deleted=False)
+    from sqlalchemy.dialects.postgresql import dialect
 
-    class Q:
-        def __init__(self, result):
-            self.result = result
-            self.filters = []
+    from daylily_tapdb.factory import InstanceFactory, SingletonRetiredError
 
-        def filter(self, *conds):
-            self.filters.extend(conds)
-            return self
-
-        def order_by(self, *a, **k):
-            return self
-
-        def first(self):
-            return self.result
-
-    class Sess:
-        def __init__(self):
-            self.q = Q(existing)
-
-        def query(self, *a, **k):
-            return self.q
-
-    tmpl = SimpleNamespace(uid=uuid.uuid4(), is_singleton=True)
-
-    class TM:
-        def get_template(self, session, template_code, **kwargs):
-            return tmpl
-
-    f = InstanceFactory(TM(), domain_code="T")
-    s = Sess()
-    got = f.get_or_create_singleton_instance(s, "SYS/generic/single/1.0", "n")
-    assert got is existing
-    assert any("is_deleted" in str(c) for c in s.q.filters)
-
-
-def test_get_or_create_singleton_instance_errors_and_creates(monkeypatch):
-    from daylily_tapdb.factory.instance import InstanceFactory
-
-    class Query:
-        def filter(self, *conds):
-            del conds
-            return self
-
-        def order_by(self, *args):
-            del args
-            return self
-
-        def first(self):
-            return None
-
-    class Sess:
-        def query(self, model):
-            del model
-            return Query()
-
-    class TM:
-        def __init__(self, template):
-            self.template = template
-
-        def get_template(self, session, template_code, **kwargs):
-            del session, template_code, kwargs
-            return self.template
-
-    factory = InstanceFactory(TM(None), domain_code="T")
-    with pytest.raises(ValueError, match="Template not found"):
-        factory.get_or_create_singleton_instance(Sess(), "a/b/c/1.0", "n")
-
-    factory = InstanceFactory(
-        TM(SimpleNamespace(uid=uuid.uuid4(), is_singleton=False)), domain_code="T"
+    tenant_id = uuid.uuid4() if tenant else None
+    session = MagicMock()
+    session.get_bind.return_value.dialect.name = "postgresql"
+    manager = MagicMock()
+    manager.get_template.return_value = SimpleNamespace(
+        uid=42,
+        is_singleton=True,
+        category="generic",
+        type="generic",
+        subtype="generic",
+        version="1.0",
+        json_addl={},
+        instance_polymorphic_identity=None,
+        polymorphic_discriminator="generic_template",
     )
-    with pytest.raises(ValueError, match="not singleton"):
-        factory.get_or_create_singleton_instance(Sess(), "a/b/c/1.0", "n")
-
-    created = SimpleNamespace(euid="Z-SYS-1Q")
-    factory = InstanceFactory(
-        TM(SimpleNamespace(uid=uuid.uuid4(), is_singleton=True)), domain_code="T"
+    factory = InstanceFactory(manager, domain_code="T")
+    children = MagicMock()
+    monkeypatch.setattr(factory, "_create_children", children)
+    row = SimpleNamespace(uid=58, is_deleted=outcome == "retired")
+    results = (
+        [row]
+        if outcome in {"existing", "retired"}
+        else [None, row.uid if outcome == "created" else None, row]
     )
-    monkeypatch.setattr(factory, "create_instance", lambda **kwargs: created)
-    assert factory.get_or_create_singleton_instance(Sess(), "a/b/c/1.0", "n") is created
+    session.execute.return_value.scalar_one_or_none.side_effect = results
+
+    def claim():
+        return factory.get_or_create_singleton_instance(
+            session, "generic/generic/generic/1.0/", "singleton", tenant_id=tenant_id
+        )
+
+    if outcome == "retired":
+        with pytest.raises(SingletonRetiredError) as exc:
+            claim()
+        assert exc.value.instance is row
+    else:
+        assert claim() is row
+    if outcome in {"concurrent", "created"}:
+        insert = str(
+            session.execute.call_args_list[1].args[0].compile(dialect=dialect())
+        )
+        assert "ON CONFLICT (domain_code, issuer_app_code, template_uid" in insert
+        assert ("tenant_id IS NOT NULL" if tenant else "tenant_id IS NULL") in insert
+        assert "DO NOTHING" in insert
+    else:
+        assert session.execute.call_count == 1
+    assert children.call_count == (1 if outcome == "created" else 0)
+    session.commit.assert_not_called()
+    session.rollback.assert_not_called()
+
+
+@pytest.mark.parametrize("missing", [True, False])
+def test_singleton_requires_a_singleton_template(missing):
+    from unittest.mock import MagicMock
+
+    from daylily_tapdb.factory import InstanceFactory
+
+    manager = MagicMock()
+    manager.get_template.return_value = (
+        None if missing else SimpleNamespace(is_singleton=False)
+    )
+    factory = InstanceFactory(manager, domain_code="T")
+    with pytest.raises(ValueError, match="not found" if missing else "not singleton"):
+        factory.get_or_create_singleton_instance(MagicMock(), "a/b/c/1.0", "n")

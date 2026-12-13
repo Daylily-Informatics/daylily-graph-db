@@ -9,6 +9,7 @@ from typing import Any
 from sqlalchemy import String, cast, or_
 from sqlalchemy.orm import aliased, load_only
 
+from daylily_tapdb.euid import binding_spec_version, exact_euid_key
 from daylily_tapdb.external_references import (
     ExternalIdentifierTarget,
     TapDBObjectTarget,
@@ -86,6 +87,7 @@ def _to_search_result(
         "kind": record_type,
         "uid": getattr(row, "uid", None),
         "euid": euid,
+        "euid_spec_version": binding_spec_version(row.euid_spec_version),
         "name": name,
         "display_label": name or euid,
         "category": getattr(row, "category", None),
@@ -187,7 +189,7 @@ def search_objects(
     cursor_uid = decoded[1] if decoded else -1
     filters: dict[str, Any] = {
         "q": _clean(q),
-        "euid": _clean(euid),
+        "euid": exact_euid_key(euid) if euid != "" else "",
         "name_like": _clean(name_like),
         "euid_like": _clean(euid_like),
         "record_type": normalized_record_type,
@@ -212,6 +214,7 @@ def search_objects(
             for name in (
                 "uid",
                 "euid",
+                "euid_spec_version",
                 "name",
                 "category",
                 "type",
@@ -273,6 +276,7 @@ def search_external_reference_sources(
     service_name: str,
     external_service_id: str = "",
     external_object_euid: str = "",
+    external_euid_spec_version: str = "",
     external_namespace: str = "",
     external_kind: str = "",
     external_value: str = "",
@@ -288,7 +292,7 @@ def search_external_reference_sources(
         str(external_kind or ""),
         str(external_value or ""),
     ]
-    has_tapdb = any(tapdb_values)
+    has_tapdb = bool(external_euid_spec_version) or any(tapdb_values)
     has_opaque = any(opaque_values)
     target: TapDBObjectTarget | ExternalIdentifierTarget
     if has_tapdb and has_opaque:
@@ -298,7 +302,11 @@ def search_external_reference_sources(
             raise ValueError(
                 "external_service_id and external_object_euid are required together"
             )
-        target = TapDBObjectTarget(tapdb_values[0], tapdb_values[1])
+        target = TapDBObjectTarget(
+            tapdb_values[0],
+            tapdb_values[1],
+            target_euid_spec_version=external_euid_spec_version,
+        )
         subtype = "tapdb_object"
     elif has_opaque:
         if not all(opaque_values):
@@ -379,6 +387,7 @@ def search_external_reference_sources(
         "filters": {
             "external_service_id": tapdb_values[0],
             "external_object_euid": tapdb_values[1],
+            "external_euid_spec_version": external_euid_spec_version,
             "external_namespace": opaque_values[0],
             "external_kind": opaque_values[1],
             "external_value": opaque_values[2],

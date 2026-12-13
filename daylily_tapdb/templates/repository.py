@@ -181,7 +181,7 @@ def _active_owned_templates(
         generic_template.is_deleted.is_(False),
     )
     if template_euid:
-        stmt = stmt.where(generic_template.euid == str(template_euid).strip())
+        stmt = stmt.where(generic_template.euid == template_euid)
     rows = list(session.execute(stmt).scalars())
     if not rows:
         if template_euid:
@@ -305,6 +305,7 @@ def export_repository_pack(
     issuer_app_code: str,
     prefix_registry_path: str | Path,
     actor: str,
+    issuance_profile: IssuanceProfile,
     template_euid: str | None = None,
 ) -> dict[str, Any]:
     """Export active owned templates, atomically, with a provenance sidecar."""
@@ -328,7 +329,9 @@ def export_repository_pack(
     prefixes = [str(item["instance_prefix"]).upper() for item in pack["templates"]]
     registry_checksum, registry_version, claims = _load_registry_claims(
         prefix_registry_path,
-        domain_code=str(domain_code),
+        domain_code=issuance_profile.site
+        if issuance_profile.version == 2
+        else str(domain_code),
         prefixes=prefixes,
     )
     _assert_no_sensitive_keys(claims, location="prefix_registry.claims")
@@ -349,6 +352,9 @@ def export_repository_pack(
         "templates": [
             {
                 "stored_euid": str(row.euid),
+                "euid_spec_version": row.euid_spec_version,
+                "euid_site": row.euid_site,
+                "euid_registry_revision": row.euid_registry_revision,
                 "template_key": list(template_key(serialize_template(row))),
                 "created_dt": (
                     row.created_dt.isoformat()
@@ -368,6 +374,9 @@ def export_repository_pack(
         "prefix_registry": {
             "sha256": registry_checksum,
             "version": registry_version,
+            "spec_version": issuance_profile.spec_version,
+            "site": issuance_profile.site,
+            "registry_revision": issuance_profile.registry_revision,
             "claims": claims,
         },
     }
@@ -535,14 +544,35 @@ def import_repository_pack(
         domain_code=domain_code,
         issuer_app_code=owner_repo_name,
     )
-    prefixes = _validate_import_claims(
-        payload,
-        domain_code=domain_code,
-        owner_repo_name=owner_repo_name,
-        domain_registry_path=domain_registry_path,
-        prefix_registry_path=prefix_registry_path,
-        governance_authorization=governance_authorization,
-    )
+    governance = None
+    if issuance_profile.version == 2 or execution == "runtime":
+        governance = GovernanceContext.load(
+            domain_code=domain_code,
+            owner_repo_name=owner_repo_name,
+            domain_registry_path=domain_registry_path,
+            prefix_ownership_registry_path=prefix_registry_path,
+            governance_authorization=governance_authorization,
+            issuance_profile=issuance_profile,
+        )
+    if issuance_profile.version == 2:
+        governance.require_profile(issuance_profile)
+        for item in payload["templates"]:
+            if not issuance_profile.accepts_template_prefix(
+                item["instance_prefix"], coordinate=template_key(item)[:3]
+            ):
+                raise ValueError("Template APP differs from its configured role")
+        prefixes = tuple(
+            sorted({item["instance_prefix"] for item in payload["templates"]})
+        )
+    else:
+        prefixes = _validate_import_claims(
+            payload,
+            domain_code=domain_code,
+            owner_repo_name=owner_repo_name,
+            domain_registry_path=domain_registry_path,
+            prefix_registry_path=prefix_registry_path,
+            governance_authorization=governance_authorization,
+        )
     requested_keys = [template_key(item) for item in payload["templates"]]
     existing_by_key = {}
     for row in session.execute(
@@ -577,13 +607,6 @@ def import_repository_pack(
     inserted = 0
     if not dry_run and pending:
         if execution == "runtime":
-            governance = GovernanceContext.load(
-                domain_code=domain_code,
-                owner_repo_name=owner_repo_name,
-                domain_registry_path=domain_registry_path,
-                prefix_ownership_registry_path=prefix_registry_path,
-                governance_authorization=governance_authorization,
-            )
             result = author_templates(
                 session,
                 {"templates": pending},
@@ -603,6 +626,7 @@ def import_repository_pack(
                 prefix_registry_path=Path(prefix_registry_path),
                 issuance_profile=issuance_profile,
                 governance_authorization=governance_authorization,
+                governance=governance,
             )
             inserted = summary.inserted
             skipped += summary.skipped
@@ -664,6 +688,9 @@ def repository_inventory(
         items.append(
             {
                 "stored_euid": str(row.euid),
+                "euid_spec_version": row.euid_spec_version,
+                "euid_site": row.euid_site,
+                "euid_registry_revision": row.euid_registry_revision,
                 "template_key": list(template_key(serialized)),
                 "status": status,
             }

@@ -22,6 +22,7 @@ import daylily_tapdb.templates.repository as repository
 from daylily_tapdb.cli import app
 from daylily_tapdb.cli import objects as objects_cli
 from daylily_tapdb.cli import templates as templates_cli
+from daylily_tapdb.issuance import IssuanceProfile
 from daylily_tapdb.models.instance import generic_instance
 from daylily_tapdb.models.lineage import generic_instance_lineage
 from daylily_tapdb.models.template import generic_template
@@ -107,6 +108,9 @@ def _template(euid="stored-template-one"):
         euid=euid,
         euid_prefix="TPX",
         euid_seq=91,
+        euid_site=None,
+        euid_spec_version=None,
+        euid_registry_revision=None,
         domain_code="Z",
         issuer_app_code="example-owner",
         tenant_id=None,
@@ -180,6 +184,7 @@ def test_repository_pack_is_deterministic_seedable_and_identity_free(tmp_path: P
     receipt = export_repository_pack(
         session,
         first,
+        issuance_profile=IssuanceProfile(1, "canonical"),
         domain_code="Z",
         issuer_app_code="example-owner",
         prefix_registry_path=prefix,
@@ -188,6 +193,7 @@ def test_repository_pack_is_deterministic_seedable_and_identity_free(tmp_path: P
     export_repository_pack(
         session,
         second,
+        issuance_profile=IssuanceProfile(1, "canonical"),
         domain_code="Z",
         issuer_app_code="example-owner",
         prefix_registry_path=prefix,
@@ -208,6 +214,7 @@ def test_repository_pack_is_deterministic_seedable_and_identity_free(tmp_path: P
         export_repository_pack(
             session,
             first,
+            issuance_profile=IssuanceProfile(1, "canonical"),
             domain_code="Z",
             issuer_app_code="example-owner",
             prefix_registry_path=prefix,
@@ -230,6 +237,7 @@ def test_repository_inventory_and_import_round_trip_revalidates_claims(
     export_repository_pack(
         source,
         pack_path,
+        issuance_profile=IssuanceProfile(1, "canonical"),
         domain_code="Z",
         issuer_app_code="example-owner",
         prefix_registry_path=prefix,
@@ -248,6 +256,8 @@ def test_repository_inventory_and_import_round_trip_revalidates_claims(
     result = import_repository_pack(
         target,
         pack_path,
+        execution="operator",
+        issuance_profile=IssuanceProfile(1, "canonical"),
         domain_code="Z",
         owner_repo_name="example-owner",
         domain_registry_path=domain,
@@ -271,6 +281,8 @@ def test_repository_inventory_and_import_round_trip_revalidates_claims(
     applied = import_repository_pack(
         target,
         pack_path,
+        execution="operator",
+        issuance_profile=IssuanceProfile(1, "canonical"),
         domain_code="Z",
         owner_repo_name="example-owner",
         domain_registry_path=domain,
@@ -296,6 +308,8 @@ def test_repository_inventory_and_import_round_trip_revalidates_claims(
         import_repository_pack(
             target,
             pack_path,
+            execution="operator",
+            issuance_profile=IssuanceProfile(1, "canonical"),
             domain_code="Z",
             owner_repo_name="example-owner",
             domain_registry_path=domain,
@@ -319,6 +333,7 @@ def test_repository_pack_receipt_is_portable_across_checkout_paths(
     receipt = export_repository_pack(
         session,
         source_path,
+        issuance_profile=IssuanceProfile(1, "canonical"),
         domain_code="Z",
         issuer_app_code="example-owner",
         prefix_registry_path=prefix,
@@ -334,6 +349,8 @@ def test_repository_pack_receipt_is_portable_across_checkout_paths(
     result = import_repository_pack(
         _Session({generic_template: []}),
         target_path,
+        execution="operator",
+        issuance_profile=IssuanceProfile(1, "canonical"),
         domain_code="Z",
         owner_repo_name="example-owner",
         domain_registry_path=domain,
@@ -389,6 +406,7 @@ def test_repository_export_refuses_a_dangling_symlink_collision(tmp_path: Path) 
         export_repository_pack(
             _Session({generic_template: [_template()]}),
             pack_path,
+            issuance_profile=IssuanceProfile(1, "canonical"),
             domain_code="Z",
             issuer_app_code="example-owner",
             prefix_registry_path=prefix,
@@ -411,6 +429,7 @@ def test_repository_export_rejects_sensitive_prefix_claims(tmp_path: Path) -> No
         export_repository_pack(
             _Session({generic_template: [_template()]}),
             pack_path,
+            issuance_profile=IssuanceProfile(1, "canonical"),
             domain_code="Z",
             issuer_app_code="example-owner",
             prefix_registry_path=prefix,
@@ -493,6 +512,7 @@ def test_repository_export_and_inventory_failure_paths(tmp_path: Path):
         export_repository_pack(
             empty,
             tmp_path / "empty.json",
+            issuance_profile=IssuanceProfile(1, "canonical"),
             domain_code="Z",
             issuer_app_code="example-owner",
             prefix_registry_path=prefix,
@@ -502,6 +522,7 @@ def test_repository_export_and_inventory_failure_paths(tmp_path: Path):
         export_repository_pack(
             empty,
             tmp_path / "missing.json",
+            issuance_profile=IssuanceProfile(1, "canonical"),
             domain_code="Z",
             issuer_app_code="example-owner",
             prefix_registry_path=prefix,
@@ -533,6 +554,7 @@ def test_repository_export_and_inventory_failure_paths(tmp_path: Path):
         export_repository_pack(
             source,
             collision_path,
+            issuance_profile=IssuanceProfile(1, "canonical"),
             domain_code="Z",
             issuer_app_code="example-owner",
             prefix_registry_path=prefix,
@@ -550,6 +572,7 @@ def test_repository_import_detects_scope_registry_and_semantic_conflicts(
     export_repository_pack(
         source,
         pack_path,
+        issuance_profile=IssuanceProfile(1, "canonical"),
         domain_code="Z",
         issuer_app_code="example-owner",
         prefix_registry_path=prefix,
@@ -558,6 +581,8 @@ def test_repository_import_detects_scope_registry_and_semantic_conflicts(
     same = import_repository_pack(
         source,
         pack_path,
+        execution="operator",
+        issuance_profile=IssuanceProfile(1, "canonical"),
         domain_code="Z",
         owner_repo_name="example-owner",
         domain_registry_path=domain,
@@ -571,6 +596,8 @@ def test_repository_import_detects_scope_registry_and_semantic_conflicts(
         import_repository_pack(
             _Session({generic_template: [conflicting]}),
             pack_path,
+            execution="operator",
+            issuance_profile=IssuanceProfile(1, "canonical"),
             domain_code="Z",
             owner_repo_name="example-owner",
             domain_registry_path=domain,
@@ -580,6 +607,8 @@ def test_repository_import_detects_scope_registry_and_semantic_conflicts(
         import_repository_pack(
             _Session({generic_template: []}),
             pack_path,
+            execution="operator",
+            issuance_profile=IssuanceProfile(1, "canonical"),
             domain_code="Z",
             owner_repo_name="different-owner",
             domain_registry_path=domain,
@@ -592,6 +621,8 @@ def test_repository_import_detects_scope_registry_and_semantic_conflicts(
         import_repository_pack(
             _Session({generic_template: []}),
             pack_path,
+            execution="operator",
+            issuance_profile=IssuanceProfile(1, "canonical"),
             domain_code="Z",
             owner_repo_name="example-owner",
             domain_registry_path=wrong_domain,

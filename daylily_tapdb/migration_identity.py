@@ -288,7 +288,11 @@ def _validated_transformation_contracts(
 
 
 def _expand_migration_source(
-    path: Path, *, schema_root: Path, active_paths: tuple[Path, ...] = ()
+    path: Path,
+    *,
+    schema_root: Path,
+    active_paths: tuple[Path, ...] = (),
+    pre_adoption: bool = False,
 ) -> str:
     """Expand constrained SQL includes for runner-native migration execution."""
     resolved = path.resolve()
@@ -312,21 +316,51 @@ def _expand_migration_source(
             raise MigrationPreflightError(
                 f"absolute migration include is forbidden: {include_path}"
             )
+        dependency = resolved.parent / include_path
+        if pre_adoption and include_path.as_posix() in {
+            "../rls.sql",
+            "../runtime_identity_authorization.sql",
+            "../allocator_functions.sql",
+        }:
+            dependency = schema_root / "pre_adoption_10_1_11" / include_path.name
         return _expand_migration_source(
-            resolved.parent / include_path,
+            dependency,
             schema_root=schema_root,
             active_paths=(*active_paths, resolved),
+            pre_adoption=pre_adoption,
         )
 
     return _INCLUDE_RE.sub(expand, source)
 
 
-def _migration_assets(migrations_dir: Path) -> list[dict[str, Any]]:
+_LAST_PRE_ADOPTION = "20260926_220000_reviewed_scope_correction.sql"
+
+
+def _requires_adoption(migrations_dir: Path, inventory: Mapping[str, Any]) -> bool:
+    """Route the bundled pre-history upgrade through its last released schema."""
+    tables = inventory["tables"]
+    if not (migrations_dir / _LAST_PRE_ADOPTION).is_file():
+        return False  # Caller-supplied migration set.
+    history = {"tapdb_history_epoch", "tapdb_history_baseline"}
+    if history <= tables.keys():
+        return False
+    if history.intersection(tables) or "tapdb_issuance_profile" in tables:
+        raise MigrationPreflightError("Incomplete TapDB native history schema")
+    return True
+
+
+def _migration_assets(
+    migrations_dir: Path, *, pre_adoption: bool = False
+) -> list[dict[str, Any]]:
     assets: list[dict[str, Any]] = []
     schema_root = migrations_dir.resolve().parent
     for path in sorted(migrations_dir.glob("*.sql")):
+        if pre_adoption and path.name > _LAST_PRE_ADOPTION:
+            continue
         source = path.read_text(encoding="utf-8")
-        expanded_source = _expand_migration_source(path, schema_root=schema_root)
+        expanded_source = _expand_migration_source(
+            path, schema_root=schema_root, pre_adoption=pre_adoption
+        )
         allowed_columns = sorted(set(_ALLOW_COLUMN_RE.findall(source)))
         allowed_transformations = sorted(set(_TRANSFORMATION_RE.findall(source)))
         _validated_transformation_contracts(
@@ -533,7 +567,23 @@ def build_migration_preflight(
         )
     if progress is not None:
         progress("Loading migration assets and applied migration history")
-    assets = _migration_assets(migrations_dir)
+    from daylily_tapdb.identity_inventory import (
+        capture_identity_inventory,
+        with_inventory_limits,
+    )
+    from daylily_tapdb.sequences import capture_sequence_inventory
+
+    if source_contract is not None:
+        target = with_inventory_limits(target, source_contract["identity_inventory"])
+    identity_inventory = capture_identity_inventory(
+        connection, schema_name=schema_name, target=target, progress=progress
+    )
+    pre_adoption = _requires_adoption(migrations_dir, identity_inventory)
+    if pre_adoption and progress is not None:
+        progress(
+            "Migrating through TapDB 10.1.11. Later assets require integrity-adopt."
+        )
+    assets = _migration_assets(migrations_dir, pre_adoption=pre_adoption)
     tracking = _tracking_rows(connection)
     applied_names = {str(row["filename"]) for row in tracking}
     pending = [
@@ -545,22 +595,11 @@ def build_migration_preflight(
         for item in assets
         if item["filename"] not in applied_names
     ]
-    from daylily_tapdb.identity_inventory import (
-        capture_identity_inventory,
-        with_inventory_limits,
-    )
-    from daylily_tapdb.sequences import capture_sequence_inventory
-
-    if source_contract is not None:
-        target = with_inventory_limits(target, source_contract["identity_inventory"])
     if target.get("inventory_mode") is not None:
         from daylily_tapdb.audit_inventory import validate_mode, validate_pending
 
         validate_mode(target["inventory_mode"])
         validate_pending(pending)
-    identity_inventory = capture_identity_inventory(
-        connection, schema_name=schema_name, target=target, progress=progress
-    )
     if progress is not None:
         progress("Capturing allocator inventory and retained recovery floors")
     sequence_inventory = capture_sequence_inventory(
@@ -648,6 +687,7 @@ def build_migration_preflight(
     snapshot: dict[str, Any] = {
         "receipt_version": RECEIPT_VERSION,
         "target": identity_inventory["target"],
+        "integrity_adoption_required": pre_adoption,
         "pending_migrations": pending,
         "applied_migrations": [
             {
@@ -1301,12 +1341,14 @@ def apply_migration_preflight(
         inventory=current["sequence_inventory"],
     )
     # Release the baseline recapture before building the interim evidence.
+    pre_adoption = current["integrity_adoption_required"]
     del current
 
     sequence_result: dict[str, Any] | None = None
     try:
         asset_by_name = {
-            item["filename"]: item for item in _migration_assets(migrations_dir)
+            item["filename"]: item
+            for item in _migration_assets(migrations_dir, pre_adoption=pre_adoption)
         }
         for item in preflight["pending_migrations"]:
             filename = str(item["filename"])

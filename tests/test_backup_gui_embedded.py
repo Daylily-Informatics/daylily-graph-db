@@ -12,7 +12,6 @@ covered end to end elsewhere.
 
 from __future__ import annotations
 
-import re
 from types import SimpleNamespace
 
 import pytest
@@ -143,6 +142,7 @@ def gui(monkeypatch):
             "client_id": "testclient",
             "domain_code": "Z",
             "owner_repo_name": "daylily-tapdb",
+            "issuance_profile": {"version": 1, "mode": "canonical"},
             "domain_registry_path": "daylily_tapdb/etc/domain_code_registry.json",
             "prefix_ownership_registry_path": (
                 "daylily_tapdb/etc/prefix_ownership_registry.json"
@@ -243,6 +243,8 @@ def gui(monkeypatch):
                 "username": f"{role}@example.com",
                 "email": f"{role}@example.com",
                 "role": role,
+                "actor_issuer": "pytest-host",
+                "actor_subject": role,
             },
         )
         return TestClient(
@@ -266,12 +268,13 @@ def gui(monkeypatch):
         ("GET", "/admin/backups"),
         ("GET", "/api/admin/backups"),
         ("GET", "/api/admin/backups/status"),
-        ("POST", "/admin/backups/create"),
-        ("POST", "/admin/backups/full-abc123/verify"),
-        ("POST", "/admin/backups/full-abc123/rehearse"),
+        ("POST", "/api/admin/backups"),
+        ("POST", "/api/admin/backups/full-abc123/verify"),
+        ("POST", "/api/admin/backups/full-abc123/rehearse"),
         ("GET", "/admin/backups/full-abc123/restore"),
         ("GET", "/api/admin/backups/full-abc123/restore"),
-        ("POST", "/admin/backups/full-abc123/restore"),
+        ("POST", "/api/admin/backups/full-abc123/restore/stage"),
+        ("POST", "/api/admin/backups/full-abc123/restore/apply"),
     ],
 )
 def test_a_non_admin_cannot_reach_any_backup_surface(gui, method, path):
@@ -280,7 +283,8 @@ def test_a_non_admin_cannot_reach_any_backup_surface(gui, method, path):
 
     response = client.request(method, path, follow_redirects=False)
 
-    assert response.status_code == 403, f"{method} {path} allowed a non-admin"
+    assert response.status_code == 403, (method, path, response.text)
+    assert not any(_calls.values())
 
 
 # ---------------------------------------------------------------------------
@@ -436,15 +440,14 @@ def test_restore_without_recovery_evidence_cannot_offer_apply(gui, monkeypatch):
     build, calls = gui
     response = build().get("/admin/backups/full-abc123/restore")
     assert response.status_code == 200
-    assert 'id="apply-form"' not in response.text
+    assert 'id="apply-form" hidden' in response.text
     assert 'id="stage-evidence-form"' in response.text
     assert "Stage explicit recovery evidence" in response.text
     assert calls["applied"] == []
 
 
-def test_failed_restore_with_unavailable_restage_exposes_no_retry(gui, monkeypatch):
+def test_failed_restore_is_redacted_and_never_retried(gui, monkeypatch):
     import daylily_tapdb.backup.views as views_mod
-    from daylily_tapdb.backup.errors import BackupVerificationError
 
     attempts = []
 
@@ -452,25 +455,16 @@ def test_failed_restore_with_unavailable_restage_exposes_no_retry(gui, monkeypat
         attempts.append("apply")
         raise RuntimeError("driver error containing private connection details")
 
-    def fail_review(*args, **kwargs):
-        attempts.append("review")
-        raise BackupVerificationError("unresolved recovery requires reconciliation")
-
     monkeypatch.setattr(views_mod, "apply_restore_from_review", fail_apply)
-    monkeypatch.setattr(views_mod, "restore_review_context", fail_review)
     build, _calls = gui
     response = build().post(
-        "/admin/backups/full-abc123/restore",
-        data={"plan_fingerprint": "reviewed", "mode": "isolated"},
+        "/api/admin/backups/full-abc123/restore/apply",
+        json={"plan_fingerprint": "reviewed", "mode": "isolated"},
     )
-    assert response.status_code == 409
-    assert response.json()["detail"]["error"] == "restore_review_unavailable"
-    assert response.json()["detail"]["restore_error"] == "RuntimeError"
-    assert response.json()["detail"]["review_error"] == "backup_verification_failed"
-    assert "reconcile" in response.text
+    assert response.status_code == 500
+    assert response.json()["detail"]["error"] == "backup_error"
     assert "private connection" not in response.text
-    assert 'id="apply-form"' not in response.text
-    assert attempts == ["apply", "review"]
+    assert attempts == ["apply"]
 
 
 def test_restore_staging_forwards_explicit_inline_evidence(gui, monkeypatch):
@@ -491,12 +485,12 @@ def test_restore_staging_forwards_explicit_inline_evidence(gui, monkeypatch):
     monkeypatch.setattr(views_mod, "restore_review_context", review)
     build, calls = gui
     response = build().post(
-        "/admin/backups/full-abc123/restore/stage",
-        data={
+        "/api/admin/backups/full-abc123/restore/stage",
+        json={
             "mode": "isolated",
             "target_database": "reviewed_rehearsal",
-            "recovery_source": '{"purpose":"isolated_rehearsal"}',
-            "writer_fence": '{"reviewed":"fence"}',
+            "recovery_source": {"purpose": "isolated_rehearsal"},
+            "writer_fence": {"reviewed": "fence"},
         },
     )
     assert response.status_code == 200
@@ -510,213 +504,74 @@ def test_restore_staging_forwards_explicit_inline_evidence(gui, monkeypatch):
 def test_restore_staging_rejects_invalid_json_objects(gui, value):
     build, calls = gui
     response = build().post(
-        "/admin/backups/full-abc123/restore/stage", data={"recovery_source": value}
+        "/api/admin/backups/full-abc123/restore/stage", json={"recovery_source": value}
     )
     assert response.status_code == 400
     assert calls["applied"] == []
 
 
-def test_a_blocked_plan_hides_the_apply_form(gui, monkeypatch):
+def test_blocked_plan_explains_why_apply_is_hidden(gui, monkeypatch):
     import daylily_tapdb.backup.views as views_mod
 
-    blocked = {
-        **REVIEW,
-        "ok": False,
-        "blocking": [
-            {
-                "id": "archive.deep_read",
-                "status": "fail",
-                "detail": "corrupt",
-                "data": {},
-            }
-        ],
-    }
+    blocked = {**REVIEW, "blocking": ["archive.deep_read"]}
     monkeypatch.setattr(views_mod, "restore_review_context", lambda *a, **k: blocked)
-    build, _calls = gui
-
-    text = build().get("/admin/backups/full-abc123/restore").text
-
-    assert "Apply is unavailable" in text
-    assert 'id="apply-form"' not in text
+    build, calls = gui
+    client = build()
+    page = client.get("/admin/backups/full-abc123/restore")
+    assert 'id="apply-form" hidden' in page.text
+    assert "Apply is unavailable while preflight is failing." in page.text
+    assert client.post("/api/admin/backups/full-abc123/restore/stage", json={}).json()[
+        "blocking"
+    ]
+    assert not calls["applied"]
 
 
 def test_a_malformed_reference_is_rejected(gui):
-    build, _calls = gui
-
-    response = build().get("/admin/backups/..%2F..%2Fetc/restore")
-
-    assert response.status_code in (400, 404)
-
-
-# ---------------------------------------------------------------------------
-# apply
-# ---------------------------------------------------------------------------
-
-
-def test_a_correct_confirmation_applies_and_redirects(gui):
     build, calls = gui
+    response = build().post("/api/admin/backups/invalid%20ref/restore/stage", json={})
+    assert response.status_code == 400
+    assert not any(calls.values())
 
+
+@pytest.mark.parametrize(
+    "fingerprint,label,expected",
+    [
+        ("fingerprint-aaa", LABEL, 200),
+        ("stale", LABEL, 409),
+        ("fingerprint-aaa", "wrong", 409),
+        ("fingerprint-aaa", "", 400),
+    ],
+)
+def test_restore_uses_reviewed_fingerprint_and_label(gui, fingerprint, label, expected):
+    build, calls = gui
     response = build().post(
-        "/admin/backups/full-abc123/restore",
-        data={
-            "plan_fingerprint": "fingerprint-aaa",
-            "confirm_target": LABEL,
+        f"/api/admin/backups/{BACKUP_ID}/restore/apply",
+        json={
             "mode": "in_place",
+            "plan_fingerprint": fingerprint,
+            "confirm_target": label,
         },
-        follow_redirects=False,
     )
+    assert response.status_code == expected, response.text
+    assert len(calls["applied"]) == (0 if expected == 400 else 1)
+    if expected == 200:
+        assert response.json()["receipt_id"] == "000003-fake"
+        assert calls["applied"][0]["plan_fingerprint"] == fingerprint
+        assert calls["applied"][0]["confirm_target"] == label
 
-    assert response.status_code == 303
-    # Lands on the operation's evidence page, where the post-restore checks
-    # are shown, rather than a bare notice that discards them.
-    assert "/admin/backups/receipts/" in response.headers["location"]
-    assert len(calls["applied"]) == 1
 
-
-def test_a_wrong_label_re_renders_with_an_error(gui):
+@pytest.mark.parametrize(
+    "action,call,status,receipt",
+    [
+        ("", "created", 201, "000004-fake"),
+        (f"/{BACKUP_ID}/verify", "verified", 200, "000001-fake"),
+        (f"/{BACKUP_ID}/rehearse", "rehearsed", 200, "000002-fake"),
+    ],
+)
+def test_admin_actions_return_receipts_and_actor(gui, action, call, status, receipt):
     build, calls = gui
-
-    response = build().post(
-        "/admin/backups/full-abc123/restore",
-        data={
-            "plan_fingerprint": "fingerprint-aaa",
-            "confirm_target": "not-the-label",
-            "mode": "in_place",
-        },
-        follow_redirects=False,
-    )
-
-    assert response.status_code == 200
-    assert "wrong label" in response.text
-    assert calls["applied"], "the server must do the checking, not the browser"
-
-
-def test_a_stale_fingerprint_re_renders_with_a_fresh_one(gui):
-    build, _calls = gui
-
-    response = build().post(
-        "/admin/backups/full-abc123/restore",
-        data={
-            "plan_fingerprint": "an-old-fingerprint",
-            "confirm_target": LABEL,
-            "mode": "in_place",
-        },
-        follow_redirects=False,
-    )
-
-    assert response.status_code == 200
-    assert "stale stage" in response.text
-    # Handing back the stale fingerprint would let the operator retry straight
-    # into the same refusal.
-    assert "fingerprint-aaa" in response.text
-
-
-def test_the_form_posts_through_the_shared_apply_view(gui):
-    build, calls = gui
-
-    build().post(
-        "/admin/backups/full-abc123/restore",
-        data={
-            "plan_fingerprint": "fingerprint-aaa",
-            "confirm_target": LABEL,
-            "mode": "in_place",
-        },
-        follow_redirects=False,
-    )
-
-    # Plan section 4.2: the GUI POST and the admin API are literally the same
-    # code path.
-    assert calls["applied"][0]["backup_id"] == "full-abc123"
-    assert calls["applied"][0]["confirm_target"] == LABEL
-
-
-def test_the_disabled_button_is_not_the_control(gui):
-    """The browser check is progressive enhancement only.
-
-    A client that ignores the script -- curl, a script, a stale page -- still
-    hits the server-side label check.
-    """
-    build, calls = gui
-    text = build().get("/admin/backups/full-abc123/restore?mode=in-place").text
-
-    button = re.search(r"<button[^>]*id=\"apply-button\"[^>]*>", text)
-    assert button is not None, "apply button missing entirely"
-    assert "disabled" in button.group(0), button.group(0)
-
-    response = build().post(
-        "/admin/backups/full-abc123/restore",
-        data={
-            "plan_fingerprint": "fingerprint-aaa",
-            "confirm_target": "",
-            "mode": "in_place",
-        },
-        follow_redirects=False,
-    )
-    assert response.status_code == 200
-    assert "restore_applied" not in response.text
-
-
-# ---------------------------------------------------------------------------
-# create / verify / rehearse actions
-# ---------------------------------------------------------------------------
-
-
-def test_create_posts_and_redirects(gui):
-    build, calls = gui
-
-    response = build().post(
-        "/admin/backups/create",
-        data={"backup_class": "full", "note": "from the gui"},
-        follow_redirects=False,
-    )
-
-    assert response.status_code == 303
-    # Lands on the evidence page: a create runs its own quick verification and
-    # those verdicts are shown rather than discarded.
-    assert "/admin/backups/receipts/" in response.headers["location"]
-    assert calls["created"][0]["note"] == "from the gui"
-
-
-def test_create_records_the_gui_surface(gui):
-    build, calls = gui
-
-    build().post("/admin/backups/create", data={}, follow_redirects=False)
-
-    actor = calls["created"][0]["actor"]
-    assert actor.surface == "gui"
-    assert actor.username == "admin@example.com"
-
-
-def test_verify_posts_and_redirects(gui):
-    build, calls = gui
-
-    response = build().post("/admin/backups/full-abc123/verify", follow_redirects=False)
-
-    assert response.status_code == 303
-    assert calls["verified"][0]["backup_id"] == "full-abc123"
-
-
-def test_rehearse_posts_and_redirects(gui):
-    build, calls = gui
-
-    response = build().post(
-        "/admin/backups/full-abc123/rehearse", follow_redirects=False
-    )
-
-    assert response.status_code == 303
-    assert calls["rehearsed"][0]["backup_id"] == "full-abc123"
-
-
-def test_a_failing_action_redirects_with_an_error(gui, monkeypatch):
-    import daylily_tapdb.backup.service as service_mod
-
-    def _boom(*args, **kwargs):
-        raise RuntimeError("storage unavailable")
-
-    monkeypatch.setattr(service_mod, "create_backup", _boom)
-    build, _calls = gui
-
-    response = build().post("/admin/backups/create", data={}, follow_redirects=False)
-
-    assert response.status_code == 303
-    assert "error=" in response.headers["location"]
+    response = build().post("/api/admin/backups" + action, json={})
+    assert response.status_code == status, response.text
+    assert response.json()["receipt_id"] == receipt
+    assert len(calls[call]) == 1
+    assert calls[call][0]["actor"].username == "admin@example.com"

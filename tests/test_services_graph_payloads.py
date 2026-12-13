@@ -35,6 +35,7 @@ def test_only_dag_v2_payload_builders_are_exported() -> None:
 
 def test_v2_object_payload_has_both_canonical_discovery_collections() -> None:
     obj = SimpleNamespace(
+        euid_spec_version=None,
         uid=1,
         euid="persisted-object",
         name="Persisted object",
@@ -63,6 +64,7 @@ def test_v2_object_payload_has_both_canonical_discovery_collections() -> None:
 
 def test_visible_graph_v2_is_lineage_only_bounded_and_deterministic() -> None:
     parent = SimpleNamespace(
+        euid_spec_version=None,
         uid=2,
         euid="persisted-parent",
         name="Parent",
@@ -89,6 +91,7 @@ def test_visible_graph_v2_is_lineage_only_bounded_and_deterministic() -> None:
         }
     )
     lineage = SimpleNamespace(
+        euid_spec_version=None,
         uid=3,
         euid="persisted-lineage",
         parent_instance=parent,
@@ -142,6 +145,7 @@ def test_visible_graph_v2_is_lineage_only_bounded_and_deterministic() -> None:
 def test_visible_graph_v2_reports_bounds() -> None:
     rows = [
         SimpleNamespace(
+            euid_spec_version=None,
             uid=index,
             euid=f"persisted-{index}",
             name=f"Object {index}",
@@ -174,6 +178,7 @@ def test_visible_graph_v2_reports_bounds() -> None:
 
 def test_rooted_graph_omits_deleted_endpoints_without_mutating_history() -> None:
     root = SimpleNamespace(
+        euid_spec_version=None,
         uid=1,
         euid="persisted-root",
         name="Root",
@@ -201,6 +206,7 @@ def test_rooted_graph_omits_deleted_endpoints_without_mutating_history() -> None
         }
     )
     lineage = SimpleNamespace(
+        euid_spec_version=None,
         euid="persisted-edge",
         parent_instance=root,
         child_instance=deleted,

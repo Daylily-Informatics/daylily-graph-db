@@ -16,8 +16,11 @@ import os
 import stat
 import time
 from pathlib import Path
-from typing import Optional
+from typing import Callable, Optional
 from urllib.parse import quote_plus, urlencode, urlsplit
+
+from sqlalchemy import event
+from sqlalchemy.engine import Engine
 
 logger = logging.getLogger(__name__)
 
@@ -226,6 +229,7 @@ class AuroraConnectionBuilder:
         profile: Optional[str] = None,
         sslrootcert: Optional[str] = None,
         server_port: Optional[int] = None,
+        defer_credentials: bool = False,
     ) -> str:
         """Build a SQLAlchemy PostgreSQL URL with SSL for Aurora.
 
@@ -253,6 +257,8 @@ class AuroraConnectionBuilder:
             server_port: Optional explicit remote port for IAM token signing.
                 The socket still uses ``port``. Omission signs the supplied
                 connection port; no different remote port is inferred.
+            defer_credentials: Build a credential-free URL for the physical
+                connection provider. The pooled engine installs the provider.
 
         Returns:
             SQLAlchemy connection URL string.
@@ -274,8 +280,12 @@ class AuroraConnectionBuilder:
             if not ca_path.is_absolute() or not ca_path.is_file():
                 raise ValueError("sslrootcert must be an existing absolute file")
 
-        # Resolve password / token
-        if iam_auth:
+        # Pooled engines supply credentials exclusively via do_connect.
+        if defer_credentials:
+            if not (iam_auth or secret_arn or password):
+                raise ValueError("Aurora requires an explicit authentication mode")
+            credential = None
+        elif iam_auth:
             credential = cls.get_iam_auth_token(
                 region,
                 host,
@@ -298,7 +308,7 @@ class AuroraConnectionBuilder:
             ca_path = cls.ensure_ca_bundle()
 
         # URL-encode the credential (IAM tokens contain special chars)
-        encoded_cred = quote_plus(credential)
+        credentials = "" if credential is None else ":" + quote_plus(credential)
 
         # Build URL with SSL query params. When hostaddr is set, libpq connects
         # to that address but still uses host for certificate verification.
@@ -309,7 +319,7 @@ class AuroraConnectionBuilder:
         if hostaddr:
             query["hostaddr"] = str(hostaddr).strip()
         url = (
-            f"postgresql+psycopg2://{quote_plus(user)}:{encoded_cred}"
+            f"postgresql+psycopg2://{quote_plus(user)}{credentials}"
             f"@{host}:{port}/{database}"
             f"?{urlencode(query)}"
         )
@@ -322,3 +332,45 @@ class AuroraConnectionBuilder:
             iam_auth,
         )
         return url
+
+
+def _attach_aurora_password_provider(
+    engine: Engine,
+    *,
+    region: str,
+    host: str,
+    port: int,
+    user: str,
+    aws_profile: Optional[str],
+    iam_auth: bool,
+    secret_arn: Optional[str],
+    password: str | None,
+) -> Callable:
+    """Ensure each new pooled Aurora connection gets a fresh credential."""
+
+    def _on_do_connect(dialect, conn_rec, cargs, cparams):
+        _ = dialect, conn_rec, cargs
+        if iam_auth:
+            cparams["password"] = AuroraConnectionBuilder.get_iam_auth_token(
+                region=region,
+                host=host,
+                port=port,
+                user=user,
+                profile=aws_profile,
+            )
+            return
+        if secret_arn:
+            cparams["password"] = AuroraConnectionBuilder.get_secret_password(
+                secret_arn=secret_arn,
+                region=region,
+                profile=aws_profile,
+            )
+            return
+        if not password:
+            raise ValueError(
+                "Aurora connection requires a password or secret_arn when iam_auth is disabled"
+            )
+        cparams["password"] = password
+
+    event.listen(engine, "do_connect", _on_do_connect)
+    return _on_do_connect

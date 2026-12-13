@@ -12,11 +12,16 @@ from importlib.metadata import version
 from pathlib import Path
 from typing import Any, Mapping
 
-from daylily_tapdb.backup.receipts import Actor, read_receipts, write_receipt
+from daylily_tapdb.backup.receipts import (
+    Actor,
+    journal_publication,
+    read_receipts,
+    write_receipt,
+)
 from daylily_tapdb.identity_inventory import seal_receipt, validate_receipt
 from daylily_tapdb.security_context import Attribution
 
-VERSION = "tapdb-migration-run/v1"
+VERSION = "tapdb-migration-run/v2"
 OPERATION = "migration_run"
 ORDER = (
     "quiesce",
@@ -52,6 +57,13 @@ def _path(value: Any, *, directory: bool = False) -> Path:
     if not (path.is_dir() if directory else path.is_file()):
         raise ValueError(f"Required operator path is missing: {path}")
     return path
+
+
+def _native_target(config: str) -> dict[str, Any]:
+    from daylily_tapdb.backup.service import inventory_target
+    from daylily_tapdb.cli.db_config import get_db_config
+
+    return inventory_target(get_db_config(config_path=_path(config)))
 
 
 def prepare_run(
@@ -109,6 +121,7 @@ def prepare_run(
     if not isinstance(stages, list) or not stages:
         raise ValueError("stages must be an explicit ordered list")
     kinds = []
+    command_targets = []
     for stage in stages:
         if not isinstance(stage, dict) or set(stage) != {"kind", "commands"}:
             raise ValueError("Each stage requires kind and commands")
@@ -134,9 +147,7 @@ def prepare_run(
                     "argv must be a nonempty string array; no shell syntax"
                 )
             if native:
-                from daylily_tapdb.cli.db_config import get_db_config
-
-                get_db_config(config_path=_path(command["config"]))
+                command_targets.append(_native_target(command["config"]))
                 if not any(
                     tuple(argv[: len(prefix)]) == prefix for prefix in NATIVE[kind]
                 ):
@@ -153,6 +164,7 @@ def prepare_run(
                         "The archive fence command must explicitly select --apply"
                     )
             else:
+                command_targets.append(dict(target))
                 _path(argv[0])
                 if kind == "app_bootstrap" and not any(
                     argv[i : i + 2] == ["--attribution", definition["attribution"]]
@@ -199,6 +211,7 @@ def prepare_run(
             "schema_version": VERSION,
             "tapdb_version": version("daylily-tapdb"),
             "target": dict(target),
+            "command_targets": command_targets,
             "definition": dict(definition),
             "actor": attribution.actor_subject,
         }
@@ -207,7 +220,9 @@ def prepare_run(
 
 def _history(directory: Path, plan: Mapping[str, Any]) -> dict[int, dict[str, Any]]:
     states: dict[int, dict[str, Any]] = {}
-    for receipt in read_receipts(directory):
+    with journal_publication(directory):
+        receipts = read_receipts(directory)
+    for receipt in receipts:
         if (
             receipt.operation != OPERATION
             or receipt.detail.get("run_id") != plan["definition"]["run_id"]
@@ -217,6 +232,33 @@ def _history(directory: Path, plan: Mapping[str, Any]) -> dict[int, dict[str, An
             raise ValueError("run_id already belongs to a different prepared plan")
         states[int(receipt.detail["command_index"])] = receipt.detail
     return states
+
+
+def _attempt_binding(detail: Mapping[str, Any]) -> dict[str, Any]:
+    return {
+        key: detail[key]
+        for key in (
+            "plan_sha256",
+            "run_id",
+            "command_index",
+            "stage",
+            "attempt",
+            "target",
+        )
+    }
+
+
+def _publish_result(detail: Mapping[str, Any]) -> None:
+    """Publish only the retained successful attempt, without rerunning it."""
+    stdout = Path(detail["stdout"])
+    stable = stdout.parent / f"{detail['run_id']}_{detail['command_index']:03d}.stdout"
+    try:
+        os.link(stdout, stable)
+    except FileExistsError:
+        if not stdout.samefile(stable):
+            raise ValueError(
+                "Published migration output belongs to a different attempt"
+            ) from None
 
 
 def run_migration(
@@ -247,6 +289,7 @@ def run_migration(
             for command in stage["commands"]:
                 state = states.get(index, {})
                 if state.get("phase") == "succeeded":
+                    _publish_result(state)
                     index += 1
                     continue
                 if state.get("phase") in {"running", "unknown"}:
@@ -258,7 +301,12 @@ def run_migration(
                 stdout = Path(definition["log_directory"]) / (stem + ".stdout")
                 stderr = Path(definition["log_directory"]) / (stem + ".stderr")
                 argv = list(command["argv"])
+                command_target = plan["command_targets"][index]
                 if stage["kind"] in NATIVE:
+                    if _native_target(command["config"]) != command_target:
+                        raise ValueError(
+                            "Migration command target differs from its prepared plan"
+                        )
                     argv = [
                         *definition["operator_argv"],
                         "--config",
@@ -270,7 +318,7 @@ def run_migration(
                 detail = {
                     "run_id": definition["run_id"],
                     "plan_sha256": plan["sha256"],
-                    "target": plan["target"],
+                    "target": command_target,
                     "command_index": index,
                     "stage": stage["kind"],
                     "attempt": attempt,
@@ -281,6 +329,7 @@ def run_migration(
                     os.environ,
                     AWS_PROFILE=definition["aws_profile"],
                     AWS_CONFIG_FILE=definition["aws_config_file"],
+                    TAPDB_MIGRATION_ATTEMPT=json.dumps(_attempt_binding(detail)),
                 )
                 print(
                     f"Migration run: {stage['kind']} command {index}, attempt {attempt}",
@@ -325,14 +374,8 @@ def run_migration(
                         sys.stderr.flush()
                     returncode = process.wait()
                 phase = "succeeded" if returncode == 0 else "failed"
-                # A stable result path lets later stages consume a successful
-                # native result even if earlier attempts failed. Keep all logs.
-                if returncode == 0:
-                    os.link(
-                        stdout,
-                        Path(definition["log_directory"])
-                        / f"{definition['run_id']}_{index:03d}.stdout",
-                    )
+                # Retain the native outcome before publishing the stable alias.
+                # A failed link is resumable without another command launch.
                 write_receipt(
                     receipts_dir,
                     operation=OPERATION,
@@ -342,6 +385,7 @@ def run_migration(
                 )
                 if returncode:
                     return {**detail, "phase": phase, "returncode": returncode}
+                _publish_result(detail)
                 index += 1
         return {
             "run_id": definition["run_id"],
@@ -352,7 +396,11 @@ def run_migration(
 
 
 def reconcile_run(
-    plan: Mapping[str, Any], *, receipts_dir: Path, result_path: Path
+    plan: Mapping[str, Any],
+    *,
+    target: Mapping[str, Any],
+    receipts_dir: Path,
+    result_path: Path,
 ) -> dict[str, Any]:
     """Record an explicit owning-system reconciliation; never replay a write.
 
@@ -362,10 +410,29 @@ def reconcile_run(
     """
     validate_receipt(plan, VERSION)
     _path(str(receipts_dir), directory=True)
-    result = json.loads(_path(str(result_path)).read_text())
-    if set(result) != {"plan_sha256", "command_index", "disposition", "native_receipt"}:
+    if plan["target"] != dict(target) or plan["tapdb_version"] != version(
+        "daylily-tapdb"
+    ):
         raise ValueError(
-            "Reconciliation requires plan_sha256, command_index, disposition, native_receipt"
+            "Reconciliation requires the prepared target and TapDB version"
+        )
+    result = json.loads(_path(str(result_path)).read_text())
+    if (
+        not isinstance(result, dict)
+        or set(result)
+        != {
+            "plan_sha256",
+            "command_index",
+            "attempt",
+            "target",
+            "disposition",
+            "native_receipt",
+        }
+        or type(result["attempt"]) is not int
+        or type(result["command_index"]) is not int
+    ):
+        raise ValueError(
+            "Reconciliation requires plan_sha256, command_index, attempt, target, disposition, native_receipt"
         )
     if result["plan_sha256"] != plan["sha256"] or result["disposition"] not in {
         "succeeded",
@@ -374,13 +441,49 @@ def reconcile_run(
         raise ValueError(
             "Reconciliation must explicitly identify this plan and its owning outcome"
         )
-    native_result = json.loads(_path(result["native_receipt"]).read_text())
+    native_path = _path(result["native_receipt"])
+    native_result = json.loads(native_path.read_text())
     lock_path = receipts_dir / ("migration_" + plan["definition"]["run_id"] + ".lock")
     with lock_path.open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         state = _history(receipts_dir, plan).get(result["command_index"])
-        if not state or state["phase"] == "succeeded":
-            raise ValueError("Only an unfinished command can be reconciled")
+        if not state or state["phase"] not in {"running", "unknown"}:
+            raise ValueError("Only an uncertain command can be reconciled")
+        if (
+            result["attempt"] != state["attempt"]
+            or result["target"] != state["target"]
+            or result["target"] != plan["command_targets"][result["command_index"]]
+        ):
+            raise ValueError(
+                "Reconciliation does not match the command target and attempt"
+            )
+        if not isinstance(native_result, dict):
+            raise ValueError("Expected an owning-command result")
+        # The captured stdout belongs to this exact launch. Out-of-band
+        # evidence must carry the owning system's explicit launch binding.
+        if native_path != Path(state["stdout"]):
+            if native_result.get("migration_attempt") != _attempt_binding(state):
+                raise ValueError("Native result is not bound to this migration attempt")
+            native_result = native_result.get("result")
+            if not isinstance(native_result, dict):
+                raise ValueError("Missing bound native result")
+        native_target = native_result.get("target")
+        if native_target is not None and (
+            not isinstance(native_target, dict)
+            or not {"database", "schema_name"} <= native_target.keys()
+            or any(
+                native_target[key] != state["target"][key]
+                for key in native_target.keys() & state["target"].keys()
+            )
+        ):
+            raise ValueError("Native result belongs to a different target")
+        if (
+            result["disposition"] == "retryable"
+            and native_result.get("disposition") != "retryable"
+        ):
+            raise ValueError(
+                "The owning command has not authorized retry of this attempt"
+            )
         if result["disposition"] == "succeeded":
             kind = state["stage"]
             if kind == "allocator_advance":
@@ -406,7 +509,10 @@ def reconcile_run(
                     native_result.get("receipt_id")
                 )
             else:
-                succeeded = native_result.get("returncode") == 0
+                succeeded = (
+                    type(native_result.get("returncode")) is int
+                    and native_result["returncode"] == 0
+                )
             if not succeeded:
                 raise ValueError(
                     "The supplied native result does not record successful completion of this stage"
@@ -424,4 +530,6 @@ def reconcile_run(
             actor=Actor(surface="cli", username=plan["actor"]),
             detail=detail,
         )
+        if detail["phase"] == "succeeded":
+            _publish_result(detail)
     return detail

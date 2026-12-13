@@ -129,28 +129,46 @@ def capture_representative_objects(
     highest is the row most likely to be lost if a restore silently truncates,
     and the lowest proves the oldest history survived.
     """
+    from daylily_tapdb.euid import binding_spec_version
+
     samples: list[dict[str, Any]] = []
     for table in euid_bearing_tables(session, schema_name):
         qualified = f"{quote_ident(schema_name)}.{quote_ident(table)}"
         rows = session.execute(
             text(
                 f"""
-                (SELECT euid, euid_prefix, euid_seq FROM {qualified}
+                (SELECT euid, euid_prefix, euid_seq,
+                        to_jsonb(t)->>'euid_spec_version', to_jsonb(t)->>'euid_site',
+                        to_jsonb(t)->>'euid_registry_revision' FROM {qualified} t
                  ORDER BY euid_seq ASC LIMIT :n)
                 UNION
-                (SELECT euid, euid_prefix, euid_seq FROM {qualified}
+                (SELECT euid, euid_prefix, euid_seq,
+                        to_jsonb(t)->>'euid_spec_version', to_jsonb(t)->>'euid_site',
+                        to_jsonb(t)->>'euid_registry_revision' FROM {qualified} t
                  ORDER BY euid_seq DESC LIMIT :n)
                 """
             ),
             {"n": per_table},
         )
         for row in rows:
+            # Only TapDB's own historical field contract assigns a meaning
+            # to NULL. A third-party relation needs its own declaration.
+            native = table in {
+                "generic_template",
+                "generic_instance",
+                "generic_instance_lineage",
+                "audit_log",
+            }
+            declaration = binding_spec_version(row[3]) if native else row[3]
             samples.append(
                 {
                     "table": table,
                     "euid": str(row[0]),
                     "euid_prefix": str(row[1]),
                     "euid_seq": int(row[2]),
+                    "euid_spec_version": declaration,
+                    "euid_site": row[4],
+                    "euid_registry_revision": row[5],
                 }
             )
     samples.sort(key=lambda item: (item["table"], item["euid_seq"]))

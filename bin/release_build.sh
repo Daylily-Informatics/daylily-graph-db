@@ -1,66 +1,19 @@
 #!/usr/bin/env bash
+# Build only the explicitly selected annotated release, in a new directory.
 set -euo pipefail
+cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
-ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-cd "$ROOT_DIR"
-
-if ! git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
-  echo "error: not inside a git repository" >&2
-  exit 1
+if [[ $# != 2 || ! "$1" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ || "$2" != /* ]]; then
+  echo "Usage: $0 NUMERIC_TAG ABSOLUTE_NEW_OUTPUT_DIRECTORY" >&2
+  exit 2
 fi
-
-latest_tag="$(
-  git for-each-ref refs/tags \
-    --sort=-version:refname \
-    --format='%(refname:strip=2)' \
-  | grep -E '^[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z]+)?$' \
-  | head -n 1
-)"
-
-if [[ -z "$latest_tag" ]]; then
-  echo "error: no semantic version tags found (expected tags like 0.1.17)" >&2
-  exit 1
-fi
-
-tmp_dir="$(mktemp -d "${TMPDIR:-/tmp}/tapdb-release-build.XXXXXX")"
-cleanup() {
-  git worktree remove --force "$tmp_dir" >/dev/null 2>&1 || true
-}
-trap cleanup EXIT
-
-echo "Preparing detached worktree for tag: $latest_tag"
-git worktree add --detach "$tmp_dir" "$latest_tag" >/dev/null
-
-mkdir -p "$tmp_dir/dist"
-find "$tmp_dir/dist" -mindepth 1 -maxdepth 1 -exec rm -rf {} +
-
-echo "Building release artifacts for tag: $latest_tag"
-(
-  cd "$tmp_dir"
-  python -m build "$@"
-)
-
-mkdir -p dist
-find dist -mindepth 1 -maxdepth 1 -exec rm -rf {} +
-cp "$tmp_dir"/dist/* dist/
-
-shopt -s nullglob
-artifacts=(dist/*)
-if (( ${#artifacts[@]} == 0 )); then
-  echo "error: build completed but no artifacts were copied to dist/" >&2
-  exit 1
-fi
-
-echo "Built artifacts:"
-for artifact in "${artifacts[@]}"; do
-  echo "  - $artifact"
-done
-
-tag_named_artifacts=(dist/*"$latest_tag"*)
-if (( ${#tag_named_artifacts[@]} == 0 )); then
-  cat >&2 <<EOF
-warning: artifact filenames do not include tag $latest_tag.
-This can happen when historical tags resolve to a different version under
-setuptools_scm (for example, lightweight vs annotated tag behavior).
-EOF
-fi
+tag="$1"
+out="$2"
+revision="$(git rev-parse --verify "refs/tags/$tag^{tag}")"
+mkdir "$out"
+source_dir="$(mktemp -d "${TMPDIR:-/tmp}/tapdb-release.XXXXXXXX")"
+trap 'rm -rf -- "$source_dir"' EXIT
+git archive "$revision" | tar -x -C "$source_dir"
+# The archive has no .git directory. Pass precisely the selected tag to SCM.
+SETUPTOOLS_SCM_PRETEND_VERSION_FOR_DAYLILY_TAPDB="$tag" \
+  python -m build --outdir "$out" "$source_dir"

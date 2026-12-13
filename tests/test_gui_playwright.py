@@ -47,6 +47,12 @@ class _Query:
     def limit(self, value):
         return _Query(self._rows[: int(value)])
 
+    def options(self, *args):
+        return self
+
+    def yield_per(self, size):
+        return iter(self.all())
+
     def first(self):
         return self._rows[0] if self._rows else None
 
@@ -79,6 +85,7 @@ class _Conn:
     def __init__(self, state):
         self.state = state
         self.app_username = None
+        self._bundle = SimpleNamespace(cfg={"client_id": "browser"})
 
     def __enter__(self):
         return self
@@ -87,7 +94,7 @@ class _Conn:
         return False
 
     @contextmanager
-    def session_scope(self, commit=False):
+    def session_scope(self, commit=False, *, isolation_level=None, read_only=False):
         del commit
         yield _Session(self.state)
 
@@ -165,6 +172,7 @@ class _GuiState:
         json_addl=None,
     ):
         return SimpleNamespace(
+            euid_spec_version=None,
             uid=len(self.templates) + 1 if hasattr(self, "templates") else 1,
             euid=euid,
             name=name,
@@ -187,6 +195,7 @@ class _GuiState:
 
     def instance(self, euid, name, category, type_name, subtype, *, json_addl=None):
         return SimpleNamespace(
+            euid_spec_version=None,
             uid=len(self.instances) + 10 if hasattr(self, "instances") else 10,
             euid=euid,
             name=name,
@@ -206,6 +215,7 @@ class _GuiState:
     def lineage(self, parent_euid, child_euid, relationship_type):
         self.lineage_counter += 1
         row = SimpleNamespace(
+            euid_spec_version=None,
             uid=100 + self.lineage_counter,
             euid=f"Z-EDG-{self.lineage_counter}",
             parent_euid=parent_euid,
@@ -340,6 +350,7 @@ def gui_server(monkeypatch):
     state = _GuiState()
     cfg = {
         "client_id": "browser",
+        "issuance_profile": {"version": 1, "mode": "canonical"},
         "domain_code": "Z",
         "owner_repo_name": "daylily-tapdb",
         "domain_registry_path": "daylily_tapdb/etc/domain_code_registry.json",
@@ -398,7 +409,7 @@ def gui_server(monkeypatch):
     monkeypatch.setattr(
         router_mod,
         "build_graph_v2_payload",
-        lambda obj, *, record_type, service_id, depth, max_nodes, max_edges=None: {
+        lambda obj, *, record_type, service_id, depth, max_nodes, max_edges=None, lineage_reader=None, tenant_scope=None: {
             "elements": {
                 "nodes": [
                     {"data": _record_to_item(item, "instance")}
@@ -427,14 +438,15 @@ def gui_server(monkeypatch):
         },
     )
 
-    def seed_templates(session, templates, **kwargs):
+    def author_templates(session, pack, **kwargs):
+        templates = pack["templates"]
         del session, kwargs
         inserted = 0
         for item in templates:
             state.template_counter += 1
             state.templates.append(
                 state.template(
-                    f"Z-TPX-{state.template_counter}Q",
+                    f"template-row-{state.template_counter}",
                     item["name"],
                     item["category"],
                     item["type"],
@@ -444,7 +456,13 @@ def gui_server(monkeypatch):
                 )
             )
             inserted += 1
-        return SimpleNamespace(inserted=inserted, skipped=0)
+        return {
+            "inserted": inserted,
+            "templates": [
+                {"name": row.name, "euid": row.euid}
+                for row in state.templates[-inserted:]
+            ],
+        }
 
     def create_instance(session, cfg, template_euid, name, properties, create_children):
         del session, cfg
@@ -534,7 +552,7 @@ def gui_server(monkeypatch):
             row = state.lineage(related_euid, euid, relationship_type)
         return {"lineage_euid": row.euid, "relationship_type": relationship_type}
 
-    monkeypatch.setattr(router_mod, "seed_templates", seed_templates)
+    monkeypatch.setattr(router_mod, "author_templates", author_templates)
     monkeypatch.setattr(router_mod, "_create_instance_from_template", create_instance)
     monkeypatch.setattr(router_mod, "_create_object_repair", create_repair)
     monkeypatch.setattr(router_mod, "_update_object_name", update_name)
@@ -547,6 +565,7 @@ def gui_server(monkeypatch):
             "ready": True,
             "config_path": config_path,
             "client_id": "browser",
+            "issuance_profile": {"version": 1, "mode": "canonical"},
             "domain_code": "Z",
             "owner_repo_name": "daylily-tapdb",
             "public_domain_registry": {"repository": "local", "version": "test"},
@@ -604,6 +623,8 @@ def gui_server(monkeypatch):
         ),
         resolve_user=lambda request: {
             "username": "browser@example.com",
+            "actor_issuer": "browser_fixture",
+            "actor_subject": "browser_user",
             "email": "browser@example.com",
             "role": request.cookies.get("tapdb_role", "admin"),
             "display_name": "Browser Tester",
@@ -684,7 +705,7 @@ def test_playwright_template_editor_keeps_focus_and_saves(browser, gui_server):
     page.get_by_role("button", name="Validate").click()
     sync_api.expect(page.get_by_role("heading", name="Template Pack")).to_be_visible()
     page.get_by_role("button", name="Save").click()
-    sync_api.expect(page.get_by_text("Saved 1 template(s); skipped 0.")).to_be_visible()
+    sync_api.expect(page.get_by_text("Saved 1 template(s).")).to_be_visible()
     page.close()
 
 

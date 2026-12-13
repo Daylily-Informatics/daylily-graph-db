@@ -381,7 +381,12 @@ def _check_prefix_claimability(
     equivalent of an identity mismatch, and not something a row count would
     ever reveal.
     """
-    from daylily_tapdb.governance import resolve_prefix_owner_repo_name
+    from daylily_tapdb.euid import HISTORICAL_SPEC_VERSION, SPEC_VERSION
+    from daylily_tapdb.governance import (
+        GovernanceContext,
+        resolve_prefix_owner_repo_name,
+    )
+    from daylily_tapdb.issuance import profile_from_config
 
     prefixes = sorted(
         {
@@ -408,16 +413,44 @@ def _check_prefix_claimability(
     domain_code = str(cfg.get("domain_code") or "")
     owner = str(cfg.get("owner_repo_name") or "")
     unclaimable: dict[str, str] = {}
-    for prefix in prefixes:
+    profile = profile_from_config(cfg)
+    if profile.version == 2:
+        # Historical bindings survive changes of assignment. Only the active
+        # role policy authorizes new issuance on the restored database.
         try:
-            resolved = resolve_prefix_owner_repo_name(
-                domain_code, prefix, path=registry_path
-            )
-        except Exception as exc:
-            unclaimable[prefix] = str(exc)
-            continue
-        if owner and resolved and resolved != owner:
-            unclaimable[prefix] = f"owned by {resolved}, target is {owner}"
+            governance = GovernanceContext.for_config(cfg, profile)
+            governance.require_profile(profile)
+        except (OSError, ValueError, RuntimeError) as exc:
+            unclaimable["issuance_profile"] = str(exc)
+        if (
+            manifest.governance.get("domain_code") != domain_code
+            or manifest.governance.get("owner_repo_name") != owner
+        ):
+            unclaimable["scope"] = "Stored domain and owner differ from the target"
+        for sample in manifest.representative_objects:
+            declared = sample.get("euid_spec_version")
+            if declared == SPEC_VERSION:
+                if not sample.get("euid_site") or not sample.get(
+                    "euid_registry_revision"
+                ):
+                    unclaimable[str(sample["euid_prefix"])] = (
+                        "Incomplete original issuance evidence"
+                    )
+            elif declared != HISTORICAL_SPEC_VERSION:
+                unclaimable[str(sample["euid_prefix"])] = (
+                    "Unresolved historical binding"
+                )
+    else:
+        for prefix in prefixes:
+            try:
+                resolved = resolve_prefix_owner_repo_name(
+                    domain_code, prefix, path=registry_path
+                )
+            except Exception as exc:
+                unclaimable[prefix] = str(exc)
+                continue
+            if owner and resolved and resolved != owner:
+                unclaimable[prefix] = f"owned by {resolved}, target is {owner}"
 
     return CheckResult(
         id="governance.prefixes",
@@ -2147,6 +2180,24 @@ def _finalize_restored_target(
                 grant_audit_sequences,
             )
 
+            # pg_restore --no-acl creates routines with PostgreSQL's initial
+            # PUBLIC EXECUTE. Reapply the native denials before any rebinding.
+            # Earlier archives may predate either projection.
+            restricted = connection.execute(
+                text(
+                    "SELECT oid::regprocedure::text FROM pg_catalog.pg_proc "
+                    "WHERE oid IN (pg_catalog.to_regprocedure(:identity), "
+                    "pg_catalog.to_regprocedure(:reference))"
+                ),
+                {
+                    "identity": f"{quote_ident(schema)}.tapdb_resolve_user_authorization(bigint)",
+                    "reference": f"{quote_ident(schema)}.tapdb_can_register_object_reference(jsonb)",
+                },
+            ).scalars().all()
+            for routine in restricted:
+                connection.exec_driver_sql(
+                    f"REVOKE EXECUTE ON FUNCTION {routine} FROM PUBLIC"
+                )
             history_present = connection.execute(
                 text("SELECT to_regclass(:table) IS NOT NULL"),
                 {"table": '"' + schema.replace('"', '""') + '".tapdb_history_epoch'},

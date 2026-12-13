@@ -15,6 +15,7 @@ import admin.auth as auth_mod
 import admin.db_metrics as metrics_mod
 import admin.db_pool as pool_mod
 import admin.domain_access as domain_mod
+import daylily_tapdb.aurora.connection as aurora_mod
 
 
 def _signed_cookie(secret: str, payload: dict) -> str:
@@ -276,19 +277,33 @@ def test_auth_helpers_cover_disabled_and_shared_auth(monkeypatch):
     assert auth_mod._extract_bloom_user(request) == {
         "email": "user@example.com",
         "role": "user",
+        "actor_issuer": None,
+        "actor_subject": None,
     }
 
     monkeypatch.setattr(auth_mod, "_shared_auth_enabled", lambda: True)
     monkeypatch.setattr(
         auth_mod,
         "_extract_bloom_user",
-        lambda _request: {"email": "shared@example.com", "role": "admin"},
+        lambda _request: {
+            "email": "shared@example.com",
+            "role": "admin",
+            "actor_issuer": "fixture",
+            "actor_subject": "subject",
+        },
     )
     monkeypatch.setattr(auth_mod, "get_user_by_username", lambda _username: None)
     monkeypatch.setattr(
+        "daylily_tapdb.cli.db_config.get_db_config", lambda: {"client_id": "tests"}
+    )
+    monkeypatch.setattr(
         auth_mod,
         "get_or_create_user_from_email",
-        lambda email, *, role: {"uid": 42, "username": email, "role": role},
+        lambda email, *, role, attribution: {
+            "uid": 42,
+            "username": email,
+            "role": role,
+        },
     )
     request = SimpleNamespace(session={"cognito_challenge": "NEW_PASSWORD_REQUIRED"})
     user = auth_mod._resolve_shared_auth_user(request)
@@ -297,12 +312,15 @@ def test_auth_helpers_cover_disabled_and_shared_auth(monkeypatch):
     assert "cognito_challenge" not in request.session
 
 
-def test_auth_database_and_cognito_helpers_cover_error_paths(monkeypatch):
+def test_auth_database_and_cognito_helpers_cover_error_paths(
+    monkeypatch, attributed_write
+):
     class _Conn:
         def __init__(self, user_obj=None, uid_obj=None):
             self.app_username = None
             self.user_obj = user_obj
             self.uid_obj = uid_obj
+            self._bundle = SimpleNamespace(cfg={"client_id": "tests"})
 
         def __enter__(self):
             return self
@@ -355,7 +373,9 @@ def test_auth_database_and_cognito_helpers_cover_error_paths(monkeypatch):
         ),
     )
     with pytest.raises(RuntimeError, match="is inactive"):
-        auth_mod.get_or_create_user_from_email("alice@example.com", role="user")
+        auth_mod.get_or_create_user_from_email(
+            "alice@example.com", role="user", attribution=attributed_write
+        )
     with pytest.raises(ValueError, match="email is required"):
         auth_mod.get_or_create_user_from_email("", role="user")
     with pytest.raises(ValueError, match="invalid role"):
@@ -363,43 +383,27 @@ def test_auth_database_and_cognito_helpers_cover_error_paths(monkeypatch):
 
     calls = []
 
-    class UsernameExistsError(Exception):
-        pass
+    from daylily_auth_cognito.admin import passwords, users
 
-    class InvalidPasswordError(Exception):
-        pass
-
-    class _Cognito:
-        exceptions = SimpleNamespace(
-            UsernameExistsException=UsernameExistsError,
-            InvalidPasswordException=InvalidPasswordError,
-        )
-
-        def __init__(self):
-            self.calls = calls
-
-        def admin_create_user(self, **kwargs):
-            self.calls.append(("create", kwargs))
-
-        def admin_set_user_password(self, **kwargs):
-            self.calls.append(("set-password", kwargs))
-
-    class _Auth:
-        def __init__(self):
-            self.cognito = _Cognito()
-            self.user_pool_id = "pool-123"
-
-        def authenticate(self, **kwargs):
-            return kwargs
-
-        def respond_to_new_password_challenge(self, **kwargs):
-            return kwargs
-
-        def change_password(self, **kwargs):
-            calls.append(("change-password", kwargs))
-
-    auth_client = _Auth()
-    monkeypatch.setattr(auth_mod, "get_cognito_auth", lambda: auth_client)
+    client = object()
+    monkeypatch.setattr(auth_mod, "get_cognito_admin_client", lambda: client)
+    monkeypatch.setattr(
+        users, "create_user", lambda admin, **kwargs: calls.append(("create", kwargs))
+    )
+    monkeypatch.setattr(
+        passwords,
+        "set_user_password",
+        lambda admin, **kwargs: calls.append(("set-password", kwargs)),
+    )
+    monkeypatch.setattr(passwords, "authenticate", lambda admin, **kwargs: kwargs)
+    monkeypatch.setattr(
+        passwords, "respond_to_new_password_challenge", lambda admin, **kwargs: kwargs
+    )
+    monkeypatch.setattr(
+        passwords,
+        "change_password",
+        lambda admin, **kwargs: calls.append(("change-password", kwargs)),
+    )
     auth_mod.create_cognito_user_account(
         "Alice@example.com",
         "Password1!",
@@ -425,6 +429,15 @@ def test_auth_database_and_cognito_helpers_cover_error_paths(monkeypatch):
         "set_last_login",
         lambda _session, user_uid: calls.append(("last-login", user_uid)),
     )
+    monkeypatch.setattr(
+        auth_mod,
+        "get_user_by_uid",
+        lambda uid: {
+            "uid": uid,
+            "actor_issuer": "fixture",
+            "actor_subject": "subject",
+        },
+    )
     auth_mod.update_last_login(11)
     assert calls[-1] == ("last-login", 11)
     assert (
@@ -438,7 +451,7 @@ def test_auth_database_and_cognito_helpers_cover_error_paths(monkeypatch):
 
 
 def test_db_pool_helpers_cover_engine_build_session_scope_and_dispose(
-    monkeypatch, caplog
+    monkeypatch, caplog, tmp_path
 ):
     assert pool_mod._parse_bool("yes", default=False) is True
     assert pool_mod._parse_bool("wat", default=True) is True
@@ -478,7 +491,12 @@ def test_db_pool_helpers_cover_engine_build_session_scope_and_dispose(
         env_name="dev",
         engine=sa_create_engine("sqlite://"),
         SessionFactory=lambda: session,
-        cfg={},
+        cfg={
+            "config_path": "/tmp/explicit.yaml",
+            "schema_name": "tapdb_unit",
+            "domain_code": "Z",
+            "owner_repo_name": "daylily-tapdb",
+        },
         schema_name="tapdb_unit",
     )
     conn = pool_mod.AdminDBConnection(bundle)
@@ -525,12 +543,12 @@ def test_db_pool_helpers_cover_engine_build_session_scope_and_dispose(
 
     listeners = {}
     monkeypatch.setattr(
-        pool_mod.event,
+        aurora_mod.event,
         "listen",
         lambda _engine, name, fn, **_kwargs: listeners.setdefault(name, fn),
     )
     monkeypatch.setattr(
-        pool_mod.AuroraConnectionBuilder,
+        aurora_mod.AuroraConnectionBuilder,
         "get_iam_auth_token",
         lambda **_kwargs: "iam-token",
     )
@@ -558,7 +576,7 @@ def test_db_pool_helpers_cover_engine_build_session_scope_and_dispose(
         ),
     )
     monkeypatch.setattr(
-        pool_mod.AuroraConnectionBuilder,
+        aurora_mod.AuroraConnectionBuilder,
         "ensure_ca_bundle",
         lambda: Path("/tmp/rds-ca.pem"),
     )
@@ -568,9 +586,12 @@ def test_db_pool_helpers_cover_engine_build_session_scope_and_dispose(
         "_attach_aurora_password_provider",
         lambda engine, **kwargs: attach_calls.append(kwargs),
     )
+    ca = tmp_path / "ca.pem"
+    ca.write_text("fixture CA")
     aurora_engine = pool_mod._build_engine_for_cfg(
         {
             "engine_type": "aurora",
+            "sslrootcert": str(ca),
             "host": "db.local",
             "port": "5432",
             "database": "tapdb_dev",
@@ -590,6 +611,8 @@ def test_db_pool_helpers_cover_engine_build_session_scope_and_dispose(
         "get_db_config",
         lambda: {
             "engine_type": "local",
+            "issuance_profile": {"version": 1, "mode": "canonical"},
+            "owner_repo_name": "daylily-tapdb",
             "host": "localhost",
             "port": "5432",
             "database": "tapdb_dev",

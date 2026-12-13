@@ -303,7 +303,9 @@ def check_euid_uniqueness(session: Any, schema: str) -> CheckResult:
 
 def check_euid_format(session: Any, schema: str) -> CheckResult:
     """Sampled EUIDs must still parse and checksum correctly."""
-    from daylily_tapdb.euid import validate_euid
+    from meridian_euid import CodecError
+
+    from daylily_tapdb.euid import binding_spec_version, parse_euid
 
     tables = introspect.euid_bearing_tables(session, schema)
     if not tables:
@@ -316,18 +318,17 @@ def check_euid_format(session: Any, schema: str) -> CheckResult:
     for table in tables:
         rows = session.execute(
             text(
-                f"SELECT euid FROM {quote_ident(schema)}.{quote_ident(table)} "
-                f"WHERE euid IS NOT NULL ORDER BY euid_seq DESC LIMIT :n"
+                f"SELECT euid, euid_spec_version FROM {quote_ident(schema)}.{quote_ident(table)} "
+                "WHERE euid IS NOT NULL ORDER BY euid_seq DESC LIMIT :n"
             ),
             {"n": SAMPLE_LIMIT},
-        ).scalars()
-        for euid in rows:
+        ).all()
+        for euid, stored_version in rows:
             sampled += 1
             try:
-                if not validate_euid(str(euid)):
-                    invalid.append(str(euid))
-            except Exception:
-                invalid.append(str(euid))
+                parse_euid(euid, spec_version=binding_spec_version(stored_version))
+            except CodecError:
+                invalid.append(euid)
 
     return CheckResult(
         id="euid.format",

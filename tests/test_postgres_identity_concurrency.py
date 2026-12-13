@@ -10,6 +10,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
+import yaml
 from sqlalchemy import create_engine, text
 from sqlalchemy.orm import Session
 from typer.testing import CliRunner
@@ -32,10 +33,24 @@ from daylily_tapdb.migration_identity import (
     apply_migration_preflight,
     build_migration_preflight,
 )
+from daylily_tapdb.runtime_principal import runtime_schema_grants_sql
+from daylily_tapdb.security_context import Attribution
 from daylily_tapdb.sequences import ensure_instance_prefix_sequence
 from daylily_tapdb.templates.manager import TemplateManager
+from tests.postgres_fences import disposable_postgres_target
 
 runner = CliRunner()
+
+
+def _attribution(operation: str) -> Attribution:
+    return Attribution(
+        actor_kind="service",
+        actor_issuer="pytest",
+        actor_subject="identity-concurrency",
+        service_identity="tapdb-tests",
+        request_id=uuid.uuid4().hex,
+        operation_id=operation,
+    )
 
 
 def _set_operator_context(connection, schema_name: str, username: str) -> None:
@@ -49,9 +64,14 @@ def _set_operator_context(connection, schema_name: str, username: str) -> None:
             "'daylily-tapdb', true), "
             "set_config('session.current_tenant_id', '', true), "
             "set_config('session.current_username', :username, true), "
+            "set_config('session.tapdb_attribution', :attribution, true), "
             "set_config('session.allow_global_rows', 'true', true)"
         ),
-        {"schema": schema_name, "username": username},
+        {
+            "schema": schema_name,
+            "username": username,
+            "attribution": _attribution(username).to_json(),
+        },
     )
 
 
@@ -65,6 +85,7 @@ def _connection(pg_instance, app_username: str) -> TAPDBConnection:
         db_url=runtime_dsn,
         db_user=runtime_user,
         app_username=app_username,
+        attribution=_attribution(app_username),
         domain_code="Z",
         owner_repo_name="daylily-tapdb",
         issuance_profile={"version": 1, "mode": "canonical"},
@@ -90,6 +111,7 @@ def _tenant_connection(
         ),
         db_user=role,
         app_username=app_username,
+        attribution=_attribution(app_username),
         domain_code="Z",
         owner_repo_name="daylily-tapdb",
         issuance_profile={"version": 1, "mode": "canonical"},
@@ -156,7 +178,12 @@ def _seed_owner_message_template(connection, *, owner: str) -> int:
     return int(template_uid)
 
 
-@pytest.fixture(scope="module", autouse=True)
+@pytest.fixture
+def pg_instance(pg_instance, tmp_path):
+    return disposable_postgres_target(pg_instance, tmp_path)
+
+
+@pytest.fixture(autouse=True)
 def _schema_and_templates(pg_instance):
     clear_cli_context()
     set_cli_context(
@@ -164,16 +191,112 @@ def _schema_and_templates(pg_instance):
         database_name="testdb",
         config_path=pg_instance["config_path"],
     )
-    applied = runner.invoke(app, ["db", "schema", "apply"])
-    assert applied.exit_code == 0, applied.output
-    seeded = runner.invoke(app, ["db", "data", "seed"])
-    assert seeded.exit_code == 0, seeded.output
-    # pg_instance deliberately provisions its database owner as
-    # NOSUPERUSER/NOBYPASSRLS; exercise runtime claims with that role rather
-    # than manufacturing a privileged test-only bypass.
-    pg_instance["runtime_user"] = pg_instance["user"]
-    yield
-    clear_cli_context()
+    try:
+        applied = runner.invoke(app, ["db", "schema", "apply"])
+        assert applied.exit_code == 0, applied.output
+        seeded = runner.invoke(app, ["db", "data", "seed"])
+        assert seeded.exit_code == 0, seeded.output
+        yield
+    finally:
+        clear_cli_context()
+
+
+def test_registered_base23_issuance_persists_the_original_binding(
+    pg_instance, versioned_issuance_config
+):
+    from meridian_euid import base23
+
+    from daylily_tapdb.audit_storage import grant_audit_sequences
+    from daylily_tapdb.issuance import issuance_profile_binding_sql, profile_from_config
+
+    cfg = dict(versioned_issuance_config, schema_name=pg_instance["schema_name"])
+    profile = profile_from_config(cfg)
+    engine = _migration_test_engine(pg_instance["operator_dsn"])
+    with engine.begin() as connection:
+        _set_operator_context(
+            connection, cfg["schema_name"], "pytest:registered-issuance"
+        )
+        connection.execute(
+            text("SELECT set_config('session.current_owner_repo_name', :owner, true)"),
+            {"owner": cfg["owner_repo_name"]},
+        )
+        connection.exec_driver_sql(issuance_profile_binding_sql(cfg))
+        connection.execute(
+            text(
+                "INSERT INTO tapdb_identity_prefix_config "
+                "(domain_code, issuer_app_code, entity, prefix) "
+                "VALUES (:domain, :owner, :entity, :prefix)"
+            ),
+            [
+                dict(
+                    domain=cfg["domain_code"],
+                    owner=cfg["owner_repo_name"],
+                    entity=entity,
+                    prefix=prefix,
+                )
+                for entity, prefix in profile.identity_prefixes().items()
+            ],
+        )
+        connection.exec_driver_sql(
+            "CREATE SEQUENCE IF NOT EXISTS gx_instance_seq; "
+            "CREATE SEQUENCE tx_instance_seq START WITH 9223372036854775807; "
+            "CREATE SEQUENCE lx_instance_seq; "
+            "CREATE SEQUENCE fr_instance_seq START WITH 9007199254740993"
+        )
+        grant_audit_sequences(
+            connection, database=pg_instance["database"], schema=cfg["schema_name"]
+        )
+        template_uid = connection.exec_driver_sql(
+            "INSERT INTO generic_template (name, category, type, subtype, version, "
+            "polymorphic_discriminator, instance_prefix, bstatus) "
+            "VALUES ('Tube', 'specimen', 'sample', 'tube', '1.0', "
+            "'generic_template', 'FR', 'active') RETURNING uid"
+        ).scalar_one()
+        instances = (
+            connection.execute(
+                text("""
+                INSERT INTO generic_instance (name, category, type, subtype, version,
+                    template_uid, polymorphic_discriminator, json_addl, bstatus)
+                SELECT label, 'specimen', 'sample', 'tube', '1.0', :template_uid,
+                       'generic_instance', jsonb_build_object(
+                           'properties', jsonb_build_object('kind', 'frozen')), 'active'
+                FROM (VALUES ('Parent'), ('Child')) AS names(label) RETURNING uid
+            """),
+                {"template_uid": template_uid},
+            )
+            .scalars()
+            .all()
+        )
+        connection.execute(
+            text(
+                "INSERT INTO generic_instance_lineage "
+                "(name, polymorphic_discriminator, parent_instance_uid, child_instance_uid) "
+                "VALUES ('Derived', 'generic_instance_lineage', :parent, :child)"
+            ),
+            {"parent": instances[0], "child": instances[1]},
+        )
+        for table, prefix, count in (
+            ("generic_template", "TX", 1),
+            ("generic_instance", "FR", 2),
+            ("generic_instance_lineage", "LX", 1),
+            ("audit_log", "GX", 4),
+        ):
+            rows = connection.execute(
+                text(
+                    f"SELECT euid, euid_seq, domain_code, euid_spec_version, euid_site, "
+                    f"euid_registry_revision, meridian_decode_base23(euid) AS decoded "
+                    f"FROM {table} WHERE issuer_app_code=:owner"
+                ),
+                {"owner": cfg["owner_repo_name"]},
+            ).all()
+            assert len(rows) == count
+            for row in rows:
+                assert row.domain_code == "Z"
+                assert row.euid_spec_version == "2.0.0"
+                assert row.euid_site == "LAB"
+                assert row.euid_registry_revision == profile.registry_revision
+                assert row.decoded == row.euid_seq
+                assert row.euid == base23.format(row.euid_site, prefix, row.euid_seq)
 
 
 def test_postgresql_separate_sessions_claim_one_global_identity(pg_instance):
@@ -216,7 +339,6 @@ def test_postgresql_tenant_identity_separates_tenants_and_serializes_same_tenant
         f"pytest://natural-identity/tenant-a/{suffix}",
         f"pytest://natural-identity/tenant-b/{suffix}",
     ]
-    tenant_identity_keys: list[str] = []
     operator = create_engine(pg_instance["operator_dsn"])
     created_roles: list[str] = []
     try:
@@ -238,19 +360,15 @@ def test_postgresql_tenant_identity_separates_tenants_and_serializes_same_tenant
                     f'GRANT CONNECT ON DATABASE "{pg_instance["database"]}" TO "{role}"'
                 )
                 connection.exec_driver_sql(
-                    f'GRANT USAGE ON SCHEMA "{pg_instance["schema_name"]}" TO "{role}"'
+                    runtime_schema_grants_sql(
+                        pg_instance["schema_name"],
+                        role,
+                        operator_user=pg_instance["operator_user"],
+                    )
                 )
                 connection.exec_driver_sql(
-                    "GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA "
-                    f'"{pg_instance["schema_name"]}" TO "{role}"'
-                )
-                connection.exec_driver_sql(
-                    "GRANT USAGE, SELECT, UPDATE ON ALL SEQUENCES IN SCHEMA "
-                    f'"{pg_instance["schema_name"]}" TO "{role}"'
-                )
-                connection.exec_driver_sql(
-                    f'REVOKE ALL ON TABLE "{pg_instance["schema_name"]}".'
-                    f'tapdb_runtime_principal_scope FROM "{role}"'
+                    "GRANT USAGE, SELECT ON SEQUENCE generic_instance_uid_seq, "
+                    f'msg_instance_seq TO "{role}"'
                 )
                 connection.execute(
                     text(
@@ -280,7 +398,6 @@ def test_postgresql_tenant_identity_separates_tenants_and_serializes_same_tenant
 
         barrier = threading.Barrier(2)
         identity_key = f"migration-test:cross-tenant:{uuid.uuid4()}"
-        tenant_identity_keys.append(identity_key)
 
         def claim(index: int) -> tuple[int, IdentityClaimOutcome, uuid.UUID]:
             with _tenant_connection(
@@ -338,7 +455,6 @@ def test_postgresql_tenant_identity_separates_tenants_and_serializes_same_tenant
             )
 
         same_tenant_key = f"migration-test:same-tenant:{uuid.uuid4()}"
-        tenant_identity_keys.append(same_tenant_key)
         same_tenant_barrier = threading.Barrier(2)
 
         def same_tenant_claim(index: int) -> tuple[int, IdentityClaimOutcome]:
@@ -375,50 +491,8 @@ def test_postgresql_tenant_identity_separates_tenants_and_serializes_same_tenant
     finally:
         if created_roles:
             with operator.begin() as connection:
-                _set_operator_context(
-                    connection,
-                    pg_instance["schema_name"],
-                    "pytest:natural-identity-principal-cleanup",
-                )
-                # Explicit administrator teardown of only this test's rows in
-                # the ephemeral local cluster; the production API never lifts
-                # the immutable-scope trigger to change a runtime binding.
-                connection.exec_driver_sql(
-                    "ALTER TABLE tapdb_runtime_principal_scope DISABLE TRIGGER tapdb_runtime_scope_immutable"
-                )
-                connection.execute(
-                    text(
-                        "DELETE FROM tapdb_runtime_principal_scope "
-                        "WHERE role_name IN (:role_a, :role_b)"
-                    ),
-                    {
-                        "role_a": roles[0],
-                        "role_b": roles[1],
-                    },
-                )
-                connection.exec_driver_sql(
-                    "ALTER TABLE tapdb_runtime_principal_scope ENABLE TRIGGER tapdb_runtime_scope_immutable"
-                )
-                # This session-scoped PostgreSQL fixture is shared with tests
-                # that reconstruct older releases. Physically remove only the
-                # tenant rows minted by this test so a later historical
-                # migration replay is not accidentally tested as a downgrade.
-                if tenant_identity_keys:
-                    connection.exec_driver_sql(
-                        "ALTER TABLE generic_instance DISABLE TRIGGER "
-                        "soft_delete_generic_instance"
-                    )
-                    connection.execute(
-                        text(
-                            "DELETE FROM generic_instance "
-                            "WHERE identity_key = ANY(:identity_keys)"
-                        ),
-                        {"identity_keys": tenant_identity_keys},
-                    )
-                    connection.exec_driver_sql(
-                        "ALTER TABLE generic_instance ENABLE TRIGGER "
-                        "soft_delete_generic_instance"
-                    )
+                # The database belongs to this one case. Keep immutable role
+                # bindings and audited rows intact until cluster teardown.
                 for role in created_roles:
                     connection.exec_driver_sql(f'DROP OWNED BY "{role}"')
                     connection.exec_driver_sql(f'DROP ROLE "{role}"')
@@ -1107,7 +1181,6 @@ def _reconcile_lost_migration_result(engine, *, failure, receipts_dir):
 
 def _migration_cli_evidence(pg_instance, tmp_path):
     """Explicit source mapping and separate control config for real CLI fences."""
-    import yaml
     from sqlalchemy.pool import NullPool
 
     from tests.test_identity_inventory_helpers import verified_source_sequence_mappings

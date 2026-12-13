@@ -180,6 +180,31 @@ def is_postgresql_session(session: Any) -> bool:
     return str(getattr(dialect, "name", "") or "").strip().lower() == "postgresql"
 
 
+def _transaction_settings(
+    context: TapdbTransactionContext,
+) -> tuple[tuple[str, str], ...]:
+    return (
+        ("TimeZone", "UTC"),
+        ("DateStyle", "ISO, YMD"),
+        ("search_path", context.schema_name),
+        ("session.current_config_identity", context.config_identity),
+        ("session.current_schema_name", context.schema_name),
+        ("session.current_domain_code", context.domain_code),
+        ("session.current_owner_repo_name", context.owner_repo_name),
+        ("session.current_tenant_id", context.tenant_setting),
+        ("session.additional_tenant_ids", context.additional_tenants_setting),
+        ("session.current_username", context.actor),
+        (
+            "session.tapdb_attribution",
+            context.attribution.to_json() if context.attribution else "",
+        ),
+        (
+            "session.allow_global_rows",
+            "true" if context.allow_global_rows else "false",
+        ),
+    )
+
+
 def transaction_context_pgoptions(context: TapdbTransactionContext) -> str:
     """Render complete per-process libpq context for a database client.
 
@@ -193,26 +218,7 @@ def transaction_context_pgoptions(context: TapdbTransactionContext) -> str:
     def escaped(value: str) -> str:
         return value.replace("\\", "\\\\").replace(" ", "\\ ")
 
-    settings = (
-        ("TimeZone", "UTC"),
-        ("DateStyle", "ISO, YMD"),
-        ("search_path", context.schema_name),
-        ("session.current_config_identity", context.config_identity),
-        ("session.current_schema_name", context.schema_name),
-        ("session.current_domain_code", context.domain_code),
-        ("session.current_owner_repo_name", context.owner_repo_name),
-        ("session.current_tenant_id", context.tenant_setting),
-        ("session.additional_tenant_ids", context.additional_tenants_setting),
-        ("session.current_username", context.actor),
-        (
-            "session.tapdb_attribution",
-            context.attribution.to_json() if context.attribution else "",
-        ),
-        (
-            "session.allow_global_rows",
-            "true" if context.allow_global_rows else "false",
-        ),
-    )
+    settings = _transaction_settings(context)
     return " ".join(f"-c{name}={escaped(value)}" for name, value in settings)
 
 
@@ -226,31 +232,18 @@ def apply_transaction_context(
 
     if not is_postgresql_session(session):
         return
-    settings = (
-        ("TimeZone", "UTC"),
-        ("DateStyle", "ISO, YMD"),
-        ("search_path", context.schema_name),
-        ("session.current_config_identity", context.config_identity),
-        ("session.current_schema_name", context.schema_name),
-        ("session.current_domain_code", context.domain_code),
-        ("session.current_owner_repo_name", context.owner_repo_name),
-        ("session.current_tenant_id", context.tenant_setting),
-        ("session.additional_tenant_ids", context.additional_tenants_setting),
-        ("session.current_username", context.actor),
-        (
-            "session.tapdb_attribution",
-            context.attribution.to_json() if context.attribution else "",
-        ),
-        (
-            "session.allow_global_rows",
-            "true" if context.allow_global_rows else "false",
-        ),
+    # Keep the ordered settings in one server statement. The role assertion
+    # must be parsed separately, after search_path and the complete actor scope
+    # take effect. Any error still aborts the owning transaction.
+    session.execute(
+        text("""
+            SELECT pg_catalog.set_config(setting->>0, setting->>1, true)
+            FROM pg_catalog.jsonb_array_elements(CAST(:settings AS jsonb))
+                 WITH ORDINALITY AS entries(setting, ordinal)
+            ORDER BY ordinal
+        """),
+        {"settings": json.dumps(_transaction_settings(context))},
     )
-    for name, value in settings:
-        session.execute(
-            text("SELECT set_config(:name, :value, true)"),
-            {"name": name, "value": value},
-        )
     if assert_runtime_role:
         session.execute(text("SELECT tapdb_assert_runtime_role()"))
 

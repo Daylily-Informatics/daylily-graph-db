@@ -146,16 +146,22 @@ def test_opaque_identifier_validation_and_identity_are_exact():
 
 
 def test_tapdb_target_rejects_nonpersisted_identifier():
-    with pytest.raises(ValueError, match="canonical persisted Meridian EUID"):
-        TapDBObjectTarget("atlas", "not-a-persisted-euid")
+    with pytest.raises(ValueError, match="historical|Meridian"):
+        TapDBObjectTarget(
+            "atlas", "not-a-persisted-euid", target_euid_spec_version="1.0.1"
+        )
 
 
-def test_attach_detach_reactivate_reverse_lookup_and_guards(pg_instance):
+def test_attach_detach_reactivate_reverse_lookup_and_guards(
+    pg_instance, attributed_write
+):
     with _connection(pg_instance, "pytest:external-lifecycle") as connection:
         with connection.session_scope(commit=True) as session:
             source = _create_instance(session, "External lifecycle source")
             remote_receipt = _create_instance(session, "Persisted target receipt")
-            target = TapDBObjectTarget("remote-catalog", remote_receipt.euid)
+            target = TapDBObjectTarget(
+                "remote-catalog", remote_receipt.euid, target_euid_spec_version="1.0.1"
+            )
             service = ExternalReferenceService(session)
 
             created = service.attach(source, _spec(target))
@@ -230,15 +236,21 @@ def test_attach_detach_reactivate_reverse_lookup_and_guards(pg_instance):
             assert reactivated.reference.uid == reference_uid
 
 
-def test_shared_target_authority_conflict_and_reconcile_isolation(pg_instance):
+def test_shared_target_authority_conflict_and_reconcile_isolation(
+    pg_instance, attributed_write
+):
     with _connection(pg_instance, "pytest:external-reconcile") as connection:
         with connection.session_scope(commit=True) as session:
             first_source = _create_instance(session, "First shared source")
             second_source = _create_instance(session, "Second shared source")
             first_remote = _create_instance(session, "First persisted target")
             second_remote = _create_instance(session, "Second persisted target")
-            first_target = TapDBObjectTarget("remote-catalog", first_remote.euid)
-            second_target = TapDBObjectTarget("remote-catalog", second_remote.euid)
+            first_target = TapDBObjectTarget(
+                "remote-catalog", first_remote.euid, target_euid_spec_version="1.0.1"
+            )
+            second_target = TapDBObjectTarget(
+                "remote-catalog", second_remote.euid, target_euid_spec_version="1.0.1"
+            )
             service = ExternalReferenceService(session)
 
             first = service.attach(
@@ -277,7 +289,9 @@ def test_shared_target_authority_conflict_and_reconcile_isolation(pg_instance):
             assert historical["page"]["returned"] == 2
 
 
-def test_public_opaque_projection_is_visible_and_non_federated(pg_instance):
+def test_public_opaque_projection_is_visible_and_non_federated(
+    pg_instance, attributed_write
+):
     with _connection(pg_instance, "pytest:opaque-reference") as connection:
         with connection.session_scope(commit=True) as session:
             source = _create_instance(session, "Opaque identifier source")
@@ -299,12 +313,14 @@ def test_public_opaque_projection_is_visible_and_non_federated(pg_instance):
             assert "target_service_id" not in projected["external_identifiers"][0]
 
 
-def test_outer_transaction_rollback_removes_link_and_xrf(pg_instance):
+def test_outer_transaction_rollback_removes_link_and_xrf(pg_instance, attributed_write):
     with _connection(pg_instance, "pytest:external-rollback") as connection:
         with connection.session_scope(commit=False) as session:
             source = _create_instance(session, "Rollback source")
             remote_receipt = _create_instance(session, "Rollback target receipt")
-            target = TapDBObjectTarget("rollback-remote", remote_receipt.euid)
+            target = TapDBObjectTarget(
+                "rollback-remote", remote_receipt.euid, target_euid_spec_version="1.0.1"
+            )
             result = ExternalReferenceService(session).attach(source, _spec(target))
             identity_key = result.reference.identity_key
             assert result.status == "created"
@@ -323,11 +339,17 @@ def test_outer_transaction_rollback_removes_link_and_xrf(pg_instance):
             )
 
 
-def test_exact_reverse_search_paginates_active_sources_without_gaps(pg_instance):
+def test_exact_reverse_search_paginates_active_sources_without_gaps(
+    pg_instance, attributed_write
+):
     with _connection(pg_instance, "pytest:external-search-page") as connection:
         with connection.session_scope(commit=True) as session:
             remote_receipt = _create_instance(session, "Search page target receipt")
-            target = TapDBObjectTarget("search-page-remote", remote_receipt.euid)
+            target = TapDBObjectTarget(
+                "search-page-remote",
+                remote_receipt.euid,
+                target_euid_spec_version="1.0.1",
+            )
             sources = [
                 _create_instance(session, f"Search page source {index}")
                 for index in range(3)
@@ -344,6 +366,7 @@ def test_exact_reverse_search_paginates_active_sources_without_gaps(pg_instance)
                 service_name="tapdb",
                 external_service_id="search-page-remote",
                 external_object_euid=remote_receipt.euid,
+                external_euid_spec_version="1.0.1",
                 limit=2,
             )
             assert [item["euid"] for item in first["items"]] == [
@@ -357,6 +380,7 @@ def test_exact_reverse_search_paginates_active_sources_without_gaps(pg_instance)
                 service_name="tapdb",
                 external_service_id="search-page-remote",
                 external_object_euid=remote_receipt.euid,
+                external_euid_spec_version="1.0.1",
                 limit=2,
                 cursor=first["page"]["next_cursor"],
             )
@@ -432,7 +456,6 @@ class _ExternalSearchSession:
 def test_exact_reverse_search_rejects_ambiguous_or_incomplete_filters(
     monkeypatch, kwargs, message
 ):
-    monkeypatch.setattr(external_references, "validate_euid", lambda _value: True)
     with pytest.raises(ValueError, match=message):
         search_external_reference_sources(
             _ExternalSearchSession(),
@@ -465,9 +488,28 @@ def test_exact_reverse_search_builds_typed_opaque_query_and_relationship_filter(
     }
 
 
+def _mock_reference_scope(monkeypatch):
+    """Isolate projection from the codec and native identity map in unit cases."""
+    from daylily_tapdb.issuance import IssuanceProfile
+
+    monkeypatch.setattr(
+        external_references,
+        "parse_euid",
+        lambda value, *, spec_version: SimpleNamespace(canonical=value),
+    )
+    monkeypatch.setattr("sqlalchemy.orm.object_session", lambda row: None)
+    monkeypatch.setattr(
+        "daylily_tapdb.issuance.profile_for_session",
+        lambda session: IssuanceProfile(version=1, mode="canonical"),
+    )
+
+
 def _core_template(subtype: str):
-    definition = external_references._canonical_template_definition(subtype)
+    definition = external_references._canonical_template_definition(
+        subtype, "2.0" if subtype == "tapdb_object" else "1.0"
+    )
     return SimpleNamespace(
+        euid_spec_version=None,
         **definition,
         uid=1,
         euid=f"persisted-{subtype}-template",
@@ -482,6 +524,7 @@ def _reference_row(target, *, uid=31, euid="persisted-reference"):
     )
     properties = external_references._target_properties(target)
     return SimpleNamespace(
+        euid_spec_version=None,
         uid=uid,
         euid=euid,
         category="reference",
@@ -500,6 +543,7 @@ def _reference_row(target, *, uid=31, euid="persisted-reference"):
 
 def _lineage_row(reference, *, uid=41, deleted=False):
     return SimpleNamespace(
+        euid_spec_version=None,
         uid=uid,
         euid=f"persisted-lineage-{uid}",
         relationship_type="references",
@@ -519,14 +563,26 @@ def _lineage_row(reference, *, uid=41, deleted=False):
 
 
 def test_external_target_value_contracts_cover_all_failure_classes(monkeypatch):
-    monkeypatch.setattr(external_references, "validate_euid", lambda value: bool(value))
+    _mock_reference_scope(monkeypatch)
     tenant_id = uuid.uuid4()
     with pytest.raises(ValueError, match="service_id"):
-        TapDBObjectTarget("bad service!", "persisted-target")
+        TapDBObjectTarget(
+            "bad service!", "persisted-target", target_euid_spec_version="1.0.1"
+        )
     with pytest.raises(ValueError, match="target_tenant_id"):
-        TapDBObjectTarget("atlas", "persisted-target", target_tenant_id="not-uuid")
+        TapDBObjectTarget(
+            "atlas",
+            "persisted-target",
+            target_tenant_id="not-uuid",
+            target_euid_spec_version="1.0.1",
+        )
     with pytest.raises(ValueError, match="target_object_kind"):
-        TapDBObjectTarget("atlas", "persisted-target", target_object_kind=" bad ")
+        TapDBObjectTarget(
+            "atlas",
+            "persisted-target",
+            target_object_kind=" bad ",
+            target_euid_spec_version="1.0.1",
+        )
     with pytest.raises(ValueError, match="scope"):
         ExternalIdentifierTarget("doi", "article", "value", "global")
     with pytest.raises(ValueError, match="must be a string"):
@@ -593,13 +649,14 @@ def test_external_reference_parsers_and_cursor_contracts():
 def test_persisted_reference_contract_rejects_drift_and_projects_descriptors(
     monkeypatch,
 ):
-    monkeypatch.setattr(external_references, "validate_euid", lambda value: bool(value))
+    _mock_reference_scope(monkeypatch)
     tenant_id = uuid.uuid4()
     tapdb_target = TapDBObjectTarget(
         "atlas",
         "persisted-target",
         target_tenant_id=tenant_id,
         target_object_kind="analysis",
+        target_euid_spec_version="1.0.1",
     )
     tapdb_reference = _reference_row(tapdb_target)
     assert external_references._target_from_reference(tapdb_reference) == tapdb_target
@@ -644,7 +701,7 @@ def test_persisted_reference_contract_rejects_drift_and_projects_descriptors(
         is False
     )
     with pytest.raises(RuntimeError, match="no exact missing"):
-        external_references._canonical_template_definition("missing")
+        external_references._canonical_template_definition("missing", "1.0")
 
     extra_field = _reference_row(tapdb_target)
     extra_field.json_addl["properties"]["legacy"] = True
@@ -674,8 +731,10 @@ def test_persisted_reference_contract_rejects_drift_and_projects_descriptors(
 
 
 def test_lineage_and_metadata_projection_fail_closed(monkeypatch):
-    monkeypatch.setattr(external_references, "validate_euid", lambda value: bool(value))
-    target = TapDBObjectTarget("atlas", "persisted-target")
+    _mock_reference_scope(monkeypatch)
+    target = TapDBObjectTarget(
+        "atlas", "persisted-target", target_euid_spec_version="1.0.1"
+    )
     reference = _reference_row(target)
     lineage = _lineage_row(reference)
     malformed = _lineage_row(reference)
@@ -712,7 +771,7 @@ def test_lineage_and_metadata_projection_fail_closed(monkeypatch):
 
 
 def test_lifecycle_input_guards_do_not_require_a_database(monkeypatch):
-    monkeypatch.setattr(external_references, "validate_euid", lambda value: bool(value))
+    _mock_reference_scope(monkeypatch)
     service = ExternalReferenceService(None)
     with pytest.raises(ValueError, match="TapDB instance"):
         service._require_source(object())
@@ -720,7 +779,9 @@ def test_lifecycle_input_guards_do_not_require_a_database(monkeypatch):
     with pytest.raises(ValueError, match="persisted active"):
         service._require_source(incomplete)
 
-    target = TapDBObjectTarget("atlas", "persisted-target")
+    target = TapDBObjectTarget(
+        "atlas", "persisted-target", target_euid_spec_version="1.0.1"
+    )
     spec = _spec(target)
     with pytest.raises(ValueError, match="ExternalLinkSpec"):
         service.attach(incomplete, object())

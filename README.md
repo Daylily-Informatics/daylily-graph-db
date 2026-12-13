@@ -19,9 +19,18 @@
   <a href="docs/backup-and-recovery.md">Recover</a>
 </p>
 
-## TapDB 12 identity and authoring contract
+## TapDB 15.0.0
 
-TapDB 12 requires an explicit issuance profile for every configured connection.
+Read [Upgrading to TapDB 15](docs/upgrading-to-15.md) before changing a dependency.
+This breaking release separates Meridian issuance policy from database ownership
+and tenant access. Read exact stored keys under their original declarations.
+The new dependency is `meridian-euid==2.0.1`. Its wire specification is `2.0.0`.
+Existing allocation profiles remain explicit. Installing the package never
+activates a new issuer or migrates a database.
+
+## Retained identity and authoring contract
+
+TapDB requires an explicit issuance profile for every configured connection.
 `canonical` retains the established per-kind prefixes; `single_prefix` issues
 templates, instances, lineage, audit and core records through one governed
 prefix. Existing EUIDs do not change. Object meaning comes from its native
@@ -50,7 +59,7 @@ not protect against database owners or superusers.
 
 Read the [TapDB 11 contract and consumer handoff](docs/tapdb-11-integrity.md)
 before changing a service dependency. A package upgrade alone does not adopt
-its database or authenticated writer paths. EUID issuance is unchanged.
+its database or authenticated writer paths.
 
 ## Why TapDB
 
@@ -66,38 +75,13 @@ but never becomes the relationship authority.
 
 ## Install
 
-TapDB 14.1.0 adds optional issuer-specific allocation for canonical external
-references. Set `meta.issuance_profile.external_reference_prefix` in canonical
-mode. The TapDB-object 2.0 and opaque-identifier 1.0 definitions retain their
-declared XRF prefix. Only new instance allocation uses the assigned prefix.
-Reusing a reference by its natural identity returns its original EUID.
-
-For an existing database, keep the current profile in the native operator
-configuration. Obtain the domain holder's assignment first. Operators of an
-explicitly selected writable Meridian holder registry can record that assignment
-with `db issuance-profile claim-external-reference-prefix --prefix PREFIX`.
-Use root `--config` and `--attribution` for the claim and transition. Run
-`db issuance-profile transition` with `--expected-profile-json`,
-`--new-profile-json` and an absolute `--receipt`. Review the plan and apply
-the same command with `--apply`. Update the selected operator and runtime
-configurations with `db-config update --issuance-profile-json` after it succeeds.
-
-TapDB **13.2.0** reconciles canonical template-prefix overrides and split
-template/instance issuance, retaining runtime GUI/API template authoring,
-typed lookup, external references, saved queries, revisions and history.
-Use the same numeric version from [PyPI](https://pypi.org/project/daylily-tapdb/13.2.0/)
-and [GitHub](https://github.com/Daylily-Informatics/daylily-tapdb/releases/tag/13.2.0).
-See the [13.2 adoption contract](docs/tapdb-13.2-release-notes.md) before
-upgrading a database. The [TapDB 11 integrity contract](docs/tapdb-11-integrity.md)
-still governs attribution, audit, revisions and external references.
-
-Python 3.12 or newer is required. TapDB 11's focused qualification used isolated
-community PostgreSQL 16.13; it is not an Aurora cutover or production acceptance.
-The earlier [10.1.0 handoff](docs/plans/20260910_tapdb_service_readiness_handoff.md)
-retains that release's separate historical evidence. PostgreSQL 17 qualification is deferred to
-[GitHub issue #107](https://github.com/Daylily-Informatics/daylily-tapdb/issues/107)
-and has not passed; this is not a declaration that PostgreSQL 17 is
-unsupported.
+Python 3.12 or newer is required. Choose the same release on
+[PyPI](https://pypi.org/project/daylily-tapdb/) and
+[GitHub](https://github.com/Daylily-Informatics/daylily-tapdb/tags).
+Use an explicit configuration file and the approved issuance profile for
+the selected target. The [operator guide](docs/operator-migrations.md)
+covers migrations and recovery. See [the identity contract](docs/identity-and-scoping.md)
+for role allocations and historical profiles.
 
 The receipt-bound runtime-principal bind revokes database `TEMP`
 from `PUBLIC` and the configured runtime principal. When the reviewed plan shows
@@ -110,25 +94,8 @@ claim that existing temporary objects were removed. The qualified
 managed-allocator resolution remains required defense in depth.
 
 ```bash
-python -m pip install "daylily-tapdb[aurora,gui]==14.0.0"
+python -m pip install "daylily-tapdb[aurora,gui]==15.0.0"
 ```
-
-TapDB pins `meridian-euid==1.0.0`. Consumers must not replace that pin with an
-unverified range or synthesize strings that resemble Meridian EUIDs.
-
-## 14.0.0: Meridian and native migration operations
-
-New EUIDs use `DOMAIN-PREFIX-BODY-CHECKSUM`. Existing two-hyphen IDs retain
-their exact strings and original checksum. The packaged SQL migration updates
-native issuance and parsing without rewriting objects, lineage, or counters.
-Upgrade consumers before enabling new-format issuance.
-
-The release adds an explicit migration-stage runner, native progress events,
-an archived-and-retained disposition, and a pinned PostgreSQL 16 operator image.
-See [the operator and migration guide](docs/operator-migrations.md) for preparation,
-resume, selected stop boundaries, archival, and recovery across generations.
-Package publication does not migrate or activate a service. No tests were run
-for this release.
 
 ## Quick start
 
@@ -157,17 +124,11 @@ Runnable examples live in the repository:
   an object through the public Python API and prints the EUID that TapDB
   actually persisted.
 
-The public Meridian registry is maintained by
-[`lsmc-bio/meridian-registry`](https://github.com/lsmc-bio/meridian-registry).
-For example, validate domain `Q` with:
+The public [Meridian registry](https://github.com/lsmc-bio/meridian-registry)
+describes allocation policy. A public site entry alone cannot authorize an
+application. Use the approved local snapshots and holder-granted assignments
+documented in the [upgrade guide](docs/upgrading-to-15.md).
 
-```bash
-meridian-euid domain-check Q \
-  --registry-index /abs/path/to/meridian-registry/registry/generated/domains.json
-```
-
-Domain registration does not grant a prefix claim. The explicit TapDB prefix
-ownership registry remains authoritative for prefixes.
 
 ## Object model
 
@@ -414,26 +375,14 @@ acceptance. The shared release gates also run Ruff, mypy, Bandit,
 detect-secrets, wheel build, schema/migration asset verification, and
 installed-wheel smoke checks. CI does not hide integration tests with
 deselects. These configured gates are not a success claim until one frozen,
-reviewed candidate passes them. PostgreSQL 17 results remain evidence for the
-deferred qualification, not 10.1.0 acceptance. The mypy file list in
-`pyproject.toml` covers the new 10.1 implementation modules; older dynamically
-mapped ORM and Typer modules are not yet globally strict-clean.
-
-For 10.1.0 only, the user approved the measured changed-module coverage
-exceptions `daylily_tapdb/backup/recovery.py` at 86.72% and
-`daylily_tapdb/backup/service.py` at 89.57%. Their numeric reports remain
-required. Aggregate branch coverage and every other changed production module
-must remain at or above 90%; the exceptions do not waive functional tests,
-PostgreSQL/Aurora acceptance, or review.
+reviewed candidate passes them. PostgreSQL 17 is tracked separately. Every retained test must pass.
+Both aggregate branch coverage and every changed production module must
+reach at least 90%. The scoped mypy targets are listed in `pyproject.toml`.
 
 The frozen-candidate PostgreSQL/Aurora acceptance must also verify the reviewed
 database ACL, `PUBLIC` and runtime `TEMP` revocations, any explicit operator
 `TEMP` preservation grant, and effective `TEMP=false` from a newly created
-runtime session. The isolated author checks passed; independent acceptance is
-user-attested. The10.1.0 release's CI/formal-review gate was separately waived
-by explicit owner authorization; this does not change normal future CI gates.
-
-## Documentation
+runtime session. ## Documentation
 
 - [`docs/architecture.md`](docs/architecture.md): structural model and write path
 - [`docs/identity-and-scoping.md`](docs/identity-and-scoping.md): EUID, tenant,

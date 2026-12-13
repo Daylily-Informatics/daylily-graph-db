@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import base64
 import json
-import sys
 from contextlib import contextmanager
 from types import SimpleNamespace
 
@@ -117,7 +116,7 @@ class _Connection:
         yield self.session
 
 
-def test_admin_auth_user_store_decisions(monkeypatch):
+def test_admin_auth_user_store_decisions(monkeypatch, attributed_write):
     connection = _Connection()
     monkeypatch.setattr(auth, "get_db_connection", lambda: connection)
     assert auth.get_db() is connection
@@ -141,11 +140,25 @@ def test_admin_auth_user_store_decisions(monkeypatch):
         lambda *_args, **_kwargs: (_StoredUser(active=False), False),
     )
     with pytest.raises(RuntimeError, match="is inactive"):
+        auth.get_or_create_user_from_email(
+            "person@example.com", attribution=attributed_write
+        )
+    with pytest.raises(ValueError, match="attribution"):
         auth.get_or_create_user_from_email("person@example.com")
 
     calls = []
     monkeypatch.setattr(
         auth, "set_last_login", lambda session, uid: calls.append((session, uid))
+    )
+    connection._bundle = SimpleNamespace(cfg={"client_id": "tests"})
+    monkeypatch.setattr(
+        auth,
+        "get_user_by_uid",
+        lambda uid: {
+            "uid": uid,
+            "actor_issuer": "fixture",
+            "actor_subject": "subject",
+        },
     )
     auth.update_last_login(29)
     assert calls == [(connection.session, 29)]
@@ -175,6 +188,7 @@ class _CognitoClient:
         self.calls.append(("create", kwargs))
         if self.failure:
             raise self.failure
+        return {"User": {"Username": kwargs["Username"]}}
 
     def admin_set_user_password(self, **kwargs):
         self.calls.append(("password", kwargs))
@@ -182,8 +196,12 @@ class _CognitoClient:
 
 def test_admin_auth_cognito_account_outcomes(monkeypatch):
     client = _CognitoClient()
-    adapter = SimpleNamespace(cognito=client, user_pool_id="pool-1")
-    monkeypatch.setattr(auth, "get_cognito_auth", lambda: adapter)
+    adapter = SimpleNamespace(
+        cognito=client,
+        require_user_pool_id=lambda: "pool-1",
+        validate_email_domain=lambda email: None,
+    )
+    monkeypatch.setattr(auth, "get_cognito_admin_client", lambda: adapter)
 
     with pytest.raises(ValueError, match="Email is required"):
         auth.create_cognito_user_account("", "secret")
@@ -259,22 +277,21 @@ def test_admin_cognito_resolution_constructor_and_cache(monkeypatch):
         def __init__(self, **kwargs):
             created.append(kwargs)
 
-    monkeypatch.setitem(
-        sys.modules, "daylily_cognito", SimpleNamespace(CognitoAuth=_Auth)
-    )
+    monkeypatch.setattr("daylily_auth_cognito.admin.client.CognitoAdminClient", _Auth)
     cognito.clear_cognito_auth_cache()
-    first = cognito.get_cognito_auth("target-a")
-    assert first is cognito.get_cognito_auth("target-a")
+    first = cognito.get_cognito_admin_client("target-a")
+    assert first is cognito.get_cognito_admin_client("target-a")
     assert created == [
         {
             "region": "us-east-2",
             "user_pool_id": "pool-1",
             "app_client_id": "client-1",
-            "profile": "profile-a",
+            "aws_profile": "profile-a",
+            "app_client_secret": None,
         }
     ]
     cognito.clear_cognito_auth_cache()
-    assert cognito.get_cognito_auth("target-a") is not first
+    assert cognito.get_cognito_admin_client("target-a") is not first
 
 
 @pytest.mark.parametrize(
@@ -295,6 +312,7 @@ def test_admin_cognito_resolution_constructor_and_cache(monkeypatch):
             {
                 "cognito_user_pool_id": "pool",
                 "cognito_app_client_id": "",
+                "cognito_client_name": cognito.REQUIRED_COGNITO_CLIENT_NAME,
                 "cognito_region": "us-east-2",
                 "config_path": "/tmp/cfg",
             },
@@ -305,6 +323,7 @@ def test_admin_cognito_resolution_constructor_and_cache(monkeypatch):
                 "cognito_user_pool_id": "pool",
                 "cognito_app_client_id": "client",
                 "cognito_region": "",
+                "cognito_client_name": cognito.REQUIRED_COGNITO_CLIENT_NAME,
                 "config_path": "/tmp/cfg",
             },
             "cognito_region",

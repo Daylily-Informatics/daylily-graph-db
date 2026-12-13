@@ -315,7 +315,9 @@ def _build_router(
         actor = _actor_from_auth(authenticated)
         with dag_runtime.get_db(config_path) as conn:
             conn.app_username = actor
-            with conn.session_scope() as session:
+            with conn.session_scope(
+                isolation_level="REPEATABLE READ", read_only=True
+            ) as session:
                 obj, record_type = find_object_by_euid(session, euid)
                 if obj is None or record_type is None:
                     raise HTTPException(status_code=404, detail="object_not_owned")
@@ -323,7 +325,6 @@ def _build_router(
                     outbound = None
                     if record_type == "instance":
                         reader = GraphLineageReader(session)
-                        reader.prefetch([obj])
                         reader.materialize([obj], [])
                         outbound = reader.outgoing[int(obj.uid)]
                     return build_object_detail_v2_payload(
@@ -352,7 +353,9 @@ def _build_router(
             raise HTTPException(status_code=422, detail="nodes_exceed_service_limit")
         with dag_runtime.get_db(config_path) as conn:
             conn.app_username = actor
-            with conn.session_scope() as session:
+            with conn.session_scope(
+                isolation_level="REPEATABLE READ", read_only=True
+            ) as session:
                 obj, record_type = find_object_by_euid(session, start_euid)
                 if obj is None or record_type is None:
                     raise HTTPException(status_code=404, detail="object_not_owned")
@@ -385,6 +388,7 @@ def _build_router(
         relationship_type: str = "",
         external_service_id: str = "",
         external_object_euid: str = "",
+        external_euid_spec_version: str = "",
         external_namespace: str = "",
         external_kind: str = "",
         external_value: str = "",
@@ -408,6 +412,7 @@ def _build_router(
                     external_values = (
                         external_service_id,
                         external_object_euid,
+                        external_euid_spec_version,
                         external_namespace,
                         external_kind,
                         external_value,
@@ -438,6 +443,7 @@ def _build_router(
                             service_name=manifest.service_id,
                             external_service_id=external_service_id,
                             external_object_euid=external_object_euid,
+                            external_euid_spec_version=external_euid_spec_version,
                             external_namespace=external_namespace,
                             external_kind=external_kind,
                             external_value=external_value,

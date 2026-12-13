@@ -176,6 +176,12 @@ def _validate_allocator_copies(assets: dict[str, str]) -> None:
             "Canonical allocator asset differs from its exact inline base-schema copy"
         )
     signatures = {
+        "tapdb_issuance_policy": "",
+        "tapdb_profile_prefix": "declared_prefix TEXT, policy JSONB",
+        "tapdb_policy_identity_prefix": "entity_name TEXT, policy JSONB",
+        "meridian_generate_base23": "site TEXT, app TEXT, seq_val BIGINT",
+        "meridian_decode_base23": "euid TEXT",
+        "tapdb_immutable_issuance": "",
         "tapdb_resolve_issuance_prefix": "declared_prefix TEXT",
         "tapdb_require_instance_prefix": "declared_prefix TEXT",
         "tapdb_role_instance_prefix": "template_category TEXT, template_type TEXT, template_subtype TEXT, object_properties JSONB, roles JSONB",
@@ -237,7 +243,7 @@ def canonical_security_contract(schema_name: str, schema_sql: str) -> dict[str, 
             raise RuntimeCatalogContractError(
                 "Unsupported packaged function search-path contract"
             )
-        pinned.update(re.findall(r"'([a-z_]+)'", names[1]))
+        pinned.update(re.findall(r"'([a-z0-9_]+)'", names[1]))
     # Allocators are checked byte-for-byte above, then parsed once from the
     # standalone base copy. Do not let last-wins parsing conceal copy drift.
     for source in (

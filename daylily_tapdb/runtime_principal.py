@@ -18,7 +18,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from sqlalchemy import create_engine, text
+from sqlalchemy import create_engine, event, text
 from sqlalchemy.engine import URL, Connection, Engine
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import Session
@@ -280,7 +280,7 @@ def _operator_engine(
     url = URL.create(
         "postgresql+psycopg2",
         username=target["operator_user"],
-        password=_credential(cfg, operator=True),
+        password=None,
         host=target["host"],
         port=target["port"],
         database=target["database"],
@@ -290,6 +290,14 @@ def _operator_engine(
     if isolation_level is not None:
         options["isolation_level"] = isolation_level
     engine = create_engine(url, **options)
+    # The engine may be retained across physical connections. Resolve the
+    # operator credential for this frozen target at each physical connect.
+    credentials = dict(cfg)
+
+    @event.listens_for(engine, "do_connect")
+    def _supply_credential(_dialect, _record, _args, params):
+        params["password"] = _credential(credentials, operator=True)
+
     install_engine_profile(
         engine, profile_from_config(cfg), owner_repo_name=str(cfg["owner_repo_name"])
     )
@@ -683,21 +691,26 @@ def _managed_sequence_bindings(
                 }
                 for evidence in mapping["evidence"]
             ) or (
-                target["issuance_profile"]["mode"] == "canonical"
+                target["issuance_profile"]["version"] == 1
+                and target["issuance_profile"]["mode"] == "canonical"
                 and mapping["prefix"] in {"WX", "WSX", "XX", "AY", "MSG"}
                 and any(
                     evidence["source"] == "catalog_annotation"
                     for evidence in mapping["evidence"]
                 )
             )
-            if target["issuance_profile"]["mode"] != "canonical":
+            if (
+                target["issuance_profile"]["version"] == 2
+                or target["issuance_profile"]["mode"] != "canonical"
+            ):
                 profile = profile_from_config(target)
                 issued = set(profile.identity_prefixes().values())
                 if profile.role_prefixes is not None:
                     issued.update(profile.role_prefixes.prefixes())
                     # Existing template-authoring contracts can still require
                     # the declared allocator's sequence on this same issuer.
-                    issued.add(profile.prefix)
+                    if profile.prefix is not None:
+                        issued.add(profile.prefix)
                 allowed = allowed and mapping["prefix"] in issued
         else:
             allowed = False
@@ -1486,11 +1499,14 @@ def set_object_reference_access(
     cfg: Mapping[str, Any],
     *,
     enabled: bool,
+    template_version: str,
     reason: str,
     receipt_path: Path,
     apply: bool = False,
 ) -> dict[str, Any]:
     """Enroll the configured tenant login for canonical object-reference registration."""
+    if template_version not in ("2.0", "3.0"):
+        raise RuntimePrincipalError("Select reference template version 2.0 or 3.0")
     target = _target(cfg)
     if not target["tenant_id"] or target["allow_global_claims"]:
         raise RuntimePrincipalError(
@@ -1520,10 +1536,14 @@ def set_object_reference_access(
                 text(f"""
             SELECT uid, euid FROM {schema}.generic_template
             WHERE domain_code = :domain AND issuer_app_code = :owner AND tenant_id IS NULL
-              AND (category, type, subtype, version) = ('reference','external_identifier','tapdb_object','2.0')
+              AND (category, type, subtype, version) = ('reference','external_identifier','tapdb_object',:version)
               AND polymorphic_discriminator = 'generic_template' AND NOT is_deleted AND bstatus = 'active'
         """),
-                {"domain": target["domain_code"], "owner": target["owner_repo_name"]},
+                {
+                    "domain": target["domain_code"],
+                    "owner": target["owner_repo_name"],
+                    "version": template_version,
+                },
             )
             .mappings()
             .one_or_none()
@@ -1548,15 +1568,19 @@ def set_object_reference_access(
             .mappings()
             .one_or_none()
         )
-        if current is not None and current["template_uid"] != template["uid"]:
+        if (
+            current is not None
+            and current["template_uid"] != template["uid"]
+            and (current["enabled"] or not enabled)
+        ):
             raise RuntimePrincipalError(
-                "The enrolled canonical reference template has changed"
+                "Revoke the enrolled template version before selecting another version"
             )
         request = {
             "format": _FORMAT,
             "operation": "object-reference-access",
             "target": target,
-            "template": dict(template),
+            "template": {**template, "version": template_version},
             "enabled": enabled,
             "reason": reason,
         }
@@ -1595,6 +1619,7 @@ def set_object_reference_access(
                     (role_name, template_uid, enabled, approved_by, reason, plan_sha256)
                 VALUES (:role, :uid, :enabled, session_user, :reason, :digest)
                 ON CONFLICT (role_name) DO UPDATE SET enabled = EXCLUDED.enabled,
+                    template_uid = EXCLUDED.template_uid,
                     approved_by = session_user, approved_at = clock_timestamp(),
                     reason = EXCLUDED.reason, plan_sha256 = EXCLUDED.plan_sha256
             """),

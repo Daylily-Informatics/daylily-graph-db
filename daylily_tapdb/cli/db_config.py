@@ -583,7 +583,10 @@ def _build_db_config_from_section(
         domain_registry_path=domain_registry_path,
         prefix_ownership_registry_path=prefix_ownership_registry_path,
         governance_authorization=authorization,
+        issuance_profile=issuance_profile,
     )
+    if issuance_profile.version == 2:
+        governance.require_profile(issuance_profile)
     cfg["domain_code"] = governance.domain_code
     cfg["governance_authorization"] = (
         authorization.to_dict() if authorization is not None else None

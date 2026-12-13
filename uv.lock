@@ -588,7 +588,7 @@ requires-dist = [
     { name = "itsdangerous", marker = "extra == 'gui'" },
     { name = "jinja2", marker = "extra == 'gui'" },
     { name = "jsonschema", specifier = ">=4.0" },
-    { name = "meridian-euid", specifier = "==1.0.1" },
+    { name = "meridian-euid", specifier = "==2.0.1" },
     { name = "mypy", marker = "extra == 'dev'", specifier = ">=1.0" },
     { name = "passlib", extras = ["bcrypt"], marker = "extra == 'gui'" },
     { name = "playwright", marker = "extra == 'dev'", specifier = ">=1.45" },
@@ -1003,11 +1003,11 @@ wheels = [
 
 [[package]]
 name = "meridian-euid"
-version = "1.0.1"
+version = "2.0.1"
 source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/e8/1e/979db40ac4885dd5c82abd8f5efac3fa48378969cccd76367fa6e4f7a236/meridian_euid-1.0.1.tar.gz", hash = "sha256:ac34e3e7ca9ca667be87505ecc7d1422e8ed06292ab27cc2c80c47e10dea3a7f", size = 21986, upload-time = "2026-12-03T01:04:46.495Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/22/6d/c8e0b24261e346bf3a8f7a2371f2364023ff08da62c52be8d0fa588fdd5f/meridian_euid-2.0.1.tar.gz", hash = "sha256:09b872f587015cd21c438c5256da5af76ea0bbf62e1dff9dad5422a3c556fb6f", size = 25474, upload-time = "2026-12-13T16:19:46.186Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/0b/b9/a966534a8d556c902f0955038b8412e70db78caf4127641132d993917c7b/meridian_euid-1.0.1-py3-none-any.whl", hash = "sha256:bd695e59eaa437689f8b891824f0fbc31f374230f540bad4753ff52fc4c111f2", size = 16894, upload-time = "2026-12-03T01:04:45.598Z" },
+    { url = "https://files.pythonhosted.org/packages/f5/8a/a5bfbd7ce8b4bb15f48ae236845dcac4c883141ad1fcf41ffdbc5d74d45b/meridian_euid-2.0.1-py3-none-any.whl", hash = "sha256:b218c173d770933cba20300f23064d92a382ac0f0ea25a0b73c3f39b8b7c74ec", size = 15832, upload-time = "2026-12-13T16:19:45.365Z" },
 ]
 
 [[package]]

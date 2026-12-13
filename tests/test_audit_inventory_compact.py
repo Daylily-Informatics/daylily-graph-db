@@ -189,7 +189,7 @@ def test_compact_usage_and_evidence_shape_are_checked():
 
 def test_only_exact_reviewed_expanded_asset_closure_is_admitted():
     assets = _migration_assets(
-        Path(__file__).resolve().parents[1] / "schema/migrations"
+        Path(__file__).resolve().parents[1] / "schema/migrations", pre_adoption=True
     )
     pending = [a for a in assets if a["filename"] in audit.REVIEWED_ASSETS]
     assert audit.validate_pending(pending)
@@ -262,7 +262,7 @@ def test_cli_source_current_postflight_and_recovery_keep_explicit_mode(
     )
     source_contract.validate_source_contract(source)
     directory = Path(__file__).resolve().parents[1] / "schema/migrations"
-    assets = _migration_assets(directory)
+    assets = _migration_assets(directory, pre_adoption=True)
     applied = [
         {"filename": a["filename"]}
         for a in assets

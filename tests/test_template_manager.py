@@ -30,7 +30,10 @@ class _FakeQuery:
         self.filters.append((args, kwargs))
         return self
 
-    def first(self):
+    def populate_existing(self):
+        return self
+
+    def one_or_none(self):
         return self._first_result
 
     def all(self):
@@ -66,56 +69,37 @@ def test_get_template_invalid_code_warns_and_returns_none(caplog):
     assert any("Invalid template code format" in r.message for r in caplog.records)
 
 
-def test_get_template_uses_uuid_cache():
+@pytest.mark.parametrize("by_code", [True, False])
+def test_reused_manager_never_selects_an_unrelated_local_uid(by_code):
     from daylily_tapdb.templates.manager import TemplateManager
 
-    tm = TemplateManager()
-    tmpl = _FakeTemplate(uid="u1", euid="GT1", is_deleted=False)
-    code = "actor/user/system/1.0/"
-    cache_key = f"T:{code}"
-    tm._template_uid_cache[cache_key] = "u1"
-
-    sess = _FakeSession(get_map={"u1": tmpl})
-    got = tm.get_template(sess, code, domain_code="t")
-
-    assert got is tmpl
-    assert sess.query_called == 0
-
-
-def test_get_template_query_populates_caches():
-    from daylily_tapdb.templates.manager import TemplateManager
-
-    tm = TemplateManager()
-    tmpl = _FakeTemplate(uid="u2", euid="GT2", is_deleted=False)
-    code = "actor/user/system/1.0/"
-
-    sess = _FakeSession(query_first=tmpl)
-    got = tm.get_template(sess, code, domain_code="t")
-
-    assert got is tmpl
-    cache_key = f"T:{code}"
-    assert tm._template_uid_cache[cache_key] == "u2"
-    assert tm._template_euid_cache["T:GT2"] == "u2"
-
-
-def test_get_template_cache_hit_deleted_falls_back_to_query():
-    from daylily_tapdb.templates.manager import TemplateManager
-
-    tm = TemplateManager()
-    code = "actor/user/system/1.0/"
-
-    deleted = _FakeTemplate(uid="ud", euid="GTd", is_deleted=True)
-    fresh = _FakeTemplate(uid="uf", euid="GTf", is_deleted=False)
-    cache_key = f"T:{code}"
-    tm._template_uid_cache[cache_key] = "ud"
-
-    sess = _FakeSession(get_map={"ud": deleted}, query_first=fresh)
-    got = tm.get_template(sess, code, domain_code="T")
-
-    assert got is fresh
-    assert sess.query_called == 1
-    assert tm._template_uid_cache[cache_key] == "uf"
-    assert tm._template_euid_cache["T:GTf"] == "uf"
+    manager = TemplateManager()
+    first = _FakeTemplate(uid="local-one", euid="stored-key", is_deleted=False)
+    other = _FakeTemplate(uid="local-one", euid="another-key", is_deleted=False)
+    expected = _FakeTemplate(uid="local-two", euid="stored-key", is_deleted=False)
+    source = _FakeSession(query_first=first)
+    destination = _FakeSession(get_map={first.uid: other}, query_first=expected)
+    lookup = manager.get_template if by_code else manager.get_template_by_euid
+    selector = "generic/generic/generic/1.0/" if by_code else first.euid
+    assert lookup(source, selector, domain_code="T") is first
+    assert lookup(destination, selector, domain_code="T") is expected
+    filters = [
+        str(clause)
+        for clauses, _ in destination.last_query.filters
+        for clause in clauses
+    ]
+    assert any(
+        "issuer_app_code" in item and "tapdb_current_owner_repo_name" in item
+        for item in filters
+    )
+    assert any("is_deleted" in item for item in filters)
+    if by_code:
+        for field in ("category", "type", "subtype", "version"):
+            assert any("." + field in item for item in filters)
+    else:
+        assert any(".euid" in item for item in filters)
+    destination._query_first = None
+    assert lookup(destination, selector, domain_code="T") is None
 
 
 def test_get_template_missing_domain_raises():
@@ -125,60 +109,6 @@ def test_get_template_missing_domain_raises():
 
     with pytest.raises(ValueError, match="domain_code is required"):
         tm.get_template(_FakeSession(), "actor/user/system/1.0/")
-
-
-def test_get_template_by_euid_uses_cache():
-    from daylily_tapdb.templates.manager import TemplateManager
-
-    tm = TemplateManager()
-    tmpl = _FakeTemplate(uid="u3", euid="GT3", is_deleted=False)
-    tm._template_euid_cache["T:GT3"] = "u3"
-
-    sess = _FakeSession(get_map={"u3": tmpl})
-    got = tm.get_template_by_euid(sess, "GT3", domain_code="T")
-    assert got is tmpl
-    assert sess.query_called == 0
-
-
-def test_get_template_by_euid_query_populates_cache():
-    from daylily_tapdb.templates.manager import TemplateManager
-
-    tm = TemplateManager()
-    tmpl = _FakeTemplate(uid="u4", euid="GT4", is_deleted=False)
-
-    sess = _FakeSession(query_first=tmpl)
-    got = tm.get_template_by_euid(sess, "GT4", domain_code="T")
-
-    assert got is tmpl
-    assert tm._template_euid_cache["T:GT4"] == "u4"
-    assert sess.query_called == 1
-
-
-def test_get_template_by_euid_cache_hit_deleted_falls_back_to_query():
-    from daylily_tapdb.templates.manager import TemplateManager
-
-    tm = TemplateManager()
-    deleted = _FakeTemplate(uid="ud", euid="GTd", is_deleted=True)
-    fresh = _FakeTemplate(uid="uf", euid="GTf", is_deleted=False)
-    tm._template_euid_cache["T:GTf"] = "ud"
-
-    sess = _FakeSession(get_map={"ud": deleted}, query_first=fresh)
-    got = tm.get_template_by_euid(sess, "GTf", domain_code="T")
-
-    assert got is fresh
-    assert sess.query_called == 1
-    assert tm._template_euid_cache["T:GTf"] == "uf"
-
-
-def test_clear_cache_empties_caches():
-    from daylily_tapdb.templates.manager import TemplateManager
-
-    tm = TemplateManager()
-    tm._template_uid_cache["T:a/b/c/d/"] = "u1"
-    tm._template_euid_cache["T:GT1"] = "u1"
-    tm.clear_cache()
-    assert tm._template_uid_cache == {}
-    assert tm._template_euid_cache == {}
 
 
 def test_list_templates_applies_filters_and_returns_all():
@@ -194,7 +124,7 @@ def test_list_templates_applies_filters_and_returns_all():
     )
 
     assert got == [t1, t2]
-    # include_deleted=False + domain + category + type => 4 filter calls
+    # Scope, deletion, category and type filters are all applied.
     assert sess.last_query is not None
     assert len(sess.last_query.filters) == 4
 

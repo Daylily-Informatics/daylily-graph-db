@@ -475,6 +475,8 @@ def inventory_target(cfg: Mapping[str, Any]) -> dict[str, Any]:
         result["sequence_mappings"] = cfg["sequence_mappings"]
     if "inventory_limits" in cfg:
         result["inventory_limits"] = cfg["inventory_limits"]
+    if "inventory_evidence_version" in cfg:
+        result["inventory_evidence_version"] = cfg["inventory_evidence_version"]
     if "inventory_mode" in cfg:
         from daylily_tapdb.audit_inventory import validate_mode
 
@@ -606,6 +608,10 @@ def _governance_block(cfg: dict[str, Any]) -> dict[str, Any]:
         }
     entries["domain_code"] = cfg.get("domain_code")
     entries["owner_repo_name"] = cfg.get("owner_repo_name")
+    if "issuance_profile" in cfg:
+        from daylily_tapdb.issuance import profile_from_config
+
+        entries["issuance_profile"] = profile_from_config(cfg).to_dict()
     return entries
 
 
@@ -1244,7 +1250,11 @@ def _capture(
                 if drift.get("has_drift") and source_contract is None:
                     raise BackupVerificationError(
                         "Live schema differs from current assets; an explicit historical source contract is required.",
-                        detail={"drift": drift.get("counts", {})},
+                        detail={
+                            "drift": drift.get("counts", {}),
+                            "missing": drift["missing"],
+                            "unexpected": drift["unexpected"],
+                        },
                     )
 
                 if backup_class == BACKUP_CLASS_TEMPLATE_PACK:

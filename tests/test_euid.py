@@ -1,4 +1,4 @@
-"""Tests for the Meridian v0.4.x TapDB EUID facade."""
+"""Explicit contract and exact key tests for the TapDB EUID facade."""
 
 from __future__ import annotations
 
@@ -11,12 +11,13 @@ from daylily_tapdb.euid import (
     SYSTEM_MESSAGE_PREFIX,
     SYSTEM_USER_PREFIX,
     EUIDConfig,
+    binding_spec_version,
     format_euid,
     normalize_domain_code,
     normalize_prefix,
+    parse_euid,
     resolve_runtime_domain_code,
     resolve_runtime_owner_repo_name,
-    resolve_runtime_validation_context,
     validate_euid,
 )
 
@@ -71,33 +72,32 @@ def test_prefix_normalizer_rejects_invalid_values(raw: str):
         normalize_prefix(raw)
 
 
-def test_format_euid_emits_canonical_domain_prefix_shape():
-    euid = format_euid("AGX", 42, domain_code="Z")
-    assert euid == "Z-AGX-1AD"
-    assert validate_euid(euid) is True
+def test_prefix_inventory_supports_new_app_letters_independent_of_domain():
+    assert normalize_prefix("L") == "L"
+    with pytest.raises(ValueError):
+        normalize_domain_code("L")
 
 
-def test_format_euid_requires_domain_code():
-    with pytest.raises(ValueError, match="domain_code is required"):
-        format_euid("AGX", 1)
+@pytest.mark.parametrize("value", [True, 0, -1, 1 << 63])
+def test_format_requires_an_allocated_positive_bigint(value):
+    with pytest.raises(ValueError, match="RANGE"):
+        format_euid(spec_version="2.0.0", site="L", app="A", x=value)
 
 
-@pytest.mark.parametrize(
-    ("euid", "allowed", "expected"),
-    [
-        ("Z-AGX-1Q", None, True),
-        ("Z-AGX-1Q", ["Z"], True),
-        ("Z-AGX-1Q", ["T"], False),
-        ("z-agx-1q", None, False),
-        ("AGX-1Q", None, False),
-        ("Z:AGX-1Q", None, False),
-        ("Z-AGX-1R", None, False),
-    ],
-)
-def test_validate_euid_enforces_canonical_meridian_shape(
-    euid: str, allowed: list[str] | None, expected: bool
-):
-    assert validate_euid(euid, allowed_domain_codes=allowed) is expected
+def test_historical_declaration_is_reserved_for_native_bindings():
+    assert binding_spec_version(None) == "1.0.1"
+    assert binding_spec_version("2.0.0") == "2.0.0"
+    with pytest.raises(ValueError, match="VERSION"):
+        parse_euid(" malformed ", spec_version=None)
+    with pytest.raises(ValueError, match="VERSION"):
+        format_euid(site="bad", app="bad", x=0, spec_version="2.0.1")
+
+
+@pytest.mark.parametrize("version", ["1.0.1", "2.0.0"])
+def test_exact_keys_reject_whitespace_and_lowercase(version):
+    with pytest.raises(ValueError, match="CHARACTER"):
+        parse_euid(" padded ", spec_version=version)
+    assert not validate_euid("lowercase", spec_version=version)
 
 
 def test_resolve_runtime_domain_code_requires_env():
@@ -119,10 +119,3 @@ def test_resolve_runtime_owner_repo_name_normalizes_env():
         resolve_runtime_owner_repo_name({"TAPDB_OWNER_REPO": " lsmc-atlas "})
         == "lsmc-atlas"
     )
-
-
-def test_resolve_runtime_validation_context_is_domain_scoped():
-    assert resolve_runtime_validation_context({"MERIDIAN_DOMAIN_CODE": "z"}) == {
-        "environment": "canonical",
-        "allowed_domain_codes": ["Z"],
-    }

@@ -86,7 +86,7 @@ from daylily_tapdb.timezone_utils import utc_now
 
 console = Console()
 
-_MERIDIAN_PREFIX_RE = re.compile(r"^[0-9A-HJ-KMNP-TV-Z]{1,4}$")
+_MERIDIAN_PREFIX_RE = re.compile(r"^[0-9A-HJ-NP-TV-Z]{1,4}$")
 _RESERVED_PREFIXES = {"GX", "TGX", "WX", "WSX", "XX", "AY"}
 _TAPDB_CORE_OWNER = "daylily-tapdb"
 
@@ -104,7 +104,7 @@ def _normalize_instance_prefix(prefix: str) -> str:
         raise ValueError("instance_prefix cannot be empty")
     if not _MERIDIAN_PREFIX_RE.fullmatch(normalized):
         raise ValueError(
-            f"instance_prefix must match ^[0-9A-HJ-KMNP-TV-Z]{{1,4}}$, got: {prefix!r}"
+            f"instance_prefix must match ^[0-9A-HJ-NP-TV-Z]{{1,4}}$, got: {prefix!r}"
         )
     return normalized
 
@@ -118,7 +118,7 @@ def _normalize_meridian_prefix(prefix: str, field_name: str) -> str:
         raise ValueError(f"{field_name} cannot be empty")
     if not _MERIDIAN_PREFIX_RE.match(normalized):
         raise ValueError(
-            f"{field_name} must match ^[0-9A-HJ-KMNP-TV-Z]{{1,4}}$, got: {prefix!r}"
+            f"{field_name} must match ^[0-9A-HJ-NP-TV-Z]{{1,4}}$, got: {prefix!r}"
         )
     if normalized in _RESERVED_PREFIXES:
         raise ValueError(
@@ -145,27 +145,9 @@ def _sync_identity_prefix_config(env: "Environment") -> None:
 
     cfg = _get_db_config(env)
     profile = profile_from_config(cfg)
-    prefixes = _required_identity_prefixes(env)
-    owner = str(cfg["owner_repo_name"])
-    claims = [
-        (prefix, profile.identity_prefix_owner(entity, owner))
-        for entity, prefix in prefixes.items()
-    ]
-    if profile.role_prefixes is not None:
-        claims.extend(
-            (prefix, owner) for prefix in sorted(profile.role_prefixes.prefixes())
-        )
-    elif profile.external_reference_prefix:
-        claims.append((profile.external_reference_prefix, owner))
-    for prefix, claim_owner in claims:
-        governance = GovernanceContext.load(
-            domain_code=str(cfg["domain_code"]),
-            owner_repo_name=claim_owner,
-            domain_registry_path=str(cfg["domain_registry_path"]),
-            prefix_ownership_registry_path=str(cfg["prefix_ownership_registry_path"]),
-            governance_authorization=cfg.get("governance_authorization"),
-        )
-        governance.require_prefix(prefix)
+    prefixes = profile.identity_prefixes()
+    governance = GovernanceContext.for_config(cfg, profile)
+    governance.require_profile(profile)
     domain_code = str(cfg["domain_code"])
     owner_repo_name = str(cfg["owner_repo_name"]).strip()
     if not owner_repo_name:
@@ -212,7 +194,9 @@ def _sync_identity_prefix_config(env: "Environment") -> None:
             connection.execute(
                 text(_set_operator_context_sql(str(cfg["schema_name"]), cfg))
             )
-            connection.execute(text(issuance_profile_binding_sql(cfg)))
+            connection.execute(
+                text(issuance_profile_binding_sql(cfg, governance=governance))
+            )
             connection.execute(text(sql))
             if profile.role_prefixes is not None:
                 from daylily_tapdb.sequences import ensure_instance_prefix_sequence
@@ -1653,6 +1637,12 @@ def db_nuke(
     DROP FUNCTION IF EXISTS set_generic_instance_euid();
     DROP FUNCTION IF EXISTS set_generic_instance_lineage_euid();
     DROP FUNCTION IF EXISTS set_audit_log_euid();
+    DROP FUNCTION IF EXISTS tapdb_immutable_issuance();
+    DROP FUNCTION IF EXISTS tapdb_policy_identity_prefix(TEXT, JSONB);
+    DROP FUNCTION IF EXISTS tapdb_profile_prefix(TEXT, JSONB);
+    DROP FUNCTION IF EXISTS tapdb_issuance_policy();
+    DROP FUNCTION IF EXISTS meridian_generate_base23(TEXT, TEXT, BIGINT);
+    DROP FUNCTION IF EXISTS meridian_decode_base23(TEXT);
     DROP FUNCTION IF EXISTS tapdb_get_identity_prefix(TEXT);
     DROP FUNCTION IF EXISTS tapdb_role_instance_prefix(TEXT, TEXT, TEXT, JSONB, JSONB);
     DROP FUNCTION IF EXISTS tapdb_validate_meridian_prefix(TEXT);
@@ -2256,10 +2246,12 @@ def _find_duplicate_template_keys(
 
 
 def _validate_template_configs(
-    config_dirs: Path | list[Path], *, strict: bool
+    config_dirs: Path | list[Path], *, strict: bool, issuance_profile=None
 ) -> tuple[list[dict], list[_ConfigIssue]]:
     """Load and validate template config JSON files."""
-    return _loader_validate_template_configs(config_dirs, strict=strict)
+    return _loader_validate_template_configs(
+        config_dirs, strict=strict, issuance_profile=issuance_profile
+    )
 
 
 @config_app.command("validate")
@@ -2537,7 +2529,11 @@ def db_seed(
         raise SystemExit(1)
 
     ccyo_out.warning("► Loading template configurations...")
-    templates, issues = _validate_template_configs(seed_config_dirs, strict=True)
+    from daylily_tapdb.issuance import profile_from_config
+
+    templates, issues = _validate_template_configs(
+        seed_config_dirs, strict=True, issuance_profile=profile_from_config(cfg)
+    )
     errors = [issue for issue in issues if issue.level == "error"]
     warnings = [issue for issue in issues if issue.level == "warning"]
     if warnings:
@@ -2628,14 +2624,10 @@ def db_seed(
                     issuance_profile=conn.issuance_profile,
                     overwrite=overwrite,
                     core_config_dir=_loader_find_tapdb_core_config_dir(),
-                    domain_code=str(_get_db_config(env)["domain_code"]),
-                    owner_repo_name=str(_get_db_config(env)["owner_repo_name"]),
-                    domain_registry_path=str(
-                        _get_db_config(env)["domain_registry_path"]
-                    ),
-                    prefix_registry_path=str(
-                        _get_db_config(env)["prefix_ownership_registry_path"]
-                    ),
+                    domain_code=str(cfg["domain_code"]),
+                    owner_repo_name=str(cfg["owner_repo_name"]),
+                    domain_registry_path=str(cfg["domain_registry_path"]),
+                    prefix_registry_path=str(cfg["prefix_ownership_registry_path"]),
                     governance_authorization=cfg.get("governance_authorization"),
                 )
                 grant_proven_runtime_sequences(session, cfg)

@@ -390,7 +390,29 @@ def test_invalid_signing_port_fails_before_network(server_port, monkeypatch):
 # ---------------------------------------------------------------------------
 
 
-def test_tapdb_connection_aurora_delegates_to_builder(_ca_bundle, monkeypatch):
+@pytest.fixture
+def physical_connect(monkeypatch):
+    """Capture only callbacks installed on the unit engine double."""
+    from daylily_tapdb import connection as core
+    from daylily_tapdb.aurora import connection as aurora
+
+    callbacks = {}
+    monkeypatch.setattr(core, "install_engine_profile", MagicMock())
+    monkeypatch.setattr(
+        aurora.event, "listen", lambda engine, name, fn: callbacks.update({name: fn})
+    )
+
+    def connect():
+        params = {}
+        callbacks["do_connect"](None, None, [], params)
+        return params["password"]
+
+    return connect
+
+
+def test_tapdb_connection_aurora_delegates_to_builder(
+    _ca_bundle, monkeypatch, physical_connect
+):
     """TAPDBConnection(engine_type='aurora') uses AuroraConnectionBuilder."""
     from daylily_tapdb import connection as m
 
@@ -418,9 +440,18 @@ def test_tapdb_connection_aurora_delegates_to_builder(_ca_bundle, monkeypatch):
     )
     assert "sslmode=verify-full" in conn._db_url
     assert "tapdb_dev" in conn._db_url
+    assert urlsplit(conn._db_url).password is None
+    from daylily_tapdb.aurora.connection import AuroraConnectionBuilder
+
+    tokens = MagicMock(side_effect=["first-token", "next-token"])
+    monkeypatch.setattr(AuroraConnectionBuilder, "get_iam_auth_token", tokens)
+    assert physical_connect() == "first-token"
+    assert physical_connect() == "next-token"
 
 
-def test_tapdb_connection_aurora_passes_hostaddr(_ca_bundle, monkeypatch):
+def test_tapdb_connection_aurora_passes_hostaddr(
+    _ca_bundle, monkeypatch, physical_connect
+):
     from daylily_tapdb import connection as m
 
     class FakeEngine:
@@ -452,7 +483,9 @@ def test_tapdb_connection_aurora_passes_hostaddr(_ca_bundle, monkeypatch):
 
 
 @pytest.mark.parametrize("iam_auth", [True, False])
-def test_tapdb_connection_aurora_passes_profile_and_ca(iam_auth, tmp_path, monkeypatch):
+def test_tapdb_connection_aurora_passes_profile_and_ca(
+    iam_auth, tmp_path, monkeypatch, physical_connect
+):
     from daylily_tapdb import connection as m
     from daylily_tapdb.aurora import connection as mod
 
@@ -487,6 +520,8 @@ def test_tapdb_connection_aurora_passes_profile_and_ca(iam_auth, tmp_path, monke
         server_port=5432,
     )
 
+    sdk.session.Session.assert_not_called()
+    physical_connect()
     sdk.session.Session.assert_called_once_with(profile_name="reviewed-profile")
     sdk.session.Session.return_value.client.assert_called_once_with(
         "rds" if iam_auth else "secretsmanager", region_name="us-east-1"
@@ -523,7 +558,7 @@ def test_tapdb_connection_preserves_aurora_and_identity_option_order():
 
 
 def test_tapdb_connection_aurora_defaults_to_explicit_password_auth(
-    _ca_bundle, monkeypatch
+    _ca_bundle, monkeypatch, physical_connect
 ):
     from daylily_tapdb import connection as m
 
@@ -550,7 +585,8 @@ def test_tapdb_connection_aurora_defaults_to_explicit_password_auth(
         config_identity="/abs/tapdb-config.yaml",
     )
 
-    assert "plain-pw" in conn._db_url
+    assert urlsplit(conn._db_url).password is None
+    assert physical_connect() == "plain-pw"
 
 
 def test_tapdb_connection_aurora_requires_hostname(monkeypatch):
@@ -575,7 +611,7 @@ def test_tapdb_connection_aurora_requires_hostname(monkeypatch):
         )
 
 
-def test_tapdb_connection_local_unchanged(monkeypatch):
+def test_tapdb_connection_local_unchanged(monkeypatch, physical_connect):
     """Default (no engine_type) still builds a local URL."""
     from daylily_tapdb import connection as m
 

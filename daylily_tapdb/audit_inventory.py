@@ -17,7 +17,8 @@ from sqlalchemy import text
 from daylily_tapdb.identity_inventory import MAX_AUDIT_SOURCE_BYTES
 
 MODE = "audit_log_ordered_digest/v1"
-VERSION = "tapdb-identity-inventory/audit-digest-v1"
+LEGACY_VERSION = "tapdb-identity-inventory/audit-digest-v1"
+VERSION = "tapdb-identity-inventory/audit-digest-v2"
 TRANSFORMATION = "audit_log.changed_by:pg_trim_empty_to_pre92_unattributed/v1"
 REPLACEMENT = "migration:pre-9.2-unattributed"
 
@@ -37,17 +38,26 @@ def validate_mode(value: Any) -> str:
 class AuditDigest:
     """One row at a time; fixed-size hash state and counters only."""
 
-    def __init__(self) -> None:
-        self.raw = hashlib.sha256(b"tapdb.audit.whole-row.ordered/v1\0")
+    def __init__(self, *, legacy: bool = False) -> None:
+        self.legacy = legacy
+        self.raw = hashlib.sha256(
+            b"tapdb.audit.whole-row.ordered/v1\0"
+            if legacy
+            else b"tapdb.audit.whole-row.ordered/v2\0"
+        )
         self.expected = self.raw.copy()
         self.previous_uid: int | None = None
         self.count = self.transformed = self.source_bytes = self.largest = 0
         self.active = self.deleted = self.invalid_scope = 0
 
     def add(self, raw: str, replace: bool) -> None:
-        from daylily_tapdb.identity_inventory import canonical_json
+        from daylily_tapdb.identity_inventory import (
+            _DecimalToken,
+            _evidence_hash,
+            canonical_json,
+        )
 
-        values = json.loads(raw, parse_float=str)
+        values = json.loads(raw, parse_float=str if self.legacy else _DecimalToken)
         uid = values.get("uid")
         if type(uid) is not int or (
             self.previous_uid is not None and uid <= self.previous_uid
@@ -66,17 +76,13 @@ class AuditDigest:
             not str(values.get(k) or "").strip()
             for k in ("domain_code", "issuer_app_code")
         )
-        # An audit row is bounded by capture(). Encode it in one pass with the
-        # same canonical JSON options as content_hash; keep the v1 framing.
-        row_hash = hashlib.sha256(canonical_json(values).encode("utf-8")).hexdigest()
+        row_hash = _evidence_hash(values)
         raw_frame = canonical_json([uid, row_hash]).encode("utf-8")
         self.raw.update(len(raw_frame).to_bytes(8, "big") + raw_frame)
         expected_frame = raw_frame
         if replace:
             projected = dict(values, changed_by=REPLACEMENT)
-            projected_hash = hashlib.sha256(
-                canonical_json(projected).encode("utf-8")
-            ).hexdigest()
+            projected_hash = _evidence_hash(projected)
             expected_frame = canonical_json([uid, projected_hash]).encode("utf-8")
         self.expected.update(len(expected_frame).to_bytes(8, "big") + expected_frame)
         self.transformed += replace
@@ -113,6 +119,7 @@ def capture(
     limits,
     processed_rows: int,
     receipt_bytes: int,
+    legacy: bool = False,
 ) -> dict:
     from daylily_tapdb.identity_inventory import (
         InventoryLimitExceededError,
@@ -130,7 +137,7 @@ def capture(
         or not {"domain_code", "issuer_app_code", "is_deleted"} <= set(columns)
     ):
         fail("Unsupported audit catalog for ordered digest")
-    digest = AuditDigest()
+    digest = AuditDigest(legacy=legacy)
     sql = text(
         f"SELECT to_jsonb(t)::text, (changed_by IS NULL OR trim(changed_by)='') "
         f"FROM ONLY {quote_identifier(schema)}.audit_log t ORDER BY uid"

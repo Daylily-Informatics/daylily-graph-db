@@ -75,8 +75,10 @@ def _runtime_connection(
 
 
 def test_operator_inventory_is_complete_while_runtime_is_fixed_tenant(
-    pg_instance, request
+    pg_instance, request, attributed_write
 ):
+    from daylily_tapdb.runtime_principal import runtime_schema_grants_sql
+
     tenant_a = uuid.uuid4()
     tenant_b = uuid.uuid4()
     keys: dict[uuid.UUID | None, str | None] = {
@@ -110,6 +112,10 @@ def test_operator_inventory_is_complete_while_runtime_is_fixed_tenant(
     request.addfinalizer(operator.dispose)
     with operator.begin() as connection:
         connection.execute(
+            text("SELECT set_config('session.tapdb_attribution', :attribution, true)"),
+            {"attribution": attributed_write.to_json()},
+        )
+        connection.execute(
             text(
                 "SELECT set_config('session.current_domain_code', 'Z', true), "
                 "set_config('session.current_owner_repo_name', "
@@ -137,19 +143,15 @@ def test_operator_inventory_is_complete_while_runtime_is_fixed_tenant(
                 f'GRANT CONNECT ON DATABASE "{pg_instance["database"]}" TO "{role}"'
             )
             connection.exec_driver_sql(
-                f'GRANT USAGE ON SCHEMA "{pg_instance["schema_name"]}" TO "{role}"'
+                runtime_schema_grants_sql(
+                    pg_instance["schema_name"],
+                    role,
+                    operator_user=pg_instance["operator_user"],
+                )
             )
             connection.exec_driver_sql(
-                "GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA "
-                f'"{pg_instance["schema_name"]}" TO "{role}"'
-            )
-            connection.exec_driver_sql(
-                "GRANT USAGE, SELECT, UPDATE ON ALL SEQUENCES IN SCHEMA "
-                f'"{pg_instance["schema_name"]}" TO "{role}"'
-            )
-            connection.exec_driver_sql(
-                f'REVOKE ALL ON TABLE "{pg_instance["schema_name"]}".'
-                f'tapdb_runtime_principal_scope FROM "{role}"'
+                "GRANT USAGE, SELECT ON SEQUENCE generic_instance_uid_seq, "
+                f'msg_instance_seq TO "{role}"'
             )
             connection.execute(
                 text(

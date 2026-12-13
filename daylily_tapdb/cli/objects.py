@@ -44,7 +44,7 @@ def _selector(
     *, euid: str, machine_uuid: str, uid: int | None, record_type: str
 ) -> ObjectSelector:
     return ObjectSelector(
-        euid=euid.strip() or None,
+        euid=euid or None,
         machine_uuid=machine_uuid.strip() or None,
         uid=uid,
         record_type=record_type.strip() or None,

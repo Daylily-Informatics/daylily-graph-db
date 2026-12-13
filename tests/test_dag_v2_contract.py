@@ -46,6 +46,7 @@ def _instance(
     properties: dict | None = None,
 ):
     return SimpleNamespace(
+        euid_spec_version=None,
         uid=uid,
         euid=euid,
         name=f"Object {uid}",
@@ -69,6 +70,7 @@ def _instance(
 
 def _lineage(uid: int, euid: str, parent, child):
     row = SimpleNamespace(
+        euid_spec_version=None,
         uid=uid,
         euid=euid,
         name=euid,
@@ -338,6 +340,24 @@ class _ObjectQuery:
             if all(getattr(row, key, None) == value for key, value in values.items())
         )
 
+    def options(self, *args):
+        return self
+
+    def yield_per(self, size):
+        return iter(self.all())
+
+    def filter(self, *args):
+        return self
+
+    def order_by(self, *args):
+        return self
+
+    def limit(self, value):
+        return _ObjectQuery(self.rows[:value])
+
+    def all(self):
+        return list(self.rows)
+
     def first(self):
         return self.rows[0] if self.rows else None
 
@@ -362,7 +382,7 @@ class _Connection:
         return False
 
     @contextmanager
-    def session_scope(self):
+    def session_scope(self, *, isolation_level=None, read_only=False):
         yield self.session
 
 

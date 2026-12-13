@@ -67,7 +67,7 @@ def main() -> None:
         {
             "engine_type": "local",
             "host": "localhost",
-            "port": 5432,
+            "port": int(os.environ["TAPDB_TEST_PORT"]),
             "ui_port": 18911,
             "domain_code": "Z",
             "user": "tapdb_runtime",

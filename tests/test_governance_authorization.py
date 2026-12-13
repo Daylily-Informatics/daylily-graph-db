@@ -20,6 +20,7 @@ from daylily_tapdb.governance import (
     GovernanceContext,
     assert_registered_domain,
 )
+from daylily_tapdb.issuance import IssuanceProfile
 from daylily_tapdb.templates import loader, repository
 
 DOMAIN_METADATA = {
@@ -54,7 +55,10 @@ def _registries(tmp_path: Path) -> tuple[Path, Path]:
             {
                 "version": "0.4.8",
                 "ownership": {
-                    "M": {"ASY": {"issuer_app_code": "example-owner"}},
+                    "M": {
+                        "ASY": {"issuer_app_code": "example-owner"},
+                        "TPX": {"issuer_app_code": "daylily-tapdb"},
+                    },
                     "Z": {"ASY": {"issuer_app_code": "example-owner"}},
                 },
             }
@@ -106,7 +110,7 @@ def _config(tmp_path: Path, authorization=None) -> Path:
         ({"reserved_for": "LSMC"}, "deployment_environment is required"),
         (
             {"reserved_for": "LSMC", "deployment_environment": "development"},
-            "exactly three",
+            "three explicit approval tokens",
         ),
         (
             {
@@ -114,7 +118,7 @@ def _config(tmp_path: Path, authorization=None) -> Path:
                 "deployment_environment": "development",
                 "approval_tokens": ["fixture-approval-one", "fixture-approval-two"],
             },
-            "exactly three",
+            "three explicit approval tokens",
         ),
         (
             {
@@ -134,7 +138,7 @@ def _config(tmp_path: Path, authorization=None) -> Path:
                 "deployment_environment": "development",
                 "approval_tokens": ["one", "two", "three", "four"],
             },
-            "exactly three",
+            "three explicit approval tokens",
         ),
     ],
 )
@@ -174,6 +178,7 @@ def test_reserved_authorization_works_through_context_and_config(
         domain_registry_path=cfg["domain_registry_path"],
         prefix_ownership_registry_path=cfg["prefix_ownership_registry_path"],
         governance_authorization=cfg["governance_authorization"],
+        issuance_profile=cfg["issuance_profile"],
     )
     assert context.require_prefix("ASY") == "example-owner"
     assert context.governance_authorization.to_dict() == authorization
@@ -405,7 +410,7 @@ def test_dedicated_update_replaces_existing_block_and_validates_before_write(tmp
     )
     before = config.read_bytes()
     invalid = {"reserved_for": "LSMC", "deployment_environment": "development"}
-    with pytest.raises(EUIDGovernanceError, match="exactly three"):
+    with pytest.raises(EUIDGovernanceError, match="three explicit approval tokens"):
         set_governance_authorization(config, invalid)
     assert config.read_bytes() == before
     set_governance_authorization(config, PRODUCTION_AUTHORIZATION)
@@ -464,6 +469,7 @@ def test_direct_template_seed_rejects_missing_authorization_before_session_use(
             [],
             overwrite=False,
             core_config_dir=tmp_path / "core",
+            issuance_profile=IssuanceProfile(1, "canonical"),
             domain_code="M",
             owner_repo_name="example-owner",
             domain_registry_path=domains,
@@ -475,6 +481,7 @@ def test_seed_authorization_does_not_relax_prefix_ownership(tmp_path):
     domains, prefixes = _registries(tmp_path)
     kwargs = dict(
         domain_code="M",
+        issuance_profile=IssuanceProfile(1, "canonical"),
         core_config_dir=tmp_path / "core",
         domain_registry_path=domains,
         prefix_registry_path=prefixes,
@@ -516,6 +523,8 @@ def test_repository_import_requires_authorization_and_carries_it_to_seed(
         domain_registry_path=domains,
         prefix_registry_path=prefixes,
         dry_run=dry_run,
+        issuance_profile=IssuanceProfile(1, "canonical"),
+        execution="operator",
     )
     with pytest.raises(EUIDGovernanceError, match="reserved_for is required"):
         repository.import_repository_pack(object(), pack, **kwargs)
@@ -565,3 +574,71 @@ def test_cli_template_import_forwards_canonical_authorization(tmp_path, monkeypa
         repository_pack=tmp_path / "pack.json", apply=False, actor="fixture-actor"
     )
     assert observed == [PRODUCTION_AUTHORIZATION]
+
+
+def test_versioned_issuance_uses_one_snapshot_and_the_exact_private_site(
+    versioned_issuance_config,
+):
+    from daylily_tapdb.issuance import issuance_profile_binding_sql, profile_from_config
+    from daylily_tapdb.issuance_lifecycle import _governance
+
+    cfg = versioned_issuance_config
+    profile = profile_from_config(cfg)
+    assert profile.to_dict() == cfg["issuance_profile"]
+    context = GovernanceContext.for_config(cfg, profile)
+    assert context.domain_code == "Z"
+    assert context.site == "LAB"
+    assert context.registry_revision == "approved-revision"
+    assert context.require_prefix("LX") == "lab-owner"
+    assert profile.accepts_template_prefix(
+        "FR", coordinate=("specimen", "sample", "tube")
+    )
+    assert not profile.accepts_template_prefix(
+        "SP", coordinate=("specimen", "sample", "tube")
+    )
+    plan = _governance(cfg, profile)
+    assert plan["effective_roles"]["unmapped_property"] == "reject"
+    assert plan["issuance_policy"]["policy"] == {"status": "assigned"}
+    assert "approval_tokens" not in json.dumps(plan)
+    path = Path(cfg["prefix_ownership_registry_path"])
+    path.write_text(json.dumps({"version": "1", "ownership": {"LAB": {}}}))
+    # The original action still holds its pinned assignments. A new action does not.
+    sql = issuance_profile_binding_sql(cfg, governance=context)
+    assert "'approved-revision'" in sql and "'LAB'" in sql
+    with pytest.raises(EUIDGovernanceError, match="no matching assigned"):
+        issuance_profile_binding_sql(cfg)
+
+
+@pytest.mark.parametrize(
+    "missing", ["site", "spec_version", "registry_revision", "role_prefixes"]
+)
+def test_versioned_profile_requires_all_declarations(
+    versioned_issuance_config, missing
+):
+    cfg = versioned_issuance_config
+    del cfg["issuance_profile"][missing]
+    with pytest.raises(ValueError, match="must contain exactly"):
+        IssuanceProfile.from_mapping(cfg["issuance_profile"])
+
+
+@pytest.mark.parametrize(
+    "malformed", ["site", "issuer", "app", "environment", "policy"]
+)
+def test_new_profile_cannot_gain_implicit_grants(versioned_issuance_config, malformed):
+    from daylily_tapdb.issuance import issuance_profile_binding_sql
+
+    cfg = versioned_issuance_config
+    if malformed == "site":
+        cfg["issuance_profile"]["site"] = "lab"
+    elif malformed == "issuer":
+        cfg["owner_repo_name"] = "other"
+    elif malformed == "app":
+        cfg["issuance_profile"]["role_prefixes"]["instances"]["specimen"] = "L2"
+    elif malformed == "environment":
+        del cfg["governance_authorization"]
+    else:
+        Path(cfg["domain_registry_path"]).write_text(
+            json.dumps({"domains": {"LAB": {}}})
+        )
+    with pytest.raises(ValueError):
+        issuance_profile_binding_sql(cfg)

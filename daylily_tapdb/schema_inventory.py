@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 import sysconfig
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Optional, Sequence
@@ -549,10 +550,26 @@ def _parse_schema_file(path: Path, inventory: TapdbSchemaInventory) -> None:
         inventory.remove_index(match.group(1))
 
 
+def _table_entries(block: str) -> Iterator[str]:
+    """Split the packaged CREATE TABLE body only at top-level commas."""
+    depth = start = 0
+    # SQL quotes are escaped by doubling. Ignore punctuation in quoted values,
+    # identifiers, type parameters, array literals and nested expressions.
+    for match in re.finditer(r"""'(?:''|[^'])*'|"(?:""|[^"])*"|[(),\[\]]""", block):
+        token = match.group()
+        if token in ("(", "["):
+            depth += 1
+        elif token in (")", "]"):
+            depth -= 1
+        elif token == "," and depth == 0:
+            yield block[start : match.start()].strip()
+            start = match.end()
+    yield block[start:].strip()
+
+
 def _parse_table_columns(block: str) -> list[str]:
     columns: list[str] = []
-    for raw_line in block.splitlines():
-        line = raw_line.strip().rstrip(",")
+    for line in _table_entries(block):
         if not line:
             continue
         token = line.split(None, 1)[0].strip('"')
@@ -572,8 +589,7 @@ def _add_constraint_backed_indexes(
     normalized_table = _normalize_identifier(table_name)
     has_primary_key = False
 
-    for raw_line in block.splitlines():
-        line = raw_line.strip().rstrip(",")
+    for line in _table_entries(block):
         if not line:
             continue
 

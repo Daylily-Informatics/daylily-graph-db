@@ -17,6 +17,8 @@ from sqlalchemy import text
 
 from daylily_tapdb.euid import normalize_prefix
 from daylily_tapdb.identity_inventory import (
+    INVENTORY_VERSION,
+    LEGACY_INVENTORY_VERSION,
     IdentityInventoryError,
     catalog_capture_context,
     catalog_columns,
@@ -51,9 +53,9 @@ def project_source_contract_prefix(
         )
     identity = source_contract.get("identity_inventory")
     sequences = source_contract.get("sequence_inventory")
-    if (
-        not isinstance(identity, Mapping)
-        or identity.get("schema_version") != "tapdb-identity-inventory/v1"
+    if not isinstance(identity, Mapping) or identity.get("schema_version") not in (
+        INVENTORY_VERSION,
+        LEGACY_INVENTORY_VERSION,
     ):
         raise IdentityInventoryError(
             "archived prefix projection requires full row identity evidence, not audit digests"

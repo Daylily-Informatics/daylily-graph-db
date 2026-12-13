@@ -108,14 +108,14 @@ def _normalize_evidence_refs(value: Any) -> list[dict[str, Any]]:
     refs: list[dict[str, Any]] = []
     for index, item in enumerate(value):
         if isinstance(item, str):
-            text = item.strip()
-            if not text:
+            text = item
+            if not text or any(c.isspace() for c in text):
                 raise ValueError(f"evidence_refs[{index}] is empty")
             refs.append({"euid": text})
             continue
         if isinstance(item, dict):
-            euid = str(item.get("euid") or item.get("root_euid") or "").strip()
-            if not euid:
+            euid = item.get("euid", item.get("root_euid"))
+            if not isinstance(euid, str) or not euid or any(c.isspace() for c in euid):
                 raise ValueError(f"evidence_refs[{index}].euid is required")
             cleaned = dict(item)
             cleaned["euid"] = euid

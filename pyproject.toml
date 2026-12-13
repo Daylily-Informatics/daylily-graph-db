@@ -32,7 +32,7 @@ dependencies = [
     "pyyaml",
     "uuid6>=2024.1.12",
     "cli-core-yo==2.1.1",
-    "meridian-euid==1.0.1",
+    "meridian-euid==2.0.1",
 ]
 
 [project.optional-dependencies]
@@ -110,6 +110,7 @@ daylily_tapdb = [
 [tool.setuptools.data-files]
 "schema" = ["schema/tapdb_schema.sql", "schema/rls.sql", "schema/allocator_functions.sql", "schema/runtime_identity_authorization.sql", "schema/object_reference_access.sql"]
 "schema/migrations" = ["schema/migrations/*.sql"]
+"schema/pre_adoption_10_1_11" = ["schema/pre_adoption_10_1_11/*.sql"]
 "docs" = ["docs/*.md"]
 
 [tool.setuptools_scm]

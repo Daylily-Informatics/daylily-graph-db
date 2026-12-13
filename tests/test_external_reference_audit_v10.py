@@ -76,9 +76,12 @@ class Session:
         self.mutations += 1
 
 
-def _template(subtype: str):
-    definition = _canonical_template_definition(subtype)
+def _template(subtype: str, *, version: str | None = None):
+    definition = _canonical_template_definition(
+        subtype, version or ("2.0" if subtype == "tapdb_object" else "1.0")
+    )
     return SimpleNamespace(
+        euid_spec_version=None,
         **definition,
         uid=1 if subtype == "tapdb_object" else 2,
         euid=f"persisted-{subtype}-template",
@@ -107,6 +110,7 @@ def _reference(target, template, *, uid, euid, extra=None):
     )
     properties.update(extra or {})
     return SimpleNamespace(
+        euid_spec_version=None,
         uid=uid,
         euid=euid,
         category="reference",
@@ -125,17 +129,31 @@ def _reference(target, template, *, uid, euid, extra=None):
 
 @pytest.fixture(autouse=True)
 def _persisted_euid_validator(monkeypatch):
-    monkeypatch.setattr(refs, "validate_euid", lambda value: bool(value))
+    from daylily_tapdb.issuance import IssuanceProfile
+
+    monkeypatch.setattr(
+        refs,
+        "parse_euid",
+        lambda value, *, spec_version: SimpleNamespace(canonical=value),
+    )
+    monkeypatch.setattr("sqlalchemy.orm.object_session", lambda row: None)
+    monkeypatch.setattr(
+        "daylily_tapdb.issuance.profile_for_session",
+        lambda session: IssuanceProfile(version=1, mode="canonical"),
+    )
 
 
 def test_audit_accepts_canonical_state_without_mutating_or_leaking_values():
     tapdb_template = _template("tapdb_object")
     opaque_template = _template("opaque")
-    tapdb_target = TapDBObjectTarget("atlas", "persisted-remote-object")
+    tapdb_target = TapDBObjectTarget(
+        "atlas", "persisted-remote-object", target_euid_spec_version="1.0.1"
+    )
     opaque_target = ExternalIdentifierTarget(
         "doi", "publication", "secret-external-value", "public_global"
     )
     source = SimpleNamespace(
+        euid_spec_version=None,
         uid=20,
         euid="persisted-source",
         json_addl={"properties": {}},
@@ -147,7 +165,7 @@ def test_audit_accepts_canonical_state_without_mutating_or_leaking_values():
         opaque_target, opaque_template, uid=31, euid="persisted-opaque-reference"
     )
     session = Session(
-        [tapdb_template, opaque_template],
+        [tapdb_template, opaque_template, _template("tapdb_object", version="3.0")],
         [source, reference_a, reference_b],
         [],
     )
@@ -169,8 +187,11 @@ def test_audit_accepts_canonical_state_without_mutating_or_leaking_values():
 def test_audit_reports_malformed_legacy_and_duplicate_state_with_euids_only():
     tapdb_template = _template("tapdb_object")
     opaque_template = _template("opaque")
-    target = TapDBObjectTarget("atlas", "persisted-remote-object")
+    target = TapDBObjectTarget(
+        "atlas", "persisted-remote-object", target_euid_spec_version="1.0.1"
+    )
     source = SimpleNamespace(
+        euid_spec_version=None,
         uid=20,
         euid="persisted-source",
         json_addl={
@@ -189,6 +210,7 @@ def test_audit_reports_malformed_legacy_and_duplicate_state_with_euids_only():
     )
     lineages = [
         SimpleNamespace(
+            euid_spec_version=None,
             uid=index,
             euid=f"persisted-lineage-{index}",
             parent_instance_uid=source.uid,
@@ -199,7 +221,11 @@ def test_audit_reports_malformed_legacy_and_duplicate_state_with_euids_only():
         )
         for index in (40, 41)
     ]
-    session = Session([tapdb_template, opaque_template], [source, malformed], lineages)
+    session = Session(
+        [tapdb_template, opaque_template, _template("tapdb_object", version="3.0")],
+        [source, malformed],
+        lineages,
+    )
 
     payload = audit_external_references(session, sample_limit=1)
     rendered = json.dumps(payload)
@@ -308,6 +334,7 @@ def test_audit_counts_tenant_and_deleted_state_and_bounds_samples():
     tenant_reference.is_deleted = True
     source_rows = [
         SimpleNamespace(
+            euid_spec_version=None,
             uid=index,
             euid=f"persisted-source-{index}",
             json_addl={
@@ -320,11 +347,13 @@ def test_audit_counts_tenant_and_deleted_state_and_bounds_samples():
         for index in (40, 41)
     ]
     no_properties = SimpleNamespace(
+        euid_spec_version=None,
         uid=42,
         euid="persisted-source-without-properties",
         json_addl={"not_properties": {}},
     )
     ignored_lineage = SimpleNamespace(
+        euid_spec_version=None,
         uid=50,
         euid="persisted-ignored-lineage",
         parent_instance_uid=source_rows[0].uid,
@@ -334,7 +363,7 @@ def test_audit_counts_tenant_and_deleted_state_and_bounds_samples():
         relationship_type="references",
     )
     session = Session(
-        [tapdb_template, opaque_template],
+        [tapdb_template, opaque_template, _template("tapdb_object", version="3.0")],
         [tenant_reference, *source_rows, no_properties],
         [ignored_lineage],
     )

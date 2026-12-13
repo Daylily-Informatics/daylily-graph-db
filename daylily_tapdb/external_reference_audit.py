@@ -6,6 +6,9 @@ from collections import defaultdict
 from typing import Any
 
 from daylily_tapdb.external_references import (
+    _BASE23_COORDS,
+    _OPAQUE_COORDS,
+    _TAPDB_COORDS,
     ExternalIdentifierTarget,
     ExternalReferenceContractError,
     TapDBObjectTarget,
@@ -18,13 +21,16 @@ from daylily_tapdb.models.lineage import generic_instance_lineage
 from daylily_tapdb.models.template import generic_template
 
 _EXPECTED_TEMPLATES = {
-    "tapdb_object": {
+    _TAPDB_COORDS: {
         "target_service_id",
         "target_object_euid",
         "target_tenant_id",
         "target_object_kind",
     },
-    "opaque": {"namespace", "kind", "value", "scope", "canonical_uri"},
+    _OPAQUE_COORDS: {"namespace", "kind", "value", "scope", "canonical_uri"},
+}
+_EXPECTED_TEMPLATES[_BASE23_COORDS] = _EXPECTED_TEMPLATES[_TAPDB_COORDS] | {
+    "target_euid_spec_version"
 }
 
 
@@ -44,8 +50,11 @@ def _template_state(session: Any) -> tuple[list[dict[str, Any]], int]:
     )
     result: list[dict[str, Any]] = []
     violations = 0
-    for subtype, expected_fields in _EXPECTED_TEMPLATES.items():
-        matches = [row for row in rows if row.subtype == subtype]
+    for coords, expected_fields in _EXPECTED_TEMPLATES.items():
+        subtype, version = coords[2:]
+        matches = [
+            row for row in rows if row.subtype == subtype and row.version == version
+        ]
         valid = False
         diagnostics: list[str] = []
         if len(matches) != 1:
@@ -90,6 +99,7 @@ def _template_state(session: Any) -> tuple[list[dict[str, Any]], int]:
         result.append(
             {
                 "subtype": subtype,
+                "version": version,
                 "status": "valid" if valid else "invalid",
                 "template_euids": [str(row.euid) for row in matches],
                 "diagnostics": diagnostics,
