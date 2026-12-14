@@ -100,7 +100,7 @@ That split is deliberate:
 - `ui` manages the canonical TapDB GUI server process.
 - `bootstrap` is the one-command orchestration path.
 - `users` manages actor-backed TAPDB auth users.
-- `cognito` runs Daycog 3.2.0 with the flat config selected by
+- `cognito` runs Daycog 4.0.0 with the flat config selected by
   `target.cognito_auth_config_path`. Install `daylily-tapdb[cli]` to use
   [Cognito administration](daycog.md) without installing the GUI.
 - `aurora` is optional cloud infrastructure support.
@@ -254,8 +254,10 @@ there are no duplicate top-level compatibility aliases.
 
 ## UI Runtime
 
-> **TapDB 15 candidate** — Native GUI login is deferred pending migration
-> to Cognito 3.2.0. Keep current web deployments on their existing release.
+For standalone [Cognito 4 sign-in](cognito-native-admin.md), install the
+`gui` extra. An [embedded host](integration-and-embedding.md) can instead
+resolve the user from its own authenticated session. The host owns the
+login redirect, access decision and logout for that session.
 
 The canonical GUI is managed separately from the database, but still inside
 the TAPDB namespace model. The standalone process and host-mounted form both

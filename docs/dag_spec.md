@@ -1,6 +1,6 @@
 # TapDB DAG v2 Contract
 
-TapDB 10 exposes one graph protocol: `tapdb.dag_v2` with contract `dag:v2`.
+TapDB 15 exposes one graph protocol: `tapdb.dag_v2` with contract `dag:v2`.
 It is an authenticated, bounded projection of persisted typed objects and
 authoritative `generic_instance_lineage`. The original eligibility
 specification remains preserved at
@@ -106,7 +106,7 @@ create a relationship, establish ownership, change scope, or grant access.
 
 ## Removed protocols and writers
 
-TapDB 10 does not include DAG v1, its manifest/router, the external graph
+TapDB 15 does not include DAG v1, its manifest/router, the external graph
 proxy, URL/auth routing fields, the metadata parser, the v2 compatibility
 adapter, admin proxy endpoints, or the embedded GUI external-link writer.
 Missing canonical data fails clearly.

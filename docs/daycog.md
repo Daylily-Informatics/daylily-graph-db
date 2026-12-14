@@ -1,15 +1,22 @@
 # TapDB 15 Cognito CLI
 
 Install `daylily-tapdb[cli]` for Cognito administration without a web server.
-The `gui` extra includes the same commands. Native browser login is deferred
-in this candidate.
+The `gui` extra includes the same commands. See
+[Native Cognito Admin authentication](cognito-native-admin.md) for browser
+login and session configuration.
 
 Use `tapdb --config "$TAPDB_CONFIG" cognito` with an explicit TapDB target.
 `target.cognito_auth_config_path` selects a separate, absolute path to a flat
-Daycog YAML file. TapDB runs Daycog 3.2.0 from the same Python installation
-and passes that path as Daycog's root `--config`. These commands produce text.
-A native failure returns its nonzero status without printing the child
-process's diagnostics or arguments.
+Daycog YAML file. TapDB runs Daycog 4.0.0 from the same Python installation
+and passes that path as Daycog's root `--config`. If your application also
+pins CLI Core directly, select `cli-core-yo==3.0.3` to match the CLI extra.
+
+The TapDB Cognito commands produce text. CLI Core rejects global `--json`
+and `--dry-run` before invoking Daycog. A native failure returns its nonzero
+status without printing the child process's diagnostics or arguments. For
+machine-readable inspection of the selected flat file, use the native
+`daycog --config "$DAYCOG_CONFIG" --json auth-config print` command with
+`DAYCOG_CONFIG` set to the same absolute path.
 
 ## Select an operation
 
@@ -66,5 +73,6 @@ The operator delivers the password privately. TapDB no longer accepts
 actor under the operator's attribution. If this local step fails, reconcile
 the actor for the existing account. Repeating user creation is unsafe.
 
-See the [Daycog operator guide](https://github.com/Daylily-Informatics/daylily-auth-cognito/blob/3.2.0/docs/operators.md)
-for the native command contracts.
+See the [Daycog operator guide](https://github.com/Daylily-Informatics/daylily-auth-cognito/blob/4.0.0/docs/operators.md)
+for the native command contracts. The [4.0.0 migration guide](https://github.com/Daylily-Informatics/daylily-auth-cognito/blob/4.0.0/MIGRATING_TO_4_0_0.md)
+covers the separate login and session API changes.

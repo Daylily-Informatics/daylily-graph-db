@@ -10,7 +10,7 @@ The short version is:
   user-facing references.
 - `domain_code` is the required database scope. Allocation site is a separate profile field.
 - `issuer_app_code` is the persisted owner token column used by row-level scope.
-  In TapDB 0.4.1 the value stored there is the repo-name ownership token.
+  Its value is the repository ownership token, separate from the allocation APP.
 - `tenant_id` is the tenant UUID and is independent from Meridian identity.
 
 TapDB treats the external identifier as opaque. Object meaning comes from

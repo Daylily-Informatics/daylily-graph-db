@@ -137,7 +137,7 @@ writer enrollment before granting a different one. Do not rewrite old links.
 
 ## CLI and Cognito migration
 
-TapDB uses [CLI Core 3.0.2](https://github.com/Daylily-Informatics/cli-core-yo/blob/3.0.2/docs/migration-v3.md).
+TapDB uses [CLI Core 3.0.3](https://github.com/Daylily-Informatics/cli-core-yo/blob/3.0.3/docs/migration-v3.md).
 Place global flags before the command, for example
 `tapdb --config "$TAPDB_CONFIG" --json info`. On success, read the JSON
 result from stdout. On failure, use the exit status and stderr. For commands
@@ -145,12 +145,12 @@ that support previews, `--dry-run` returns the planned result without
 applying it or persisting a receipt. Run the explicit planning command
 without that flag when you need a durable operator receipt.
 
-The `cli` extra installs `daylily-auth-cognito[cli]==3.2.0` for
-administration. The `gui` extra pins `daylily-auth-cognito[web,cli]==3.2.0`.
+The `cli` extra installs `daylily-auth-cognito[cli]==4.0.0` for
+administration. The `gui` extra pins `daylily-auth-cognito[web,cli]==4.0.0`.
 Select a flat Daycog config and use explicit callback URLs. Update scripts
 to deliver new credentials through private files and to specify the email
 verification state when adding a user. See the [TapDB command guide](daycog.md)
-and [Cognito migration guide](https://github.com/Daylily-Informatics/daylily-auth-cognito/blob/3.2.0/MIGRATING_TO_3_0_0.md).
+and [Cognito migration guide](https://github.com/Daylily-Informatics/daylily-auth-cognito/blob/4.0.0/MIGRATING_TO_4_0_0.md).
 
 ## CLI configuration
 
@@ -214,14 +214,20 @@ the snapshot short and materialize the result before releasing it.
 
 ## Embedded applications
 
-Native GUI login is deferred in this candidate. Keep existing deployments
-on their current release. The migration must bind sign-ins, OAuth state
-and password challenges to the selected target and require a fresh sign-in
-for old cookies or a change in database, schema, owner, tenant, issuance
-policy or Cognito pool/client. Password rotation alone keeps the same target.
+For [native sign-in](cognito-native-admin.md), complete or restart pending
+sign-ins during cutover. Sign in again after upgrading from 14.x. Login
+state and password challenges belong to the selected target. A change of
+database, schema, owner, tenant, issuance policy or Cognito pool/client
+requires a fresh sign-in. Rotating the database password alone keeps the
+same target.
 
 Host applications keep their own sign-in flow. Provide an active host
-identity with access to the configured tenant.
+identity with access to the configured tenant. Map the verified principal
+to `actor_issuer` and `actor_subject` in the [host bridge](integration-and-embedding.md).
+The private Login broker and its GUI share release 4.5.18 and the CLI Core
+and Cognito pins above. A host using that broker owns handoff consumption,
+application grants and its own session. The broker installs separately.
+Validate live sign-in and logout when that service is deployed.
 
 Database metrics use the explicit engine configuration even when the caller
 has no CLI context. Each target has its own queue, dropped count and rotating

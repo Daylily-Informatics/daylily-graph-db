@@ -17,15 +17,15 @@ def test_pyproject_pins_compatible_cli_and_auth_releases() -> None:
     dev_dependencies = data["project"]["optional-dependencies"]["dev"]
     gui_dependencies = data["project"]["optional-dependencies"]["gui"]
 
-    assert "cli-core-yo==3.0.2" in dependencies
+    assert "cli-core-yo==3.0.3" in dependencies
     assert "meridian-euid==2.0.2" in dependencies
     assert "pyyaml" in dependencies
-    assert "cli-core-yo==3.0.2" in dev_dependencies
+    assert "cli-core-yo==3.0.3" in dev_dependencies
     assert (
-        "daylily-auth-cognito[cli]==3.2.0"
+        "daylily-auth-cognito[cli]==4.0.0"
         in data["project"]["optional-dependencies"]["cli"]
     )
-    assert "daylily-auth-cognito[web,cli]==3.2.0" in gui_dependencies
+    assert "daylily-auth-cognito[web,cli]==4.0.0" in gui_dependencies
     assert all("daylily-cognito" not in dependency for dependency in gui_dependencies)
     assert "admin" not in data["project"]["optional-dependencies"]
 

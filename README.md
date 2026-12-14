@@ -28,16 +28,31 @@ TapDB pins `meridian-euid==2.0.2` with wire specification `2.0.0`.
 Existing allocation profiles remain explicit. Installing the package never
 activates a new issuer or migrates a database.
 
-The CLI uses `cli-core-yo==3.0.2`. The base install includes database,
+The CLI uses `cli-core-yo==3.0.3`. The base install includes database,
 object and backup commands. Use `daylily-tapdb[cli]` to add [Cognito
 administration](docs/daycog.md) without installing the GUI. The `gui` extra
-pins `daylily-auth-cognito[web,cli]==3.2.0`.
+pins `daylily-auth-cognito[web,cli]==4.0.0`.
 
-> **Candidate status** — Native GUI login is deferred. The GUI sections
-> describe the intended interface. Keep existing web deployments on their
-> current release until login and session migration are complete.
+Choose [native Cognito sign-in](docs/cognito-native-admin.md) for a
+standalone console or [host sessions](docs/integration-and-embedding.md)
+when the embedding service already authenticates users. See the
+[15.0.0 release notes](docs/tapdb-15-release-notes.md) for upgrade order,
+session changes and compatibility limits.
 
-## Retained identity and authoring contract
+```mermaid
+flowchart LR
+  A[Python service] --> T[Typed TapDB operations]
+  B[Operator CLI] --> T
+  C[Native Cognito] --> G[TapDB GUI]
+  D[Host session] --> G
+  G --> T
+  T --> S[Scoped PostgreSQL transaction]
+  S --> O[Templates and objects]
+  S --> L[Lineage and references]
+  S --> H[Audit and outbox]
+```
+
+## Identity and authoring
 
 TapDB requires an explicit issuance profile for every configured connection.
 `canonical` retains the established per-kind prefixes; `single_prefix` issues
@@ -51,7 +66,7 @@ runtime account and preprovisioned allocation rights; it does not acquire an
 operator account. Typed saved queries and independent DAG views use native
 properties, lineage, permissions and revision history.
 
-Read the [breaking release contract](docs/tapdb-12-release-notes.md),
+Read the [upgrade guide](docs/upgrading-to-15.md),
 [issuance configuration](docs/identity-and-scoping.md),
 [runtime authoring API](docs/runtime_template_authoring.md),
 [prefix discovery](docs/identity-prefix-discovery.md) and
@@ -59,14 +74,14 @@ Read the [breaking release contract](docs/tapdb-12-release-notes.md),
 Publication, deployment and live workflow acceptance are distinct outcomes;
 source changes alone do not establish a successful service rollout.
 
-## Retained TapDB 11 write and adoption contract
+## Writes and adoption
 
-TapDB 11 requires explicit human/service attribution for every domain write,
+TapDB requires explicit human or service attribution for every domain write,
 expected revisions for guarded mutations, and reviewed adoption of existing
 databases. Audit history is append-only for constrained runtime roles. It does
 not protect against database owners or superusers.
 
-Read the [TapDB 11 contract and consumer handoff](docs/tapdb-11-integrity.md)
+Read the [integrity and consumer handoff](docs/tapdb-11-integrity.md)
 before changing a service dependency. A package upgrade alone does not adopt
 its database or authenticated writer paths.
 
@@ -377,14 +392,15 @@ tapdb_gui = create_tapdb_gui_app(
 app.mount("/tapdb", tapdb_gui)
 ```
 
-The former `admin.main` ASGI app, DAG v1 router, outbound proxy, legacy graph
-payload adapter, URL-bearing external graph merge, and embedded external-link
-writer do not exist in 10.0. There is no compatibility alias or fallback.
+Implement `resolve_host_user` using your authenticated session. Include the
+stable `actor_issuer` and `actor_subject`, the authorized tenant and the
+user's role. The [host example](docs/integration-and-embedding.md) shows
+the complete mapping. An email address alone cannot authorize writes.
 
 ## Development and release checks
 
 ```bash
-python -m pytest tests/ -q
+python -m pytest tests/ -q --tapdb-config "${TAPDB_TEST_CONFIG:?select an isolated test configuration}"
 ruff check daylily_tapdb admin tests
 ruff format --check daylily_tapdb admin tests
 mypy
@@ -392,10 +408,9 @@ bandit -c pyproject.toml -r daylily_tapdb admin
 python -m build
 ```
 
-The checked-in release CI is configured to run the same complete suite
-independently against exact community PostgreSQL 16.13, including local-doc
-examples and branch coverage, with separate isolated Aurora PostgreSQL 16.13
-acceptance. The shared release gates also run Ruff, mypy, Bandit,
+[Release CI](.github/workflows/ci.yml) runs the full suite on PostgreSQL
+16.13 with the documentation examples and branch coverage enabled. Isolated
+Aurora 16.13 acceptance is a separate operation. The shared release gates also run Ruff, mypy, Bandit,
 detect-secrets, wheel build, schema/migration asset verification, and
 installed-wheel smoke checks. CI does not hide integration tests with
 deselects. These configured gates are not a success claim until one frozen,
@@ -403,7 +418,7 @@ reviewed candidate passes them. PostgreSQL 17 is tracked separately. Every retai
 Both aggregate branch coverage and every changed production module must
 reach at least 90%. The scoped mypy targets are listed in `pyproject.toml`.
 
-The frozen-candidate PostgreSQL/Aurora acceptance must also verify the reviewed
+Database acceptance covers the reviewed
 database ACL, `PUBLIC` and runtime `TEMP` revocations, any explicit operator
 `TEMP` preservation grant, and effective `TEMP=false` from a newly created
 runtime session.
@@ -421,4 +436,4 @@ runtime session.
 - [`docs/consumer-discoverability-guide.md`](docs/consumer-discoverability-guide.md): DAG v2 federation contract
 - [`docs/external-references-and-federation.md`](docs/external-references-and-federation.md): canonical XRF lifecycle, federated search/graph composition, and tagged-consumer migration map
 - [`docs/backup-and-recovery.md`](docs/backup-and-recovery.md): backup and staged recovery
-- [`docs/plans/`](docs/plans/): specifications and execution records
+- [Cognito administration](docs/daycog.md) and [native GUI login](docs/cognito-native-admin.md)

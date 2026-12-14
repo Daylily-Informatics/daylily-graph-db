@@ -3,6 +3,10 @@
 from __future__ import annotations
 
 import os
+import subprocess
+import sys
+from contextlib import redirect_stderr, redirect_stdout
+from io import StringIO
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -11,7 +15,7 @@ import yaml
 from typer.testing import CliRunner
 
 import daylily_tapdb.cli.cognito as cognito_mod
-from daylily_tapdb.cli import app
+from daylily_tapdb.cli import app, framework_app
 from daylily_tapdb.cli.context import clear_cli_context, set_cli_context
 from daylily_tapdb.cli.db import Environment
 
@@ -316,3 +320,60 @@ def test_cognito_management_commands_delegate_to_daycog_without_env(
         "--profile",
         "fixture-profile",
     ]
+
+
+def test_daycog_print_uses_native_cli_and_omits_secrets(
+    monkeypatch: pytest.MonkeyPatch, _explicit_target: Path
+) -> None:
+    """Exercise the pinned command parser without launching a subprocess."""
+    from daylily_auth_cognito.cli.main import main as daycog_main
+
+    selected = _explicit_target.parent / "native-auth.yaml"
+    with selected.open("a", encoding="utf-8") as stream:
+        stream.write("GOOGLE_CLIENT_SECRET: private-test-value\n")
+
+    def run_local_print(cmd, **_kwargs):
+        assert cmd[3:] == ["--config", str(selected), "auth-config", "print"]
+        stdout, stderr = StringIO(), StringIO()
+        with (
+            monkeypatch.context() as child,
+            redirect_stdout(stdout),
+            redirect_stderr(stderr),
+        ):
+            child.setattr(sys, "argv", ["daycog", *cmd[3:]])
+            code = daycog_main()
+        return subprocess.CompletedProcess(
+            cmd, code, stdout.getvalue(), stderr.getvalue()
+        )
+
+    monkeypatch.setattr(cognito_mod.subprocess, "run", run_local_print)
+    result = runner.invoke(
+        framework_app,
+        ["--config", str(_explicit_target), "cognito", "config", "print"],
+    )
+    assert result.exit_code == 0, (result.output, result.exception)
+    assert "COGNITO_APP_CLIENT_ID=client-1" in result.output
+    assert "GOOGLE_CLIENT_SECRET" not in result.output
+    assert "private-test-value" not in result.output
+
+
+@pytest.mark.parametrize(
+    ("flag", "command"),
+    [("--json", ["config", "print"]), ("--dry-run", ["fix-auth-flows"])],
+)
+def test_unsupported_modes_stop_before_daycog(
+    monkeypatch: pytest.MonkeyPatch,
+    _explicit_target: Path,
+    flag: str,
+    command: list[str],
+) -> None:
+    def unexpected_dispatch(*_args):
+        pytest.fail("A rejected invocation must never dispatch to Daycog")
+
+    monkeypatch.setattr(cognito_mod, "_run_daycog", unexpected_dispatch)
+    result = runner.invoke(
+        framework_app,
+        ["--config", str(_explicit_target), flag, "cognito", *command],
+    )
+    assert result.exit_code == 2
+    assert f"does not support {flag}" in result.output

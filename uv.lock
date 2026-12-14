@@ -332,16 +332,16 @@ wheels = [
 
 [[package]]
 name = "cli-core-yo"
-version = "3.0.2"
+version = "3.0.3"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "click" },
     { name = "rich" },
     { name = "typer" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/0c/d5/c15731bc73888109839be3223627ca8ccce428359e57dd900545a3f153a2/cli_core_yo-3.0.2.tar.gz", hash = "sha256:50992d8dfd90231f9e1d57911838dab9df1ebc2b0cf5c3eca1929c62885d5ce0", size = 51928, upload-time = "2026-12-13T23:01:58.653Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/35/de/54a5fc9d3e194ed941e6446b2596163f79b543991d72c04a6f1bf7353edc/cli_core_yo-3.0.3.tar.gz", hash = "sha256:b2c23145379e1fdd351ab62f50b2c71c9eb82a02766192081c4e0c1af773836e", size = 54023, upload-time = "2026-12-13T23:50:32.161Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/52/5e/69314b5e5dfea42d62bfaa7d7109ec657dbbf18b98c3ef7053845284b253/cli_core_yo-3.0.2-py3-none-any.whl", hash = "sha256:abf9660078955434fa49041681e131d7fb30327a7691de08a51853687287fdb3", size = 41113, upload-time = "2026-12-13T23:01:57.593Z" },
+    { url = "https://files.pythonhosted.org/packages/61/0f/ebf206785a1f30b77ade0c190f79f05999a50d066d9fa49d1ed08902aff6/cli_core_yo-3.0.3-py3-none-any.whl", hash = "sha256:0d86997b00ebb8e4c18a050901a08eabae73a241c702dc80fe8b9238918c22ff", size = 42015, upload-time = "2026-12-13T23:50:31.135Z" },
 ]
 
 [[package]]
@@ -504,14 +504,14 @@ wheels = [
 
 [[package]]
 name = "daylily-auth-cognito"
-version = "3.2.0"
+version = "4.0.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "python-jose", extra = ["cryptography"] },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/d2/46/2cb865188ee0686630bf422341046cfacd8f7cdc25caca1d15e167a6736b/daylily_auth_cognito-3.2.0.tar.gz", hash = "sha256:287f78fb675bbb40de0cb504f83aff44a2b12576d200bfec0449a00287e51564", size = 93620, upload-time = "2026-12-13T23:32:41.036Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/0c/83/a6a0987d104e48bb0f486bac83db7ca4b4e871a1d47a2d56f753cbf51209/daylily_auth_cognito-4.0.0.tar.gz", hash = "sha256:a05bd53136399c305516ac252dfac989741167b146def195520b6b2b4bae0769", size = 105576, upload-time = "2026-12-14T00:05:20.756Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/b8/df/4d200b5a82b96224ae615af7c19349181ea52a6f9c951f865c7fafb0ea98/daylily_auth_cognito-3.2.0-py3-none-any.whl", hash = "sha256:1e00af7fa09eef64f01151a70c3c01a3673bacd8fd2deac69570ec81371cd09a", size = 53306, upload-time = "2026-12-13T23:32:39.795Z" },
+    { url = "https://files.pythonhosted.org/packages/e5/1c/8593225956bbdb4ef5ef8b373cfb854bcee4dc33b9768a0ed9e170c0be59/daylily_auth_cognito-4.0.0-py3-none-any.whl", hash = "sha256:1537a6f9d8031074e9e72afd4262a5c74d1486e0d0cfebcdf3421334f32fa150", size = 57332, upload-time = "2026-12-14T00:05:19.517Z" },
 ]
 
 [package.optional-dependencies]
@@ -587,10 +587,10 @@ requires-dist = [
     { name = "black", marker = "extra == 'dev'", specifier = ">=23.0" },
     { name = "boto3", marker = "extra == 'aurora'", specifier = ">=1.34" },
     { name = "botocore", marker = "extra == 'aurora'" },
-    { name = "cli-core-yo", specifier = "==3.0.2" },
-    { name = "cli-core-yo", marker = "extra == 'dev'", specifier = "==3.0.2" },
-    { name = "daylily-auth-cognito", extras = ["cli"], marker = "extra == 'cli'", specifier = "==3.2.0" },
-    { name = "daylily-auth-cognito", extras = ["cli", "web"], marker = "extra == 'gui'", specifier = "==3.2.0" },
+    { name = "cli-core-yo", specifier = "==3.0.3" },
+    { name = "cli-core-yo", marker = "extra == 'dev'", specifier = "==3.0.3" },
+    { name = "daylily-auth-cognito", extras = ["cli"], marker = "extra == 'cli'", specifier = "==4.0.0" },
+    { name = "daylily-auth-cognito", extras = ["cli", "web"], marker = "extra == 'gui'", specifier = "==4.0.0" },
     { name = "detect-secrets", marker = "extra == 'dev'", specifier = ">=1.4" },
     { name = "fastapi", marker = "extra == 'api'" },
     { name = "fastapi", marker = "extra == 'gui'" },

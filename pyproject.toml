@@ -31,13 +31,13 @@ dependencies = [
     "rich",
     "pyyaml",
     "uuid6>=2024.1.12",
-    "cli-core-yo==3.0.2",
+    "cli-core-yo==3.0.3",
     "meridian-euid==2.0.2",
 ]
 
 [project.optional-dependencies]
 dev = [
-    "cli-core-yo==3.0.2",
+    "cli-core-yo==3.0.3",
     "pytest>=7.0",
     "pytest-cov>=7.0",
     "playwright>=1.45",
@@ -54,7 +54,7 @@ dev = [
 
 # The base CLI is part of core. Add Cognito operations without a web server.
 cli = [
-    "daylily-auth-cognito[cli]==3.2.0",
+    "daylily-auth-cognito[cli]==4.0.0",
 ]
 
 # Optional Aurora (AWS RDS Aurora) support.
@@ -75,7 +75,7 @@ gui = [
     "uvicorn",
     "python-multipart",
     "itsdangerous",
-    "daylily-auth-cognito[web,cli]==3.2.0",
+    "daylily-auth-cognito[web,cli]==4.0.0",
     # passlib 1.7.x is not compatible with bcrypt>=4 (bcrypt enforces 72-byte
     # password max and passlib's backend self-test uses a longer sentinel).
     # Pin to bcrypt<4 to keep admin auth usable.
