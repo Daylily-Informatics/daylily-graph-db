@@ -49,6 +49,13 @@ requires a fenced source, recovery evidence and explicit issuance authority.
 See [15.0.2 patch notes](docs/tapdb-15.0.2-release-notes.md) and
 the [opt-in benchmark kit](tools/db_loadtest/README.md).
 
+**In development for 16.x.** This branch adds [independent reads and resource
+controls](docs/runtime-and-cli.md) and a [control-only migration
+observer](docs/community-migration-observer.md) for private Compose deployments
+on PostgreSQL 18.6. These features require a newer build than 16.0.0.
+The [15.0.2.1 maintenance release](https://github.com/Daylily-Informatics/daylily-tapdb/releases/tag/15.0.2.1)
+includes the observer for PostgreSQL 16.13 and a thread-based batch helper.
+
 Moving from 14.x? Read [Upgrading to TapDB 15](docs/upgrading-to-15.md).
 Version 15 separates Meridian issuance policy from database ownership
 and tenant access. Read exact stored keys under their original declarations.

@@ -1,5 +1,9 @@
 # Native operator migrations for TapDB 16
 
+For a private Compose server with a separate database owner and administrator,
+use the [community migration observer](community-migration-observer.md) with
+the native schema migration and sequence commands.
+
 For the PostgreSQL 18.6 upgrade, see [the 16.0.0 migration guide](tapdb-16-release-notes.md).
 
 TapDB pins `meridian-euid==2.1.0` for wire specification `2.0.0`.

@@ -173,6 +173,7 @@ files = [
     "daylily_tapdb/identity_inventory.py",
     "daylily_tapdb/sequences.py",
     "daylily_tapdb/sequence_fence.py",
+    "daylily_tapdb/community_observer.py",
     "daylily_tapdb/runtime_principal.py",
     "daylily_tapdb/runtime_catalog_contract.py",
     "daylily_tapdb/runtime_info.py",

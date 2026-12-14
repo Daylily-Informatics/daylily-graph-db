@@ -15,6 +15,7 @@ from typing import Any, NoReturn
 
 from sqlalchemy import text
 
+from daylily_tapdb import community_observer
 from daylily_tapdb.identity_inventory import (
     InventoryLimits,
     capture_identity_inventory,
@@ -168,7 +169,7 @@ def provider_evidence(
     operator_role: str,
     provider_contract: Mapping[str, Any] | None,
 ) -> dict[str, Any]:
-    """Authenticate the explicit Aurora resource, never a role-name heuristic."""
+    """Authenticate the explicit provider, never a role-name heuristic."""
     roles, memberships = role_catalog(connection)
     operator = next((role for role in roles if role["rolname"] == operator_role), None)
     if operator is None or not operator["rolcanlogin"]:
@@ -259,6 +260,12 @@ def provider_evidence(
                 "Aurora provider/operator role attributes or memberships are unsupported"
             )
         aurora_version = require_aurora_version(connection)
+    elif community_observer.selected(provider_contract):
+        provider = community_observer.provider(
+            connection, target, operator_role, provider_contract
+        )
+        if provider not in roles:
+            _fail("The observer and owner disagree on the privileged role")
     elif provider_contract is not None:
         _fail("Community PostgreSQL must not receive an Aurora provider exception")
     permitted_superusers = {operator_role} | (
@@ -290,6 +297,11 @@ def census(
     retained_backend: Mapping[str, Any] | None = None,
 ) -> None:
     """Exclude other allocator sessions and unsupported background workers."""
+    with community_observer.census_session(connection, database, database_oid) as view:
+        _census(view, database, database_oid, retained_backend)
+
+
+def _census(connection, database, database_oid, retained_backend):
     visible = connection.execute(
         text(
             "SELECT rolsuper OR pg_has_role(session_user,'pg_read_all_stats','USAGE') "
@@ -356,12 +368,19 @@ def worker_baseline(
         "session_preload_libraries",
         "local_preload_libraries",
     )
-    settings = {
-        name: connection.execute(
-            text("SELECT current_setting(:name)"), {"name": name}
-        ).scalar_one()
-        for name in names
-    }
+    settings = community_observer.preload_settings(
+        connection,
+        database_oid=database_oid,
+        operator_role=operator_role,
+        aurora=aurora,
+    )
+    if settings is None:
+        settings = {
+            name: connection.execute(
+                text("SELECT current_setting(:name)"), {"name": name}
+            ).scalar_one()
+            for name in names
+        }
     overrides = [
         dict(row)
         for row in connection.execute(
@@ -704,6 +723,7 @@ def retained_floors(
 
 
 def _verify_origin(state: Mapping[str, Any], origin: Mapping[str, Any]) -> None:
+    community_observer.require_origin(origin)
     physical = origin["physical_target"]
     if any(
         state[field] != physical[field]
@@ -1259,6 +1279,7 @@ def acquire_database_writer_fence(
                 )
         else:
             validate_receipt(quarantine_receipt, TAKEOVER_VERSION)
+            community_observer.require_origin(quarantine_receipt)
             if quarantine_receipt.get("recovery_family") != recovery_family:
                 _fail(
                     "Quarantine promotion must preserve the exact explicit recovery family"
@@ -1284,6 +1305,15 @@ def acquire_database_writer_fence(
                 _fail("Quarantine ACL changed since the reviewed reconciliation")
             exclusive_acl(control_connection, state=state, provider=provider)
             original_acl = quarantine_receipt["original_acl"]
+        if community_observer.selected(provider_contract):
+            # Reject an unobservable owner or a competing session before closure.
+            # A target-only grant must never be enough to admit an observer.
+            census(
+                control_connection,
+                database=target["database"],
+                database_oid=state["database_oid"],
+                retained_backend=backend,
+            )
         detail = {
             "target": inventory["target"],
             "physical_target": physical,
@@ -1491,6 +1521,7 @@ def release_database_writer_fence(
         _fail(
             "Fence release requires an acquired fence and a committed allocator receipt"
         )
+    community_observer.require_origin(fence_receipt)
     final = result["inventory"]
     if (
         final["target"] != fence_receipt["target"]

@@ -1,4 +1,4 @@
-# TapDB 15 documentation
+# TapDB 16 documentation
 
 [Quick start](../README.md) · [16.0.0 migration and historical copies](tapdb-16-release-notes.md) · [15.0.2 patch](tapdb-15.0.2-release-notes.md) · [15.0.1 patch](tapdb-15.0.1-release-notes.md) · [15.0.0 release](tapdb-15-release-notes.md) · [Upgrade from 14.x](upgrading-to-15.md)
 
@@ -13,6 +13,7 @@ share one typed persistence model and one explicit database target.
 | Assess or repair records | [Evidence and governance](architecture/evidence_vs_governance.md) | [Scope correction](reviewed_scope_correction.md) |
 | Configure a service | [Runtime and CLI](runtime-and-cli.md) | [Readiness](service-readiness.md) |
 | Upgrade an existing database | [Migration procedure](operator-migrations.md) | [Backup and staged recovery](backup-and-recovery.md) |
+| Migrate with a separate Compose administrator | [Community migration observer](community-migration-observer.md) | [Owner and control sessions](operator-migrations.md) |
 | Embed the console | [Host bridge and API](integration-and-embedding.md) | [GUI features and routes](tapdb_gui_inclusion.md) |
 | Enable standalone sign-in | [Native Cognito](cognito-native-admin.md) | [Daycog operations](daycog.md) |
 | Publish a discoverable graph | [Service discovery](consumer-discoverability-guide.md) | [DAG v2](dag_spec.md) |

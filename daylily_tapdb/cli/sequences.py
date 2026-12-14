@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import AbstractContextManager
 from pathlib import Path
 from typing import Annotated, Any
 
@@ -30,6 +31,47 @@ from daylily_tapdb.sequences import (
 sequences_app = typer.Typer(
     help="Fenced allocator advance and strict floor verification"
 )
+
+
+def _validate_observer_options(
+    observer_config: Path | None,
+    control_config: Path | None,
+    provider_contract: Path | None,
+) -> None:
+    if observer_config is None:
+        return
+    if not observer_config.is_absolute() or not observer_config.is_file():
+        raise ValueError("--observer-config must name an existing absolute file")
+    if (
+        control_config is None
+        or not control_config.is_absolute()
+        or not control_config.is_file()
+        or observer_config.samefile(control_config)
+    ):
+        raise ValueError(
+            "--observer-config requires a separate absolute --control-config"
+        )
+    if provider_contract is None:
+        raise ValueError("--observer-config requires --provider-contract")
+
+
+def _observer_scope(
+    observer_config: Path | None,
+    cfg: dict[str, Any],
+    control_cfg: dict[str, Any],
+    provider: dict[str, Any] | None,
+) -> AbstractContextManager[Any]:
+    from daylily_tapdb.community_observer import community_observer
+
+    if observer_config is not None and (
+        control_cfg["database"] == cfg["database"]
+        or control_cfg["host"] != cfg["host"]
+        or control_cfg["port"] != cfg["port"]
+    ):
+        raise ValueError(
+            "Observation requires a different control database on the same server"
+        )
+    return community_observer(observer_config, control_cfg, provider)
 
 
 @sequences_app.command("advance")
@@ -73,7 +115,7 @@ def advance(
         Path | None,
         typer.Option(
             "--provider-contract",
-            help="Absolute pinned provider identity JSON; verified against AWS and PostgreSQL",
+            help="Absolute pinned Aurora or community PostgreSQL provider identity JSON",
         ),
     ] = None,
     quarantine_receipt: Annotated[
@@ -90,12 +132,22 @@ def advance(
             help="Absolute sealed recovery family; retain all explicit family journal floors",
         ),
     ] = None,
+    observer_config: Annotated[
+        Path | None,
+        typer.Option(
+            "--observer-config",
+            help="Absolute administrator config for statistics on the control database only",
+        ),
+    ] = None,
 ) -> dict[str, Any] | None:
     """Default to a dry-run receipt. Apply requires an unchanged target and fence."""
     applied = None
     try:
         if not receipt.is_absolute() or receipt.exists():
             raise ValueError("--receipt must name an absolute new file")
+        if observer_config is not None and not establish_writer_fence:
+            raise ValueError("--observer-config requires --establish-writer-fence")
+        _validate_observer_options(observer_config, control_config, provider_contract)
         cfg, target = _resolve(sequence_mappings)
         family = _read(recovery_family) if recovery_family is not None else None
         provider = _read(provider_contract) if provider_contract is not None else None
@@ -152,9 +204,12 @@ def advance(
                         raise ValueError(
                             "Reviewed sequence plan no longer matches the explicit target, mappings, or floors"
                         )
-                with operator_session(
-                    control_cfg, isolation_level="REPEATABLE READ"
-                ) as control_connection:
+                with (
+                    operator_session(
+                        control_cfg, isolation_level="REPEATABLE READ"
+                    ) as control_connection,
+                    _observer_scope(observer_config, cfg, control_cfg, provider),
+                ):
                     acquired = acquire_database_writer_fence(
                         connection,
                         control_connection=control_connection,
@@ -348,6 +403,13 @@ def reconcile(
             "--recovery-family", help="Absolute identical original recovery family JSON"
         ),
     ] = None,
+    observer_config: Annotated[
+        Path | None,
+        typer.Option(
+            "--observer-config",
+            help="Absolute administrator config for statistics on the control database only",
+        ),
+    ] = None,
 ) -> dict[str, Any] | None:
     """Review an explicit takeover, release or already restored original ACL."""
     try:
@@ -355,6 +417,7 @@ def reconcile(
             raise ValueError("--receipt must name an absolute new file")
         if not control_config.is_absolute() or not control_config.is_file():
             raise ValueError("--control-config must name an existing absolute file")
+        _validate_observer_options(observer_config, control_config, provider_contract)
         if not receipts_dir.is_absolute() or not receipts_dir.is_dir():
             raise ValueError(
                 "--receipts-dir must name the existing absolute original journal"
@@ -381,9 +444,10 @@ def reconcile(
             if effective_apply and preflight_receipt is not None
             else None
         )
-        with operator_session(
-            control_cfg, isolation_level="REPEATABLE READ"
-        ) as control:
+        with (
+            operator_session(control_cfg, isolation_level="REPEATABLE READ") as control,
+            _observer_scope(observer_config, cfg, control_cfg, provider),
+        ):
             if observe_original_acl_restoration:
                 if fence_intent_receipt_id is None or family is None:
                     raise ValueError(
