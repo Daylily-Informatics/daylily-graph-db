@@ -108,6 +108,7 @@ daylily_tapdb = [
 [tool.setuptools.data-files]
 "schema" = ["schema/tapdb_schema.sql", "schema/rls.sql", "schema/allocator_functions.sql", "schema/runtime_identity_authorization.sql", "schema/object_reference_access.sql"]
 "schema/migrations" = ["schema/migrations/*.sql"]
+"schema/migrations/supersessions" = ["schema/migrations/supersessions/*.sql"]
 "schema/pre_adoption_10_1_11" = ["schema/pre_adoption_10_1_11/*.sql"]
 "docs" = ["docs/*.md"]
 

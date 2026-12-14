@@ -4,6 +4,24 @@ For a private Compose server with a separate database owner and administrator,
 use the [community migration observer](community-migration-observer.md) with
 the native schema migration and sequence commands.
 
+## Installed schemas with an empty migration ledger
+
+For an existing schema with native history and an empty `_tapdb_migrations`
+table, review the normal `db schema migrate --dry-run` receipt. In the bundled
+upgrade, `20261214_000000_installed_tenant_identity.sql` takes the position of
+`20260902_010000_natural_identity_and_owner_uniqueness.sql`. The receipt names
+the original in `supersedes`. The replacement enforces format, owner-specific
+template uniqueness and separate global and per-tenant key uniqueness. The
+later `20260904_061819_tenant_scoped_natural_identity.sql` still runs in order.
+The transaction records the actual replacement filename. Fresh installations,
+partially tracked upgrades and pre-adoption migrations retain their existing
+paths. Never add filenames manually or change tenant keys to resume an upgrade.
+
+If an earlier attempt aborted, retain the original journal and reconcile any
+closed writer fence using the [recovery procedure](community-migration-observer.md#recovery).
+Review a new preflight from the corrected package before applying it. An old
+receipt names different SQL and cannot authorize the replacement.
+
 TapDB pins `meridian-euid==2.0.2` for wire specification `2.0.0`.
 Install the scoped historical readers before authorizing new issuance.
 Use the explicit operator target and the reviewed migration receipts.

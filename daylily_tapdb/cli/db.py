@@ -43,6 +43,7 @@ from daylily_tapdb.migration_identity import (
     finalize_migration_abort,
     finalize_migration_recovery,
     load_json_receipt,
+    migration_asset_paths,
     write_json_receipt,
 )
 from daylily_tapdb.runtime_principal import (
@@ -2818,7 +2819,6 @@ def run_migrations(
         # bootstrap must never convert this convenience call into an unfenced
         # upgrade of a populated historical database.
         schema_root = _find_schema_root(required_subpath=Path("migrations"))
-        expected = {item.name for item in (schema_root / "migrations").glob("*.sql")}
         ok, output = _run_psql(
             env,
             sql="SELECT COALESCE(json_agg(filename ORDER BY filename), '[]'::json) FROM _tapdb_migrations",
@@ -2827,6 +2827,12 @@ def run_migrations(
         if not ok:
             raise RuntimeError("Cannot verify the packaged migration baseline")
         applied = set(json.loads(output))
+        expected = {
+            item.name
+            for item in migration_asset_paths(
+                schema_root / "migrations", applied_names=applied
+            )
+        }
         if applied != expected:
             raise RuntimeError(
                 "Packaged migration baseline differs; use db schema migrate with "
