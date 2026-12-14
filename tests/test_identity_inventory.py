@@ -179,6 +179,36 @@ def test_added_rows_tables_columns_and_metadata_require_declarations():
     )
 
 
+def test_dependency_order_is_locale_independent_but_every_edge_is_required():
+    before = snapshot()
+    deps = before["tables"]["history"]["dependencies"]
+    deps.extend(
+        [
+            {
+                "kind": "i",
+                "dependent": "TOAST storage for table history",
+                "referenced": "table history",
+            },
+            {
+                "kind": "i",
+                "dependent": "sequence history_uid_seq",
+                "referenced": "column uid of table history",
+            },
+        ]
+    )
+    before = seal_receipt(before)
+    after = deepcopy(before)
+    restored = after["tables"]["history"]["dependencies"]
+    restored.reverse()
+    assert verify_identity_inventory(before, seal_receipt(after))["ok"]
+    assert restored == list(reversed(deps))
+    for changed in (deps[:1], deps + deps[:1], [deps[0], dict(deps[1], kind="a")]):
+        after["tables"]["history"]["dependencies"] = changed
+        result = verify_identity_inventory(before, seal_receipt(after))
+        assert not result["ok"]
+        assert "history:undeclared_schema_change" in result["violations"]
+
+
 def test_explicit_restored_target_is_required_and_never_waives_row_identity():
     before = snapshot()
     after = deepcopy(before)

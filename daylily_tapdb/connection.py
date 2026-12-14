@@ -42,7 +42,16 @@ For write operations:
 
 import logging
 from contextlib import contextmanager
-from typing import Generator, Optional
+from multiprocessing.context import BaseContext
+from threading import Lock
+from typing import TYPE_CHECKING, Any, Generator, Optional
+
+from daylily_tapdb import timing
+from daylily_tapdb.execution import ExecutionConfig, IndependentReader
+from daylily_tapdb.performance import PostgreSQLTuning, engine_options
+
+if TYPE_CHECKING:
+    from daylily_tapdb.services.object_operations import ObjectSelector
 from urllib.parse import quote
 
 from sqlalchemy import MetaData, create_engine
@@ -104,6 +113,12 @@ class TAPDBConnection:
         additional_tenant_ids: tuple[str, ...] = (),
         attribution: Attribution | None = None,
         issuance_profile: IssuanceProfile | dict | None = None,
+        *,
+        execution: ExecutionConfig | None = None,
+        mp_context: BaseContext | None = None,
+        tuning: PostgreSQLTuning | None = None,
+        query_cache_size: int | None = None,
+        debug_timing: bool = False,
     ):
         """
         Initialize database connection.
@@ -119,6 +134,10 @@ class TAPDBConnection:
             app_username: Username for audit logging. Required.
             echo_sql: Log every SQL statement the engine emits. Defaults to
                 False; callers generally want this off outside debugging.
+            execution: Resource shares for independent reads. Omit for automatic sizing.
+            mp_context: Application-provided spawn or forkserver context.
+            tuning: Optional physical connection settings for this runtime.
+            query_cache_size: SQL compilation cache size per engine, zero disables it.
             pool_size: Connection pool size
             max_overflow: Max connections above pool_size
             pool_timeout: Seconds to wait for connection
@@ -198,10 +217,7 @@ class TAPDBConnection:
                 )
             self._db_url = db_url
         elif engine_type == "aurora":
-            from daylily_tapdb.aurora.connection import (
-                AuroraConnectionBuilder,
-                _attach_aurora_password_provider,
-            )
+            from daylily_tapdb.aurora.connection import AuroraConnectionBuilder
 
             # The transport port may differ from the IAM signing port.
             if not db_hostname:
@@ -249,19 +265,71 @@ class TAPDBConnection:
                 f"@{db_hostname}/{db_name}"
             )
 
-        # Create engine with connection pooling
-        self.engine = create_engine(
-            self._db_url,
+        if execution is not None and not isinstance(execution, ExecutionConfig):
+            raise ValueError("execution must be an ExecutionConfig")
+        if connection_role != "runtime" and (
+            execution is not None or tuning is not None
+        ):
+            raise ValueError("Execution and tuning require a runtime connection")
+        if type(debug_timing) is not bool:
+            raise ValueError("debug_timing must be a boolean")
+        self._debug_timing = debug_timing
+        self._reader: IndependentReader | None = None
+        self._allocation_lock = Lock()
+        self._active_scopes = 0
+        self._pool_size = pool_size
+        self._overflow = max_overflow
+        self._mp_context = mp_context
+        self._reader_closed = False
+        self._reader_identity = self._scope_identity()
+        # Only plain construction inputs cross the process boundary. IAM tokens
+        # and secrets are fetched by the child's own connection provider.
+        self._reader_kwargs = (
+            dict(
+                db_url=db_url,
+                db_url_prefix=db_url_prefix,
+                db_hostname=db_hostname,
+                db_hostaddr=db_hostaddr,
+                db_user=db_user,
+                db_pass=None
+                if engine_type == "aurora" and (iam_auth or secret_arn)
+                else db_pass,
+                db_name=db_name,
+                app_username=app_username,
+                echo_sql=echo_sql,
+                pool_timeout=pool_timeout,
+                pool_recycle=pool_recycle,
+                engine_type=engine_type,
+                region=region,
+                iam_auth=iam_auth,
+                secret_arn=secret_arn,
+                domain_code=domain_code,
+                owner_repo_name=owner_repo_name,
+                schema_name=self.schema_name,
+                tenant_id=tenant_id,
+                allow_global_rows=allow_global_rows,
+                config_identity=self.config_identity,
+                aws_profile=aws_profile,
+                sslrootcert=sslrootcert,
+                server_port=server_port,
+                additional_tenant_ids=additional_tenant_ids,
+                issuance_profile=self.issuance_profile.to_dict(),
+                tuning=tuning,
+                query_cache_size=query_cache_size,
+                debug_timing=debug_timing,
+            )
+            if connection_role == "runtime"
+            else {}
+        )
+        self._engine_options = dict(
             echo=echo_sql,
-            pool_size=pool_size,
-            max_overflow=max_overflow,
             pool_timeout=pool_timeout,
             pool_recycle=pool_recycle,
             pool_pre_ping=True,
+            **engine_options(tuning, query_cache_size),
         )
-        if engine_type == "aurora":
-            _attach_aurora_password_provider(
-                self.engine,
+        self._provider_args = (
+            dict(
                 region=region,
                 host=host,
                 port=server_port if server_port is not None else port,
@@ -271,16 +339,136 @@ class TAPDBConnection:
                 secret_arn=secret_arn,
                 password=db_pass,
             )
+            if engine_type == "aurora"
+            else None
+        )
+        if execution is not None:
+            plan = execution.resolve(pool_size=pool_size, max_overflow=max_overflow)
+            pool_size, max_overflow = plan.pool_sizes[0], plan.overflows[0]
+            self._reader = IndependentReader(
+                self,
+                connection_kwargs=self._reader_kwargs,
+                plan=plan,
+                mp_context=mp_context,
+            )
+        self._bind_engine(pool_size, max_overflow)
+        self.AutomapBase = automap_base(metadata=MetaData())
+
+    def _bind_engine(self, pool_size: int, max_overflow: int) -> None:
+        engine = create_engine(
+            self._db_url,
+            pool_size=pool_size,
+            max_overflow=max_overflow,
+            **self._engine_options,
+        )
+        if self._provider_args is not None:
+            from daylily_tapdb.aurora.connection import _attach_aurora_password_provider
+
+            _attach_aurora_password_provider(engine, **self._provider_args)
         install_engine_profile(
-            self.engine, self.issuance_profile, owner_repo_name=self.owner_repo_name
+            engine, self.issuance_profile, owner_repo_name=self.owner_repo_name
+        )
+        # The dialect belongs to this engine. Preserve the original ping and
+        # SQLAlchemy disconnect handling including reconnect and retry behavior.
+        from sqlalchemy.engine import Engine
+
+        if isinstance(engine, Engine):
+            engine.dialect.do_ping = timing.timed("session.pre_ping")(
+                engine.dialect.do_ping
+            )
+        self.engine = engine
+        self._Session = sessionmaker(bind=engine)
+
+    def _scope_identity(self) -> tuple[Any, ...]:
+        """Scope fixed for all participant engines. Attribution is request-specific."""
+        return (
+            self.connection_role,
+            self.config_identity,
+            self.schema_name,
+            self.domain_code,
+            self.owner_repo_name,
+            self.app_username,
+            self.tenant_id,
+            tuple(self.additional_tenant_ids),
+            self.allow_global_rows,
+            self.issuance_profile,
         )
 
-        # Create session factory
-        self._Session = sessionmaker(bind=self.engine)
+    def _independent_reader(self) -> IndependentReader:
+        # The session-only API must keep its entire original pool, including
+        # existing unlimited pool configurations. Partition only on adoption.
+        with self._allocation_lock:
+            if self._reader_closed:
+                raise RuntimeError("Independent reader is closed")
+            if self._scope_identity() != self._reader_identity:
+                raise ValueError(
+                    "Independent read scope changed. Open a new connection."
+                )
+            if self._reader is None:
+                plan = ExecutionConfig().resolve(
+                    pool_size=self._pool_size, max_overflow=self._overflow
+                )
+                reader = IndependentReader(
+                    self,
+                    connection_kwargs=self._reader_kwargs,
+                    plan=plan,
+                    mp_context=self._mp_context,
+                )
+                if plan.processes > 1:
+                    if self._active_scopes or self.engine.pool.checkedout():
+                        raise RuntimeError(
+                            "Cannot partition an active pool. Configure execution on the "
+                            "connection before mixing concurrent sessions and independent reads."
+                        )
+                    old = self.engine
+                    self._bind_engine(plan.pool_sizes[0], plan.overflows[0])
+                    old.dispose()
+                self._reader = reader
+            return self._reader
 
-        # Create metadata and automap base for reflected tables
-        metadata = MetaData()
-        self.AutomapBase = automap_base(metadata=metadata)
+    @property
+    def execution_metadata(self) -> dict[str, Any]:
+        """Allocation and worker CPU usage without starting an executor."""
+        if self._reader is None:
+            return {
+                "processes": 1,
+                "pool_sizes": (self._pool_size,),
+                "overflows": (self._overflow,),
+                "child_cpu_seconds": 0.0,
+            }
+        return self._reader.metadata
+
+    @timing.timed("reader.dispatch")
+    def read_object(
+        self,
+        selector: "ObjectSelector",
+        *,
+        include_deleted: bool = False,
+        tuning: PostgreSQLTuning | None = None,
+    ) -> dict[str, Any]:
+        """Read committed data in a fresh transaction, returning a plain payload."""
+        return self._independent_reader().read_object(
+            selector, include_deleted=include_deleted, tuning=tuning
+        )
+
+    def read_objects(
+        self,
+        selectors: list["ObjectSelector"],
+        *,
+        include_deleted: bool = False,
+        tuning: PostgreSQLTuning | None = None,
+    ) -> list[dict[str, Any]]:
+        """One caller and one read transaction, preserving order and duplicate selectors."""
+        from daylily_tapdb.services.object_operations import get_object
+
+        if not selectors:
+            return []
+        with self.session_scope(tuning=tuning) as session:
+            with timing.phase("reader.group", batch_size=len(selectors)):
+                return [
+                    get_object(session, selector, include_deleted=include_deleted)
+                    for selector in selectors
+                ]
 
     @staticmethod
     def _is_postgresql_session(session: Session) -> bool:
@@ -309,18 +497,25 @@ class TAPDBConnection:
             allow_global_rows=self.allow_global_rows,
         )
 
-    def install_transaction_context(self, session: object) -> None:
+    def install_transaction_context(
+        self, session: object, *, tuning: PostgreSQLTuning | None = None
+    ) -> None:
         """Install this connection's context on a Session or Connection."""
+        if tuning is not None and self.connection_role != "runtime":
+            raise ValueError("Workload tuning requires a runtime connection")
         apply_transaction_context(
             session,
             self.transaction_context(),
             assert_runtime_role=self.connection_role == "runtime",
+            tuning=tuning,
         )
         if self.connection_role == "operator" and is_postgresql_session(session):
             assert_operator_role(session)
 
     @contextmanager
-    def session_scope(self, commit: bool = False) -> Generator[Session, None, None]:
+    def session_scope(
+        self, commit: bool = False, *, tuning: PostgreSQLTuning | None = None
+    ) -> Generator[Session, None, None]:
         """
         Context manager for scoped session operations.
 
@@ -335,27 +530,59 @@ class TAPDBConnection:
                 session.add(obj)
                 # Auto-commits on success, rolls back on exception
         """
-        session = self._Session()
-        trans = None
+        if self._debug_timing and not timing.enabled():
+            with (
+                timing.debug_timing(retain_events=False),
+                self._session(commit, tuning) as active,
+            ):
+                yield active
+        else:
+            with self._session(commit, tuning) as active:
+                yield active
+
+    @contextmanager
+    def _session(self, commit, tuning):
+        # Reserve the pool generation under the lock. Construct the ORM session
+        # outside it so one caller's constructor cannot serialize all readers.
+        with timing.phase("session.reserve"), self._allocation_lock:
+            factory = self._Session
+            self._active_scopes += 1
+        session = trans = None
         try:
-            trans = session.begin()
+            with timing.phase("session.construct"):
+                session = factory()
+            with timing.phase("session.begin"):
+                trans = session.begin()
             if self._is_postgresql_session(session):
                 if not self.schema_name:
                     raise ValueError(
                         "schema_name is required for PostgreSQL TAPDB sessions."
                     )
-                self.install_transaction_context(session)
+                if timing.enabled():
+                    with timing.phase("session.checkout"):
+                        timing.instrument(session.connection())
+                with timing.phase("session.context"):
+                    self.install_transaction_context(session, tuning=tuning)
             yield session
             if commit:
-                trans.commit()
+                with timing.phase("session.commit"):
+                    trans.commit()
             else:
-                trans.rollback()
+                with timing.phase("session.rollback"):
+                    trans.rollback()
         except Exception:
             if trans is not None:
-                trans.rollback()
+                with timing.phase("session.rollback"):
+                    trans.rollback()
             raise
         finally:
-            session.close()
+            try:
+                if session is not None:
+                    with timing.phase("session.close"):
+                        session.close()
+            finally:
+                with self._allocation_lock:
+                    self._active_scopes -= 1
 
     def reflect_tables(self) -> None:
         """Reflect database tables into AutomapBase."""
@@ -374,6 +601,11 @@ class TAPDBConnection:
 
     def close(self) -> None:
         """Dispose engine resources."""
+        with self._allocation_lock:
+            self._reader_closed = True
+            reader = self._reader
+        if reader is not None:
+            reader.close()
         if self.engine:
             try:
                 self.engine.dispose()

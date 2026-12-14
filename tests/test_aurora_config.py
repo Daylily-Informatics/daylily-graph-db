@@ -13,6 +13,7 @@ from daylily_tapdb.cli.context import (
     set_cli_context,
 )
 from daylily_tapdb.cli.db_config import get_db_config
+from tests.aurora_provisioning import provisioning_config, provisioning_fields
 
 
 @pytest.fixture(autouse=True)
@@ -22,50 +23,82 @@ def _reset_context():
     clear_cli_context()
 
 
-class TestAuroraConfigDefaults:
-    def test_default_region(self):
-        assert AuroraConfig().region == "us-west-2"
+class TestPrivateCreationConfig:
+    @pytest.mark.parametrize(
+        "key", ["cluster_parameter_group_name", "writer_parameter_group_name"]
+    )
+    @pytest.mark.parametrize(
+        "name",
+        [
+            "",
+            " ",
+            " group",
+            "group ",
+            "1group",
+            "a_b",
+            "a--b",
+            "a-",
+            "a/b",
+            "a" * 256,
+            42,
+        ],
+    )
+    def test_invalid_existing_parameter_group_name(self, key, name):
+        with pytest.raises(ValueError, match=key):
+            provisioning_config(**{key: name})
 
-    def test_default_tags_present(self):
-        cfg = AuroraConfig()
-        assert cfg.tags["lsmc-cost-center"] == "global"
-        assert cfg.tags["lsmc-project"] == "tapdb-us-west-2"
+    def test_explicit_existing_group_names_are_preserved(self):
+        cfg = provisioning_config(
+            cluster_parameter_group_name="default.aurora-postgresql18",
+            writer_parameter_group_name="Case-123",
+        )
+        assert cfg.cluster_parameter_group_name == "default.aurora-postgresql18"
+        assert cfg.writer_parameter_group_name == "Case-123"
 
-    def test_custom_region_updates_project_tag(self):
-        cfg = AuroraConfig(region="eu-west-1")
-        assert cfg.tags["lsmc-project"] == "tapdb-us-west-2"
-
-    def test_custom_tags_must_include_mandatory_tags(self):
-        with pytest.raises(ValueError, match="lsmc-cost-center, lsmc-project"):
-            AuroraConfig(tags={"team": "genomics"})
-
-    def test_defaults(self):
-        cfg = AuroraConfig()
-        assert cfg.iam_auth is True
-        assert cfg.ssl is True
-        assert cfg.publicly_accessible is False
-        assert cfg.deletion_protection is True
-
-
-class TestAuroraConfigFromDict:
-    def test_round_trip(self):
-        data = {
-            "region": "us-east-1",
-            "cluster_identifier": "my-cluster",
-            "instance_class": "db.r6g.xlarge",
-            "iam_auth": False,
-            "ssl": False,
-        }
-        cfg = AuroraConfig.from_dict(data)
-        assert cfg.region == "us-east-1"
-        assert cfg.cluster_identifier == "my-cluster"
-        assert cfg.instance_class == "db.r6g.xlarge"
+    def test_explicit_ids_and_roles(self):
+        cfg = provisioning_config(subnet_ids=["subnet-aaa", "subnet-bbb"])
+        assert cfg.subnet_ids == ("subnet-aaa", "subnet-bbb")
+        assert cfg.operator_user != cfg.runtime_user
         assert cfg.iam_auth is False
-        assert cfg.ssl is False
+        assert cfg.deletion_protection is True
+        assert cfg.engine_version == "18.6"
 
-    def test_ignores_unknown_keys(self):
-        cfg = AuroraConfig.from_dict({"region": "us-west-2", "unknown_key": "ignored"})
-        assert cfg.region == "us-west-2"
+    @pytest.mark.parametrize("key", list(provisioning_fields()))
+    def test_no_inferred_inputs(self, key):
+        data = provisioning_fields()
+        del data[key]
+        with pytest.raises(TypeError, match=key):
+            AuroraConfig.from_dict(data)
+
+    @pytest.mark.parametrize(
+        "override",
+        [
+            {"region": ""},
+            {"stack_name": "wrong/name"},
+            {"vpc_id": ""},
+            {"runner_security_group_id": "sg-abc,sg-def"},
+            {"runner_security_group_id": "10.0.0.0/8"},
+            {"subnet_ids": ("subnet-a",)},
+            {"subnet_ids": ("subnet-b", "subnet-b")},
+            {"subnet_ids": ("subnet-a", "")},
+            {"engine_version": "18.6.2"},
+            {"operator_user": "tapdb_runtime"},
+            {"operator_user": ""},
+            {"iam_auth": "false"},
+            {"tags": {"team": "genomics"}},
+            {"cloudformation_role_arn": ""},
+            {"cloudformation_role_arn": "arn:aws:iam::123456789012:user/example"},
+            {"cloudformation_role_arn": "arn:aws:iam::123456789012:role/*"},
+        ],
+    )
+    def test_invalid_inputs(self, override):
+        with pytest.raises(ValueError):
+            provisioning_config(**override)
+
+    @pytest.mark.parametrize("key", ["publicly_accessible", "cidr", "unknown_key"])
+    def test_rejects_unknown_and_removed_inputs(self, key):
+        with pytest.raises(TypeError, match=key):
+            provisioning_config(**{key: True})
 
 
 def _write_registries(tmp_path: Path) -> tuple[Path, Path]:

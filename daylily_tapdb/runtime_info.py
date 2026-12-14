@@ -134,6 +134,8 @@ def build_runtime_info(
 ) -> dict[str, Any]:
     """Build a stable, secret-free status payload from one explicit config."""
 
+    from daylily_tapdb.issuance import profile_from_config
+
     effective_path = get_config_path(config_path=config_path)
     cfg = (
         dict(resolved_config)
@@ -209,6 +211,7 @@ def build_runtime_info(
         "meridian": {
             "package": "meridian-euid",
             "version": _package_version("meridian-euid"),
+            "configured_issuance": profile_from_config(cfg).euid_format(),
         },
         "git": {
             "tag": tag,

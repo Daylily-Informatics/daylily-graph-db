@@ -14,7 +14,7 @@ Use the absolute path variables and revision from [setup](SETUP.md). The label a
 ```sh
 run_tapdb_write_diagnostic() {
   python -m tapdb_benchmark \
-    --config "$TARGET_CONFIG" --state "$PRIVATE_STATE" --out "$RESULTS" \
+    --config "$TARGET_CONFIG" --environment "$ENVIRONMENT" --state "$PRIVATE_STATE" --out "$RESULTS" \
     --label write-diagnostics --revision "$REVISION" --pool 8 "$@"
 }
 ```

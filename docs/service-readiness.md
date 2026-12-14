@@ -3,12 +3,13 @@
 This is the operator contract for preparing an existing TapDB-backed service
 for inventory, recovery, schema migration, and service acceptance.
 
-Read [Upgrading to TapDB 15](upgrading-to-15.md) before changing a service
-pin. TapDB 15 uses one server version, PostgreSQL 16.13. Community PostgreSQL
-16.13 runs the full release suite. Live Aurora PostgreSQL 16.13 acceptance
-is deferred to TapDB 16.0.0. TapDB 15.0.2 provides no live Aurora result for
-IAM authentication, TLS, managed database privileges or writer fencing. Each
-service still owns acceptance of its database and runtime configuration.
+Read [the TapDB 17 upgrade guide](tapdb-17-release-notes.md) before changing a service
+pin. A historical copy is for operator inspection only. Skip principal binding
+and application startup for that copy. TapDB 17 targets community PostgreSQL 18.6 and Aurora PostgreSQL
+18.6.2. Keep the ordinary suite, empty Aurora installation and isolated
+restore from PostgreSQL 16.13 as separate results. A successful restore
+demonstrates a logical transfer. Each service still owns acceptance of
+its upgrade method, database and runtime configuration.
 
 TapDB supplies substrate evidence and guarded lifecycle operations. The service
 still owns its data conversion, dependency pin, deployment, policy, runtime
@@ -116,7 +117,7 @@ or edit a sealed receipt.
 | Sequence advance plan | `schema_version: str`, `schema_name: str`, exact `target: object`, sealed `inventory: object`, `floors: list[{name: str, value: int, source: str}]`, `advances: list[{name: str, floor: int, next_value: int}]`, `sha256: str`; a family plan also carries `recovery_family`, `input_floors`, and `family_state_sha256` | Dry-run `tapdb db sequences advance --receipt <new-file> ...`; library callers use `build_sequence_advance_plan(...)`. Apply requires that unchanged preflight receipt. |
 | Writer fence | `schema_version: str`, `phase: "acquired"`, exact `target` and `physical_target`, `fence: object`, allocator `inventory_sha256`, connection/control/provider evidence, original database ACL, intent IDs, and `sha256`; family operations also carry the unchanged `recovery_family` | `tapdb db sequences advance --apply --establish-writer-fence --control-config ... --receipts-dir ...`; the library authority is `acquire_database_writer_fence(...)`. It must be validated and later released or reconciled through the public sequence lifecycle. |
 | Runtime-principal bind plan/result | Both carry `format: "tapdb-runtime-principal/v1"`, `operation: "bind"`, exact `target: object`, `database_access: {acl: str|null, runtime_connect: bool, runtime_temp: bool, operator_temp: bool, operator_temp_after_revokes: bool}`, exact `database_revokes: list[{database: str, grantee: str, grantee_kind: "public"|"role", privileges: ["TEMPORARY"]}]`, `operator_database_grants: list[{database: str, grantee: str, privileges: ["TEMPORARY"]}]`, `runtime_session_requirement: {action: "close_and_recreate_pre_binding_runtime_sessions", verified: false, performed_by_bind: false, reason: str}`, and `sha256: str`. The planned receipt has `status: "planned"`; the result has `status: "applied"`, `plan_sha256: str`, `runtime_temp_denied: true`, and `privileges_verified: true`. `runtime_temp_denied` certifies the effective privilege check only, not session closure or removal of existing temporary objects. | Dry-run `tapdb db runtime-principal bind --receipt <new-file>` writes the plan. The same command with the unchanged receipt and `--apply` writes a separate result next to it. Library callers use `bind_runtime_principal(...)`; operators must not handwrite or edit either sealed receipt. |
-| Restore `recovery_source` payload | JSON object with exact `purpose`. `isolated_rehearsal` requires `{"purpose": "isolated_rehearsal"}` and, when present in the backup contract, its unchanged `recovery_family`. `fenced_source_recovery` requires `purpose`, the freshly captured sealed `source_contract`, its verified `writer_fence` (or the separately supplied quarantine receipt), canonical absolute `source_receipts_dir`, and unchanged `recovery_family`. | The operator composes this input only from the public source-contract, family, fence/quarantine, and journal outputs. `tapdb backup restore-plan` validates it against live/source history and binds it into the reviewed plan fingerprint; `tapdb backup restore` accepts only the unchanged validated payload. |
+| Restore `recovery_source` payload | JSON object with exact `purpose`. `historical_copy` preserves the archived identity in an operator-only copy. Include the exact `recovery_family` when the backup declares one. `isolated_rehearsal` requires `{"purpose": "isolated_rehearsal"}` and, when present in the backup contract, its unchanged `recovery_family`. `fenced_source_recovery` requires `purpose`, the freshly captured sealed `source_contract`, its verified `writer_fence` (or the separately supplied quarantine receipt), canonical absolute `source_receipts_dir`, and unchanged `recovery_family`. | The operator composes this input only from the public source-contract, family, fence/quarantine, and journal outputs. `tapdb backup restore-plan` validates it against live/source history and binds it into the reviewed plan fingerprint; `tapdb backup restore` accepts only the unchanged validated payload. |
 
 `fenced_migration` is the exact purpose recorded internally by the public
 receipt-bound schema-migration path. It is not a substitute restore purpose and
@@ -238,6 +239,9 @@ tapdb --config /abs/path/to/target-config.yaml --json backup restore-plan \
   --recovery-source /abs/path/to/evidence/recovery-source.json \
   --control-config /abs/path/to/control-config.yaml \
   --provider-contract /abs/path/to/evidence/provider-contract.json \
+  --source-config /abs/path/to/source-config.yaml \
+  --source-control-config /abs/path/to/source-control-config.yaml \
+  --source-provider-contract /abs/path/to/evidence/source-provider-contract.json \
   --quarantine-receipt /abs/path/to/evidence/quarantine.json
 
 tapdb --config /abs/path/to/target-config.yaml --json backup restore \
@@ -249,6 +253,9 @@ tapdb --config /abs/path/to/target-config.yaml --json backup restore \
   --recovery-source /abs/path/to/evidence/recovery-source.json \
   --control-config /abs/path/to/control-config.yaml \
   --provider-contract /abs/path/to/evidence/provider-contract.json \
+  --source-config /abs/path/to/source-config.yaml \
+  --source-control-config /abs/path/to/source-control-config.yaml \
+  --source-provider-contract /abs/path/to/evidence/source-provider-contract.json \
   --quarantine-receipt /abs/path/to/evidence/quarantine.json
 ```
 
@@ -258,8 +265,10 @@ recovery database. In-place recovery is destructive and requires its separate
 policy and typed-target approval; it is not an ordinary service-conversion
 path.
 
-Every successful restore still reports `principal_binding_required: true`.
-Database restoration does not reactivate runtime access.
+A writable recovery reports `principal_binding_required: true`. Database
+restoration does not reactivate runtime access. A [historical copy](tapdb-16-release-notes.md)
+reports `historical_copy: true` and `principal_binding_required: false`.
+It must stay isolated and cannot be promoted by principal binding.
 
 ### 4. Apply the reviewed schema migration
 
@@ -371,6 +380,46 @@ fence receipt or `--establish-writer-fence` with a different explicit control
 database. The gate must remain closed through commit, reconciliation, and
 verified release.
 
+### Sequence positions during Aurora migrations
+
+PostgreSQL can log future sequence positions before the application asks for
+them. A page rebuilt from that log can therefore advance the visible counter
+even with all writers stopped. A forward jump alone cannot identify its cause.
+
+For pending Aurora schema changes, the preflight records the generators with
+outstanding WAL lookahead under `allocator_recovery.sequence_refresh`. Review
+the names, cache sizes and `log_cnt` values. A dry run never changes them.
+Under the writer fence, TapDB records this plan in the recovery intent and
+reapplies each generator's existing `CACHE` setting within the SQL transaction.
+On the supported PostgreSQL version this writes the current position with
+no outstanding lookahead. The operation requires permission to alter those
+sequences. It preserves the cache size, called flag and next unreserved value.
+The normal allocator floor plan still governs any reviewed advances.
+
+If the position moves before the fence, review activity and prepare a new
+preflight. If the fence has closed, retain the original intent and use the
+native recovery procedure. A changed position after commit still blocks
+release. Never edit an old receipt or replay a committed migration.
+
+### A committed migration with pending recovery
+
+`MIGRATE_COMMITTED_RECOVERY_PENDING` means PostgreSQL acknowledged the SQL
+commit and the subsequent comparison found a difference. **Do not rerun
+`--apply`.** Keep writers off and retain the original journal and every
+reserved allocator floor. The CLI returns exit code 1. It identifies the
+first identity finding, a changed allocator field, or both. A difference in
+schema metadata alone can stop release. This message does not establish
+record loss.
+
+Use the reported journal directory and distinguish the **recovery intent**
+from the **writer fence intent**. When the CLI established the fence it
+prints both IDs. Use the original fence intent for a takeover review.
+Review the observed state and complete native recovery before authorizing
+access. The operations log records the discrepancy, while the journal
+remains the authority for recovery and release.
+
+### Unknown commit outcome
+
 If a process dies or the commit acknowledgement is lost:
 
 1. Keep the durable intent and all reserved floors.
@@ -400,3 +449,37 @@ These are source-contract inputs, not claims about deployed binaries:
 
 Each service must still capture its actual installed package, source commit,
 config, physical database, and registry evidence before conversion.
+
+## Rehearsing a logical transfer from 16.13
+
+Use separate, disposable databases with the same schema name. Run the
+[application cases](../tools/aurora/qualification.py) only on dedicated
+fixtures. They create attributed objects for a primary tenant and exactly
+one additional authorized tenant, and expect a third tenant to be denied.
+The fresh case delivers one outbox event to an in-process receiver. Never
+point it at a shared queue. Run these cases explicitly, outside normal CI.
+
+```bash
+"$CANDIDATE_PYTHON" "$CASES" --case fresh --config "$FRESH_CONFIG"
+"$RELEASE_15_0_2_PYTHON" "$CASES" --case source --config "$SOURCE_CONFIG" > "$SOURCE_RESULT"
+```
+
+Pause writes, capture the 15.0.2 source inventory and make a native full
+backup. Retain the original scope, including the absolute config identity
+and operator and runtime role names. Follow the isolated restore procedure
+above with an explicit control database on the destination writer. Keep
+a quarantined database closed and retain its journal. After a successful
+restore and receipt-bound principal bind, run the last case.
+
+```bash
+"$CANDIDATE_PYTHON" "$CASES" --case restored --config "$RESTORED_CONFIG" \
+  --source-result "$SOURCE_RESULT"
+```
+
+When the source is 16.13 and the destination is 18.6, recovery compares
+validated, enforced, local column NOT NULL declarations through the column's
+nullability. PostgreSQL 18 also represents them as constraint rows with
+automatic dependencies. A lost constraint still fails comparison. Dependency
+labels can sort differently under different database collations. The verifier
+compares the complete entries including multiplicities, independent of order,
+without changing either receipt.

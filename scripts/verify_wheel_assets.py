@@ -41,8 +41,8 @@ def main() -> None:
             f"wheel version {version!r} does not match {args.expected_version!r}"
         )
     requirements = metadata.get_all("Requires-Dist") or []
-    if "meridian-euid==2.0.2" not in requirements:
-        raise SystemExit("wheel does not require exact meridian-euid==2.0.2")
+    if "meridian-euid==2.1.0" not in requirements:
+        raise SystemExit("wheel does not require exact meridian-euid==2.1.0")
 
     required = (
         "daylily_tapdb/advisory_locks.py",
@@ -113,7 +113,7 @@ def main() -> None:
     ]
     if surviving:
         raise SystemExit("wheel retains removed web assets: " + ", ".join(surviving))
-    print(f"verified {wheels[0].name}: version={version}, meridian-euid==2.0.2")
+    print(f"verified {wheels[0].name}: version={version}, meridian-euid==2.1.0")
 
 
 if __name__ == "__main__":

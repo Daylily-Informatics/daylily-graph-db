@@ -12,11 +12,15 @@ import json
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass
+from time import perf_counter
 from typing import Any
 
 from sqlalchemy import text
 from sqlalchemy.engine import Connection
 from sqlalchemy.exc import DBAPIError
+
+from daylily_tapdb.inventory_execution import DEFAULT_ROWS_PER_FETCH, current_execution
+from daylily_tapdb.timing import timed
 
 LEGACY_INVENTORY_VERSION = "tapdb-identity-inventory/v1"
 INVENTORY_VERSION = "tapdb-identity-inventory/v2"
@@ -392,6 +396,27 @@ class _TableRowEvidence:
         return self._fixed_bytes + len(canonical_json(row["identity"]).encode("utf-8"))
 
 
+def _prepare_table_rows(
+    inputs: list[tuple], primary_key: list[str], legacy: bool
+) -> Iterator[tuple[str, dict[str, Any], int]]:
+    """CPU-only preparation. The owner still decides duplication and receipt size."""
+    decimal_tokens = False
+
+    def decimal_token(token: str) -> _DecimalToken:
+        nonlocal decimal_tokens
+        decimal_tokens = True
+        return _DecimalToken(token)
+
+    decoder = json.JSONDecoder(parse_float=str if legacy else decimal_token)
+    evidence = _TableRowEvidence()
+    for (raw,) in inputs:
+        decimal_tokens = False
+        values = decoder.decode(raw)
+        row = evidence.encode(values, decimal_tokens=decimal_tokens)
+        key = evidence.primary_key_hash(primary_key) if primary_key else row["sha256"]
+        yield key, row, evidence.initial_row_bytes(row)
+
+
 def decode_identity_inventory(raw: str) -> dict[str, Any]:
     """Share adjacent repeated strings in archived rows without a value index.
 
@@ -628,7 +653,31 @@ def catalog_columns(connection: Connection, oid: int) -> list[dict[str, Any]]:
     ]
 
 
-def catalog_dependencies(connection: Connection, oid: int) -> list[dict[str, Any]]:
+# PostgreSQL 16 represents a column NOT NULL only through attnotnull.
+# 18 also creates a constraint and an automatic dependency on that column.
+# Use the old representation solely for a 16.13 restore into 18.6. Unvalidated,
+# inherited, non-enforced and NO INHERIT constraints must remain visible.
+_PG16_COLUMN_NOT_NULL = (
+    "c.contype='n' AND c.convalidated AND c.conenforced AND c.conislocal "
+    "AND c.coninhcount=0 AND NOT c.connoinherit AND cardinality(c.conkey)=1 "
+    "AND EXISTS (SELECT 1 FROM pg_attribute nn WHERE nn.attrelid=c.conrelid "
+    "AND nn.attnum=c.conkey[1] AND nn.attnotnull AND NOT nn.attisdropped)"
+)
+
+
+def catalog_dependencies(
+    connection: Connection, oid: int, *, pg16_columns: bool = False
+) -> list[dict[str, Any]]:
+    dependency_filter = ""
+    if pg16_columns:
+        dependency_filter = (
+            "AND NOT EXISTS (SELECT 1 FROM pg_constraint c "
+            "WHERE d.classid='pg_constraint'::regclass AND d.objid=c.oid "
+            "AND d.refclassid='pg_class'::regclass AND d.refobjid=c.conrelid "
+            "AND d.refobjsubid=c.conkey[1] AND d.deptype='a' AND "
+            + _PG16_COLUMN_NOT_NULL
+            + ") "
+        )
     return [
         dict(row)
         for row in connection.execute(
@@ -643,16 +692,22 @@ def catalog_dependencies(connection: Connection, oid: int) -> list[dict[str, Any
                 "FROM pg_depend d "
                 "LEFT JOIN pg_class depowner ON d.classid='pg_class'::regclass AND depowner.reltoastrelid=d.objid "
                 "LEFT JOIN pg_class refowner ON d.refclassid='pg_class'::regclass AND refowner.reltoastrelid=d.refobjid "
-                "WHERE (d.classid='pg_class'::regclass AND d.objid=:oid) "
-                "OR (d.refclassid='pg_class'::regclass AND d.refobjid=:oid) "
-                "ORDER BY kind,dependent,referenced"
+                "WHERE ((d.classid='pg_class'::regclass AND d.objid=:oid) "
+                "OR (d.refclassid='pg_class'::regclass AND d.refobjid=:oid)) "
+                + dependency_filter
+                + "ORDER BY kind,dependent,referenced"
             ),
             {"oid": oid},
         ).mappings()
     ]
 
 
-def _metadata(connection: Connection, table: Mapping[str, Any]) -> dict[str, Any]:
+def _metadata(
+    connection: Connection, table: Mapping[str, Any], *, pg16_columns: bool = False
+) -> dict[str, Any]:
+    constraint_filter = (
+        "AND NOT (" + _PG16_COLUMN_NOT_NULL + ") " if pg16_columns else ""
+    )
     oid = table["oid"]
     columns = catalog_columns(connection, oid)
     constraints = [
@@ -667,7 +722,7 @@ def _metadata(connection: Connection, table: Mapping[str, Any]) -> dict[str, Any
                 "JOIN pg_attribute a ON a.attrelid=c.confrelid AND a.attnum=k.num ORDER BY k.ord) AS referenced_columns "
                 "FROM pg_constraint c LEFT JOIN pg_class rc ON rc.oid=c.confrelid "
                 "LEFT JOIN pg_namespace rn ON rn.oid=rc.relnamespace "
-                "WHERE c.conrelid=:oid ORDER BY c.conname"
+                "WHERE c.conrelid=:oid " + constraint_filter + "ORDER BY c.conname"
             ),
             {"oid": oid},
         ).mappings()
@@ -722,7 +777,9 @@ def _metadata(connection: Connection, table: Mapping[str, Any]) -> dict[str, Any
                 {"oid": oid},
             ).mappings()
         ],
-        "dependencies": catalog_dependencies(connection, oid),
+        "dependencies": catalog_dependencies(
+            connection, oid, pg16_columns=pg16_columns
+        ),
         "primary_key": primary_key,
         "immutable_columns": sorted(immutable),
     }
@@ -735,6 +792,7 @@ def _capture_identity_inventory(
     target: Mapping[str, Any],
     limits: InventoryLimits | Mapping[str, Any] | None = None,
     progress: Callable[[str], None] | None = None,
+    pg16_columns: bool = False,
 ) -> dict[str, Any]:
     """Capture all physical table rows, identities, and catalog dependencies."""
     from daylily_tapdb import audit_inventory as audit
@@ -768,6 +826,15 @@ def _capture_identity_inventory(
     receipt_bytes = 0
     total_rows = 0
     largest_source_row_bytes = 0
+
+    def report_table(name: str, rows: int, source_bytes: int, started: float) -> None:
+        if progress is not None:
+            elapsed = perf_counter() - started
+            progress(
+                f"Captured {schema_name}.{name} rows={rows} source_bytes={source_bytes} "
+                f"table_s={elapsed:.3f} rows_per_s={rows / elapsed if elapsed else 0:.1f}"
+            )
+
     for table in catalog_tables(connection, schema_name):
         if table["kind"] == "f":
             raise IdentityInventoryError(
@@ -776,7 +843,8 @@ def _capture_identity_inventory(
         name = table["name"]
         if progress is not None:
             progress(f"Capturing identity inventory: {schema_name}.{name}")
-        entry = _metadata(connection, table)
+        started = perf_counter()
+        entry = _metadata(connection, table, pg16_columns=pg16_columns)
         if mode is not None and name == "audit_log":
             policy_roles = connection.execute(
                 text(
@@ -811,17 +879,40 @@ def _capture_identity_inventory(
                 content_sha256=summary["raw_sha256"],
             )
             tables[name] = entry
+            report_table(name, summary["row_count"], summary["source_bytes"], started)
             continue
         rows: dict[str, Any] = {}
+        source_bytes = 0
+        start_rows = total_rows
         evidence = _TableRowEvidence()
         statement = text(
             f"SELECT to_jsonb(t)::text FROM ONLY {quote_identifier(schema_name)}.{quote_identifier(name)} t"
         )
+        execution = current_execution()
+        fetch = execution.rows_per_fetch if execution else DEFAULT_ROWS_PER_FETCH
         cursor = connection.execute(
-            statement, execution_options={"stream_results": True, "yield_per": 256}
+            statement, execution_options={"stream_results": True, "yield_per": fetch}
+        )
+        from daylily_tapdb.timing import inventory_records
+
+        source = inventory_records(
+            cursor, fetch, parallel=bool(execution and execution.pool)
         )
         try:
-            for (raw,) in cursor:
+            records = (
+                execution.ordered(
+                    source,
+                    _prepare_table_rows,
+                    entry["primary_key"],
+                    legacy,
+                    limits=policy,
+                    processed_rows=total_rows,
+                )
+                if execution and execution.pool
+                else source
+            )
+            for record in records:
+                raw = record[0]
                 raw_bytes = len(raw) if raw.isascii() else len(raw.encode("utf-8"))
                 for limit_name, attempted in (
                     ("max_rows", total_rows + 1),
@@ -838,15 +929,19 @@ def _capture_identity_inventory(
                             attempted_value=attempted,
                         )
                 total_rows += 1
+                source_bytes += raw_bytes
                 largest_source_row_bytes = max(largest_source_row_bytes, raw_bytes)
-                decimal_tokens = False
-                values = decoder.decode(raw)
-                row = evidence.encode(values, decimal_tokens=decimal_tokens)
-                key = (
-                    evidence.primary_key_hash(entry["primary_key"])
-                    if entry["primary_key"]
-                    else row["sha256"]
-                )
+                if execution and execution.pool:
+                    key, row, encoded_bytes = record[1]
+                else:
+                    decimal_tokens = False
+                    values = decoder.decode(raw)
+                    row = evidence.encode(values, decimal_tokens=decimal_tokens)
+                    key = (
+                        evidence.primary_key_hash(entry["primary_key"])
+                        if entry["primary_key"]
+                        else row["sha256"]
+                    )
                 if key in rows:
                     if entry["primary_key"]:
                         raise IdentityInventoryError(
@@ -867,9 +962,9 @@ def _capture_identity_inventory(
                     receipt_bytes += extra
                     rows[key]["count"] = previous + 1
                     continue
-                attempted_bytes = (
-                    receipt_bytes + evidence.initial_row_bytes(row) + len(key)
-                )
+                if not (execution and execution.pool):
+                    encoded_bytes = evidence.initial_row_bytes(row)
+                attempted_bytes = receipt_bytes + encoded_bytes + len(key)
                 if attempted_bytes > policy.max_receipt_bytes:
                     raise InventoryLimitExceededError(
                         table=name,
@@ -886,10 +981,11 @@ def _capture_identity_inventory(
             cursor.close()
         entry.update(
             rows=rows,
-            row_count=sum(row["count"] for row in rows.values()),
+            row_count=total_rows - start_rows,
             content_sha256=_stream_hash(rows, (None,)),
         )
         tables[name] = entry
+        report_table(name, entry["row_count"], source_bytes, started)
     if mode is not None and "audit_log" not in tables:
         raise IdentityInventoryError("Explicit audit inventory requires audit_log")
     return seal_receipt(
@@ -916,6 +1012,7 @@ def _capture_identity_inventory(
     )
 
 
+@timed("migration.inventory")
 def capture_identity_inventory(
     connection: Connection,
     *,
@@ -923,8 +1020,9 @@ def capture_identity_inventory(
     target: Mapping[str, Any],
     limits: InventoryLimits | Mapping[str, Any] | None = None,
     progress: Callable[[str], None] | None = None,
+    restore_source_version: int | None = None,
 ) -> dict[str, Any]:
-    """Capture all physical tables in a stable read-only catalog context."""
+    """Capture physical tables, retaining the source catalog shape during restore."""
     with catalog_capture_context(connection, schema_name=schema_name):
         return _capture_identity_inventory(
             connection,
@@ -932,6 +1030,10 @@ def capture_identity_inventory(
             target=target,
             limits=limits,
             progress=progress,
+            pg16_columns=(
+                restore_source_version == 160013
+                and connection.dialect.server_version_info == (18, 6)
+            ),
         )
 
 
@@ -1120,6 +1222,13 @@ def _null_reference_changes(
     return contract["changes"]
 
 
+def _ordered_dependencies(table: Mapping[str, Any]) -> Mapping[str, Any]:
+    # pg_describe_object emits human-readable labels. For example, C and
+    # en_US sort "TOAST storage" and "sequence" differently. Compare the
+    # complete multiset without mutating the signed evidence or its row order.
+    return {**table, "dependencies": sorted(table["dependencies"], key=canonical_json)}
+
+
 def verify_identity_inventory(
     before: Mapping[str, Any],
     after: Mapping[str, Any],
@@ -1234,7 +1343,8 @@ def verify_identity_inventory(
         if name not in after["tables"]:
             violations.append(f"{name}:table_missing")
             continue
-        current = after["tables"][name]
+        original = _ordered_dependencies(original)
+        current = _ordered_dependencies(after["tables"][name])
         contract = declared.get(name, {})
         if mode is not None and name == "audit_log":
             if contract not in ({}, {"audit_contract": audit.TRANSFORMATION}):

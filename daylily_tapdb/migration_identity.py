@@ -7,7 +7,7 @@ import json
 import os
 import re
 import tempfile
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from datetime import date, datetime
 from decimal import Decimal
@@ -22,6 +22,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from daylily_tapdb.advisory_locks import derive_advisory_lock_key
 from daylily_tapdb.identity_inventory import is_lineage_endpoint_projection
 from daylily_tapdb.security_context import assert_operator_role
+from daylily_tapdb.timing import timed
 
 RECEIPT_VERSION = "tapdb-migration-receipt/v1"
 _TRACKING_TABLE = "_tapdb_migrations"
@@ -208,7 +209,57 @@ class MigrationPreflightError(RuntimeError):
 
 
 class MigrationReceiptMismatchError(MigrationPreflightError):
-    """Live migration evidence no longer matches the approved preflight."""
+    """Live migration evidence differs from its reviewed or applied state."""
+
+
+class CommittedMigrationMismatchError(MigrationReceiptMismatchError):
+    """The migration committed, but the recovery journal must remain pending."""
+
+
+def _identity_difference(
+    violations: list[str], expected: Mapping[str, Any], observed: Mapping[str, Any]
+) -> str:
+    """Describe one verifier finding without disclosing row keys or values."""
+    first = violations[0]
+    subject, _, reason = first.rpartition(":")
+    detail = reason.replace("_", " ")
+    if subject:
+        # Row errors include a private key digest between table and column.
+        # Render ordinary SQL names only. Never print the raw violation.
+        parts = subject.split(":")
+        name = parts[0]
+        if re.fullmatch(r"[a-zA-Z_][a-zA-Z_0-9$]*", name):
+            column = ""
+            if (
+                reason == "value_changed"
+                and len(parts) == 3
+                and re.fullmatch(r"[a-zA-Z_][a-zA-Z_0-9$]*", parts[2])
+            ):
+                column = "." + parts[2]
+            detail = f"{name}{column} {detail}"
+        if reason == "undeclared_schema_change" and subject in expected["tables"]:
+            name = subject
+            before = expected["tables"][name]
+            after = observed["tables"][name]
+            fields = [
+                key
+                for key in (
+                    "kind",
+                    "owner",
+                    "rls_enabled",
+                    "rls_forced",
+                    "columns",
+                    "constraints",
+                    "indexes",
+                    "triggers",
+                    "policies",
+                    "dependencies",
+                )
+                if before[key] != after[key]
+            ]
+            detail += " (" + ", ".join(fields) + ")"
+    count = len(violations)
+    return f"identity mismatch in {detail} ({count} finding{'s' if count != 1 else ''})"
 
 
 @dataclass(frozen=True)
@@ -240,12 +291,45 @@ def _canonical_json(value: Any) -> str:
     )
 
 
+def _receipt_parts(value: Any, encoder: json.JSONEncoder) -> Iterator[str]:
+    """Stream canonical JSON, using the accelerated encoder one evidence row at a time."""
+    if not isinstance(value, dict) or not all(isinstance(k, str) for k in value):
+        yield from encoder.iterencode(value)
+        return
+    yield "{"
+    for index, key in enumerate(sorted(value)):
+        yield ("," if index else "") + encoder.encode(key) + ":"
+        child = value[key]
+        # The transformation view stores a list. The physical inventory stores
+        # a map by key hash. Neither collection fits in a single JSON buffer.
+        if key == "rows" and isinstance(child, list):
+            yield "["
+            for i, row in enumerate(child):
+                if i:
+                    yield ","
+                yield encoder.encode(row)
+            yield "]"
+        elif (
+            key == "rows"
+            and isinstance(child, dict)
+            and all(isinstance(k, str) for k in child)
+        ):
+            yield "{"
+            for i, row_key in enumerate(sorted(child)):
+                yield ("," if i else "") + encoder.encode(row_key) + ":"
+                yield encoder.encode(child[row_key])
+            yield "}"
+        else:
+            yield from _receipt_parts(child, encoder)
+    yield "}"
+
+
 def _sha256(value: Any) -> str:
     digest = hashlib.sha256()
     encoder = json.JSONEncoder(
         default=_jsonable, sort_keys=True, separators=(",", ":"), ensure_ascii=False
     )
-    for chunk in encoder.iterencode(value):
+    for chunk in _receipt_parts(value, encoder):
         digest.update(chunk.encode("utf-8"))
     return digest.hexdigest()
 
@@ -452,9 +536,11 @@ def _apply_operator_context(connection: Connection, target: Mapping[str, Any]) -
         ) from exc
 
 
+@timed("migration.adapt")
 def _migration_tables(identity: Mapping[str, Any]) -> dict[str, Any]:
     """Adapt shared evidence for the existing exact transformation validators."""
     tables: dict[str, Any] = {}
+    active_hash, deleted_hash = _sha256(False), _sha256(True)
     for name, table in identity["tables"].items():
         if "audit_digest" in table:
             from daylily_tapdb.audit_inventory import validate_summary
@@ -468,9 +554,15 @@ def _migration_tables(identity: Mapping[str, Any]) -> dict[str, Any]:
                 "audit_digest": table["audit_digest"],
             }
             continue
+        active_count = deleted_count = 0
         rows = []
         for key, row in table["rows"].items():
             values = row.get("identity", {})
+            deleted = row["columns"].get("is_deleted")
+            if deleted == active_hash:
+                active_count += row["count"]
+            elif deleted == deleted_hash:
+                deleted_count += row["count"]
             rows.append(
                 {
                     "key": [values[column] for column in table["primary_key"]]
@@ -489,16 +581,8 @@ def _migration_tables(identity: Mapping[str, Any]) -> dict[str, Any]:
             "row_count": table["row_count"],
             "rows": rows,
             "immutable_columns": table["immutable_columns"],
-            "active_count": sum(
-                row["count"]
-                for row in rows
-                if row["column_sha256"].get("is_deleted") == _sha256(False)
-            ),
-            "soft_deleted_count": sum(
-                row["count"]
-                for row in rows
-                if row["column_sha256"].get("is_deleted") == _sha256(True)
-            ),
+            "active_count": active_count,
+            "soft_deleted_count": deleted_count,
         }
     return tables
 
@@ -527,6 +611,11 @@ def _validate_scope_and_sequences(
     if validate_generators:
         if not verify_sequence_floors(snapshot["sequence_inventory"], floors=[])["ok"]:
             raise MigrationPreflightError("generators are behind assigned identities")
+
+
+def _plan_sequence_refresh(target: Mapping[str, Any]) -> bool:
+    """Aurora can reconstruct a sequence page at its WAL lookahead position."""
+    return target.get("engine_type") == "aurora"
 
 
 def build_migration_preflight(
@@ -612,8 +701,15 @@ def build_migration_preflight(
         validate_pending(pending)
     if progress is not None:
         progress("Capturing allocator inventory and retained recovery floors")
+    prelogged: list[dict[str, Any]] = []
+    capture_lookahead = (
+        _reviewed_recovery is None and bool(pending) and _plan_sequence_refresh(target)
+    )
     sequence_inventory = capture_sequence_inventory(
-        connection, schema_name=schema_name, target=target
+        connection,
+        schema_name=schema_name,
+        target=target,
+        prelogged=prelogged if capture_lookahead else None,
     )
     from daylily_tapdb.backup.recovery import (
         inventory_floors,
@@ -653,6 +749,7 @@ def build_migration_preflight(
         require_retained_definitions(sequence_inventory, retained["inventories"])
         allocator_recovery = {
             "receipts_dir": str(receipts_dir) if receipts_dir is not None else None,
+            **({"sequence_refresh": prelogged} if prelogged else {}),
             "state_sha256": _sha256(retained),
             "state": retained,
             "plan": build_sequence_advance_plan(
@@ -804,6 +901,7 @@ def _verify_legacy_outbox_message_uid_transition(
         )
 
 
+@timed("migration.compare")
 def _verify_preservation(
     preflight: Mapping[str, Any],
     postflight: Mapping[str, Any],
@@ -830,6 +928,13 @@ def _verify_preservation(
         transformations=transformation_markers,
     )
     contracts_by_column = {contract.column: contract for contract in contracts.values()}
+    null_hash = _sha256(None)
+    blank_hashes = {null_hash, _sha256("")}
+    replacements = {
+        name: _sha256(contract.replacement)
+        for name, contract in contracts_by_column.items()
+        if contract.kind == "null-or-empty-to-literal"
+    }
     # A STORED projection is defined by PostgreSQL's catalog expression and
     # the original source fields. The latter are compared for every row below.
     for projection in contracts.values():
@@ -875,9 +980,15 @@ def _verify_preservation(
             continue
         before_rows = {_canonical_json(row["key"]): row for row in before["rows"]}
         after_rows = {_canonical_json(row["key"]): row for row in after["rows"]}
-        if table_name not in allowed_new_rows and set(before_rows) != set(after_rows):
+        if (
+            table_name not in allowed_new_rows
+            and before_rows.keys() != after_rows.keys()
+        ):
             raise MigrationReceiptMismatchError(f"row keys changed in {table_name}")
-        if not set(before_rows).issubset(after_rows):
+        if (
+            table_name in allowed_new_rows
+            and not before_rows.keys() <= after_rows.keys()
+        ):
             raise MigrationReceiptMismatchError(
                 f"pre-existing rows disappeared from {table_name}"
             )
@@ -889,8 +1000,8 @@ def _verify_preservation(
                 contract = contracts_by_column.get(qualified_column)
                 if contract is not None:
                     if contract.kind == "null-or-empty-to-literal":
-                        if old_value in {_sha256(None), _sha256("")}:
-                            if new_value == _sha256(contract.replacement):
+                        if old_value in blank_hashes:
+                            if new_value == replacements[qualified_column]:
                                 continue
                             raise MigrationReceiptMismatchError(
                                 f"invalid declared transformation in {table_name} "
@@ -929,7 +1040,7 @@ def _verify_preservation(
                     )
                     continue
                 if qualified_column in immutable_columns:
-                    if new_value == _sha256(None):
+                    if new_value == null_hash:
                         continue
                     raise MigrationReceiptMismatchError(
                         f"new immutable column {qualified_column} must remain NULL "
@@ -938,10 +1049,10 @@ def _verify_preservation(
                 if (
                     contract is not None
                     and contract.kind == "null-or-empty-to-literal"
-                    and new_value == _sha256(contract.replacement)
+                    and new_value == replacements[qualified_column]
                 ):
                     continue
-                if new_value != _sha256(None):
+                if new_value != null_hash:
                     raise MigrationReceiptMismatchError(
                         f"newly added column {qualified_column} was populated on "
                         f"pre-existing row {old_row['key']} without its exact "
@@ -1319,7 +1430,7 @@ def apply_migration_preflight(
     from daylily_tapdb.backup.receipts import SURFACE_CLI, Actor
     from daylily_tapdb.backup.recovery import begin_recovery, observe_recovery
     from daylily_tapdb.identity_inventory import catalog_tables
-    from daylily_tapdb.sequences import validate_writer_fence
+    from daylily_tapdb.sequences import sequence_difference, validate_writer_fence
 
     if writer_fence is None or receipts_dir is None:
         raise MigrationPreflightError(
@@ -1349,6 +1460,21 @@ def apply_migration_preflight(
         progress=progress,
     )
     if _receipt_comparable(current) != _receipt_comparable(preflight):
+        if current["sequence_inventory"] != preflight["sequence_inventory"]:
+            detail = sequence_difference(
+                preflight["sequence_inventory"], current["sequence_inventory"]
+            )
+            raise MigrationReceiptMismatchError(
+                f"live target no longer matches the preflight receipt ({detail}). "
+                "No migration SQL ran. Review allocator activity and capture a new preflight."
+            )
+        if current["allocator_recovery"].get("sequence_refresh") != preflight[
+            "allocator_recovery"
+        ].get("sequence_refresh"):
+            raise MigrationReceiptMismatchError(
+                "Sequence WAL lookahead changed. No migration SQL ran. "
+                "Review allocator activity and capture a new preflight."
+            )
         raise MigrationReceiptMismatchError(
             "live target no longer matches the preflight receipt"
         )
@@ -1365,6 +1491,7 @@ def apply_migration_preflight(
             {"envelope": attribution.to_json()},
         )
 
+    refresh = current["allocator_recovery"].get("sequence_refresh", [])
     recovery_intent = begin_recovery(
         receipts_dir,
         target=preflight["target"],
@@ -1372,6 +1499,7 @@ def apply_migration_preflight(
         evidence={
             "purpose": "fenced_migration",
             "preflight_sha256": preflight["evidence_sha256"],
+            **({"sequence_refresh": refresh} if refresh else {}),
         },
         actor=Actor(surface=SURFACE_CLI, username="migration:tapdb"),
         recovery_family=preflight.get("recovery_family"),
@@ -1389,6 +1517,20 @@ def apply_migration_preflight(
 
     sequence_result: dict[str, Any] | None = None
     try:
+        # PostgreSQL 16/18 init_params rewrites the sequence transactionally
+        # and clears log_cnt even when CACHE is unchanged. Use its live tuple,
+        # never a copied last_value. The normal interim and postcommit checks
+        # still reject every unreviewed position change, including a single ID.
+        if refresh and progress is not None:
+            progress(
+                f"Persisting {len(refresh)} sequence positions with unchanged cache sizes"
+            )
+        for item in refresh:
+            qualified = (
+                f"{_quote_identifier(schema_name)}.{_quote_identifier(item['name'])}"
+            )
+            statement = f"ALTER SEQUENCE {qualified} CACHE {item['cache_size']}"
+            connection.exec_driver_sql(statement.replace("%", "%%"))
         asset_by_name = {
             item["filename"]: item
             for item in _migration_assets(migrations_dir, pre_adoption=pre_adoption)
@@ -1499,6 +1641,7 @@ def finalize_migration_recovery(
     *,
     receipts_dir: Path,
     writer_fence: Mapping[str, Any],
+    progress: Callable[[str], None] | None = None,
 ) -> dict[str, Any]:
     """Observe a separately committed migration and terminalize its intent.
 
@@ -1515,6 +1658,7 @@ def finalize_migration_recovery(
     from daylily_tapdb.sequences import (
         capture_sequence_inventory,
         record_sequence_advance_outcome,
+        sequence_difference,
         validate_writer_fence,
     )
 
@@ -1535,13 +1679,27 @@ def finalize_migration_recovery(
         target=with_inventory_limits(
             target, payload["postflight"]["identity_inventory"]
         ),
+        progress=progress,
     )
-    verified = verify_identity_inventory(
-        payload["postflight"]["identity_inventory"], identity
-    )
-    if not verified["ok"] or observed != payload["postflight"]["sequence_inventory"]:
-        raise MigrationReceiptMismatchError(
-            "post-commit migration evidence differs from apply outcome"
+    if progress is not None:
+        progress("Comparing committed identity and allocator state")
+    expected_identity = payload["postflight"]["identity_inventory"]
+    expected_sequences = payload["postflight"]["sequence_inventory"]
+    verified = verify_identity_inventory(expected_identity, identity)
+    differences = []
+    if not verified["ok"]:
+        differences.append(
+            _identity_difference(verified["violations"], expected_identity, identity)
+        )
+    if observed != expected_sequences:
+        differences.append(sequence_difference(expected_sequences, observed))
+    if differences:
+        raise CommittedMigrationMismatchError(
+            "Migration committed. Recovery pending. Do not rerun --apply. "
+            + ". ".join(differences)
+            + ". Keep the writer fence in place. Review the original recovery journal "
+            + f"{receipts_dir} (recovery intent {payload['recovery_intent']['intent_receipt_id']}) "
+            + "before restoring access."
         )
     allocator_result = record_sequence_advance_outcome(
         payload["sequence_result"],
@@ -1615,6 +1773,7 @@ def finalize_migration_abort(
     }
 
 
+@timed("migration.write_receipt")
 def write_json_receipt(path: Path, receipt: Mapping[str, Any]) -> None:
     """Atomically publish one immutable deterministic receipt without overwrite."""
     if not path.is_absolute():

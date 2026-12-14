@@ -1,5 +1,10 @@
 # Reserved-domain authorization
 
+A [historical copy](tapdb-16-release-notes.md) preserves the archived owner
+and identifiers without a claim or permission to allocate. Only the two
+explicit restore commands can resolve that operator context. A writable
+migration requires valid destination authority and a fenced source.
+
 TapDB reads explicit Meridian authorization from the canonical v4 config's
 `meta.governance_authorization` object. This is separate from
 `meta.owner_repo_name`, which identifies the repository that owns prefix claims.

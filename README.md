@@ -36,20 +36,42 @@ actor, scope and revision that created it.
 | Prepare a database change | Explicit operator credentials, receipts and rehearsed recovery | [Operations](docs/operator-migrations.md) |
 
 **First visit** · [Install](#install) → [Run the example](#quick-start) → [Design a template](docs/template-authoring.md)  
-**Existing service** · [Breaking changes](docs/tapdb-15-release-notes.md) → [Migration](docs/upgrading-to-15.md) → [Service acceptance](docs/service-readiness.md)
+**Existing service** · [Upgrade to 17](docs/tapdb-17-release-notes.md) → [Migration](docs/upgrading-to-15.md) → [Service acceptance](docs/service-readiness.md)
 
-## TapDB 15.0.2
+## TapDB 17.0.0
 
-The mounted editor and template API now report HTTP 403 when PostgreSQL
-denies a global template write. This patch also exercises authenticated graph
-reads and compact recovery evidence on PostgreSQL 16.13. No schema or issuer
-change is required from 15.0.x. See the [patch notes](docs/tapdb-15.0.2-release-notes.md)
-and the [opt-in benchmark kit](tools/db_loadtest/README.md).
+**Check future EUIDs before upgrading.** A package or schema upgrade preserves
+the selected issuer. Profile 1 still issues three-hyphen keys, including in
+canonical mode. Profile 2 issues Meridian 2.0.0 keys with two hyphens. See
+[format decisions and consent](docs/identity-and-scoping.md#review-an-euid-format-change)
+before changing a writer. The installed-wheel test exercises both v2 issuance
+and historical reads on PostgreSQL 18.6.
+
+**Does your service actually need a migration?** Start with a
+[typed compatibility decision](docs/typed-migrations.md). Compatible services
+can skip apply. A reviewed nullable-column addition can skip full migration
+verification inventories. Allocator protection and the recovery journal still apply.
+
+| Task | TapDB 17 interface |
+| --- | --- |
+| Read a recent interval and keep stable page boundaries | [QueryWindow and audit pages](docs/query-windows.md) |
+| Find where time goes in a request | [Scoped timing and request groups](docs/debug-timing.md) |
+| Reduce search hydration and repeated graph work | [Search projections, graph traversal and optional trigram index](docs/search-and-graph.md) |
+| Create typed objects and their links in one transaction | [Batch creation](docs/bulk-creation.md) |
+| Allocate independent readers or tune a PostgreSQL session | [Runtime configuration](docs/runtime-and-cli.md) |
+
+Read [the 17.0.0 upgrade guide](docs/tapdb-17-release-notes.md) before changing a pin.
+TapDB 17 targets PostgreSQL 18.6 and Aurora PostgreSQL 18.6.2. Moving from
+15.x on PostgreSQL 16.13 requires a separate [engine and data migration](docs/tapdb-16-release-notes.md).
+Existing 16.x users keep the same server targets. The
+[community migration observer](docs/community-migration-observer.md) supports
+private Compose deployments. The [benchmark kit](tools/db_loadtest/README.md)
+runs only when invoked.
 
 Moving from 14.x? Read [Upgrading to TapDB 15](docs/upgrading-to-15.md).
 Version 15 separates Meridian issuance policy from database ownership
 and tenant access. Read exact stored keys under their original declarations.
-TapDB pins `meridian-euid==2.0.2` with wire specification `2.0.0`.
+TapDB pins `meridian-euid==2.1.0` with wire specification `2.0.0`.
 Existing allocation profiles remain explicit. Installing the package never
 activates a new issuer or migrates a database.
 
@@ -129,16 +151,16 @@ but never becomes the relationship authority.
 Use Python 3.12 or newer. The base distribution includes the database CLI.
 
 ```bash
-python -m pip install "daylily-tapdb==15.0.2"
+python -m pip install "daylily-tapdb==17.0.0"
 tapdb --help
 ```
 
 | Optional capability | Package selector |
 | --- | --- |
-| Cognito management without the GUI | `daylily-tapdb[cli]==15.0.2` |
-| Reusable FastAPI routes | `daylily-tapdb[api]==15.0.2` |
-| Standalone or embedded console | `daylily-tapdb[gui]==15.0.2` |
-| Aurora management with web support | `daylily-tapdb[aurora,gui]==15.0.2` |
+| Cognito management without the GUI | `daylily-tapdb[cli]==17.0.0` |
+| Reusable FastAPI routes | `daylily-tapdb[api]==17.0.0` |
+| Standalone or embedded console | `daylily-tapdb[gui]==17.0.0` |
+| Aurora management with web support | `daylily-tapdb[aurora,gui]==17.0.0` |
 
 Use a distinct config for each database and credential policy. The
 [operator guide](docs/operator-migrations.md) covers schema changes and
@@ -148,7 +170,7 @@ role assignments and historical profiles.
 ## Quick start
 
 **Runnable from a source checkout.** Use a disposable local target and
-PostgreSQL 16.13 tools on `PATH`. The example creates its own registries,
+PostgreSQL 18.6 tools on `PATH`. The example creates its own registries,
 schema, operator and runtime roles. It uses a historical canonical profile
 for the local example only. Start in a fresh shell at the checkout root.
 Choose free ports and a new working directory.
@@ -182,8 +204,8 @@ selected config. Never run the example bootstrap on a service database.
 The Python snippets below illustrate host integration. Supply the service’s
 own actor, config, identity keys and authenticated request handlers.
 
-Meridian 2.0.2 references the public
-[registry release 0.3.0](https://github.com/lsmc-bio/meridian-registry/releases/tag/0.3.0).
+Meridian 2.1.0 references the public
+[registry release 0.3.2](https://github.com/lsmc-bio/meridian-registry/releases/tag/0.3.2).
 It describes allocation policy. A public site entry alone cannot authorize an
 application. Use the approved local snapshots and holder-granted assignments
 documented in the [upgrade guide](docs/upgrading-to-15.md).
@@ -250,11 +272,15 @@ seeding.
 
 ## Python API
 
-Create one engine per configured target and credential policy. Supply the
+Keep each runtime connection bound to one target and credential policy. Supply the
 approved issuance profile and the authenticated invocation's attribution.
 Keep the current tenant and any additional tenant grants explicit. The caller
 owns the transaction. Natural identity claims are atomic and distinguish a
 new object from an idempotent replay.
+
+This local PostgreSQL example uses the service's runtime URL, its resolved
+`cfg` from `get_db_config` and an authenticated `actor`. Put application startup
+under `if __name__ == "__main__":` when using spawned readers.
 
 ```python
 from daylily_tapdb import (
@@ -263,14 +289,18 @@ from daylily_tapdb import (
     TAPDBConnection,
     TemplateManager,
 )
+from daylily_tapdb.performance import runtime_options
+from daylily_tapdb.services.object_operations import ObjectSelector, get_object
 
 connection = TAPDBConnection(
-    db_url=runtime_url, engine_type=cfg["engine_type"],
+    db_url=runtime_url, db_user=cfg["user"], engine_type=cfg["engine_type"],
     app_username=actor.actor_subject, attribution=actor,
     domain_code=cfg["domain_code"], owner_repo_name=cfg["owner_repo_name"],
     config_identity=cfg["config_path"], schema_name=cfg["schema_name"],
     issuance_profile=cfg["issuance_profile"], tenant_id=cfg["tenant_id"],
+    additional_tenant_ids=tuple(cfg["additional_tenant_ids"]),
     allow_global_rows=cfg["allow_global_claims"],
+    pool_size=8, max_overflow=0, **runtime_options(cfg),
 )
 domain_code = cfg["domain_code"]
 manager = TemplateManager()
@@ -287,9 +317,24 @@ with connection.session_scope(commit=True) as session:
         command_evidence={"source": "consumer"},
     )
     persisted_euid = claim.instance.euid
+    selector = ObjectSelector(record_type="instance", euid=persisted_euid)
+    current = get_object(session, selector)
+
+# The write has committed. This read opens a separate transaction.
+committed = connection.read_object(selector)
 ```
 
-Any replay of the same identity key returns `EXISTING` and the stored winner;
+Use `get_object(session, selector)` when a read depends on pending writes or
+the caller's snapshot. Use `connection.read_object(selector)` for independent
+reads of committed data. Both return plain payloads. A later commit can
+change what the second read sees. Close the connection at service shutdown.
+
+Independent reads size themselves automatically unless you supply an
+`ExecutionConfig`. The caller shares the connection pool with any child
+processes. See [pool sizing and transaction tuning](docs/runtime-and-cli.md#runtime-read-settings)
+and [the opt-in comparison](docs/runtime-and-cli.md#compare-independent-reads).
+
+Any replay of the same identity key returns `EXISTING` and the stored winner.
 TapDB does not compare consumer payload fingerprints. A race-safe consumer first claims or reads the committed stored winner, then compares its
 client-owned fingerprint and returns its own divergent-payload `409` without
 creating a second receipt. The claim API requires an already-active transaction
@@ -455,11 +500,15 @@ python -m build
 ```
 
 [Release CI](.github/workflows/ci.yml) runs the complete suite on
-**PostgreSQL 16.13** with local documentation examples and branch coverage.
-The server image and the temporary fixture clusters use that same version.
-TapDB also defaults new Aurora clusters to 16.13. Existing databases are
-unchanged. TapDB 15.0.2 has no live Aurora PostgreSQL 16.13 qualification.
-Isolated acceptance for that backend is deferred to TapDB 16.0.0.
+**PostgreSQL 18.6** with local documentation examples and branch coverage.
+The service and disposable fixtures use that same version. This branch targets
+**Aurora PostgreSQL 18.6.2** separately. RDS identifies the compatible engine
+as `18.6`. The writer must report `18.6.2` during protected operations.
+A community suite result alone cannot establish Aurora acceptance.
+
+The published 15.0.2 release was tested on PostgreSQL 16.13. Use that
+version as the source of the [migration rehearsal](docs/service-readiness.md).
+Installing the library does not upgrade an existing database.
 
 Release checks include Ruff, mypy, Bandit, detect-secrets, package metadata,
 schema and migration assets, and installed core and GUI wheels.

@@ -1,5 +1,64 @@
 # Reproduce a capacity curve
 
+For a size sweep, use the [growth driver](growth.sh) with a dedicated
+seeded target and private state from [setup](SETUP.md). It writes permanent
+synthetic objects, twice as many lineage links, and native audit history.
+The largest run can take weeks and incur significant storage and I/O charges.
+It never runs in CI. Set the following variables explicitly in the kit shell.
+
+```bash
+export TARGET_CONFIG ENVIRONMENT PRIVATE_STATE RESULTS REVISION SCHEMA_REVISION KIT_REVISION
+export POPULATION_WORKERS=8 STUDY_LABEL=growth
+# For a tagged client also export RELEASE_RECORD with its absolute release JSON path.
+bash growth.sh populate 10000 100000000
+```
+
+Use `measure` instead of `populate` only when the first requested tier is
+already complete. The last argument selects the last tier. Both endpoints
+must be powers of ten from 10,000 through 100,000,000. Each completed tier
+records typed reads, exact search, the original eight-child graph at depth
+32, and rare-text search in separate processes. Each uses 16 clients,
+16 pool slots, offset 765, 60 seconds of warm-up and 300 seconds measured.
+Compare each workload to its own baseline and retain partial responses and
+errors. A failure stops the driver. Preserve a pending dataset for recovery.
+Do not replay an interrupted load.
+
+### Compare checkpoints offline
+
+Use the aggregate files from one study. Keep private dataset indexes and
+connection settings out of the report. Choose a new destination for each
+snapshot. A completed baseline supports a partial report during growth.
+
+```bash
+python -m tapdb_benchmark growth --inputs "$RESULTS"/"$STUDY_LABEL"-*.json \
+  --dest "$GROWTH_REPORT" --title "TapDB read performance by object count"
+```
+
+Open the generated `index.html`. Each row links to its recorded host,
+database, client and build configuration. The report also writes
+`growth.csv` for plots and `growth.json` for the measured brackets. Use
+separate reports for different hardware, concurrency or software revisions.
+
+The kit records `selector_index` for measured runs. Use the same mapped
+index from the first tier onward. Older growth runs that switched from a
+list at 10,000 to mapped access at 100,000 include that change in the
+end-to-end result. Keep their original records and qualify any inference
+about the database at that step.
+
+* Compare useful operations per second against the same workload at 10,000
+  objects. Flag an early warning when both measured halves fall at least
+  20% below that reference. This is a descriptive convention, not a service SLA.
+* Use the existing latency and capacity rules below, substituting object
+  count for offered rate. The latency rule needs a repeat at the next size.
+  At the final tier inspect the raw p95 even when confirmation is unavailable.
+* Keep partial graphs, failed calls and missing latency visible. A graph
+  uses the same hub across tiers. This isolates database growth from changes
+  in neighborhood size. These are fixed-concurrency library reads. They
+  cannot establish application capacity, maximum writer load or an exact
+  object limit between two measured sizes.
+
+## Historical study
+
 Use the [installation and shell function](README.md) and [native setup](SETUP.md). Each operator brings a private configuration with assigned registry inputs. Keep the client, schema, tenant policy, seed shape, worker placement and sampling mode fixed across comparable points. Run on a dedicated backend. Use a fresh target for each independent write or recovery condition. Repeat read-only measurements on a known dataset if that matches the question.
 
 ## Reference experiment
@@ -12,7 +71,7 @@ Use the [installation and shell function](README.md) and [native setup](SETUP.md
 | Full timed series | W-1 typed resolution at D-2. The earlier driver ran [b8c2887](https://github.com/Daylily-Informatics/daylily-tapdb/commit/b8c28874833aca84813ba1c0e66b35ea6c409b55). The portable pool comparison used [21c740a](https://github.com/Daylily-Informatics/daylily-tapdb/commit/21c740afc18f9714c6641bd4893a58f3d9f1974a). |
 | Timing | 60 seconds warm-up, 300 seconds measured per point. The hold measured 2,700 seconds after warm-up. Offset 765 except where specified. |
 | Other workloads | Short probes, focused sweeps and diagnostics on different snapshots. Duration, size and revision are recorded per observation. Only compare matched cases. |
-| Historical sources | Baseline 14.2.9 used Meridian 1.0.1. The earlier development series used Meridian 2.0.1. This kit uses TapDB 15.0.2 and Meridian 2.0.2. Report new runs separately. Do not apply the setup commands to a 14.x database. |
+| Historical sources | Baseline 14.2.9 used Meridian 1.0.1. The earlier development series used Meridian 2.0.1. The Virginia control used TapDB 16.0.0. This kit uses TapDB 17.0.0 and Meridian 2.1.0. Report new runs separately. Do not apply the setup commands to a 14.x database. |
 
 A rerun reproduces the workload and measurement method. It cannot replay historical operating-system scheduling, cache contents or unrelated host traffic. The portable runner compresses events during the closed-client run. The earlier fixed-client measurements compressed them after each step. The portable population path uses one writer. Treat the local numbers as reference observations.
 

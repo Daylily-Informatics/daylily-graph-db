@@ -6,7 +6,7 @@ standalone or be mounted by a host; both forms contain the same features.
 ## Install
 
 ~~~bash
-python -m pip install "daylily-tapdb[gui]==15.0.2"
+python -m pip install "daylily-tapdb[gui]==17.0.0"
 ~~~
 
 The `gui` extra includes FastAPI, Uvicorn, Jinja, form/session support,

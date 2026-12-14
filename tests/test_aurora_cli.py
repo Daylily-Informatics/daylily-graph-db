@@ -7,14 +7,11 @@ import re
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
+import pytest
 import yaml
 from typer.testing import CliRunner
 
 from daylily_tapdb.cli import build_app
-from daylily_tapdb.cli.aurora import (
-    _DEFAULT_PRIVATE_INGRESS_CIDR,
-    _resolve_ingress_cidr,
-)
 
 runner = CliRunner()
 
@@ -54,18 +51,21 @@ def _write_config(path: Path) -> Path:
         f"  domain_registry_path: {domain_registry}\n"
         f"  prefix_ownership_registry_path: {prefix_registry}\n"
         "target:\n"
-        "  engine_type: local\n"
-        "  host: localhost\n"
-        "  port: '5432'\n"
+        "  engine_type: aurora\n"
+        "  region: us-east-1\n"
+        "  aws_profile: test\n"
+        "  stack_name: tapdb-dev\n"
+        "  operator: {user: tapdb_operator, iam_auth: false}\n"
         "  ui_port: '8911'\n"
         "  domain_code: Z\n"
-        "  user: tapdb_admin\n"
+        "  user: tapdb_runtime\n"
         "  password: ''\n"
         "  database: tapdb_dev\n"
         "  schema_name: tapdb_testdb\n"
         "  cluster_identifier: dev\n"
         "  iam_auth: 'true'\n"
-        "  ssl: 'true'\n"
+        "  ssl: verify-full\n"
+        "  sslrootcert: /etc/tapdb/ca.pem\n"
         "safety:\n"
         "  safety_tier: shared\n"
         "  destructive_operations: blocked\n",
@@ -84,16 +84,16 @@ def _mock_stack_manager():
     mgr = MagicMock()
     mgr.create_stack.return_value = {
         "stack_name": "tapdb-dev",
-        "stack_id": "arn:aws:cloudformation:us-west-2:123:stack/tapdb-dev/abc",
+        "stack_id": "arn:aws:cloudformation:us-east-1:123:stack/tapdb-dev/abc",
         "outputs": {
-            "ClusterEndpoint": "tapdb-dev.cluster-xyz.us-west-2.rds.amazonaws.com",
+            "ClusterEndpoint": "tapdb-dev.cluster-xyz.us-east-1.rds.amazonaws.com",
             "ClusterPort": "5432",
-            "SecretArn": "arn:aws:secretsmanager:us-west-2:123:secret:tapdb-dev",
+            "SecretArn": "arn:aws:secretsmanager:us-east-1:123:secret:tapdb-dev",
         },
     }
     mgr.initiate_create_stack.return_value = {
         "stack_name": "tapdb-dev",
-        "stack_id": "arn:aws:cloudformation:us-west-2:123:stack/tapdb-dev/abc",
+        "stack_id": "arn:aws:cloudformation:us-east-1:123:stack/tapdb-dev/abc",
         "vpc_id": "vpc-abc123",
     }
     mgr.delete_stack.return_value = {
@@ -104,7 +104,7 @@ def _mock_stack_manager():
         "stack_name": "tapdb-dev",
         "status": "CREATE_COMPLETE",
         "outputs": {
-            "ClusterEndpoint": "tapdb-dev.cluster-xyz.us-west-2.rds.amazonaws.com",
+            "ClusterEndpoint": "tapdb-dev.cluster-xyz.us-east-1.rds.amazonaws.com",
             "ClusterPort": "5432",
         },
     }
@@ -112,9 +112,9 @@ def _mock_stack_manager():
         "tapdb-dev": {
             "status": "CREATE_COMPLETE",
             "outputs": {
-                "ClusterEndpoint": "tapdb-dev.cluster-xyz.us-west-2.rds.amazonaws.com",
+                "ClusterEndpoint": "tapdb-dev.cluster-xyz.us-east-1.rds.amazonaws.com",
             },
-            "tags": {"lsmc-cost-center": "global", "lsmc-project": "tapdb-us-west-2"},
+            "tags": {"lsmc-cost-center": "global", "lsmc-project": "tapdb-us-east-1"},
         },
     }
     return mgr
@@ -132,72 +132,145 @@ def test_aurora_help(app=None):
     assert "list" in out
 
 
-def test_resolve_ingress_cidr_modes():
-    assert (
-        _resolve_ingress_cidr("1.2.3.4/32", True, public_ip_resolver=lambda: "5.6.7.8")
-        == "1.2.3.4/32"
-    )
-    assert (
-        _resolve_ingress_cidr(None, True, public_ip_resolver=lambda: "24.7.124.62")
-        == "24.7.124.62/32"
-    )
-    assert (
-        _resolve_ingress_cidr(None, False, public_ip_resolver=lambda: "24.7.124.62")
-        == _DEFAULT_PRIVATE_INGRESS_CIDR
-    )
+def _create_args() -> list[str]:
+    return [
+        "aurora",
+        "create",
+        "--region",
+        "us-east-1",
+        "--stack-name",
+        "tapdb-dev",
+        "--cloudformation-role-arn",
+        "arn:aws:iam::123456789012:role/dayhoff-cfn",
+        "--vpc-id",
+        "vpc-abc",
+        "--subnet-id",
+        "subnet-abc",
+        "--subnet-id",
+        "subnet-def",
+        "--runner-security-group-id",
+        "sg-abc",
+        "--instance-class",
+        "db.r6g.large",
+        "--project",
+        "tapdb-dev",
+        "--cost-center",
+        "testing",
+    ]
 
 
 @patch("daylily_tapdb.aurora.stack_manager.AuroraStackManager")
 def test_create_success(mock_mgr_cls, tmp_path):
     mock_mgr = _mock_stack_manager()
     mock_mgr_cls.return_value = mock_mgr
-
-    result = runner.invoke(
-        build_app(), _namespaced(tmp_path, ["aurora", "create", "--vpc-id", "vpc-123"])
-    )
-
+    result = runner.invoke(build_app(), _namespaced(tmp_path, _create_args()))
     assert result.exit_code == 0, result.output
-    assert "created" in _strip(result.output).lower() or "✓" in result.output
+    mock_mgr_cls.assert_called_once_with(region="us-east-1", aws_profile="test")
     mock_mgr.create_stack.assert_called_once()
+    mock_mgr.update_stack.assert_not_called()
+    mock_mgr.get_stack_status.assert_not_called()
     config = mock_mgr.create_stack.call_args.args[0]
     assert config.cluster_identifier == "dev"
-    assert config.engine_version == "16.13"
-    assert config.cidr == _DEFAULT_PRIVATE_INGRESS_CIDR
-
-
-@patch("daylily_tapdb.aurora.stack_manager.AuroraStackManager")
-def test_create_publicly_accessible_resolves_current_ip(
-    mock_mgr_cls, tmp_path, monkeypatch
-):
-    monkeypatch.setattr(
-        "daylily_tapdb.cli.aurora._detect_caller_public_ip",
-        lambda: "24.7.124.62",
+    assert config.stack_name == "tapdb-dev"
+    assert (
+        config.cloudformation_role_arn == "arn:aws:iam::123456789012:role/dayhoff-cfn"
     )
-    mock_mgr = _mock_stack_manager()
-    mock_mgr_cls.return_value = mock_mgr
+    assert config.engine_version == "18.6"
+    assert config.vpc_id == "vpc-abc"
+    assert config.subnet_ids == ("subnet-abc", "subnet-def")
+    assert config.runner_security_group_id == "sg-abc"
+    assert config.database == "tapdb_dev"
+    assert config.operator_user == "tapdb_operator"
+    assert config.runtime_user == "tapdb_runtime"
 
-    result = runner.invoke(
-        build_app(),
-        _namespaced(tmp_path, ["aurora", "create", "--publicly-accessible"]),
-    )
 
+@pytest.mark.parametrize("cluster", [None, "existing-cluster-18"])
+@pytest.mark.parametrize("writer", [None, "existing-writer-18"])
+@patch("boto3.Session")
+def test_create_existing_groups_independently(session, tmp_path, cluster, writer):
+    cfn = session.return_value.client.return_value
+    created = _mock_stack_manager().create_stack.return_value
+    cfn.create_stack.return_value = {"StackId": created["stack_id"]}
+    cfn.describe_stacks.return_value = {
+        "Stacks": [
+            {
+                "StackStatus": "CREATE_COMPLETE",
+                "Outputs": [
+                    {"OutputKey": key, "OutputValue": value}
+                    for key, value in created["outputs"].items()
+                ],
+            }
+        ]
+    }
+    args = _create_args()
+    if cluster is not None:
+        args.extend(["--cluster-parameter-group-name", cluster])
+    if writer is not None:
+        args.extend(["--writer-parameter-group-name", writer])
+    result = runner.invoke(build_app(), _namespaced(tmp_path, args))
     assert result.exit_code == 0, result.output
-    config = mock_mgr.create_stack.call_args.args[0]
-    assert config.publicly_accessible is True
-    assert config.cidr == "24.7.124.62/32"
+    session.return_value.client.assert_called_once_with("cloudformation")
+    cfn.create_stack.assert_called_once()
+    request = cfn.create_stack.call_args.kwargs
+    groups = {
+        p["ParameterKey"]: p["ParameterValue"]
+        for p in request["Parameters"]
+        if p["ParameterKey"].endswith("ParameterGroupName")
+    }
+    assert groups == {
+        **({"ClusterParameterGroupName": cluster} if cluster is not None else {}),
+        **({"WriterParameterGroupName": writer} if writer is not None else {}),
+    }
+    cfn.update_stack.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "flag", ["--cluster-parameter-group-name", "--writer-parameter-group-name"]
+)
+@patch("boto3.Session")
+def test_invalid_group_stops_before_aws(session, tmp_path, flag):
+    result = runner.invoke(
+        build_app(), _namespaced(tmp_path, [*_create_args(), flag, "bad--name"])
+    )
+    assert result.exit_code == 1
+    assert "parameter group name" in _strip(result.output)
+    session.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "option", ["--vpc-id", "--subnet-id", "--runner-security-group-id"]
+)
+@patch("daylily_tapdb.aurora.stack_manager.AuroraStackManager")
+def test_explicit_network_is_required(mock_mgr_cls, tmp_path, option):
+    args = _create_args()
+    i = args.index(option)
+    del args[i : i + 2]
+    result = runner.invoke(build_app(), _namespaced(tmp_path, args))
+    assert result.exit_code != 0
+    mock_mgr_cls.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "option", [["--publicly-accessible"], ["--cidr", "10.0.0.0/8"]]
+)
+@patch("daylily_tapdb.aurora.stack_manager.AuroraStackManager")
+def test_no_public_or_cidr_switch(mock_mgr_cls, tmp_path, option):
+    result = runner.invoke(build_app(), _namespaced(tmp_path, _create_args() + option))
+    assert result.exit_code != 0
+    mock_mgr_cls.assert_not_called()
 
 
 @patch("daylily_tapdb.aurora.stack_manager.AuroraStackManager")
 def test_create_failure(mock_mgr_cls, tmp_path):
     mock_mgr_cls.return_value.create_stack.side_effect = RuntimeError("boom")
 
-    result = runner.invoke(build_app(), _namespaced(tmp_path, ["aurora", "create"]))
+    result = runner.invoke(build_app(), _namespaced(tmp_path, _create_args()))
 
     assert result.exit_code == 1
     assert "boom" in _strip(result.output)
 
 
-@patch("boto3.client")
+@patch("boto3.Session")
 @patch("daylily_tapdb.aurora.stack_manager.AuroraStackManager")
 def test_delete_force(mock_mgr_cls, _mock_boto3_client, tmp_path):
     mock_mgr = _mock_stack_manager()
@@ -245,7 +318,10 @@ def test_list_json(mock_mgr_cls):
     mock_mgr = _mock_stack_manager()
     mock_mgr_cls.return_value = mock_mgr
 
-    result = runner.invoke(build_app(), ["aurora", "list", "--json"])
+    result = runner.invoke(
+        build_app(),
+        ["aurora", "list", "--region", "us-east-1", "--aws-profile", "test", "--json"],
+    )
 
     assert result.exit_code == 0
     data = json.loads(_strip(result.output))
@@ -258,7 +334,7 @@ def test_create_updates_explicit_target_config(mock_mgr_cls, tmp_path):
     mock_mgr = _mock_stack_manager()
     mock_mgr_cls.return_value = mock_mgr
 
-    result = runner.invoke(build_app(), ["--config", str(cfg_path), "aurora", "create"])
+    result = runner.invoke(build_app(), ["--config", str(cfg_path), *_create_args()])
 
     assert result.exit_code == 0, result.output
     payload = yaml.safe_load(cfg_path.read_text(encoding="utf-8"))
@@ -267,7 +343,28 @@ def test_create_updates_explicit_target_config(mock_mgr_cls, tmp_path):
     assert payload["target"]["engine_type"] == "aurora"
     assert payload["target"]["host"].startswith("tapdb-dev.cluster-xyz")
     assert payload["target"]["cluster_identifier"] == "dev"
-    assert payload["target"]["secret_arn"].endswith(":secret:tapdb-dev")
+    assert payload["target"]["operator"]["secret_arn"].endswith(":secret:tapdb-dev")
+    assert "secret_arn" not in payload["target"]
+    assert payload["target"]["iam_auth"] == "true"
+    assert payload["safety"]["destructive_operations"] == "blocked"
+
+
+@patch("daylily_tapdb.aurora.stack_manager.AuroraStackManager")
+def test_password_mode_uses_two_credentials(mock_mgr_cls, tmp_path):
+    cfg_path = _write_config(tmp_path / "tapdb-config.yaml")
+    payload = yaml.safe_load(cfg_path.read_text())
+    payload["target"]["iam_auth"] = "false"
+    cfg_path.write_text(yaml.safe_dump(payload))
+    mgr = _mock_stack_manager()
+    outputs = mgr.create_stack.return_value["outputs"]
+    outputs["RuntimeSecretArn"] = "arn:aws:secretsmanager:us-east-1:123:secret:runtime"
+    mock_mgr_cls.return_value = mgr
+    result = runner.invoke(build_app(), ["--config", str(cfg_path), *_create_args()])
+    assert result.exit_code == 0, result.output
+    target = yaml.safe_load(cfg_path.read_text())["target"]
+    assert target["operator"]["secret_arn"] == outputs["SecretArn"]
+    assert target["secret_arn"] == outputs["RuntimeSecretArn"]
+    assert target["iam_auth"] == "false"
 
 
 @patch("daylily_tapdb.aurora.stack_manager.AuroraStackManager")
@@ -277,14 +374,38 @@ def test_background_returns_immediately(mock_mgr_cls, tmp_path):
 
     result = runner.invoke(
         build_app(),
-        _namespaced(
-            tmp_path, ["aurora", "create", "--background", "--vpc-id", "vpc-123"]
-        ),
+        _namespaced(tmp_path, [*_create_args(), "--background"]),
     )
 
     assert result.exit_code == 0, result.output
     out = _strip(result.output)
     assert "initiated" in out.lower()
-    assert "tapdb aurora status" in out
+    assert "aurora status" in out
+    assert "bind-created" in out
     mock_mgr.initiate_create_stack.assert_called_once()
     mock_mgr.create_stack.assert_not_called()
+
+
+@pytest.mark.parametrize("reader", [False, True])
+def test_aurora_version_requires_writer(tmp_path, reader):
+    cfg = {"engine_type": "aurora", "host": "writer.example", "database": "qa"}
+    with (
+        patch("daylily_tapdb.cli.db_config.get_db_config", return_value=cfg),
+        patch("daylily_tapdb.runtime_principal.operator_connection") as connect,
+        patch(
+            "daylily_tapdb.sequence_fence.require_aurora_version", return_value="18.6.2"
+        ) as version,
+    ):
+        connection = connect.return_value.__enter__.return_value
+        connection.execute.return_value.scalar_one.return_value = reader
+        result = runner.invoke(
+            build_app(), _namespaced(tmp_path, ["aurora", "version"])
+        )
+        connect.assert_called_once_with(cfg, read_only=True)
+        if reader:
+            assert result.exit_code != 0
+            version.assert_not_called()
+        else:
+            assert result.exit_code == 0, result.output
+            assert "18.6.2" in result.output
+            version.assert_called_once_with(connection)

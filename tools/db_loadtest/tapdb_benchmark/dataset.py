@@ -3,22 +3,68 @@
 import json
 import os
 import random
-from collections.abc import Iterator
+import shutil
+import tempfile
+from array import array
+from collections.abc import Iterator, Sequence
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import nullcontext
 from itertools import batched
+from math import ceil
+from mmap import ACCESS_READ, mmap
 from pathlib import Path
+from time import perf_counter
+from typing import overload
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session
 
 from daylily_tapdb.connection import TAPDBConnection
 from daylily_tapdb.factory import InstanceFactory
 from daylily_tapdb.history import HistoryService
 from daylily_tapdb.models.instance import generic_instance
 from daylily_tapdb.sequences import validate_allocator_prefix
-from sqlalchemy import select
-from sqlalchemy.orm import Session
 
 from .runtime import Runtime
 
-type Dataset = tuple[list[tuple[int, str]], str]
-TIERS = (1_000, 10_000, 100_000, 1_000_000)
+type Row = tuple[int, str]
+TIERS = (1_000, 10_000, 100_000, 1_000_000, 10_000_000, 100_000_000)
+SELECTOR_INDEX = "memory-mapped JSONL"
+
+
+class IndexedRows(Sequence[Row]):
+    """One offset per persisted pair. No list of 100 million Python objects.
+
+    Workload threads slice the read-only map by offset instead of sharing a
+    cursor. Small slices retain list semantics for batch and graph workloads.
+    """
+
+    def __init__(self, content: mmap, offsets: array):
+        self.content = content
+        self.offsets = offsets
+
+    def __len__(self) -> int:
+        return len(self.offsets) - 1
+
+    @overload
+    def __getitem__(self, index: int) -> Row: ...
+
+    @overload
+    def __getitem__(self, index: slice) -> list[Row]: ...
+
+    def __getitem__(self, index: int | slice) -> Row | list[Row]:
+        if isinstance(index, slice):
+            return [self[i] for i in range(*index.indices(len(self)))]
+        if index < 0:
+            index += len(self)
+        if not 0 <= index < len(self):
+            raise IndexError(index)
+        pair = self.content[self.offsets[index] : self.offsets[index + 1]]
+        uid, euid = json.loads(pair)
+        return uid, euid
+
+
+type Dataset = tuple[list[Row] | IndexedRows, str]
 
 
 def _check_size(size: int, shape: str) -> None:
@@ -35,13 +81,15 @@ def _check_size(size: int, shape: str) -> None:
 
 
 def _read(rt: Runtime, *, size: int | None = None, shape: str | None = None) -> Dataset:
-    with (rt.state / "dataset.jsonl").open(encoding="utf-8") as stream:
+    with (rt.state / "dataset.jsonl").open("rb") as stream:
         header = json.loads(next(stream, "null"))
         if not isinstance(header, dict) or header.get("format") != 1:
             raise ValueError("Unsupported benchmark state format")
         if header.get("target") != rt.identity:
             raise ValueError("State belongs to another TapDB target or runtime scope")
-        _check_size(header.get("size"), header.get("shape"))
+        if "size" not in header or "shape" not in header:
+            raise ValueError("Missing dataset size or shape")
+        _check_size(header["size"], header["shape"])
         if shape is not None and header["shape"] != shape:
             raise ValueError("Use a separate target and state for each dataset shape")
         if size is not None and header["size"] != size:
@@ -51,6 +99,10 @@ def _read(rt: Runtime, *, size: int | None = None, shape: str | None = None) -> 
         boundary = header.get("boundary")
         if not isinstance(boundary, str) or not boundary:
             raise ValueError("Dataset is missing its captured history boundary")
+        # Every measured read uses the same selector path, including the
+        # 10k baseline. Only initial population needs to append to a list.
+        indexed = size is not None or header["size"] >= 10_000
+        offsets = array("Q", [stream.tell()])
         objects = []
         for line in stream:
             item = json.loads(line)
@@ -62,9 +114,17 @@ def _read(rt: Runtime, *, size: int | None = None, shape: str | None = None) -> 
                 or not item[1]
             ):
                 raise ValueError("Malformed workload index entry")
-            objects.append((item[0], item[1]))
-        if len(objects) != header["size"]:
+            if indexed:
+                offsets.append(offsets[-1] + len(line))
+            else:
+                objects.append((item[0], item[1]))
+        count = len(offsets) - 1 if indexed else len(objects)
+        if count != header["size"]:
             raise ValueError("Workload index length disagrees with its dataset size")
+        if indexed:
+            return IndexedRows(
+                mmap(stream.fileno(), 0, access=ACCESS_READ), offsets
+            ), boundary
     return objects, boundary
 
 
@@ -135,14 +195,22 @@ def _record(
     series: bool,
     rare: bool = False,
 ) -> generic_instance:
-    subtype = "series" if series else ("document" if index % 5 == 0 else "event")
     return factory.create_instance(
         session,
-        code(subtype),
-        f"Record {index} {'rare-focus' if rare else 'standard'}",
+        **_record_spec(rt, rng, index, series=series, rare=rare),
+        create_children=False,
+    )
+
+
+def _record_spec(
+    rt: Runtime, rng: random.Random, index: int, *, series: bool, rare=False
+):
+    subtype = "series" if series else ("document" if index % 5 == 0 else "event")
+    return dict(
+        template_code=code(subtype),
+        name=f"Record {index} {'rare-focus' if rare else 'standard'}",
         properties={"payload": rng.randbytes(512).hex()},
         tenant_id=rt.tenant,
-        create_children=False,
     )
 
 
@@ -205,38 +273,173 @@ def _add_tier(
                 )
 
 
-def _grow(
+def _component_edges(offset: int):
+    for gap, count in ((1, 15), (2, 14), (3, 3)):
+        for i in range(count):
+            yield offset + i, offset + i + gap
+
+
+def _growth_batch(rt: Runtime, db: TAPDBConnection, begin: int, stop: int) -> list[Row]:
+    """Persist disjoint 16-node, 32-link components in one native transaction."""
+    factory = rt.factory()
+    rng = random.Random(765 + begin)
+    created: list[Row] = []
+    with rt.actor("fixture-growth"), db.session_scope(commit=True) as session:
+        for base in range(begin, min(begin + 160, stop), 16):
+            nodes = [
+                _record(rt, factory, session, rng, i, series=i == base)
+                for i in range(base, base + 16)
+            ]
+            created.extend((row.uid, row.euid) for row in nodes)
+            for parent, child in _component_edges(0):
+                factory.link_instances(
+                    session, nodes[parent], nodes[child], relationship_type="contains"
+                )
+    return created
+
+
+def _bulk_growth_batch(
+    rt: Runtime, db: TAPDBConnection, begin: int, stop: int
+) -> list[Row]:
+    """Same fixture and transaction size, explicit TapDB 17 writer."""
+    from daylily_tapdb.factory import BatchInstance, BatchLink
+
+    factory = rt.factory()
+    rng = random.Random(765 + begin)
+    with rt.actor("fixture-growth"), db.session_scope(commit=True) as session:
+        specs, links = [], []
+        for base in range(begin, min(begin + 160, stop), 16):
+            specs.extend(
+                BatchInstance(**_record_spec(rt, rng, i, series=i == base))
+                for i in range(base, base + 16)
+            )
+            links.extend(BatchLink(*edge) for edge in _component_edges(base - begin))
+        nodes, _ = factory.create_batch(session, specs, links)
+        return [(row.uid, row.euid) for row in nodes]
+
+
+def _write_timed(write, rt, db, begin, stop):
+    """Collect native phases on the worker thread. Retain no event stream."""
+    from daylily_tapdb.timing import debug_timing
+
+    start = perf_counter()
+    with debug_timing(sink=lambda _: None) as trace:
+        rows = write(rt, db, begin, stop)
+    totals = {"transaction_ms": (perf_counter() - start) * 1000}
+    for event in trace.events:
+        name = event["phase"]
+        for suffix, value in (("_calls", 1), ("_ms", event["duration_ms"])):
+            key = name + suffix
+            totals[key] = totals.get(key, 0) + value
+    return rows, totals
+
+
+def _summary(values):
+    ordered = sorted(values)
+    return {
+        "mean": sum(values) / len(values),
+        **{f"p{p}": ordered[ceil(p * len(values) / 100) - 1] for p in (50, 95, 99)},
+    }
+
+
+def _growth_rows(
     rt: Runtime,
     db: TAPDBConnection,
-    factory: InstanceFactory,
-    objects: list[tuple[int, str]],
+    start: int,
     stop: int,
-) -> None:
-    """Add isolated components of 16 records and 32 directed lineage edges."""
-    for begin in range(len(objects), stop, 160):
-        rng = random.Random(765 + begin)
-        created = []
-        with rt.actor("fixture-growth"), db.session_scope(commit=True) as session:
-            for base in range(begin, min(begin + 160, stop), 16):
-                nodes = [
-                    _record(rt, factory, session, rng, i, series=i == base)
-                    for i in range(base, base + 16)
-                ]
-                created.extend((row.uid, row.euid) for row in nodes)
-                for gap, count in ((1, 15), (2, 14), (3, 3)):
-                    for i in range(count):
-                        factory.link_instances(
-                            session,
-                            nodes[i],
-                            nodes[i + gap],
-                            relationship_type="contains",
-                        )
-        objects.extend(created)
+    workers: int,
+    *,
+    bulk: bool = False,
+    timing: list[dict] | None = None,
+) -> Iterator[list[Row]]:
+    """Submit bounded groups. Preserve selector order regardless of commit order."""
+    ranges = range(start, stop, 160)
+    write = _bulk_growth_batch if bulk else _growth_batch
+
+    def run(begin):
+        if timing is None:
+            return write(rt, db, begin, stop), None
+        return _write_timed(write, rt, db, begin, stop)
+
+    first = end = start
+    samples, group_waits = [], []
+    interval = perf_counter()
+    pool = ThreadPoolExecutor(max_workers=workers) if workers > 1 else nullcontext()
+    with pool as executor:
+        for group in batched(ranges, workers):
+            if executor is None:
+                results = [run(group[0])]
+            else:
+                pending = [executor.submit(run, begin) for begin in group]
+                if timing is None:
+                    for future in pending:
+                        yield future.result()[0]
+                    continue
+                waiting = perf_counter()
+                results = [future.result() for future in pending]
+                group_waits.append((perf_counter() - waiting) * 1000)
+            for rows, stats in results:
+                if stats is not None:
+                    samples.append(stats)
+                    end += len(rows)
+                yield rows
+            if timing is not None and (end - first >= 10_000 or end == stop):
+                elapsed = perf_counter() - interval
+                timing.append(
+                    {
+                        "start_objects": first,
+                        "end_objects": end,
+                        "added_objects": end - first,
+                        "added_links": 2 * (end - first),
+                        "objects_per_s": (end - first) / elapsed,
+                        "elapsed_s": elapsed,
+                        "group_wait_ms": _summary(group_waits) if group_waits else None,
+                        "batches": len(samples),
+                        "per_batch": {
+                            key: _summary([s.get(key, 0) for s in samples])
+                            for key in sorted(set().union(*samples))
+                        },
+                    }
+                )
+                latency = timing[-1]["per_batch"]["transaction_ms"]
+                print(
+                    f"Growth {first:,} to {end:,} objects, {(end - first) / elapsed:.2f} objects/s, "
+                    f"batch p95 {latency['p95']:.2f} ms, p99 {latency['p99']:.2f} ms",
+                    flush=True,
+                )
+                samples.clear()
+                group_waits.clear()
+                first, interval = end, perf_counter()
 
 
-def populate(rt: Runtime, size: int, shape: str, *, pool: int = 1) -> Dataset:
+def _write_pairs(stream, pairs):
+    for pair in pairs:
+        stream.write(json.dumps(pair, separators=(",", ":")).encode() + b"\n")
+
+
+def populate(
+    rt: Runtime,
+    size: int,
+    shape: str,
+    *,
+    pool: int = 1,
+    workers: int = 1,
+    bulk_growth: bool = False,
+    timing: list[dict] | None = None,
+) -> tuple[int, str]:
     """Create or grow one fixture. Commit in batches, publish its index once."""
     _check_size(size, shape)
+    if bulk_growth or timing is not None:
+        if shape == "tiered" and size <= 10_000:
+            raise ValueError(
+                "Growth options require tiered growth beyond 10,000 objects or recovery data"
+            )
+        if not hasattr(InstanceFactory, "create_batch"):
+            raise RuntimeError("Growth options require TapDB 17")
+    if not 1 <= workers <= pool or (shape != "tiered" and workers != 1):
+        raise ValueError(
+            "Population workers require tiered data and one pool slot each"
+        )
     current = rt.state / "dataset.jsonl"
     pending = rt.state / "dataset.pending"
     factory = rt.factory()
@@ -259,18 +462,41 @@ def populate(rt: Runtime, size: int, shape: str, *, pool: int = 1) -> Dataset:
             pending.unlink()
             raise
 
-        with os.fdopen(fd, "w", encoding="utf-8") as stream:
+        with (
+            os.fdopen(fd, "wb") as stream,
+            tempfile.TemporaryFile(dir=rt.state) as rows,
+        ):
             # After this point a failed load may have committed partial batches.
             # Keep its pending marker to prevent a duplicate load or stale replay.
-            if shape == "tiered":
-                for stop, degrees in ((1_000, (8, 128)), (10_000, (1024, 8192))):
-                    if len(objects) < stop <= size:
-                        _add_tier(rt, db, factory, objects, stop, degrees)
-                for stop in TIERS[2:]:
-                    if len(objects) < stop <= size:
-                        _grow(rt, db, factory, objects, stop)
+            if isinstance(objects, IndexedRows):
+                # The source map is private and already validated by _read.
+                # Copy its body, preserving existing selector positions.
+                with current.open("rb") as old:
+                    old.readline()
+                    shutil.copyfileobj(old, rows)
+                objects.content.close()
             else:
-                _grow(rt, db, factory, objects, size)
+                if shape == "tiered":
+                    for stop, degrees in ((1_000, (8, 128)), (10_000, (1024, 8192))):
+                        if len(objects) < stop <= size:
+                            _add_tier(rt, db, factory, objects, stop, degrees)
+                _write_pairs(rows, objects)
+
+            count = len(objects)
+            stops = TIERS[2:] if shape == "tiered" else (size,)
+            for stop in stops:
+                if not count < stop <= size:
+                    continue
+                for group in _growth_rows(
+                    rt, db, count, stop, workers, bulk=bulk_growth, timing=timing
+                ):
+                    _write_pairs(rows, group)
+                    count += len(group)
+                    if count == stop or count % 10_000 < len(group):
+                        print(
+                            f"Committed {count:,} objects and {count * 2:,} links",
+                            flush=True,
+                        )
 
             with rt.actor("fixture-history"), db.session_scope() as session:
                 boundary = HistoryService(session).capture_boundary()
@@ -282,8 +508,8 @@ def populate(rt: Runtime, size: int, shape: str, *, pool: int = 1) -> Dataset:
                 "size": size,
                 "boundary": boundary,
             }
-            stream.write(json.dumps(header, separators=(",", ":")) + "\n")
-            for item in objects:
-                stream.write(json.dumps(item, separators=(",", ":")) + "\n")
+            stream.write(json.dumps(header, separators=(",", ":")).encode() + b"\n")
+            rows.seek(0)
+            shutil.copyfileobj(rows, stream)
     pending.replace(current)
-    return objects, boundary
+    return count, boundary

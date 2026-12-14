@@ -68,8 +68,11 @@ class _Session:
     def __init__(self, rows):
         self.rows = rows
         self.flush_count = 0
+        self.lookups = []
 
-    def execute(self, statement):
+    def execute(self, statement, params=None):
+        if params is not None:
+            self.lookups.append((statement, params))
         entity = statement.column_descriptions[0].get("entity")
         return _Scalars(self.rows.get(entity, []))
 
@@ -730,6 +733,94 @@ def in_memory_object_labels(monkeypatch):
     )
 
 
+@pytest.mark.parametrize(
+    ("kind", "model", "key"),
+    [
+        ("template", generic_template, "uid"),
+        ("template", generic_template, "euid"),
+        ("instance", generic_instance, "uid"),
+        ("instance", generic_instance, "euid"),
+        ("instance", generic_instance, "machine_uuid"),
+        ("lineage", generic_instance_lineage, "uid"),
+        ("lineage", generic_instance_lineage, "euid"),
+    ],
+)
+def test_exact_lookup_reuses_only_typed_statement(kind, model, key):
+    values = {
+        "uid": (11, 21),
+        "euid": ("missing-object", "another-missing-object"),
+        "machine_uuid": (uuid4(), uuid4()),
+    }[key]
+    first, second = _Session({}), _Session({})
+    for session, value in zip((first, second), values, strict=True):
+        selector = ObjectSelector(record_type=kind, **{key: value})
+        with pytest.raises(LookupError, match=f"not found for exact {key} selector"):
+            resolve_object(session, selector)
+    [(statement, first_params)] = first.lookups
+    [(reused, second_params)] = second.lookups
+    assert reused is statement
+    assert statement.column_descriptions[0]["entity"] is model
+    predicate = statement.whereclause
+    column = getattr(model, key)
+    assert predicate.left.shares_lineage(column)
+    assert predicate.right.type is column.type
+    assert predicate.right.required
+    assert first_params == {predicate.right.key: values[0]}
+    assert second_params == {predicate.right.key: values[1]}
+
+
+def test_exact_lookup_preserves_autoflush_and_attached_rows(
+    pg_instance, tmp_path, attributed_write
+):
+    from sqlalchemy import inspect
+    from uuid6 import uuid7
+
+    from daylily_tapdb.cli.context import request_config_path
+    from daylily_tapdb.factory import InstanceFactory
+    from daylily_tapdb.templates.manager import TemplateManager
+    from tests.postgres_fences import disposable_postgres_target
+
+    target = disposable_postgres_target(pg_instance, tmp_path)
+    config = target["config_path"]
+    runner = CliRunner()
+    for command in (["db", "schema", "apply"], ["db", "data", "seed"]):
+        result = runner.invoke(app, ["--config", str(config), *command])
+        assert result.exit_code == 0, result.output + repr(result.exception)
+    with (
+        request_config_path(config),
+        objects_cli._connection("pytest:exact-lookup") as conn,
+        conn.session_scope(commit=False) as session,
+    ):
+        factory = InstanceFactory(TemplateManager(), domain_code="Z")
+        code = "message/webhook/event/1.0/"
+        first = factory.create_instance(session, code, "First lookup test")
+        second = factory.create_instance(session, code, "Second lookup test")
+        edge = factory.link_instances(session, first, second, "derived_from")
+        machine_uuid = uuid7()
+        first.machine_uuid = machine_uuid
+        assert first in session.dirty
+        found, kind = resolve_object(session, ObjectSelector(machine_uuid=machine_uuid))
+        assert kind == "instance" and found is first
+        assert first not in session.dirty
+        template, _ = resolve_object(
+            session, ObjectSelector(record_type="template", uid=first.template_uid)
+        )
+        for kind, row in (
+            ("template", template),
+            ("instance", first),
+            ("instance", second),
+            ("lineage", edge),
+        ):
+            for selector in (
+                ObjectSelector(record_type=kind, uid=row.uid),
+                ObjectSelector(record_type=kind, euid=row.euid),
+                ObjectSelector(euid=row.euid),
+            ):
+                found, resolved_kind = resolve_object(session, selector)
+                assert resolved_kind == kind and found is row
+                assert inspect(found).session is session
+
+
 def test_exact_selector_mutations_are_allowlisted_audited_and_dry_run_first(
     in_memory_object_labels,
 ):
@@ -1044,7 +1135,9 @@ class _SearchSession:
         self.calls = []
         self.models = []
 
-    def query(self, model):
+    def query(self, uid, *columns):
+        model = uid.class_
+        assert all(field.class_ is model for field in columns)
         self.models.append(model)
         return _Query(self.mapping.get(model, []), self.calls)
 
@@ -1259,7 +1352,14 @@ def test_runtime_payload_is_shared_shape_and_never_exposes_secrets(tmp_path: Pat
     assert payload["format"] == "tapdb.runtime-info/v1"
     assert payload["package"]["version"]
     assert payload["python"]["version"]
-    assert payload["meridian"]["version"] == "2.0.2"
+    assert payload["meridian"]["version"] == "2.1.0"
+    fmt = payload["meridian"]["configured_issuance"]
+    assert (fmt["profile_version"], fmt["spec_version"], fmt["hyphens"]) == (
+        1,
+        "1.0.1",
+        3,
+    )
+    assert "three hyphens" in fmt["warning"]
     assert set(payload) == {
         "format",
         "package",

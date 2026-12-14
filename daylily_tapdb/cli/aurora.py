@@ -1,323 +1,328 @@
-"""Aurora (AWS RDS) CLI commands for TAPDB.
-
-Provides ``tapdb aurora`` subcommand group for managing Aurora PostgreSQL
-clusters via CloudFormation.
-"""
+"""Private Aurora PostgreSQL provisioning and management commands."""
 
 from __future__ import annotations
 
-import ipaddress
-import os
-import stat
-import urllib.request
-from typing import Optional
+import json
+import shlex
+from pathlib import Path
+from tempfile import NamedTemporaryFile
+from typing import Annotated, Any, Optional
 
 import typer
+import yaml
 from cli_core_yo import ccyo_out
 from rich.console import Console
 from rich.table import Table
 
-from daylily_tapdb.aurora.cfn_template import DEFAULT_ENGINE_VERSION
-from daylily_tapdb.cli.db_config import get_db_config
+from daylily_tapdb.aurora.config import AuroraConfig
+from daylily_tapdb.cli import db_config
+from daylily_tapdb.cli.context import active_config_path
 from daylily_tapdb.cli.output import emit_document, print_renderable
+from daylily_tapdb.postgres_versions import AURORA_VERSION, POSTGRES_VERSION
 
 console = Console()
-
 aurora_app = typer.Typer(help="Aurora PostgreSQL cluster management commands")
-_DEFAULT_PRIVATE_INGRESS_CIDR = "10.0.0.0/8"
-_PUBLIC_IP_RESOLUTION_URLS = (
-    "https://checkip.amazonaws.com",
-    "https://api.ipify.org",
-)
 
 
 def _ensure_boto3():
-    """Import boto3, raising a clear CLI error if missing."""
     try:
-        import boto3  # noqa: F401
-
-        return boto3
+        import boto3
     except ImportError:
-        ccyo_out.error(
-            "boto3 is required for Aurora commands.\n"
-            "  Install with: pip install 'daylily-tapdb'"
+        ccyo_out.error("boto3 is required for Aurora commands.")
+        raise SystemExit(1) from None
+    return boto3
+
+
+def _configured_target(region: str | None) -> tuple[Path, dict[str, Any]]:
+    """The initial configuration has no writer endpoint or operator secret yet."""
+    if active_config_path() is None:
+        raise RuntimeError("Aurora commands require an explicit --config path")
+    ctx, root, path = db_config._resolve_common_config()
+    db_config._validate_target_meta_for_context(root, ctx, path)
+    db_config._read_safety(root, path)
+    target = root.get("target")
+    if not isinstance(target, dict) or target.get("engine_type") != "aurora":
+        raise RuntimeError("An explicit Aurora target is required")
+    for key in ("region", "aws_profile", "cluster_identifier"):
+        value = target.get(key)
+        if not isinstance(value, str) or not value or value != value.strip():
+            raise RuntimeError(f"Explicit target.{key} is required")
+    if region is not None and region != target["region"]:
+        raise RuntimeError("--region differs from the configured target.region")
+    return path, root
+
+
+def _new_target_identity(target: dict[str, Any]) -> dict[str, str]:
+    """Fields that identify the new stack's database and credentials."""
+    operator = target.get("operator")
+    if not isinstance(operator, dict) or operator.get("iam_auth") is not False:
+        raise ValueError("Set target.operator.user and target.operator.iam_auth: false")
+    if not operator.get("user") or operator["user"] == target.get("user"):
+        raise ValueError("Set distinct target.operator.user and target.user")
+    if operator.get("password") or operator.get("secret_arn"):
+        raise ValueError("A new stack creates its own operator secret")
+    if any(target.get(k) for k in ("host", "hostaddr", "server_port")):
+        raise ValueError(
+            "Create requires a new Aurora target without an existing endpoint"
         )
-        raise typer.Exit(1)
-
-
-def _target_cluster_identifier() -> str:
-    cfg = get_db_config()
-    cluster_identifier = str(
-        cfg.get("cluster_identifier") or cfg.get("database") or ""
-    ).strip()
-    if not cluster_identifier:
-        raise RuntimeError(
-            "TapDB target.cluster_identifier or target.database is required "
-            "for Aurora commands."
+    if target.get("password") or target.get("secret_arn"):
+        raise ValueError("A new stack requires a separate new runtime credential")
+    if (
+        target.get("ssl") != "verify-full"
+        or not Path(str(target.get("sslrootcert", ""))).is_absolute()
+    ):
+        raise ValueError(
+            "Set target.ssl to verify-full and an absolute target.sslrootcert"
         )
-    return cluster_identifier
-
-
-def _stack_name_for_target(cluster_identifier: str) -> str:
-    """Derive CloudFormation stack name from the explicit target config."""
-    return f"tapdb-{cluster_identifier}"
-
-
-def _detect_caller_public_ip() -> str:
-    """Return the caller's current public IPv4 address."""
-    for url in _PUBLIC_IP_RESOLUTION_URLS:
-        try:
-            with urllib.request.urlopen(url, timeout=5) as response:  # nosec B310
-                candidate = response.read().decode("utf-8").strip()
-            parsed = ipaddress.ip_address(candidate)
-            if parsed.version != 4:
-                raise RuntimeError(
-                    "Aurora public ingress auto-resolution requires an IPv4 address."
-                )
-            return str(parsed)
-        except Exception:
-            continue
-    raise RuntimeError(
-        "Unable to resolve the current public IPv4 address for Aurora ingress. "
-        "Pass --cidr explicitly."
+    for key in ("database", "user", "domain_code", "schema_name", "ui_port"):
+        if not str(target.get(key) or "").strip():
+            raise ValueError(f"Explicit target.{key} is required")
+    db_config.validate_postgres_identifier_component(
+        target["schema_name"], field_name="target.schema_name"
     )
+    iam_mode = str(target.get("iam_auth")).lower()
+    if iam_mode not in {"true", "false"}:
+        raise ValueError("Set target.iam_auth to true or false")
+    return {
+        "ClusterIdentifier": target["cluster_identifier"],
+        "DatabaseName": target["database"],
+        "MasterUsername": operator["user"],
+        "RuntimeUsername": target["user"],
+        "RuntimeIAM": iam_mode,
+        "EngineVersion": POSTGRES_VERSION,
+    }
 
 
-def _resolve_ingress_cidr(
-    cidr: str | None,
-    publicly_accessible: bool,
+def _creation_config(
+    target: dict[str, Any],
     *,
-    public_ip_resolver=None,
-) -> str:
-    """Return the effective ingress CIDR for the Aurora security group."""
-    if cidr:
-        return cidr
-    if publicly_accessible:
-        resolver = public_ip_resolver or _detect_caller_public_ip
-        return f"{resolver()}/32"
-    return _DEFAULT_PRIVATE_INGRESS_CIDR
+    stack_name: str,
+    cloudformation_role_arn: str | None,
+    vpc_id: str,
+    subnet_ids: list[str],
+    runner_security_group_id: str,
+    instance_class: str,
+    engine_version: str,
+    cost_center: str,
+    project: str,
+    deletion_protection: bool,
+    cluster_parameter_group_name: str | None = None,
+    writer_parameter_group_name: str | None = None,
+) -> AuroraConfig:
+    """Read the fields owned by provisioning without guessing database credentials."""
+    if "stack_name" in target and target["stack_name"] != stack_name:
+        raise ValueError("--stack-name differs from the configured target.stack_name")
+    identity = _new_target_identity(target)
+    return AuroraConfig(
+        region=target["region"],
+        stack_name=stack_name,
+        cloudformation_role_arn=cloudformation_role_arn,
+        cluster_parameter_group_name=cluster_parameter_group_name,
+        writer_parameter_group_name=writer_parameter_group_name,
+        cluster_identifier=identity["ClusterIdentifier"],
+        database=identity["DatabaseName"],
+        operator_user=identity["MasterUsername"],
+        runtime_user=identity["RuntimeUsername"],
+        iam_auth=identity["RuntimeIAM"] == "true",
+        vpc_id=vpc_id,
+        subnet_ids=tuple(subnet_ids),
+        runner_security_group_id=runner_security_group_id,
+        instance_class=instance_class,
+        engine_version=engine_version,
+        deletion_protection=deletion_protection,
+        tags={"lsmc-cost-center": cost_center, "lsmc-project": project},
+    )
 
 
 def _update_config_file(
-    endpoint: str,
-    port: str,
-    region: str,
-    cluster_identifier: str | None = None,
-    secret_arn: str | None = None,
+    path: Path, root: dict[str, Any], stack_name: str, outputs: dict[str, str]
 ) -> None:
-    """Update TAPDB config file with Aurora endpoint info.
-
-    Uses the active explicit TapDB config path / namespace context.
-    """
-    from daylily_tapdb.cli.db_config import get_config_paths
-
-    config_path = get_config_paths()[0]
-    config_path.parent.mkdir(parents=True, exist_ok=True)
-
-    if not config_path.exists():
-        raise RuntimeError(f"TapDB explicit target config is required: {config_path}")
-    raw = config_path.read_text(encoding="utf-8")
-    import yaml  # type: ignore
-
-    existing = yaml.safe_load(raw)
-
-    if not isinstance(existing, dict):
-        raise RuntimeError(f"invalid TapDB config: {config_path}")
-    target = existing.get("target")
-    if not isinstance(target, dict):
-        raise RuntimeError(f"TapDB explicit target config is required: {config_path}")
-    for key in ("database", "schema_name", "user", "iam_auth", "ui_port"):
-        if not str(target.get(key) or "").strip():
-            raise RuntimeError(
-                f"TapDB explicit target config is missing target.{key}: {config_path}"
-            )
-    meta = existing.get("meta")
-    if not isinstance(meta, dict):
-        raise RuntimeError(
-            f"TapDB explicit target config is missing meta mapping: {config_path}"
-        )
-    meta["config_version"] = 4
-    existing["meta"] = meta
-
-    existing["target"] = {
-        **target,
-        "engine_type": "aurora",
-        "host": endpoint,
-        "port": port,
-        "database": str(target.get("database") or "").strip(),
-        "schema_name": str(target.get("schema_name") or "").strip(),
-        "user": str(target.get("user") or "").strip(),
-        "region": region,
-        "cluster_identifier": cluster_identifier
-        or str(target.get("cluster_identifier") or "").strip(),
-        "iam_auth": "false"
-        if secret_arn
-        else str(target.get("iam_auth") or "").strip(),
-        "secret_arn": secret_arn or str(target.get("secret_arn") or "").strip(),
-        "ssl": "true",
-        "ui_port": str(target.get("ui_port") or "").strip(),
-    }
-
-    config_path.write_text(
-        yaml.dump(existing, default_flow_style=False, sort_keys=False),
-        encoding="utf-8",
+    """Persist the writer endpoint and credential references in their owning fields."""
+    target = root["target"]
+    if "stack_name" in target and target["stack_name"] != stack_name:
+        raise ValueError("Created stack differs from target.stack_name")
+    iam_mode = str(target["iam_auth"]).lower()
+    required = ["ClusterEndpoint", "ClusterPort", "SecretArn"]
+    if iam_mode == "false":
+        required.append("RuntimeSecretArn")
+    missing = [key for key in required if not outputs.get(key)]
+    if missing:
+        raise RuntimeError("Missing CloudFormation outputs: " + ", ".join(missing))
+    target["stack_name"] = stack_name
+    target["host"] = outputs["ClusterEndpoint"]
+    target["port"] = outputs["ClusterPort"]
+    target["operator"]["secret_arn"] = outputs["SecretArn"]
+    target["iam_auth"] = iam_mode
+    if iam_mode == "false":
+        target["secret_arn"] = outputs["RuntimeSecretArn"]
+    # Preserve the original configuration if the local write is interrupted.
+    payload = (
+        json.dumps(root, indent=2) + "\n"
+        if path.suffix.lower() == ".json"
+        else yaml.safe_dump(root, sort_keys=False)
     )
-
-    os.chmod(config_path, stat.S_IRUSR | stat.S_IWUSR)  # 0600
-    ccyo_out.print_text(f"  Config updated: [dim]{config_path}[/dim]")
+    with NamedTemporaryFile(
+        "w", encoding="utf-8", dir=path.parent, delete=False
+    ) as stream:
+        temporary = Path(stream.name)
+        try:
+            stream.write(payload)
+            stream.close()
+            temporary.replace(path)
+        except OSError:
+            temporary.unlink(missing_ok=True)
+            raise
+    ccyo_out.print_text(f"  Config updated: {path}")
 
 
 @aurora_app.command("create")
 def aurora_create(
-    region: str = typer.Option("us-west-2", "--region", "-r", help="AWS region"),
-    instance_class: str = typer.Option(
-        "db.r6g.large", "--instance-class", help="RDS instance class"
+    region: str = typer.Option(..., "--region", "-r", help="Configured AWS region"),
+    stack_name: str = typer.Option(
+        ..., "--stack-name", help="New CloudFormation stack"
     ),
-    engine_version: str = typer.Option(
-        DEFAULT_ENGINE_VERSION,
-        "--engine-version",
-        help="Aurora PostgreSQL engine version",
+    cloudformation_role_arn: Optional[str] = typer.Option(
+        None, "--cloudformation-role-arn", help="CloudFormation execution role ARN"
     ),
-    vpc_id: str = typer.Option("", "--vpc-id", help="VPC ID to deploy into"),
-    cidr: Optional[str] = typer.Option(
-        None,
-        "--cidr",
-        help=(
-            "Ingress CIDR for security group. Defaults to the current public IP "
-            "(/32) when --publicly-accessible is set, otherwise 10.0.0.0/8."
+    vpc_id: str = typer.Option(..., "--vpc-id", help="Existing VPC ID"),
+    subnet_ids: list[str] = typer.Option(
+        ..., "--subnet-id", help="Repeat for private DB subnets in different AZs"
+    ),
+    runner_security_group_id: str = typer.Option(
+        ..., "--runner-security-group-id", help="Only permitted TCP 5432 source"
+    ),
+    instance_class: str = typer.Option(..., "--instance-class"),
+    cluster_parameter_group_name: Annotated[
+        Optional[str],
+        typer.Option(
+            "--cluster-parameter-group-name",
+            help="Existing Aurora cluster parameter group",
         ),
-    ),
-    cost_center: str = typer.Option(
-        "global", "--cost-center", help="LSMC cost center tag"
-    ),
-    project: Optional[str] = typer.Option(
-        None, "--project", help="LSMC project tag (default: tapdb-<region>)"
-    ),
-    publicly_accessible: bool = typer.Option(
-        False,
-        "--publicly-accessible/--no-publicly-accessible",
-        help="Whether the DB instance is publicly accessible (default: False)",
-    ),
-    no_iam_auth: bool = typer.Option(
-        False, "--no-iam-auth", help="Disable IAM database authentication"
+    ] = None,
+    writer_parameter_group_name: Annotated[
+        Optional[str],
+        typer.Option(
+            "--writer-parameter-group-name",
+            help="Existing writer instance parameter group",
+        ),
+    ] = None,
+    cost_center: str = typer.Option(..., "--cost-center"),
+    project: str = typer.Option(..., "--project"),
+    engine_version: str = typer.Option(
+        POSTGRES_VERSION, "--engine-version", help="RDS engine version"
     ),
     no_deletion_protection: bool = typer.Option(
-        False,
-        "--no-deletion-protection",
-        help="Disable deletion protection (default: deletion protection ON)",
+        False, "--no-deletion-protection", help="Disable deletion protection"
     ),
     background: bool = typer.Option(
-        False, "--background", help="Fire-and-forget: initiate creation and exit"
+        False, "--background", help="Initiate creation only, leaving config unchanged"
     ),
-):
-    """Create an Aurora PostgreSQL cluster via CloudFormation."""
-    try:
-        cluster_identifier = _target_cluster_identifier()
-    except RuntimeError as exc:
-        ccyo_out.error(str(exc))
-        raise typer.Exit(1)
-
-    try:
-        resolved_cidr = _resolve_ingress_cidr(cidr, publicly_accessible)
-    except RuntimeError as exc:
-        ccyo_out.error(str(exc))
-        raise typer.Exit(1)
-
-    if resolved_cidr == "0.0.0.0/0" and publicly_accessible:
-        ccyo_out.warning(
-            "⚠️  WARNING: Creating publicly accessible cluster open to "
-            "all IPs (0.0.0.0/0). Consider restricting --cidr to your IP."
-        )
-
-    _ensure_boto3()
-
-    from daylily_tapdb.aurora.config import AuroraConfig
+) -> None:
+    """Create a new private writer and its credentials. Never update a stack."""
     from daylily_tapdb.aurora.stack_manager import AuroraStackManager
 
-    proj = project or f"tapdb-{region}"
-    tags = {"lsmc-cost-center": cost_center, "lsmc-project": proj}
-
-    config = AuroraConfig(
-        region=region,
-        cluster_identifier=cluster_identifier,
-        instance_class=instance_class,
-        engine_version=engine_version,
-        vpc_id=vpc_id,
-        cidr=resolved_cidr,
-        iam_auth=not no_iam_auth,
-        publicly_accessible=publicly_accessible,
-        deletion_protection=not no_deletion_protection,
-        tags=tags,
-    )
-
-    stack_name = _stack_name_for_target(cluster_identifier)
-    ccyo_out.print_text(
-        "\n[bold cyan]━━━ Aurora Create (explicit target) ━━━[/bold cyan]"
-    )
-    ccyo_out.print_text(f"  Stack:    {stack_name}")
-    ccyo_out.print_text(f"  Cluster:  {cluster_identifier}")
-    ccyo_out.print_text(f"  Region:   {region}")
-    ccyo_out.print_text(f"  Instance: {instance_class}")
-    ccyo_out.print_text(f"  Engine:   PostgreSQL {engine_version}")
-    ccyo_out.print_text(f"  IAM Auth: {config.iam_auth}")
-    ccyo_out.print_text(f"  VPC:      {vpc_id or '(auto-discover default)'}")
-    ccyo_out.print_text(f"  Ingress:  {resolved_cidr}")
-    ccyo_out.print_text("")
-
+    _ensure_boto3()
     try:
-        mgr = AuroraStackManager(region=region)
-
-        if background:
-            # Fire-and-forget: start creation, don't wait
-            initiated = mgr.initiate_create_stack(config)
-            ccyo_out.success(
-                f"Stack creation initiated (stack: {initiated['stack_name']})."
-            )
-            ccyo_out.detail("Check progress with: [cyan]tapdb aurora status[/cyan]")
-            return
-        else:
-            # Block with live progress using rich status spinner
-            from rich.status import Status
-
-            status_display = Status("Creating...", console=console, spinner="dots")
-
-            def _progress_callback(status: str, elapsed: float) -> None:
-                status_display.update(
-                    f"Creating... ({elapsed:.0f}s elapsed) — Status: {status}"
-                )
-
-            status_display.start()
-            try:
-                result = mgr.create_stack(config, callback=_progress_callback)
-            finally:
-                status_display.stop()
-    except RuntimeError as exc:
-        ccyo_out.error(f"Stack creation failed: {exc}")
-        raise typer.Exit(1)
-
-    outputs = result.get("outputs", {})
-    endpoint = outputs.get("ClusterEndpoint", "")
-    port = outputs.get("ClusterPort", "5432")
-
-    ccyo_out.success(f"\nStack {stack_name} created.")
-    if endpoint:
-        ccyo_out.print_text(f"  Endpoint: [cyan]{endpoint}[/cyan]")
-        ccyo_out.print_text(f"  Port:     {port}")
-        _update_config_file(
-            endpoint,
-            port,
-            region,
-            cluster_identifier=cluster_identifier,
-            secret_arn=outputs.get("SecretArn"),
+        path, root = _configured_target(region)
+        target = root["target"]
+        config = _creation_config(
+            target,
+            stack_name=stack_name,
+            cloudformation_role_arn=cloudformation_role_arn,
+            cluster_parameter_group_name=cluster_parameter_group_name,
+            writer_parameter_group_name=writer_parameter_group_name,
+            vpc_id=vpc_id,
+            subnet_ids=subnet_ids,
+            runner_security_group_id=runner_security_group_id,
+            instance_class=instance_class,
+            engine_version=engine_version,
+            cost_center=cost_center,
+            project=project,
+            deletion_protection=not no_deletion_protection,
         )
+        mgr = AuroraStackManager(region=region, aws_profile=target["aws_profile"])
+        ccyo_out.print_text(
+            f"Creating {config.stack_name} in {region} "
+            f"with engine {engine_version} (Aurora target {AURORA_VERSION})"
+        )
+        ccyo_out.print_text(
+            f"  Private subnets in {vpc_id}: {', '.join(config.subnet_ids)}"
+        )
+        ccyo_out.print_text(f"  TCP 5432 source: {runner_security_group_id}")
+        if background:
+            if not target.get("stack_name"):
+                raise ValueError("Set target.stack_name for background provisioning")
+            initiated = mgr.initiate_create_stack(config)
+            ccyo_out.success(f"Stack creation initiated: {initiated['stack_id']}")
+            ccyo_out.print_text(
+                f"Use tapdb --config {shlex.quote(str(path))} aurora status "
+                "to follow creation."
+            )
+            ccyo_out.print_text(
+                f"After CREATE_COMPLETE, run tapdb --config {shlex.quote(str(path))} "
+                f"aurora bind-created --stack-id {initiated['stack_id']}"
+            )
+            return
+        result = mgr.create_stack(config)
+    except (RuntimeError, ValueError, OSError) as exc:
+        ccyo_out.error(f"Cannot create Aurora stack: {exc}")
+        raise SystemExit(1) from exc
 
-    if outputs.get("SecretArn"):
-        ccyo_out.print_text(f"  Secret:   {outputs['SecretArn']}")
+    ccyo_out.success(f"Stack created: {result['stack_id']}")
+    outputs = result["outputs"]
+    try:
+        _update_config_file(path, root, config.stack_name, outputs)
+    except (RuntimeError, ValueError, OSError) as exc:
+        ccyo_out.error(f"Stack created, target configuration incomplete: {exc}")
+        ccyo_out.print_text(
+            f"Resume with tapdb --config {shlex.quote(str(path))} aurora bind-created "
+            f"--stack-id {result['stack_id']}"
+        )
+        raise SystemExit(1) from exc
+    for key, value in outputs.items():
+        ccyo_out.print_text(f"  {key}: {value}")
+
+
+@aurora_app.command("bind-created")
+def aurora_bind_created(
+    stack_id: str = typer.Option(
+        ..., "--stack-id", help="StackId ARN returned by create"
+    ),
+) -> None:
+    """Finish a background or interrupted create by binding its outputs locally."""
+    from daylily_tapdb.aurora.stack_manager import AuroraStackManager
+
+    _ensure_boto3()
+    try:
+        path, root = _configured_target(None)
+        target = root["target"]
+        identity = _new_target_identity(target)
+        mgr = AuroraStackManager(
+            region=target["region"], aws_profile=target["aws_profile"]
+        )
+        name, outputs = mgr.created_stack(stack_id, identity=identity)
+        _update_config_file(path, root, name, outputs)
+    except (RuntimeError, ValueError, OSError) as exc:
+        ccyo_out.error(f"Cannot bind the new Aurora stack: {exc}")
+        raise SystemExit(1) from exc
+
+
+def _management_target(region: str | None) -> dict[str, Any]:
+    try:
+        _, root = _configured_target(region)
+        if not root["target"].get("stack_name"):
+            raise ValueError("Set target.stack_name for the intended stack")
+    except (RuntimeError, ValueError, OSError) as exc:
+        ccyo_out.error(str(exc))
+        raise SystemExit(1) from exc
+    return root["target"]
 
 
 @aurora_app.command("delete")
 def aurora_delete(
-    region: str = typer.Option("us-west-2", "--region", "-r", help="AWS region"),
+    region: Optional[str] = typer.Option(
+        None, "--region", "-r", help="Configured AWS region"
+    ),
     retain_networking: bool = typer.Option(
         True,
         "--retain-networking/--no-retain-networking",
@@ -327,15 +332,13 @@ def aurora_delete(
 ):
     """Delete an Aurora CloudFormation stack."""
     _ensure_boto3()
-    try:
-        cluster_identifier = _target_cluster_identifier()
-    except RuntimeError as exc:
-        ccyo_out.error(str(exc))
-        raise typer.Exit(1)
+    target = _management_target(region)
+    region = target["region"]
+    cluster_identifier = target["cluster_identifier"]
 
     from daylily_tapdb.aurora.stack_manager import AuroraStackManager
 
-    stack_name = _stack_name_for_target(cluster_identifier)
+    stack_name = target["stack_name"]
 
     if not force:
         from rich.prompt import Confirm
@@ -363,56 +366,73 @@ def aurora_delete(
     try:
         import boto3
 
-        mgr = AuroraStackManager(region=region)
+        mgr = AuroraStackManager(region=region, aws_profile=target["aws_profile"])
 
-        # Disable deletion protection before stack deletion
-        cluster_id = cluster_identifier
-        try:
-            rds = boto3.client("rds", region_name=region)
-            rds.modify_db_cluster(
-                DBClusterIdentifier=cluster_id,
-                DeletionProtection=False,
-                ApplyImmediately=True,
-            )
-            ccyo_out.print_text(
-                f"  [dim]Disabled deletion protection on cluster {cluster_id}[/dim]"
-            )
-        except Exception as exc:
-            ccyo_out.print_text(
-                f"  [dim]Could not disable deletion protection: {exc}[/dim]"
-            )
+        session = boto3.Session(profile_name=target["aws_profile"], region_name=region)
+        session.client("rds").modify_db_cluster(
+            DBClusterIdentifier=cluster_identifier,
+            DeletionProtection=False,
+            ApplyImmediately=True,
+        )
 
         result = mgr.delete_stack(stack_name, retain_networking=retain_networking)
     except RuntimeError as exc:
         ccyo_out.error(f"Stack deletion failed: {exc}")
-        raise typer.Exit(1)
+        raise SystemExit(1) from None
 
     ccyo_out.success(f"Stack {stack_name} deleted (status: {result['status']}).")
 
 
+@aurora_app.command("version")
+def aurora_version() -> None:
+    """Report the pinned PostgreSQL and Aurora versions on the configured writer."""
+    from sqlalchemy import text
+
+    from daylily_tapdb.runtime_principal import operator_connection
+    from daylily_tapdb.sequence_fence import require_aurora_version
+
+    cfg = db_config.get_db_config()
+    if cfg["engine_type"] != "aurora":
+        raise typer.BadParameter("Aurora version requires an explicit Aurora target")
+    with operator_connection(cfg, read_only=True) as connection:
+        if connection.execute(
+            text("SELECT pg_catalog.pg_is_in_recovery()")
+        ).scalar_one():
+            raise RuntimeError("Aurora version requires the writer endpoint")
+        patch = require_aurora_version(connection)
+    emit_document(
+        {
+            "host": cfg["host"],
+            "database": cfg["database"],
+            "postgres_version": POSTGRES_VERSION,
+            "aurora_version": patch,
+        }
+    )
+
+
 @aurora_app.command("status")
 def aurora_status(
-    region: str = typer.Option("us-west-2", "--region", "-r", help="AWS region"),
+    region: Optional[str] = typer.Option(
+        None, "--region", "-r", help="Configured AWS region"
+    ),
     as_json: bool = typer.Option(False, "--json", help="Output as JSON"),
 ):
     """Show Aurora stack status, endpoint, and outputs."""
     _ensure_boto3()
-    try:
-        cluster_identifier = _target_cluster_identifier()
-    except RuntimeError as exc:
-        ccyo_out.error(str(exc))
-        raise typer.Exit(1)
+    target = _management_target(region)
+    region = target["region"]
+    cluster_identifier = target["cluster_identifier"]
 
     from daylily_tapdb.aurora.stack_manager import AuroraStackManager
 
-    stack_name = _stack_name_for_target(cluster_identifier)
+    stack_name = target["stack_name"]
 
     try:
-        mgr = AuroraStackManager(region=region)
+        mgr = AuroraStackManager(region=region, aws_profile=target["aws_profile"])
         info = mgr.get_stack_status(stack_name)
     except RuntimeError as exc:
         ccyo_out.error(f"{exc}")
-        raise typer.Exit(1)
+        raise SystemExit(1) from None
 
     if as_json:
         emit_document(info)
@@ -440,9 +460,11 @@ def aurora_status(
 
 @aurora_app.command("connect")
 def aurora_connect(
-    region: str = typer.Option("us-west-2", "--region", "-r", help="AWS region"),
-    user: str = typer.Option("tapdb_admin", "--user", "-u", help="Database user"),
-    database: str = typer.Option(
+    region: Optional[str] = typer.Option(
+        None, "--region", "-r", help="Configured AWS region"
+    ),
+    user: Optional[str] = typer.Option(None, "--user", "-u", help="Database user"),
+    database: Optional[str] = typer.Option(
         None,
         "--database",
         "-d",
@@ -454,44 +476,47 @@ def aurora_connect(
 ):
     """Print or export connection info for the explicit Aurora target."""
     _ensure_boto3()
-    try:
-        cfg = get_db_config()
-        cluster_identifier = _target_cluster_identifier()
-    except RuntimeError as exc:
-        ccyo_out.error(str(exc))
-        raise typer.Exit(1)
+    target = _management_target(region)
+    region = target["region"]
 
     from daylily_tapdb.aurora.stack_manager import AuroraStackManager
 
-    db_name = database or str(cfg.get("database") or "").strip()
+    user = target.get("user") if user is None else user
+    if not user:
+        ccyo_out.error("target.user is required for Aurora connection output.")
+        raise SystemExit(1)
+    db_name = target.get("database") if database is None else database
     if not db_name:
         ccyo_out.error("target.database is required for Aurora connection output.")
-        raise typer.Exit(1)
-    stack_name = _stack_name_for_target(cluster_identifier)
+        raise SystemExit(1) from None
+    stack_name = target["stack_name"]
 
     try:
-        mgr = AuroraStackManager(region=region)
+        mgr = AuroraStackManager(region=region, aws_profile=target["aws_profile"])
         info = mgr.get_stack_status(stack_name)
     except RuntimeError as exc:
         ccyo_out.error(f"{exc}")
-        raise typer.Exit(1)
+        raise SystemExit(1) from None
 
     outputs = info.get("outputs", {})
     endpoint = outputs.get("ClusterEndpoint", "")
-    port = int(outputs.get("ClusterPort", "5432"))
+    port = outputs.get("ClusterPort")
 
-    if not endpoint:
+    if not endpoint or not port:
         ccyo_out.error(
             f"No endpoint found for stack {stack_name}. Is the cluster fully created?"
         )
-        raise typer.Exit(1)
+        raise SystemExit(1) from None
 
     if export:
-        ccyo_out.print_text(f"export PGHOST={endpoint}")
-        ccyo_out.print_text(f"export PGPORT={port}")
-        ccyo_out.print_text(f"export PGDATABASE={db_name}")
-        ccyo_out.print_text(f"export PGUSER={user}")
+        ccyo_out.print_text(f"export PGHOST={shlex.quote(endpoint)}")
+        ccyo_out.print_text(f"export PGPORT={int(port)}")
+        ccyo_out.print_text(f"export PGDATABASE={shlex.quote(db_name)}")
+        ccyo_out.print_text(f"export PGUSER={shlex.quote(user)}")
         ccyo_out.print_text("export PGSSLMODE=verify-full")
+        ccyo_out.print_text(
+            f"export PGSSLROOTCERT={shlex.quote(target['sslrootcert'])}"
+        )
     else:
         ccyo_out.print_text(
             "\n[bold cyan]━━━ Aurora Connect (explicit target) ━━━[/bold cyan]"
@@ -501,18 +526,14 @@ def aurora_connect(
         ccyo_out.print_text(f"  Database: {db_name}")
         ccyo_out.print_text(f"  User:     {user}")
         ccyo_out.print_text("  SSL:      verify-full")
-        ccyo_out.print_text(
-            f"\n  Connection URL (IAM auth):\n"
-            f"  [dim]postgresql+psycopg2://{user}:<iam-token>@{endpoint}:{port}/{db_name}"
-            f"?sslmode=verify-full[/dim]"
-        )
+        mode = "IAM" if str(target["iam_auth"]).lower() == "true" else "password"
+        ccyo_out.print_text(f"  Auth:     {mode}")
 
 
 @aurora_app.command("list")
 def aurora_list(
-    region: str = typer.Option(
-        "us-west-2", "--region", "-r", help="AWS region to scan"
-    ),
+    region: str = typer.Option(..., "--region", "-r", help="AWS region to scan"),
+    aws_profile: str = typer.Option(..., "--aws-profile", help="Named AWS profile"),
     as_json: bool = typer.Option(False, "--json", help="Output as JSON"),
 ):
     """List all tapdb Aurora stacks."""
@@ -521,11 +542,11 @@ def aurora_list(
     from daylily_tapdb.aurora.stack_manager import AuroraStackManager
 
     try:
-        mgr = AuroraStackManager(region=region)
+        mgr = AuroraStackManager(region=region, aws_profile=aws_profile)
         stacks = mgr.detect_existing_resources(region=region)
     except RuntimeError as exc:
         ccyo_out.error(f"{exc}")
-        raise typer.Exit(1)
+        raise SystemExit(1) from None
 
     if as_json:
         emit_document(stacks)

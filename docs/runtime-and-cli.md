@@ -20,6 +20,107 @@ The config file must carry `meta.client_id` and `meta.database_name`. The runtim
 
 Config initialization requires `--config` and writes the single target that later runtime commands use directly.
 
+### Check the configured EUID format
+
+`tapdb --config "$TARGET_CONFIG" info --json` reports the Meridian library
+version separately from `meridian.configured_issuance`. Schema migration
+reports the selected profile and warns when future issuance remains historical.
+For a format-changing apply review [the acceptance procedure](identity-and-scoping.md#review-an-euid-format-change).
+
+### Runtime read settings
+
+Use [scoped timing](debug-timing.md) to distinguish pre-ping, transaction
+setup and query time. Use [query windows](query-windows.md) for explicit
+operation-specific bounds. No runtime-wide lookback is applied.
+
+Merge the following optional fields into the existing v4 `target` mapping.
+Keep the target's connection, identity and authorization fields in place.
+These numbers illustrate allocation and carry no throughput recommendation.
+
+```yaml
+target:
+  execution:
+    processes: 2
+    workers: 6
+    total_pool_size: 5
+  postgresql_tuning:
+    work_mem_kb: 2048
+    max_parallel_workers_per_gather: 0
+  query_cache_size: 500
+```
+
+For a Python runtime, pass `**runtime_options(cfg)` from
+`daylily_tapdb.performance` to `TAPDBConnection` with the resolved target, as
+shown in the [Python example](../README.md#python-api). To choose settings
+in Python instead, pass `execution=ExecutionConfig(processes=2, workers=6,
+total_pool_size=5)`, `tuning=PostgreSQLTuning(work_mem_kb=2048,
+max_parallel_workers_per_gather=0)` and `query_cache_size=500`. Both classes
+are exported by `daylily_tapdb`. Keep execution and workload tuning on the
+runtime principal. The web and admin pools use the tuning and cache settings
+and retain their own pool sizes.
+
+#### How the caller shares its pool
+
+| Setting | Meaning |
+| --- | --- |
+| `execution.total_pool_size` | Positive total of regular pool slots across the caller and children. Omit to use the constructor's `pool_size` (default 5). |
+| `execution.workers` | Positive maximum number of simultaneous independent reads across those processes. Defaults to the total regular pool size. Extra workers can wait for connections. |
+| `execution.processes` | Includes the caller. `auto` takes the smallest of available CPUs, workers and regular pool slots. An explicit positive count must fit both workers and pool slots. Use 1 to stay in the caller. |
+
+The constructor's `max_overflow` is a separate, finite allowance shared
+across processes. Its default is 10. Set it to 0 for a fixed total.
+TapDB divides slots, overflow and workers separately, distributing each
+remainder from the caller onward. With the YAML above and `max_overflow=0`,
+the caller has three pool slots and the child has two. Each handles up to
+three independent reads. Ordinary sessions also use the caller's slots.
+
+With no explicit execution settings, session-only use keeps the original
+pool. The first `read_object` resolves automatic sizing. A split across
+processes requires an idle pool at that point. Supply `execution` when
+constructing the connection if ordinary sessions might already be active.
+Then the shares apply immediately. Child processes start on demand as
+calls overlap. Inspect `connection.execution_metadata` for the allocation.
+
+Use a guarded Python entry point with the default `spawn` start method.
+Applications can pass a `forkserver` context through `mp_context` where
+available. Create a connection in the owning process and close it after
+the callers finish. Open a new one if the configured principal or scope
+changes.
+
+#### Connection defaults and transaction overrides
+
+`work_mem_kb` takes an integer of at least 64 KiB per eligible operation.
+`max_parallel_workers_per_gather` takes a nonnegative integer. Zero disables
+parallel workers for a gather. PostgreSQL applies these settings to each
+new physical connection, including replacements. Omitted settings retain
+the server's defaults. `query_cache_size` controls SQLAlchemy's compiled
+SQL cache per engine. Zero disables it. Omission keeps the engine default.
+The cache stores no query results.
+
+The following function takes an open runtime connection and a persisted
+instance EUID. The first read uses the current session. The second can
+observe a later commit. Each override applies only to the named setting
+and expires on commit or rollback, including rollback after an exception.
+
+```python
+from daylily_tapdb import PostgreSQLTuning
+from daylily_tapdb.services.object_operations import ObjectSelector, get_object
+
+
+def read_twice(connection, instance_euid):
+    selector = ObjectSelector(record_type="instance", euid=instance_euid)
+    with connection.session_scope(tuning=PostgreSQLTuning(work_mem_kb=8192)) as session:
+        current = get_object(session, selector)
+    independent = connection.read_object(
+        selector, tuning=PostgreSQLTuning(max_parallel_workers_per_gather=1)
+    )
+    return current, independent
+```
+
+Use `get_object` for reads that depend on uncommitted writes. The CLI's
+`objects get` also uses a scoped session. A single `read_object` call is
+synchronous and returns one plain payload.
+
 ### Aurora web runtime certificates
 
 The canonical GUI, embedded management APIs (including saved queries and DAG
@@ -179,12 +280,12 @@ under [`daylily_tapdb/etc`](../daylily_tapdb/etc). They are useful for docs
 examples, tests, and isolated TapDB-only bootstrap flows.
 
 This example uses the historical canonical issuance policy explicitly.
-TapDB 15 pins `meridian-euid==2.0.2`. The new Base23 contract has
+TapDB 17 pins `meridian-euid==2.1.0`. The new Base23 contract has
 specification version `2.0.0`. A package install does not change the active
 issuer. See [Upgrading to TapDB 15](upgrading-to-15.md) for the policy inputs,
 registry revision, role assignments and the reviewed transition.
 
-The package references [Meridian registry 0.3.0](https://github.com/lsmc-bio/meridian-registry/releases/tag/0.3.0).
+The package references [Meridian registry 0.3.2](https://github.com/lsmc-bio/meridian-registry/releases/tag/0.3.2).
 The `0.1.1` shown by the GUI describes the public index format. TapDB consumes
 the selected local policy and assigned grants.
 Keep owner, access, tenant and deployment identity explicit in configuration.
@@ -281,10 +382,11 @@ loads the same `create_tapdb_gui_app(...)` factory used for embedding.
 
 ## Aurora
 
-The release suite targets PostgreSQL 16.13 only. The Aurora configuration,
-CloudFormation template, bootstrap command and cluster creation command
-default to that version. An existing target keeps its configured version.
-The native Aurora writer fence requires the 16.13 provider contract.
+The community suite targets PostgreSQL 18.6. For Aurora PostgreSQL 18.6.2,
+set the RDS engine version and provider contract to `18.6`. The writer
+fence requires PostgreSQL version number `180006` and an exact
+`pg_catalog.aurora_version()` result of `18.6.2`. A different build
+blocks the operation. Existing targets keep their configured versions.
 The [operator image](operator-migrations.md) provides client tools and
 does not run a database server.
 
@@ -326,3 +428,89 @@ missing section fails explicitly.
 
 For the pinned operator image, native migration stages, progress, and preserved
 versus fresh upgrade flows, see [operator migrations](operator-migrations.md).
+
+### Provisioning a private writer
+
+The caller supplies the VPC, two or more private database subnets in
+different availability zones and the runner's security group. Creation adds
+one PostgreSQL ingress rule from that group on port 5432. It never discovers
+subnets or opens an address range. The runner template is in
+[qualification-runner.yaml](../tools/aurora/qualification-runner.yaml).
+
+Use a new target with a cluster identifier, explicit database, schema,
+region, AWS profile, TLS trust bundle and distinct password-mode users.
+Omit the endpoint and secret references until CloudFormation supplies them.
+
+Both `aurora create` and `bootstrap aurora` can reference existing parameter
+groups at creation. The example selects both. Omit either optional flag
+independently to leave that resource's group unspecified. Use the cluster
+group for the cluster and the instance group for the writer. TapDB does
+not create, discover or edit either group.
+
+```bash
+tapdb --config "$CONFIG" aurora create --region "$REGION" \
+  --stack-name "$STACK" --cloudformation-role-arn "$EXECUTION_ROLE" \
+  --vpc-id "$VPC" --subnet-id "$SUBNET_A" --subnet-id "$SUBNET_B" \
+  --runner-security-group-id "$RUNNER_GROUP" --instance-class "$CLASS" \
+  --cluster-parameter-group-name "$CLUSTER_PARAMETER_GROUP" \
+  --writer-parameter-group-name "$WRITER_PARAMETER_GROUP" \
+  --engine-version 18.6 --cost-center "$COST_CENTER" --project "$PROJECT"
+```
+
+Creation records the selected names in the stack's own template.
+`AuroraStackManager.update_stack` rejects group selections and preserves
+the deployed template when updating other parameters and tags. It omits
+both group keys, including for older stacks, and leaves later template
+revisions unapplied.
+
+Foreground creation writes the writer endpoint and both secret references to
+the selected config. For background creation, put the exact stack name in
+the unbound config first. After CloudFormation succeeds, run
+`tapdb --config "$CONFIG" aurora bind-created --stack-id "$STACK_ARN"`.
+A failed creation retains resources for explicit disposition.
+
+The runner needs network access to the writer and permission to resolve the
+two named secrets. The provider profile needs `rds:DescribeDBClusters` on
+this cluster for protected recovery. Use `tapdb --config "$CONFIG" aurora version`
+on the runner before setup. It uses the authenticated operator connection
+and rejects a reader or a different build. Run runtime-principal bootstrap,
+schema apply, template seeding and the receipt-bound bind as described in
+[service readiness](service-readiness.md). Core templates use a global
+operator transaction. The immutable application tenant scope is unchanged.
+
+## Compare independent reads
+
+The [benchmark kit](../tools/db_loadtest/README.md) is opt-in and separate
+from CI. Use a dedicated non-production target. Population and some
+diagnostics commit changes. Follow [setup](../tools/db_loadtest/SETUP.md)
+to prepare a 1,000-object dataset and the absolute path variables below.
+Run from the kit directory with a client supporting both read modes.
+Set `REVISION` and `SCHEMA_REVISION` to the actual client and schema revisions.
+
+```bash
+run_payload_comparison() {
+  local label="$1"
+  shift
+  python -m tapdb_benchmark \
+    --config "$TARGET_CONFIG" --environment "$ENVIRONMENT" \
+    --state "$PRIVATE_STATE" --out "$RESULTS" --label "$label" \
+    --revision "$REVISION" --schema-revision "$SCHEMA_REVISION" --pool 8 \
+    closed --size 1000 --clients 1 4 8 --warm 5 --seconds 20 \
+    --telemetry client "$@"
+}
+
+run_payload_comparison current-session --work W-1/payload
+run_payload_comparison independent --work W-1/independent \
+  --execution-processes auto --execution-workers 8
+```
+
+These cases return equivalent plain payloads and measure the full call.
+The kit gives the workload pool zero overflow. Its observer is separate.
+Only `W-1/independent` takes `--execution-processes` and `--execution-workers`.
+The separate `--processes` option measures the `W-1/typed` driver.
+For a matched tuning comparison, pass the same `--work-mem-kb`,
+`--max-parallel-workers-per-gather` and `--query-cache-size` values to both
+calls. Compare useful completions, latency, errors and CPU at each client
+count before deciding which configuration fits the workload.
+See [read diagnostics](../tools/db_loadtest/READS.md) and
+[study design](../tools/db_loadtest/STUDY.md).

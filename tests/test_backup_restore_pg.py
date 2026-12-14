@@ -689,6 +689,127 @@ def _restored_counts(source):
     return expected
 
 
+def test_cli_stages_historical_copy_with_explicit_destination(env, backup, tmp_path):
+    import json
+    from pathlib import Path
+
+    import yaml
+
+    cfg, settings = env
+    copy_config = tmp_path / "operator.yaml"
+    config = yaml.safe_load(Path(cfg["config_path"]).read_text())
+    config.setdefault("backup", {})["storage"] = {"uri": settings["storage_uri"]}
+    copy_config.write_text(yaml.safe_dump(config))
+    copy_config.chmod(0o600)
+    evidence = tmp_path / "purpose.json"
+    evidence.write_text(json.dumps({"purpose": "historical_copy"}))
+    args = [
+        "--config",
+        str(copy_config),
+        "--json",
+        "backup",
+        "restore-plan",
+        "--backup-id",
+        backup.backup_id,
+        "--target-database",
+        "history_cli_probe",
+        "--recovery-source",
+        str(evidence),
+    ]
+    rejected = runner.invoke(cli_mod.framework_app, args)
+    assert rejected.exit_code != 0 and "control config" in rejected.output, (
+        rejected.output
+    )
+    unpaired = runner.invoke(
+        cli_mod.framework_app,
+        [
+            *args,
+            "--control-config",
+            str(copy_config),
+            "--source-config",
+            str(copy_config),
+        ],
+    )
+    assert unpaired.exit_code != 0 and "--source-control-config" in unpaired.output, (
+        unpaired.output
+    )
+    mixed = runner.invoke(
+        cli_mod.framework_app,
+        [
+            *args,
+            "--control-config",
+            str(copy_config),
+            "--source-config",
+            str(copy_config),
+            "--source-control-config",
+            str(copy_config),
+        ],
+    )
+    assert mixed.exit_code != 0 and "fenced source recovery" in mixed.output, (
+        mixed.output
+    )
+    staged = runner.invoke(
+        cli_mod.framework_app, [*args, "--control-config", str(copy_config)]
+    )
+    assert staged.exit_code == 0, staged.output
+    assert (
+        "governance.historical_copy" in staged.output
+        and "plan_fingerprint" in staged.output
+    )
+
+
+def test_historical_copy_is_operator_only_and_cannot_be_reused(env, backup):
+    from sqlalchemy.exc import DBAPIError
+
+    from daylily_tapdb.backup.introspect import quote_ident
+
+    cfg, settings = env
+    name = "history_probe_" + uuid4().hex[:16]
+    args = dict(
+        backup_id=backup.backup_id,
+        options=RestoreOptions(target_database=name),
+        control_cfg=cfg,
+        recovery_source={"purpose": "historical_copy"},
+    )
+    plan = verify.plan_restore(cfg, settings, **args)
+    assert plan.ok, [c.to_payload() for c in plan.blocking]
+    with pytest.raises(BackupVerificationError, match="reviewed plan"):
+        verify.restore_backup(cfg, settings, **args)
+    result = verify.restore_backup(
+        cfg, settings, plan_fingerprint=plan.plan_fingerprint, **args
+    )
+    try:
+        assert result.ok, [c.to_payload() for c in result.checks if c.failed]
+        assert result.historical_copy and not result.principal_binding_required
+        probe = dict(cfg, database=name)
+        counts, _ = _live_state(probe)
+        assert counts == _restored_counts(backup.manifest.row_counts)
+        with operator_connection(probe) as connection:
+            assert (
+                connection.exec_driver_sql("SHOW transaction_read_only").scalar_one()
+                == "on"
+            )
+            assert not connection.execute(
+                text(
+                    "SELECT has_database_privilege(:role, current_database(), 'CONNECT')"
+                ),
+                {"role": cfg["user"]},
+            ).scalar_one()
+        with pytest.raises(DBAPIError, match="TapDB historical copy is read-only"):
+            with (
+                operator_connection(probe) as operator,
+                operator.engine.begin() as connection,
+            ):
+                connection.exec_driver_sql("SET TRANSACTION READ WRITE")
+                connection.exec_driver_sql(
+                    f"INSERT INTO {quote_ident(cfg['schema_name'])}.generic_template DEFAULT VALUES"
+                )
+        duplicate = verify.plan_restore(cfg, settings, **args)
+        assert any(c.id == "target.empty" for c in duplicate.blocking)
+    finally:
+        _drop_db(cfg, name)
+
+
 def test_isolated_restore_recreates_the_schema_in_a_new_database(env, backup):
     cfg, settings = env
     result = None

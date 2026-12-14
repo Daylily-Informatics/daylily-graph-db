@@ -13,37 +13,41 @@ flowchart LR
   R --> E["Private operation events"]
   E --> M["Window statistics"]
   M --> G["Public JSON"]
-  G --> H["Offline report and CSV"]
+  G --> H["Offline plots, configurations and CSV"]
+  G --> I["Matched leaderboard and rank badges"]
   DB --> B["Native full backup"]
   B --> D[("Separate rehearsal database")]
 ```
 
 Use an isolated, non-production database with its own runtime and operator roles. Population, write tests, mixed runs, outbox and some diagnostics **commit real changes**. A restore creates a separate database. The kit never cleans up your database. There is no bundled database, registry grant, network discovery or unscoped administrator session.
 
+TapDB 17 adds [opt-in bulk population and phase timing](SETUP.md#compare-growth-writers). Ordinary population remains the default. Compare both paths on separate, equivalent starting datasets.
+
 ## Start with one read
 
-This is an opt-in workload, outside the test suite and CI. The supplied commands run only when you invoke them. Use PostgreSQL 16.13 for comparison with the original local series. Managed database results belong in a separate series.
+This is an opt-in workload, outside the test suite and CI. The supplied commands run only when you invoke them. Run this version against PostgreSQL 18.6. Keep the original 16.13 local series separate. Managed database results belong in a separate series.
 
-1. From the checkout, enter `tools/db_loadtest`. Use Python 3.12 and the pinned TapDB 15.0.2 client. Record the exact database backend, server patch and schema revision separately from the client version. Platform and transitive dependencies may vary.
+1. From the checkout, enter `tools/db_loadtest`. Use Python 3.12 and the pinned TapDB 17.0.0 client. Record the exact database backend, server patch and schema revision separately from the client version. Platform and transitive dependencies may vary.
 
    ```sh
    python3.12 -m venv .venv
    . .venv/bin/activate
    python -m pip install -r requirements.txt
-   export REVISION=15.0.2
+   export REVISION=17.0.0
    ```
 
-2. Set `TARGET_CONFIG`, `PRIVATE_STATE`, `RESULTS`, `PACK_DIR` and `INSTANCE_PREFIX` for your installation. Follow [setup](SETUP.md) to provision and seed a dedicated target and populate **1,000** objects. Use only the assigned prefix for the benchmark templates. Start Python in the kit directory for each command.
+2. Set `ENVIRONMENT` to the absolute path of the [public deployment descriptor](SETUP.md#deployment-descriptor). Set `TARGET_CONFIG`, `PRIVATE_STATE`, `RESULTS`, `PACK_DIR` and `INSTANCE_PREFIX` for your installation. Follow [setup](SETUP.md) to provision and seed a dedicated target and populate **1,000** objects. Use only the assigned prefix for the benchmark templates. Start Python in the kit directory for each command.
 
-3. Define the following shell function. Each call names the public experiment and pool size. Global options go before the subcommand.
+3. Set `REVISION` and `SCHEMA_REVISION` to the actual installed client and provisioned schema revisions. For ranked results, supply the matching [release record and kit revision](PUBLISHING.md#ranking-rules). The included 16.0.0 receipt belongs only to that control arm. For an untagged development build record its exact source commit. Define the following shell function. Each call names the public experiment and pool size. Global options go before the subcommand.
 
    ```sh
    run_tapdb_benchmark() {
      local experiment="$1" connections="$2"
      shift 2
      python -m tapdb_benchmark \
-       --config "$TARGET_CONFIG" --state "$PRIVATE_STATE" --out "$RESULTS" \
-       --label "$experiment" --revision "$REVISION" --pool "$connections" "$@"
+       --config "$TARGET_CONFIG" --environment "$ENVIRONMENT" --state "$PRIVATE_STATE" --out "$RESULTS" \
+       --label "$experiment" --revision "$REVISION" --schema-revision "$SCHEMA_REVISION" \
+       --pool "$connections" "$@"
    }
 
    run_tapdb_benchmark first-read 8 probe --size 1000 \
@@ -64,11 +68,37 @@ This is an opt-in workload, outside the test suite and CI. The supplied commands
      --dest "$REPORT_DIR" --title "TapDB typed reads"
    ```
 
+## Contribute a result
+
+Open `leaderboard.html` in your report directory. Select a point to see the
+exact hardware, software, workload and phase. A measurement download includes
+its public configuration. The short first sweep above is useful for diagnosis
+and gets no rank.
+
+For a comparable entry, follow the [fixed-client study](STUDY.md) and the
+[submission instructions](PUBLISHING.md#contribute-and-rank-a-configuration).
+The organizer can combine results without database access. The generated SVG
+badge shows a configuration’s rank and the number of entries in its group.
+
+## Compare a TapDB upgrade
+
+The [matched study](MATCHED.md) compares three release and candidate pairs
+against one historical W-1 result. It records both the original target and the
+median paired throughput ratio. Independent reads, extra driver processes and
+PostgreSQL tuning are separate experiments. All workload commands remain opt-in.
+
+## Offline report tests
+
+With the kit dependencies installed, run `python -m unittest discover -s tests -v`
+from the kit directory. The report, configuration and backend-specific telemetry
+tests use no database or cloud credentials. Live workloads remain opt-in.
+
 ## Select a workload
 
 | Work | Accepted examples | What changes |
 | --- | --- | --- |
 | W-1 · Runtime | `W-1/scope`, `W-1/typed`, `W-1/untyped`, `W-1/skew`, `W-1/cold` | Scope only, typed and untyped exact resolution, 80% of lookups in the first 1%, or a fresh engine per operation |
+| W-1 · Plain data | `W-1/payload`, `W-1/independent` | Compare a fresh caller transaction with TapDB's independent reader. Run the two arms separately. The second requires a package with the independent read API. |
 | W-2 · Search | `W-2/exact`, `W-2/untyped`, `W-2/common`, `W-2/rare`, `W-2/absent` | Exact and text search with a 50-item limit |
 | W-3 · Graph | `W-3/8/1`, `W-3/128/2`, `W-3/1024/1`, `W-3/8192/1`, `W-3/chain/8` | Current graph from a hub or chain, final number is depth. Large hubs need 10,000 records |
 | W-4 · History | `W-4/8/1`, `W-4/chain/8` | Same root grammar as W-3 at the captured population boundary |
@@ -85,9 +115,13 @@ W-6 two-prefix runs require the native `set/generic/generic/1.0` template and a 
 ## Driver behavior
 
 - `probe` measures a specified number of serial calls. `closed` keeps a fixed number of clients issuing work. `open` schedules requests independently of completion. `curve` uses the highest useful rate from its closed sweep as Q for each workload.
-- `--telemetry client` requires only normal runtime access. `--telemetry postgres` adds a separate observer connection, half-second active-session samples, and PostgreSQL counter deltas. It needs permission to read the documented PostgreSQL statistics and WAL location. Some counters cover the whole database or cluster. Compare identical observation settings.
+- `--telemetry client` requires only normal runtime access. `--telemetry postgres` adds a separate observer connection, half-second active-session samples, and PostgreSQL counter deltas. Community PostgreSQL reports WAL position deltas. Aurora reports `wal_measurement=unsupported_on_aurora` and omits this counter. It still records session waits, database and relation statistics. Missing WAL data must never be counted as zero. Some counters cover the whole database or cluster. Compare identical observation settings.
 - `--pool` is the maximum size of the shared worker pool with zero overflow. The observer is separate. Cold calls use a new connection per active call. The driver uses the supplied target's role and tenant. `--schema-revision` can record a known schema source separately from the client revision.
 - A nonzero status means the invocation encountered an error or could not complete the specified operation. Read the recorded disposition. Partial graphs and expected revision conflicts are distinct from unexpected errors. They do not count as complete useful operations. A successful command makes no claim about an acceptable rate.
 - Open-loop tests continue to enqueue arrivals under overload. Memory, disk use, and time to drain can increase significantly. Run only on resources dedicated to the experiment. Reset through the owner's normal lifecycle outside this kit.
 
-The report command uses only Python's standard library and local files. All other commands use the TapDB API at the selected revision. [Study notes](STUDY.md) distinguish the early experiments and the portable runner.
+Use [object-count scaling](STUDY.md#compare-checkpoints-offline) to compare
+the same reads from 10,000 through 100 million objects. The `growth`,
+`matched` and `report` commands work offline from saved aggregates with
+Python's standard library. Run the separate population and measurement
+commands only on a dedicated target.

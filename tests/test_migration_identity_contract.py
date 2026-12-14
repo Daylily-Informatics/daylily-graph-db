@@ -1,3 +1,5 @@
+import hashlib
+import json
 import os
 import stat
 from pathlib import Path
@@ -14,6 +16,46 @@ from daylily_tapdb.migration_identity import (
     _verify_preservation,
     write_json_receipt,
 )
+
+
+def test_migration_hash_matches_prior_canonical_receipt_bytes():
+    row = {"columns": {"é": 'quoted"\n'}, "count": 3, "identity": {"uid": 7}}
+    inventory = {
+        "tables": {"sample": {"rows": {"z": row, "a": row}}, "empty": {"rows": {}}}
+    }
+    snapshot = {
+        "tables": {"sample": {"rows": [row, row]}, "empty": {"rows": []}},
+        "identity_inventory": inventory,
+        "source_contract": {"identity_inventory": inventory},
+        "values": [None, True, False, -1.25],
+    }
+    for payload in (snapshot, {"postflight": snapshot, "status": "applied"}):
+        original = json.dumps(
+            payload,
+            default=migration_identity._jsonable,
+            sort_keys=True,
+            separators=(",", ":"),
+            ensure_ascii=False,
+        )
+        assert _sha256(payload) == hashlib.sha256(original.encode("utf-8")).hexdigest()
+
+
+def test_migration_counts_weight_repeated_rows_and_exclude_unknown_deletion_state():
+    rows = {
+        str(i): {"columns": {"is_deleted": _sha256(value)}, "count": i}
+        for i, value in enumerate((False, True, None), 2)
+    }
+    table = {
+        "columns": [],
+        "primary_key": [],
+        "immutable_columns": [],
+        "rows": rows,
+        "row_count": 9,
+    }
+    result = migration_identity._migration_tables({"tables": {"sample": table}})[
+        "sample"
+    ]
+    assert (result["active_count"], result["soft_deleted_count"]) == (2, 3)
 
 
 def test_adoption_never_acquires_a_fence_from_the_target_or_another_journal(tmp_path):

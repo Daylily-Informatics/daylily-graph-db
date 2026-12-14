@@ -36,7 +36,7 @@ These layers are used together:
 
 ## Meridian EUIDs
 
-TapDB pins `meridian-euid==2.0.2`. The Python package implements wire
+TapDB pins `meridian-euid==2.1.0`. The Python package implements wire
 specification `2.0.0`. A persisted key is opaque. Use the complete value
 returned by the owner. Do not trim, change case, derive rights from tokens,
 or infer the contract from hyphen count. A scoped historical binding selects
@@ -73,6 +73,64 @@ select an ORM class or confer access to the object.
 The transition can move a version 1 issuer to version 2 or change an
 existing version 2 profile. It rejects a downgrade to version 1. Keep
 the operator configuration on the old profile through plan and apply.
+
+### Review an EUID format change
+
+TapDB 17 pins the Python distribution `meridian-euid==2.1.0`. Its Base23
+wire specification is `2.0.0`. A package update installs support. The database
+continues allocating under its bound issuer profile. The word `canonical`
+alone cannot tell you which format a writer uses.
+
+| Issuance profile | Newly allocated values | Existing rows |
+| --- | --- | --- |
+| 1 | Historical spec 1.0.1, three hyphens, separate check character | Read using the stored binding, including older attached checks |
+| 2 | Base23 spec 2.0.0, two hyphens, final letter attached to the body | Read historical and v2 bindings side by side |
+
+Use `tapdb --config "$TARGET_CONFIG" info --json` and inspect
+`meridian.configured_issuance` for the configuration's profile, specification,
+hyphen count and warning. The field describes the configuration. The native
+transition plan compares the expected profile with the installed issuer for
+the exact database, schema, domain and owner. An old value and a new value can
+have the same separator count. Route reads by the recorded specification.
+
+1. Review assigned site, role allocations, deployment authorization and
+   registry revision with the holder. Prepare the exact current and proposed
+   profiles as JSON. Keep the old configuration active through apply.
+2. Check readers, scanners, labels and integrations for assumptions about
+   the number of fields. They must read historical keys unchanged and accept
+   newly allocated Base23 values. Drain writers for the approved cutover.
+3. Plan with the native command. Review `euid_format.current`,
+   `euid_format.proposed`, `warning`, `requires_acceptance` and the grant changes.
+   The receipt binds the target, changes and operator. Regenerate plans from
+   earlier TapDB versions under the release performing the transition.
+
+```bash
+plan_issuance() {
+  tapdb --config "$TARGET_CONFIG" --attribution "$ATTRIBUTION" \
+    db issuance-profile transition \
+    --expected-profile-json "$OLD_PROFILE_JSON" \
+    --new-profile-json "$NEW_PROFILE_JSON" \
+    --receipt "$TRANSITION_RECEIPT" "$@"
+}
+plan_issuance
+```
+
+After review, an authorized operator can accept the **future** format for the
+same plan. The argument is the target wire specification. A package version,
+a boolean, or `--apply` alone cannot authorize the change.
+
+```bash
+plan_issuance --apply --accept-euid-format-change 2.0.0
+```
+
+The Python equivalent is
+`transition_issuance_profile(..., apply=True, accept_euid_format_change="2.0.0")`.
+Apply records `accepted_euid_spec_version` with the operator and the plan digest.
+For a same-format transition omit the option. A v2 issuer cannot downgrade.
+Approval does not confer grants, change existing IDs or update application
+configuration. On successful apply update the service and operator configuration
+to the exact returned `new_profile` before resuming consumers. Preserve the plan,
+result and original bindings.
 
 ### Version 1 and existing allocations
 

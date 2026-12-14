@@ -5,11 +5,12 @@ import json
 import os
 import re
 import subprocess
-from contextlib import ExitStack
+from contextlib import ExitStack, nullcontext
 from datetime import UTC, datetime
 from enum import Enum
 from pathlib import Path
 from tempfile import NamedTemporaryFile
+from time import perf_counter
 from typing import Annotated, Any, Mapping, Optional
 from urllib.parse import urlencode
 
@@ -26,13 +27,20 @@ from daylily_tapdb.backup.engine import sanitized_libpq_environment
 from daylily_tapdb.cli.census import census
 from daylily_tapdb.cli.db_config import get_config_path, get_db_config
 from daylily_tapdb.cli.identity import identity_app
-from daylily_tapdb.cli.issuance import issuance_app
+from daylily_tapdb.cli.issuance import announce_issuance, issuance_app
 from daylily_tapdb.cli.migration_run import archive_app, migration_run_app
 from daylily_tapdb.cli.output import dry_run_requested, emit_document, json_requested
 from daylily_tapdb.cli.runtime_principal import runtime_principal_app
-from daylily_tapdb.cli.sequences import sequences_app
+from daylily_tapdb.cli.search_index import search_index
+from daylily_tapdb.cli.sequences import (
+    _observer_scope,
+    _validate_observer_options,
+    sequences_app,
+)
+from daylily_tapdb.cli.typed_migrations import typed_migration
 from daylily_tapdb.governance import GovernanceContext
 from daylily_tapdb.migration_identity import (
+    CommittedMigrationMismatchError,
     MigrationPreflightError,
     apply_migration_preflight,
     build_migration_preflight,
@@ -966,6 +974,8 @@ def _run_schema_drift_check(
 
 db_app = typer.Typer(help="Database lifecycle commands")
 schema_app = typer.Typer(help="Schema lifecycle commands")
+schema_app.command("typed-migration")(typed_migration)
+schema_app.command("search-index")(search_index)
 data_app = typer.Typer(help="Data operations")
 config_app = typer.Typer(help="Configuration validation commands")
 
@@ -1717,7 +1727,7 @@ def db_migrate(
         Optional[Path],
         typer.Option(
             "--provider-contract",
-            help="Absolute verified Aurora provider contract for connection fencing",
+            help="Absolute pinned Aurora or community PostgreSQL provider identity JSON",
         ),
     ] = None,
     quarantine_receipt: Annotated[
@@ -1734,11 +1744,61 @@ def db_migrate(
             help="Absolute sealed recovery-family descriptor bound to the preflight",
         ),
     ] = None,
+    observer_config: Annotated[
+        Optional[Path],
+        typer.Option(
+            "--observer-config",
+            help="Absolute administrator config for statistics on the control database only",
+        ),
+    ] = None,
+    inventory_workers: Annotated[
+        Optional[int],
+        typer.Option(
+            "--inventory-workers",
+            min=1,
+            help="CPU workers for row evidence. 1 runs inline.",
+        ),
+    ] = None,
+    inventory_rows_per_fetch: Annotated[
+        Optional[int],
+        typer.Option(
+            "--inventory-rows-per-fetch",
+            min=1,
+            help="Ordinary rows per cursor fetch (default 256).",
+        ),
+    ] = None,
+    inventory_audit_rows_per_fetch: Annotated[
+        Optional[int],
+        typer.Option(
+            "--inventory-audit-rows-per-fetch",
+            min=1,
+            help="Ordered audit digest rows per fetch (default 64).",
+        ),
+    ] = None,
+    debug_timing: Annotated[
+        bool,
+        typer.Option("--debug-timing", help="Write value-free timing events to stderr"),
+    ] = False,
 ):
     """Preflight or transactionally apply identity-preserving migrations."""
+    from daylily_tapdb.inventory_execution import (
+        DEFAULT_AUDIT_ROWS_PER_FETCH,
+        DEFAULT_ROWS_PER_FETCH,
+        current_execution,
+        inventory_execution,
+    )
+    from daylily_tapdb.timing import cli_timing, phase
+
+    started = previous = perf_counter()
 
     def progress(message: str) -> None:
-        typer.echo(f"Migration: {message}", err=True)
+        nonlocal previous
+        now = perf_counter()
+        typer.echo(
+            f"Migration: {message} [elapsed_s={now - started:.3f} previous_s={now - previous:.3f}]",
+            err=True,
+        )
+        previous = now
 
     env = Environment.target
     cfg = _get_db_config(env)
@@ -1784,6 +1844,16 @@ def db_migrate(
     if writer_fence is not None and establish_writer_fence:
         ccyo_out.error("Choose --writer-fence or --establish-writer-fence, not both")
         raise SystemExit(2)
+    if observer_config is not None and (not establish_writer_fence or not apply):
+        ccyo_out.error(
+            "--observer-config requires --apply and --establish-writer-fence"
+        )
+        raise SystemExit(2)
+    try:
+        _validate_observer_options(observer_config, control_config, provider_contract)
+    except (OSError, ValueError) as exc:
+        ccyo_out.error(str(exc))
+        raise SystemExit(2) from exc
     if effective_apply and establish_writer_fence and control_config is None:
         ccyo_out.error("--establish-writer-fence requires --control-config")
         raise SystemExit(2)
@@ -1799,6 +1869,7 @@ def db_migrate(
         ccyo_out.error("--apply requires an explicit writer fence and --receipts-dir")
         raise SystemExit(2)
 
+    announce_issuance(cfg)
     # Find migration files
     default_migrations_dir = _schema_root_candidates()[0] / "migrations"
     try:
@@ -1830,23 +1901,63 @@ def db_migrate(
     try:
         if sequence_mappings is not None:
             target["sequence_mappings"] = _load_evidence_object(sequence_mappings)
+        active = current_execution()
+        # Preserve an embedding caller's pool when no CLI override was supplied.
+        options = (
+            inventory_workers,
+            inventory_rows_per_fetch,
+            inventory_audit_rows_per_fetch,
+        )
+        workers = (
+            inventory_workers
+            if inventory_workers is not None
+            else (active.workers if active else 1)
+        )
+        rows = (
+            inventory_rows_per_fetch
+            if inventory_rows_per_fetch is not None
+            else (active.rows_per_fetch if active else DEFAULT_ROWS_PER_FETCH)
+        )
+        audit_rows = (
+            inventory_audit_rows_per_fetch
+            if inventory_audit_rows_per_fetch is not None
+            else (
+                active.audit_rows_per_fetch if active else DEFAULT_AUDIT_ROWS_PER_FETCH
+            )
+        )
+        execution = (
+            nullcontext()
+            if all(option is None for option in options)
+            else inventory_execution(
+                workers=workers, rows_per_fetch=rows, audit_rows_per_fetch=audit_rows
+            )
+        )
+        progress(
+            f"Inventory workers={workers} rows_per_fetch={rows} audit_rows_per_fetch={audit_rows}"
+        )
         historical = _load_evidence_object(source_contract) if source_contract else None
         family = _load_evidence_object(recovery_family) if recovery_family else None
         if not effective_apply:
-            with operator_connection(
-                cfg, isolation_level="REPEATABLE READ", read_only=True
-            ) as connection:
-                payload = build_migration_preflight(
-                    connection,
-                    migrations_dir=migrations_dir,
-                    target=target,
-                    source_contract=historical,
-                    receipts_dir=receipts_dir,
-                    recovery_family=family,
-                    progress=progress,
-                )
-            progress("Writing preflight receipt")
-            write_json_receipt(receipt, payload)
+            with cli_timing(debug_timing):
+                with (
+                    execution,
+                    operator_connection(
+                        cfg, isolation_level="REPEATABLE READ", read_only=True
+                    ) as connection,
+                    phase("migration.preflight"),
+                ):
+                    payload = build_migration_preflight(
+                        connection,
+                        migrations_dir=migrations_dir,
+                        target=target,
+                        source_contract=historical,
+                        receipts_dir=receipts_dir,
+                        recovery_family=family,
+                        progress=progress,
+                    )
+                progress("Writing preflight receipt")
+                write_json_receipt(receipt, payload)
+            progress("Preflight receipt written")
             ccyo_out.success(
                 f"Preflight captured: {len(payload['pending_migrations'])} pending"
             )
@@ -1875,102 +1986,126 @@ def db_migrate(
 
         # Retain the physical session while its database connection gate is
         # closed, with separate apply and post-commit reconciliation transactions.
-        with ExitStack() as session_stack:
-            connection = session_stack.enter_context(
-                operator_session(cfg, isolation_level="REPEATABLE READ")
-            )
-            control_connection = None
-            if establish_writer_fence:
-                if control_config is None:
-                    raise MigrationPreflightError("Control config must be explicit")
-                control_cfg = get_db_config(config_path=control_config)
-                control_connection = session_stack.enter_context(
-                    operator_session(control_cfg, isolation_level="REPEATABLE READ")
+        with cli_timing(debug_timing):
+            with execution, ExitStack() as session_stack:
+                connection = session_stack.enter_context(
+                    operator_session(cfg, isolation_level="REPEATABLE READ")
                 )
-                progress("Acquiring the native database writer fence")
-                gate = acquire_database_writer_fence(
-                    connection,
-                    control_connection=control_connection,
-                    inventory=approved["sequence_inventory"],
-                    receipts_dir=receipts_dir,
-                    provider_contract=_load_evidence_object(provider_contract)
-                    if provider_contract
-                    else None,
-                    quarantine_receipt=_load_evidence_object(quarantine_receipt)
-                    if quarantine_receipt
-                    else None,
-                    recovery_family=family,
-                )
-                fence = gate["fence"]
-            if fence is None:
-                raise MigrationPreflightError("Apply requires an explicit writer fence")
-            apply_returned = False
-            try:
-                with connection.begin():
-                    result = apply_migration_preflight(
+                control_connection = None
+                if establish_writer_fence:
+                    if control_config is None:
+                        raise MigrationPreflightError("Control config must be explicit")
+                    control_cfg = get_db_config(config_path=control_config)
+                    control_connection = session_stack.enter_context(
+                        operator_session(control_cfg, isolation_level="REPEATABLE READ")
+                    )
+                    provider = (
+                        _load_evidence_object(provider_contract)
+                        if provider_contract is not None
+                        else None
+                    )
+                    session_stack.enter_context(
+                        _observer_scope(observer_config, cfg, control_cfg, provider)
+                    )
+                    progress("Acquiring the native database writer fence")
+                    gate = acquire_database_writer_fence(
                         connection,
-                        migrations_dir=migrations_dir,
-                        preflight=approved,
-                        target=target,
-                        writer_fence=fence,
+                        control_connection=control_connection,
+                        inventory=approved["sequence_inventory"],
                         receipts_dir=receipts_dir,
+                        provider_contract=provider,
+                        quarantine_receipt=_load_evidence_object(quarantine_receipt)
+                        if quarantine_receipt
+                        else None,
+                        recovery_family=family,
+                    )
+                    fence = gate["fence"]
+                if fence is None:
+                    raise MigrationPreflightError(
+                        "Apply requires an explicit writer fence"
+                    )
+                apply_returned = False
+                try:
+                    with phase("migration.apply"), connection.begin():
+                        result = apply_migration_preflight(
+                            connection,
+                            migrations_dir=migrations_dir,
+                            preflight=approved,
+                            target=target,
+                            writer_fence=fence,
+                            receipts_dir=receipts_dir,
+                            progress=progress,
+                        )
+                        progress("Committing migration transaction")
+                        apply_returned = True
+                except Exception as apply_error:
+                    intent = getattr(apply_error, "recovery_intent", None)
+                    if not apply_returned and intent is not None:
+                        with connection.begin():
+                            aborted = finalize_migration_abort(
+                                connection,
+                                recovery_intent=intent,
+                                receipts_dir=receipts_dir,
+                                writer_fence=fence,
+                                sequence_result=getattr(
+                                    apply_error, "sequence_result", None
+                                ),
+                            )
+                        write_json_receipt(
+                            receipt,
+                            {
+                                "status": "aborted",
+                                "recovery_completion": aborted,
+                                "writer_fence": gate,
+                                "database_may_remain_closed": gate is not None,
+                            },
+                        )
+                    # Commit exceptions are ambiguous, never labelled aborted.
+                    raise
+                # Recovery uses the apply result and its postflight evidence.
+                del approved
+                progress(
+                    "Migration committed. Finalizing native committed recovery evidence"
+                )
+                with phase("migration.reconcile"), connection.begin():
+                    completion = finalize_migration_recovery(
+                        connection,
+                        result,
+                        receipts_dir=receipts_dir,
+                        writer_fence=fence,
                         progress=progress,
                     )
-                    progress("Committing migration transaction")
-                    apply_returned = True
-            except Exception as apply_error:
-                intent = getattr(apply_error, "recovery_intent", None)
-                if not apply_returned and intent is not None:
-                    with connection.begin():
-                        aborted = finalize_migration_abort(
-                            connection,
-                            recovery_intent=intent,
-                            receipts_dir=receipts_dir,
-                            writer_fence=fence,
-                            sequence_result=getattr(
-                                apply_error, "sequence_result", None
-                            ),
-                        )
-                    write_json_receipt(
-                        receipt,
-                        {
-                            "status": "aborted",
-                            "recovery_completion": aborted,
-                            "writer_fence": gate,
-                            "database_may_remain_closed": gate is not None,
-                        },
+                if gate is not None:
+                    progress("Releasing the native writer fence")
+                    gate_release = release_database_writer_fence(
+                        connection,
+                        gate,
+                        result=completion["allocator_result"],
+                        receipts_dir=receipts_dir,
+                        control_connection=control_connection,
                     )
-                # Commit exceptions are ambiguous, never labelled aborted.
-                raise
-            # Recovery uses the apply result and its postflight evidence.
-            del approved
-            progress("Finalizing native committed recovery evidence")
-            with connection.begin():
-                completion = finalize_migration_recovery(
-                    connection,
-                    result,
-                    receipts_dir=receipts_dir,
-                    writer_fence=fence,
-                )
-            if gate is not None:
-                progress("Releasing the native writer fence")
-                gate_release = release_database_writer_fence(
-                    connection,
-                    gate,
-                    result=completion["allocator_result"],
-                    receipts_dir=receipts_dir,
-                    control_connection=control_connection,
-                )
-        progress("Writing committed migration receipt")
-        write_json_receipt(
-            receipt,
-            {
-                "migration_result": result.receipt,
-                "recovery_completion": completion,
-                "principal_binding_required": True,
-                "writer_fence_release": gate_release,
-            },
-        )
+                    progress("Native writer fence released")
+            progress("Writing committed migration receipt")
+            write_json_receipt(
+                receipt,
+                {
+                    "migration_result": result.receipt,
+                    "recovery_completion": completion,
+                    "principal_binding_required": True,
+                    "writer_fence_release": gate_release,
+                },
+            )
+            progress("Committed migration receipt written")
+    except CommittedMigrationMismatchError as exc:
+        message = str(exc)
+        if gate is not None:
+            message += f" Writer fence intent {gate['intent_receipt_id']}."
+        ccyo_out.error(message)
+        try:
+            _log_operation(env.value, "MIGRATE_COMMITTED_RECOVERY_PENDING", message)
+        except OSError as log_error:
+            ccyo_out.error(f"Could not write the migration operations log: {log_error}")
+        raise SystemExit(1) from exc
     except Exception as exc:
         message = (
             str(exc)
@@ -2329,12 +2464,18 @@ def _tapdb_connection_for_env(
     app_username: str,
     connection_role: str = "runtime",
     attribution=None,
+    global_template_seed: bool = False,
 ) -> TAPDBConnection:
+    if global_template_seed and connection_role != "operator":
+        raise ValueError("Global template seeding requires the operator")
     cfg = _get_db_config(env)
     engine_type = str(cfg["engine_type"]).strip().lower()
     auth = _auth_for_connection_role(cfg, connection_role)
     region = str(cfg["region"]).strip()
+    from daylily_tapdb.performance import runtime_options
+
     return TAPDBConnection(
+        **(runtime_options(cfg) if connection_role == "runtime" else {}),
         db_hostname=f"{cfg['host']}:{cfg['port']}",
         db_hostaddr=cfg.get("hostaddr") or None,
         db_user=auth["user"],
@@ -2350,9 +2491,17 @@ def _tapdb_connection_for_env(
         owner_repo_name=str(cfg["owner_repo_name"]),
         issuance_profile=cfg["issuance_profile"],
         schema_name=str(cfg["schema_name"]),
-        tenant_id=str(cfg.get("tenant_id") or "") or None,
-        additional_tenant_ids=tuple(cfg.get("additional_tenant_ids", ())),
-        allow_global_rows=bool(cfg.get("allow_global_claims")),
+        # Core templates are global. The audit writer applies the operator's
+        # transaction scope, even when the runtime login is tenant-bound.
+        tenant_id=None
+        if global_template_seed
+        else str(cfg.get("tenant_id") or "") or None,
+        additional_tenant_ids=(
+            () if global_template_seed else tuple(cfg.get("additional_tenant_ids", ()))
+        ),
+        allow_global_rows=False
+        if global_template_seed
+        else bool(cfg.get("allow_global_claims")),
         config_identity=str(cfg["config_path"]),
         echo_sql=False,
         connection_role=connection_role,
@@ -2572,6 +2721,7 @@ def db_seed(
             env,
             app_username="tapdb_template_seed",
             connection_role="operator",
+            global_template_seed=True,
             attribution=Attribution(
                 "service",
                 "daylily-tapdb",
@@ -2777,9 +2927,16 @@ def run_migrations(
     provider_contract: Optional[Path] = None,
     quarantine_receipt: Optional[Path] = None,
     recovery_family: Optional[Path] = None,
+    observer_config: Optional[Path] = None,
 ) -> None:
     _ = env
-    if not dry_run and not apply and receipt is None and preflight_receipt is None:
+    if (
+        not dry_run
+        and not apply
+        and receipt is None
+        and preflight_receipt is None
+        and observer_config is None
+    ):
         # Fresh schema application already writes the packaged baseline. A
         # bootstrap must never convert this convenience call into an unfenced
         # upgrade of a populated historical database.
@@ -2811,6 +2968,7 @@ def run_migrations(
         receipts_dir=receipts_dir,
         establish_writer_fence=establish_writer_fence,
         control_config=control_config,
+        observer_config=observer_config,
         provider_contract=provider_contract,
         quarantine_receipt=quarantine_receipt,
         recovery_family=recovery_family,

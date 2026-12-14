@@ -1,18 +1,23 @@
-# TapDB 15 documentation
+# TapDB 17 documentation
 
-[Quick start](../README.md) · [15.0.2 patch](tapdb-15.0.2-release-notes.md) · [15.0.1 patch](tapdb-15.0.1-release-notes.md) · [15.0.0 release](tapdb-15-release-notes.md) · [Upgrade from 14.x](upgrading-to-15.md)
+[Quick start](../README.md) · [Upgrade to 17.0.0](tapdb-17-release-notes.md) · [16.0.0 migration and historical copies](tapdb-16-release-notes.md) · [15.0.2 patch](tapdb-15.0.2-release-notes.md) · [15.0.1 patch](tapdb-15.0.1-release-notes.md) · [15.0.0 release](tapdb-15-release-notes.md) · [Upgrade from 14.x](upgrading-to-15.md)
 
 Start with your use case. The Python library, command line and web console
 share one typed persistence model and one explicit database target.
 
 | I want to… | Start here | Then read |
 | --- | --- | --- |
+| Decide if a migration is needed | [Typed migrations](typed-migrations.md) | [Recovery](backup-and-recovery.md) |
+| Page through recent history | [Query windows](query-windows.md) | [Search and graph](search-and-graph.md) |
+| Investigate latency | [Debug timing](debug-timing.md) | [Benchmark kit](../tools/db_loadtest/README.md) |
+| Insert related records together | [Batch creation](bulk-creation.md) | [Object model](architecture.md) |
 | Install and create a record | [Choose a package](../README.md#install) | [Complete first transaction](../examples/readme/20_python_api.py) |
 | Understand a write | [Architecture](architecture.md) | [Identity and scoping](identity-and-scoping.md) |
 | Model a domain | [Template packs](template-authoring.md) | [Runtime template authoring](runtime_template_authoring.md) |
 | Assess or repair records | [Evidence and governance](architecture/evidence_vs_governance.md) | [Scope correction](reviewed_scope_correction.md) |
 | Configure a service | [Runtime and CLI](runtime-and-cli.md) | [Readiness](service-readiness.md) |
 | Upgrade an existing database | [Migration procedure](operator-migrations.md) | [Backup and staged recovery](backup-and-recovery.md) |
+| Migrate with a separate Compose administrator | [Community migration observer](community-migration-observer.md) | [Owner and control sessions](operator-migrations.md) |
 | Embed the console | [Host bridge and API](integration-and-embedding.md) | [GUI features and routes](tapdb_gui_inclusion.md) |
 | Enable standalone sign-in | [Native Cognito](cognito-native-admin.md) | [Daycog operations](daycog.md) |
 | Publish a discoverable graph | [Service discovery](consumer-discoverability-guide.md) | [DAG v2](dag_spec.md) |

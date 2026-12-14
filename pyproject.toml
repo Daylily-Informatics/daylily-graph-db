@@ -32,7 +32,7 @@ dependencies = [
     "pyyaml",
     "uuid6>=2024.1.12",
     "cli-core-yo==3.0.3",
-    "meridian-euid==2.0.2",
+    "meridian-euid==2.1.0",
 ]
 
 [project.optional-dependencies]
@@ -173,10 +173,18 @@ files = [
     "daylily_tapdb/identity_inventory.py",
     "daylily_tapdb/sequences.py",
     "daylily_tapdb/sequence_fence.py",
+    "daylily_tapdb/community_observer.py",
     "daylily_tapdb/runtime_principal.py",
     "daylily_tapdb/runtime_catalog_contract.py",
     "daylily_tapdb/runtime_info.py",
     "daylily_tapdb/security_context.py",
+    "daylily_tapdb/performance.py",
+    "daylily_tapdb/timing.py",
+    "daylily_tapdb/query_window.py",
+    "daylily_tapdb/typed_migrations.py",
+    "daylily_tapdb/cli/typed_migrations.py",
+    "daylily_tapdb/cli/search_index.py",
+    "daylily_tapdb/execution.py",
     "daylily_tapdb/services/graph_payloads.py",
     "daylily_tapdb/services/object_operations.py",
     "daylily_tapdb/services/object_search.py",

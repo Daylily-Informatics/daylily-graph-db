@@ -18,7 +18,7 @@ def test_pyproject_pins_compatible_cli_and_auth_releases() -> None:
     gui_dependencies = data["project"]["optional-dependencies"]["gui"]
 
     assert "cli-core-yo==3.0.3" in dependencies
-    assert "meridian-euid==2.0.2" in dependencies
+    assert "meridian-euid==2.1.0" in dependencies
     assert "pyyaml" in dependencies
     assert "cli-core-yo==3.0.3" in dev_dependencies
     assert (

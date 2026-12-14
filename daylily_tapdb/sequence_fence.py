@@ -15,6 +15,7 @@ from typing import Any, NoReturn
 
 from sqlalchemy import text
 
+from daylily_tapdb import community_observer
 from daylily_tapdb.identity_inventory import (
     InventoryLimits,
     capture_identity_inventory,
@@ -23,6 +24,12 @@ from daylily_tapdb.identity_inventory import (
     validate_receipt,
     validate_target,
 )
+from daylily_tapdb.postgres_versions import (
+    AURORA_VERSION,
+    POSTGRES_VERSION,
+    POSTGRES_VERSION_NUM,
+)
+from daylily_tapdb.timing import timed
 
 TAKEOVER_VERSION = "tapdb-writer-fence-takeover/v1"
 FENCE_VERSION = "tapdb-writer-fence/v1"
@@ -134,6 +141,28 @@ def role_catalog(connection: Any) -> tuple[list[dict[str, Any]], list[dict[str, 
     return roles, memberships
 
 
+def require_aurora_version(connection: Any) -> str:
+    """Check the server version and Aurora patch on the authenticated writer."""
+    version = connection.execute(
+        text("SELECT current_setting('server_version_num')::int")
+    ).scalar_one()
+    if version != POSTGRES_VERSION_NUM:
+        _fail(
+            "The live server does not corroborate the pinned Aurora provider identity"
+        )
+    # Aurora exposes this provider builtin without a pg_proc row. Resolve
+    # it directly in pg_catalog, never through an application search path.
+    aurora_version = connection.execute(
+        text("SELECT pg_catalog.aurora_version()")
+    ).scalar_one()
+    if aurora_version != AURORA_VERSION:
+        _fail(
+            f"Aurora writer must report patch {AURORA_VERSION}, "
+            f"received {aurora_version!r}"
+        )
+    return str(aurora_version)
+
+
 def provider_evidence(
     connection: Any,
     *,
@@ -141,7 +170,7 @@ def provider_evidence(
     operator_role: str,
     provider_contract: Mapping[str, Any] | None,
 ) -> dict[str, Any]:
-    """Authenticate the explicit Aurora resource, never a role-name heuristic."""
+    """Authenticate the explicit provider, never a role-name heuristic."""
     roles, memberships = role_catalog(connection)
     operator = next((role for role in roles if role["rolname"] == operator_role), None)
     if operator is None or not operator["rolcanlogin"]:
@@ -167,7 +196,7 @@ def provider_evidence(
             or set(provider_contract) != fields
             or provider_contract["schema_version"] != PROVIDER_VERSION
             or provider_contract["engine"] != "aurora-postgresql"
-            or provider_contract["engine_version"] != "16.13"
+            or provider_contract["engine_version"] != POSTGRES_VERSION
             or provider_contract["writer_endpoint"] != target["host"]
             or provider_contract["sslmode"] != "verify-full"
             or any(
@@ -231,20 +260,13 @@ def provider_evidence(
             _fail(
                 "Aurora provider/operator role attributes or memberships are unsupported"
             )
-        version = connection.execute(
-            text("SELECT current_setting('server_version_num')::int")
-        ).scalar_one()
-        if version != 160013:
-            _fail(
-                "The live server does not corroborate the pinned Aurora provider identity"
-            )
-        # Aurora exposes this provider builtin without a pg_proc row. Resolve
-        # it directly in pg_catalog, never through an application search path.
-        aurora_version = connection.execute(
-            text("SELECT pg_catalog.aurora_version()")
-        ).scalar_one()
-        if not isinstance(aurora_version, str) or not aurora_version.strip():
-            _fail("Aurora version identity is unavailable")
+        aurora_version = require_aurora_version(connection)
+    elif community_observer.selected(provider_contract):
+        provider = community_observer.provider(
+            connection, target, operator_role, provider_contract
+        )
+        if provider not in roles:
+            _fail("The observer and owner disagree on the privileged role")
     elif provider_contract is not None:
         _fail("Community PostgreSQL must not receive an Aurora provider exception")
     permitted_superusers = {operator_role} | (
@@ -276,6 +298,11 @@ def census(
     retained_backend: Mapping[str, Any] | None = None,
 ) -> None:
     """Exclude other allocator sessions and unsupported background workers."""
+    with community_observer.census_session(connection, database, database_oid) as view:
+        _census(view, database, database_oid, retained_backend)
+
+
+def _census(connection, database, database_oid, retained_backend):
     visible = connection.execute(
         text(
             "SELECT rolsuper OR pg_has_role(session_user,'pg_read_all_stats','USAGE') "
@@ -342,12 +369,19 @@ def worker_baseline(
         "session_preload_libraries",
         "local_preload_libraries",
     )
-    settings = {
-        name: connection.execute(
-            text("SELECT current_setting(:name)"), {"name": name}
-        ).scalar_one()
-        for name in names
-    }
+    settings = community_observer.preload_settings(
+        connection,
+        database_oid=database_oid,
+        operator_role=operator_role,
+        aurora=aurora,
+    )
+    if settings is None:
+        settings = {
+            name: connection.execute(
+                text("SELECT current_setting(:name)"), {"name": name}
+            ).scalar_one()
+            for name in names
+        }
     overrides = [
         dict(row)
         for row in connection.execute(
@@ -361,8 +395,7 @@ def worker_baseline(
             {"oid": database_oid, "role": operator_role},
         ).mappings()
     ]
-    # These are the provider-loaded baseline on the authenticated Aurora16.13
-    # target, not customer schedulers or arbitrary configurable extensions.
+    # Keep the established allowlist until the new writer has been qualified.
     allowed = {"pg_stat_statements"} | (
         {"rdsutils", "rds_casts", "writeforward", "aws_s3_native", "rds_blue_green"}
         if aurora
@@ -691,6 +724,7 @@ def retained_floors(
 
 
 def _verify_origin(state: Mapping[str, Any], origin: Mapping[str, Any]) -> None:
+    community_observer.require_origin(origin)
     physical = origin["physical_target"]
     if any(
         state[field] != physical[field]
@@ -1169,6 +1203,7 @@ def apply_writer_fence_takeover(
     return receipt
 
 
+@timed("migration.acquire_fence")
 def acquire_database_writer_fence(
     connection: Any,
     *,
@@ -1183,6 +1218,7 @@ def acquire_database_writer_fence(
     from daylily_tapdb.sequences import (
         INVENTORY_VERSION,
         capture_sequence_inventory,
+        sequence_difference,
         validate_writer_fence,
     )
 
@@ -1207,7 +1243,11 @@ def acquire_database_writer_fence(
             connection, schema_name=inventory["schema_name"], target=target
         )
         if current != inventory:
-            _fail("Writer fence inventory no longer matches the reviewed target")
+            _fail(
+                "Writer fence inventory no longer matches the reviewed target "
+                f"({sequence_difference(inventory, current)}). No new fence acquired. "
+                "Review allocator activity and refresh the preflight."
+            )
         backend = backend_identity(connection)
         lock_session(connection, inventory["physical_target"]["database_oid"])
     with control_connection.begin():
@@ -1246,6 +1286,7 @@ def acquire_database_writer_fence(
                 )
         else:
             validate_receipt(quarantine_receipt, TAKEOVER_VERSION)
+            community_observer.require_origin(quarantine_receipt)
             if quarantine_receipt.get("recovery_family") != recovery_family:
                 _fail(
                     "Quarantine promotion must preserve the exact explicit recovery family"
@@ -1271,6 +1312,15 @@ def acquire_database_writer_fence(
                 _fail("Quarantine ACL changed since the reviewed reconciliation")
             exclusive_acl(control_connection, state=state, provider=provider)
             original_acl = quarantine_receipt["original_acl"]
+        if community_observer.selected(provider_contract):
+            # Reject an unobservable owner or a competing session before closure.
+            # A target-only grant must never be enough to admit an observer.
+            census(
+                control_connection,
+                database=target["database"],
+                database_oid=state["database_oid"],
+                retained_backend=backend,
+            )
         detail = {
             "target": inventory["target"],
             "physical_target": physical,
@@ -1316,7 +1366,10 @@ def acquire_database_writer_fence(
             connection, schema_name=inventory["schema_name"], target=target
         )
         if final != inventory:
-            _fail("Allocator changed while the database fence was being acquired")
+            _fail(
+                "Allocator changed while the database fence was being acquired "
+                f"({sequence_difference(inventory, final)}). Retain the fence intent for recovery."
+            )
     receipt = seal_receipt(
         {
             "schema_version": FENCE_VERSION,
@@ -1455,6 +1508,7 @@ def validate_writer_quarantine(
     )
 
 
+@timed("migration.release_fence")
 def release_database_writer_fence(
     connection: Any,
     fence_receipt: Mapping[str, Any],
@@ -1478,6 +1532,7 @@ def release_database_writer_fence(
         _fail(
             "Fence release requires an acquired fence and a committed allocator receipt"
         )
+    community_observer.require_origin(fence_receipt)
     final = result["inventory"]
     if (
         final["target"] != fence_receipt["target"]

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import time
 from collections.abc import Callable
 from typing import Any
@@ -53,19 +54,24 @@ def _cfn_events_summary(cfn_client: Any, stack_name: str, limit: int = 10) -> st
     return "\n".join(lines) if lines else "(no events)"
 
 
+class StackNotFoundError(RuntimeError):
+    """CloudFormation specifically reports that the named stack is absent."""
+
+
 class AuroraStackManager:
-    """Manages CloudFormation stacks for Aurora PostgreSQL clusters."""
+    """Manage a stack in an explicit AWS profile and region."""
 
     def __init__(
         self,
+        *,
+        region: str,
+        aws_profile: str,
         cfn_client: Any | None = None,
-        ec2_client: Any | None = None,
-        region: str = "us-west-2",
     ) -> None:
+        if not region.strip() or not aws_profile.strip():
+            raise ValueError("An explicit AWS profile and region are required")
         self.region = region
-        if cfn_client is not None:
-            self._cfn = cfn_client
-        else:
+        if cfn_client is None:
             try:
                 import boto3
             except ImportError as exc:
@@ -73,96 +79,49 @@ class AuroraStackManager:
                     "boto3 is required for Aurora support. "
                     "Install it with: pip install daylily-tapdb[aurora]"
                 ) from exc
-            self._cfn = boto3.client("cloudformation", region_name=region)
-        if ec2_client is not None:
-            self._ec2 = ec2_client
-        else:
-            try:
-                import boto3
-            except ImportError as exc:
-                raise ImportError(
-                    "boto3 is required for Aurora support. "
-                    "Install it with: pip install daylily-tapdb[aurora]"
-                ) from exc
-            self._ec2 = boto3.client("ec2", region_name=region)
-
-    # ------------------------------------------------------------------
-    # create_stack
-    # ------------------------------------------------------------------
+            session = boto3.Session(profile_name=aws_profile, region_name=region)
+            cfn_client = session.client("cloudformation")
+        self._cfn = cfn_client
 
     def _stack_request(
         self, config: AuroraConfig
     ) -> tuple[str, str, list[dict[str, str]], list[dict[str, str]], str]:
-        vpc_id, subnet_ids = self._resolve_vpc_and_subnets(config)
-        stack_name = f"tapdb-{config.cluster_identifier}"
-        template_body = json.dumps(generate_template())
-
+        """Pass exactly the supplied network and identities to CloudFormation."""
+        if config.region != self.region:
+            raise ValueError("Aurora region differs from the selected AWS region")
+        stack_name = config.stack_name
+        template = generate_template()
         tags = [{"Key": k, "Value": v} for k, v in config.tags.items()]
-        cost = config.tags.get("lsmc-cost-center", "global")
-        proj = config.tags.get("lsmc-project", "")
+        values = {
+            "ClusterIdentifier": config.cluster_identifier,
+            "InstanceClass": config.instance_class,
+            "EngineVersion": config.engine_version,
+            "DatabaseName": config.database,
+            "MasterUsername": config.operator_user,
+            "RuntimeUsername": config.runtime_user,
+            "RuntimeIAM": str(config.iam_auth).lower(),
+            "VpcId": config.vpc_id,
+            "SubnetIds": ",".join(config.subnet_ids),
+            "RunnerSecurityGroupId": config.runner_security_group_id,
+            "CostCenter": config.tags["lsmc-cost-center"],
+            "Project": config.tags["lsmc-project"],
+            "DeletionProtection": str(config.deletion_protection).lower(),
+        }
+        # CloudFormation uses template defaults for omitted parameters.
+        # Capture each creation-only choice on the stack's own template so
+        # subsequent updates need no group names or lookup permissions.
+        for key, name in (
+            ("ClusterParameterGroupName", config.cluster_parameter_group_name),
+            ("WriterParameterGroupName", config.writer_parameter_group_name),
+        ):
+            if name is not None:
+                template["Parameters"][key]["Default"] = name
+                values[key] = name
         params = [
-            {
-                "ParameterKey": "ClusterIdentifier",
-                "ParameterValue": config.cluster_identifier,
-            },
-            {"ParameterKey": "InstanceClass", "ParameterValue": config.instance_class},
-            {"ParameterKey": "EngineVersion", "ParameterValue": config.engine_version},
-            {"ParameterKey": "VpcId", "ParameterValue": vpc_id},
-            {
-                "ParameterKey": "SubnetIds",
-                "ParameterValue": ",".join(subnet_ids),
-            },
-            {"ParameterKey": "IngressCIDR", "ParameterValue": config.cidr},
-            {"ParameterKey": "CostCenter", "ParameterValue": cost},
-            {"ParameterKey": "Project", "ParameterValue": proj},
-            {
-                "ParameterKey": "PubliclyAccessible",
-                "ParameterValue": "true" if config.publicly_accessible else "false",
-            },
-            {
-                "ParameterKey": "DeletionProtection",
-                "ParameterValue": "true" if config.deletion_protection else "false",
-            },
+            {"ParameterKey": key, "ParameterValue": value}
+            for key, value in values.items()
         ]
-        return stack_name, template_body, tags, params, vpc_id
-
-    def _resolve_vpc_and_subnets(self, config: AuroraConfig) -> tuple[str, list[str]]:
-        """Resolve VPC ID and subnet IDs from config or auto-discovery.
-
-        If ``config.vpc_id`` is set, use that VPC. Otherwise discover the
-        default VPC.  Then look up subnets for the resolved VPC.
-
-        Returns:
-            (vpc_id, subnet_ids)
-
-        Raises:
-            RuntimeError: If no VPC can be resolved or no subnets found.
-        """
-        vpc_id = config.vpc_id
-
-        if not vpc_id:
-            vpcs = self._ec2.describe_vpcs(
-                Filters=[{"Name": "isDefault", "Values": ["true"]}]
-            )
-            vpc_list = vpcs.get("Vpcs", [])
-            if not vpc_list:
-                raise RuntimeError(
-                    "No default VPC found and --vpc-id was not provided. "
-                    "Please specify a VPC with --vpc-id."
-                )
-            vpc_id = vpc_list[0]["VpcId"]
-            logger.info("Auto-discovered default VPC: %s", vpc_id)
-
-        subnets_resp = self._ec2.describe_subnets(
-            Filters=[{"Name": "vpc-id", "Values": [vpc_id]}]
-        )
-        subnet_ids = [s["SubnetId"] for s in subnets_resp.get("Subnets", [])]
-        if not subnet_ids:
-            raise RuntimeError(
-                f"No subnets found for VPC {vpc_id}. "
-                "Ensure the VPC has at least two subnets."
-            )
-        return vpc_id, subnet_ids
+        return stack_name, json.dumps(template), tags, params, config.vpc_id
 
     def initiate_create_stack(self, config: AuroraConfig) -> dict[str, str]:
         """Start stack creation without waiting for completion.
@@ -174,7 +133,7 @@ class AuroraStackManager:
             dict with keys: stack_name, stack_id, vpc_id.
 
         Raises:
-            RuntimeError: If VPC/subnets cannot be resolved.
+            ValueError: If the requested region differs from this manager.
         """
         stack_name, template_body, tags, params, vpc_id = self._stack_request(config)
 
@@ -183,13 +142,20 @@ class AuroraStackManager:
             stack_name,
             config.region,
         )
-        resp = self._cfn.create_stack(
-            StackName=stack_name,
-            TemplateBody=template_body,
-            Parameters=params,
-            Tags=tags,
-            Capabilities=["CAPABILITY_NAMED_IAM"],
-        )
+        request: dict[str, Any] = {
+            "StackName": stack_name,
+            "TemplateBody": template_body,
+            "Parameters": params,
+            "Tags": tags,
+            "Capabilities": ["CAPABILITY_NAMED_IAM"],
+            "DisableRollback": True,
+        }
+        if config.cloudformation_role_arn is not None:
+            request["RoleARN"] = config.cloudformation_role_arn
+        try:
+            resp = self._cfn.create_stack(**request)
+        except Exception as exc:
+            raise RuntimeError(f"CreateStack failed for {stack_name}: {exc}") from exc
         stack_id = resp["StackId"]
         logger.info("Stack creation initiated: %s", stack_id)
 
@@ -214,7 +180,7 @@ class AuroraStackManager:
             dict with keys: stack_name, stack_id, outputs (after completion).
 
         Raises:
-            RuntimeError: If stack creation fails or VPC/subnets unresolvable.
+            RuntimeError: If stack creation fails.
         """
         initiated = self.initiate_create_stack(config)
         stack_name = initiated["stack_name"]
@@ -239,9 +205,16 @@ class AuroraStackManager:
         config: AuroraConfig,
         callback: Callable[[str, float], None] | None = None,
     ) -> dict[str, Any]:
-        """Update an existing CloudFormation stack and wait for completion."""
+        """Update parameters on the deployed template and wait for completion."""
 
-        stack_name, template_body, tags, params, _ = self._stack_request(config)
+        if (
+            config.cluster_parameter_group_name is not None
+            or config.writer_parameter_group_name is not None
+        ):
+            raise ValueError("Aurora parameter groups may only be selected at creation")
+        # Pre-existing templates may have neither parameter. Preserve the
+        # deployed template and only send common, mutable inputs.
+        stack_name, _, tags, params, _ = self._stack_request(config)
         logger.info(
             "Updating CloudFormation stack %s in %s ...",
             stack_name,
@@ -250,7 +223,7 @@ class AuroraStackManager:
         try:
             self._cfn.update_stack(
                 StackName=stack_name,
-                TemplateBody=template_body,
+                UsePreviousTemplate=True,
                 Parameters=params,
                 Tags=tags,
                 Capabilities=["CAPABILITY_NAMED_IAM"],
@@ -316,37 +289,60 @@ class AuroraStackManager:
     # get_stack_status
     # ------------------------------------------------------------------
 
-    def get_stack_status(self, stack_name: str) -> dict[str, Any]:
-        """Return current stack status and outputs.
-
-        Args:
-            stack_name: Name of the CloudFormation stack.
-
-        Returns:
-            dict with keys: stack_name, status, outputs.
-
-        Raises:
-            RuntimeError: If the stack does not exist.
-        """
+    def _describe(self, stack_name: str) -> dict[str, Any]:
         try:
             resp = self._cfn.describe_stacks(StackName=stack_name)
         except Exception as exc:
-            raise RuntimeError(f"Stack {stack_name} not found: {exc}") from exc
+            error = getattr(exc, "response", {}).get("Error", {})
+            if error.get("Code") == "ValidationError" and "does not exist" in str(
+                error.get("Message", "")
+            ):
+                raise StackNotFoundError(f"Stack {stack_name} not found.") from exc
+            raise RuntimeError(f"Could not describe stack {stack_name}: {exc}") from exc
 
         stacks = resp.get("Stacks", [])
         if not stacks:
-            raise RuntimeError(f"Stack {stack_name} not found.")
+            raise RuntimeError(f"No status returned for stack {stack_name}.")
 
-        stack = stacks[0]
-        outputs: dict[str, str] = {}
-        for out in stack.get("Outputs", []):
-            outputs[out["OutputKey"]] = out["OutputValue"]
+        return stacks[0]
 
+    @staticmethod
+    def _outputs(stack: dict[str, Any]) -> dict[str, str]:
+        return {
+            item["OutputKey"]: item["OutputValue"] for item in stack.get("Outputs", [])
+        }
+
+    def get_stack_status(self, stack_name: str) -> dict[str, Any]:
+        """Return CloudFormation's current status and outputs for this stack."""
+        stack = self._describe(stack_name)
         return {
             "stack_name": stack_name,
             "status": stack["StackStatus"],
-            "outputs": outputs,
+            "outputs": self._outputs(stack),
         }
+
+    def created_stack(
+        self, stack_id: str, *, identity: dict[str, str]
+    ) -> tuple[str, dict[str, str]]:
+        """Resume binding by the exact creation ARN, never by a reusable name."""
+        if not re.fullmatch(
+            rf"arn:aws(?:-us-gov|-cn)?:cloudformation:{re.escape(self.region)}:"
+            r"[0-9]{12}:stack/[A-Za-z][A-Za-z0-9-]*/[A-Za-z0-9-]+",
+            stack_id,
+        ):
+            raise ValueError("Supply the full StackId ARN in the target region")
+        stack = self._describe(stack_id)
+        if stack["StackStatus"] != "CREATE_COMPLETE":
+            raise RuntimeError(
+                f"Stack is {stack['StackStatus']}, awaiting CREATE_COMPLETE"
+            )
+        supplied = {
+            p["ParameterKey"]: p["ParameterValue"] for p in stack.get("Parameters", [])
+        }
+        for key, value in identity.items():
+            if supplied.get(key) != value:
+                raise ValueError(f"Created stack does not match the target {key}")
+        return stack["StackName"], self._outputs(stack)
 
     # ------------------------------------------------------------------
     # detect_existing_resources
@@ -431,7 +427,7 @@ class AuroraStackManager:
             try:
                 info = self.get_stack_status(stack_name)
                 status = info["status"]
-            except RuntimeError:
+            except StackNotFoundError:
                 if target_status == "DELETE_COMPLETE":
                     return {"status": "DELETE_COMPLETE", "outputs": {}}
                 raise

@@ -1,19 +1,19 @@
 """Command-line interface. Public results contain only selected, aggregate fields."""
 
-from argparse import ArgumentParser, ArgumentTypeError
-from datetime import datetime, UTC
-from importlib.metadata import version
-from pathlib import Path
-from time import perf_counter
-from uuid import uuid4
 import json
 import math
 import os
 import platform
 import re
 import sys
+from argparse import ArgumentParser, ArgumentTypeError
+from datetime import UTC, datetime
+from importlib.metadata import version
+from pathlib import Path
+from time import perf_counter
+from uuid import uuid4
 
-from . import __version__
+from . import __version__, provenance
 
 
 def absolute(value):
@@ -28,6 +28,17 @@ def positive(value):
     if n < 1:
         raise ArgumentTypeError("Use a positive integer")
     return n
+
+
+def nonnegative(value):
+    n = int(value)
+    if n < 0:
+        raise ArgumentTypeError("Use a nonnegative integer")
+    return n
+
+
+def execution_processes(value):
+    return "auto" if value == "auto" else positive(value)
 
 
 def interval(value):
@@ -53,6 +64,14 @@ def public_name(value):
 
 
 def main():
+    if sys.argv[1:2] == ["growth"]:
+        from .growth import growth_cli
+
+        return growth_cli(sys.argv[2:])
+    if sys.argv[1:2] == ["matched"]:
+        from .matched import matched_cli
+
+        return matched_cli(sys.argv[2:])
     if sys.argv[1:2] == ["report"]:
         from .report import report_cli
 
@@ -71,15 +90,21 @@ def main():
         templates(opts.path, opts.prefix)
         return 0
 
-    from . import auxiliary, dataset, reads, runner, writes
+    from . import auxiliary, dataset, environment, reads, runner, writes
     from .runtime import Runtime
 
     parser = ArgumentParser(
         description="Benchmark a dedicated TapDB target with explicit configuration.",
-        epilog="Standalone actions: python -m tapdb_benchmark templates --help or python -m tapdb_benchmark report --help",
+        epilog="Standalone actions include templates, report, growth and matched.",
     )
     parser.add_argument(
         "--config", required=True, type=absolute, help="Native private TapDB v4 config"
+    )
+    parser.add_argument(
+        "--environment",
+        required=True,
+        type=absolute,
+        help="Absolute public deployment descriptor for this benchmark",
     )
     parser.add_argument(
         "--state",
@@ -116,12 +141,29 @@ def main():
         type=positive,
         help="Maximum worker pool, zero overflow",
     )
+    provenance.options(parser)
     subs = parser.add_subparsers(required=True, dest="command")
     seed = subs.add_parser(
         "populate", help="Write native objects, links and a history boundary"
     )
     seed.add_argument("--shape", choices=("tiered", "recovery"), required=True)
     seed.add_argument("--size", type=positive, required=True)
+    seed.add_argument(
+        "--bulk-growth",
+        action="store_true",
+        help="Use TapDB 17 batch creation for 16-object growth components",
+    )
+    seed.add_argument(
+        "--population-timing",
+        action="store_true",
+        help="Record TapDB 17 worker and coordinator timing during growth",
+    )
+    seed.add_argument(
+        "--population-workers",
+        type=positive,
+        default=1,
+        help="Independent growth transactions beyond 10,000 tiered objects",
+    )
     for mode, detail in (
         ("probe", "Sequential samples"),
         ("closed", "Fixed active client counts"),
@@ -140,6 +182,37 @@ def main():
             "--offset", type=int, default=765, help="First key index before striding"
         )
         cmd.add_argument("--telemetry", choices=("client", "postgres"), required=True)
+        cmd.add_argument(
+            "--execution-processes",
+            type=execution_processes,
+            help="TapDB independent reads only. Use auto or a process count.",
+        )
+        cmd.add_argument(
+            "--execution-workers",
+            type=positive,
+            help="Total independent reads across all TapDB processes.",
+        )
+        cmd.add_argument(
+            "--work-mem-kb",
+            type=positive,
+            help="Request work_mem on candidate workload connections (kB).",
+        )
+        cmd.add_argument(
+            "--query-cache-size",
+            type=nonnegative,
+            help="SQL statement cache target per engine, zero disables.",
+        )
+        cmd.add_argument(
+            "--max-parallel-workers-per-gather",
+            type=nonnegative,
+            help="Opt-in PostgreSQL query worker setting, including zero.",
+        )
+        if mode == "closed":
+            cmd.add_argument(
+                "--processes",
+                type=positive,
+                help="Separate W-1/typed driver diagnostic, one client count.",
+            )
         if mode == "probe":
             cmd.add_argument("--repeat", type=positive, required=True)
         else:
@@ -168,6 +241,8 @@ def main():
     reads.add_commands(subs)
     writes.add_commands(subs)
     args = parser.parse_args()
+    if getattr(args, "func", None) is runner.run:
+        runner.configure(args)
     rt = Runtime(args.config, args.state)
     out = args.out.resolve()
     if (
@@ -179,9 +254,14 @@ def main():
             "Use a separate aggregate directory outside the private state and config"
         )
     out.mkdir(parents=True, exist_ok=True)
+    conditions = environment.collect(
+        rt, args.environment, tuning=getattr(args, "tuning", None)
+    )
     args.run = uuid4().hex
     header = dict(
-        format="tapdb-benchmark/1",
+        format="tapdb-benchmark/2",
+        environment=conditions,
+        database_version=conditions["postgresql_version"],
         tool_version=__version__,
         run=args.run,
         started_utc=datetime.now(UTC).isoformat(),
@@ -200,6 +280,9 @@ def main():
             in {
                 "size",
                 "shape",
+                "population_workers",
+                "bulk_growth",
+                "population_timing",
                 "work",
                 "offset",
                 "telemetry",
@@ -208,6 +291,12 @@ def main():
                 "repeat",
                 "clients",
                 "workers",
+                "processes",
+                "execution_processes",
+                "execution_workers",
+                "work_mem_kb",
+                "query_cache_size",
+                "max_parallel_workers_per_gather",
                 "rates",
                 "q",
                 "fanouts",
@@ -229,12 +318,24 @@ def main():
             for k in ("daylily-tapdb", "meridian-euid", "SQLAlchemy", "psycopg2-binary")
         },
     )
+    if args.command in ("probe", "closed", "open", "curve"):
+        header["selector_index"] = dataset.SELECTOR_INDEX
+    provenance.attribute(header, args)
     start = perf_counter()
     if args.command == "populate":
-        records, _ = dataset.populate(rt, args.size, args.shape, pool=args.pool)
-        result = dict(
-            objects=len(records), links=2 * len(records), shape=args.shape, exit_code=0
+        intervals = [] if args.population_timing else None
+        count, _ = dataset.populate(
+            rt,
+            args.size,
+            args.shape,
+            pool=args.pool,
+            workers=args.population_workers,
+            bulk_growth=args.bulk_growth,
+            timing=intervals,
         )
+        result = dict(objects=count, links=2 * count, shape=args.shape, exit_code=0)
+        if intervals is not None:
+            result["growth_intervals"] = intervals
     else:
         result = args.func(rt, args)
     header.update(elapsed_s=round(perf_counter() - start, 5), result=result)

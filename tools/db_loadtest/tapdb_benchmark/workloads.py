@@ -1,5 +1,7 @@
 """TapDB operations used by the local study. Inputs reference real fixture rows."""
 
+import json
+import re
 from collections import Counter
 from datetime import UTC, datetime
 from itertools import count
@@ -7,6 +9,7 @@ from threading import local
 from time import perf_counter as now
 
 from sqlalchemy import event, select
+
 from daylily_tapdb.external_references import (
     ExternalIdentifierTarget,
     ExternalLinkSpec,
@@ -23,15 +26,14 @@ from daylily_tapdb.services.graph_payloads import (
 )
 from daylily_tapdb.services.object_operations import (
     ObjectSelector,
+    get_object,
     resolve_object,
     update_object,
 )
 from daylily_tapdb.services.object_search import search_objects
-import json
-import re
 
 WORK = re.compile(
-    r"W-1/(?:typed|untyped|cold|scope|skew)"
+    r"W-1/(?:typed|untyped|cold|scope|skew|payload|independent)"
     r"|W-2/(?:exact|untyped|rare|common|absent)"
     r"|W-3/(?:8|128|1024|8192|chain)/(?:0|[1-9][0-9]*)"
     r"|W-4/(?:8|128|1024|8192|chain)/[1-9][0-9]*"
@@ -84,12 +86,67 @@ def select_op(op, i):
     return ("W-6/8", "W-7/disjoint", "W-8/distinct/1")[index - 17]
 
 
+class PayloadReads:
+    """Equivalent plain-data returns, with timing taken at the call boundary.
+
+    Neither arm counts SQL from the caller thread. An independent worker may
+    execute SQL in a different thread or process.
+    """
+
+    def __init__(self, rt, conn, rows, offset):
+        self.rt = rt
+        self.conn = conn
+        self.rows = rows
+        self.offset = offset
+        self.sequence = count()
+
+    def stage_start(self):
+        position = next(self.sequence)
+        self.sequence = count(position)
+        return position
+
+    def operation(self, work, intended):
+        begun = now()
+        i = next(self.sequence)
+        key = self.rows[(i * 1009 + self.offset) % len(self.rows)][1]
+        state = "ok"
+        try:
+            with self.rt.actor(work):
+                if work == "W-1/independent":
+                    self.conn.read_object(selector(key), include_deleted=False)
+                else:
+                    with self.conn.session_scope(commit=False) as session:
+                        get_object(session, selector(key), include_deleted=False)
+        except Exception as exc:
+            state = type(exc).__name__
+        end = now()
+        return dict(
+            result=state,
+            op=work,
+            seq=i,
+            intended=intended,
+            started=begun,
+            end=end,
+            queue=(begun - intended) * 1000,
+            service=(end - begun) * 1000,
+            total=(end - intended) * 1000,
+            caller_sql_metrics=False,
+        )
+
+
+def measure_response(doc, rec):
+    """Keep wire-size serialization separate from building the graph revision."""
+    start = now()
+    wire = json.dumps(doc, default=str)
+    rec["serialization_ms"] = (now() - start) * 1000
+    rec["bytes"] = len(wire)  # json.dumps defaults to ASCII escapes.
+
+
 class Operations:
     def __init__(self, rt, conn, rows, boundary, pool, offset, run):
         self.rt = rt
         self.conn = conn
         self.rows = rows
-        self.keys = [euid for uid, euid in rows]
         self.boundary = boundary
         self.pool = pool
         self.offset = offset
@@ -145,7 +202,7 @@ class Operations:
         tls.checkout = begun
         i = next(self.sequence)
         op = select_op(work, i)
-        n = len(self.keys)
+        n = len(self.rows)
         index = (i * 1009 + self.offset) % n
         if op == "W-1/skew":
             top = n // 100
@@ -154,7 +211,7 @@ class Operations:
                 if i % 5
                 else top + (i * 1009 + self.offset) % (n - top)
             )
-        key = self.keys[index]
+        key = self.rows[index][1]
         cold = op == "W-1/cold"
         writes = op[:3] in ("W-5", "W-6", "W-7", "W-8")
         conn = self.conn
@@ -205,8 +262,8 @@ class Operations:
         )
 
     def execute(self, s, op, key, i, rec):
-        rt, keys = self.rt, self.keys
-        n = len(keys)
+        rt = self.rt
+        n = len(self.rows)
         family, mode, *params = op.split("/")
         factory = rt.factory()
         if family == "W-1":
@@ -229,11 +286,11 @@ class Operations:
                 limit=50,
             )
             rec["items"] = len(doc["items"])
-            rec["bytes"] = len(json.dumps(doc, default=str))
+            measure_response(doc, rec)
         elif family in ("W-3", "W-4"):
-            key = keys[
+            key = self.rows[
                 {"8": 0, "128": 1, "1024": 1000, "8192": 1001, "chain": n - 8}[mode]
-            ]
+            ][1]
             depth = int(params[0])
             if family == "W-3":
                 doc = build_graph_v2_payload(
@@ -256,7 +313,7 @@ class Operations:
                 rows = doc
             rec["nodes"] = len(rows["nodes"])
             rec["edges"] = len(rows["edges"])
-            rec["bytes"] = len(json.dumps(doc, default=str))
+            measure_response(doc, rec)
         elif family == "W-5":
             ident = "replay" if mode == "replay" else f"{self.run}.{i}"
             claim = factory.claim_instance_by_identity(
@@ -273,8 +330,8 @@ class Operations:
             if mode == "link":
                 factory.link_instances(
                     s,
-                    lookup(s, keys[55]),
-                    lookup(s, keys[87 + i % 256]),
+                    lookup(s, self.rows[55][1]),
+                    lookup(s, self.rows[87 + i % 256][1]),
                     relationship_type=f"study_{self.run}_{i}",
                 )
                 rec["edges"] = 1
@@ -297,7 +354,7 @@ class Operations:
                 rec["nodes"] = 1 + children
         elif family == "W-7":
             start = 1500 if n >= 10000 else 16
-            key = keys[301 if mode == "hot" else start + i % (n - start - 16)]
+            key = self.rows[301 if mode == "hot" else start + i % (n - start - 16)][1]
             old = lookup(s, key)
             update_object(
                 s,

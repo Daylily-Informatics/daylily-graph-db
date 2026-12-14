@@ -1342,6 +1342,21 @@ def test_native_profile_cutover_retains_rows_and_retires_old_grants(
         transition_issuance_profile(cfg, **transition, preview_only=True, apply=True)
     plan = transition_issuance_profile(cfg, **transition)
     assert plan["operation"] == "role-prefix-transition"
+    impact = plan["euid_format"]
+    assert impact["current"]["hyphens"] == 3
+    assert impact["proposed"]["hyphens"] == 2
+    assert impact["changes"] and impact["requires_acceptance"] == "2.0.0"
+    assert "Breaking change" in impact["warning"]
+    for accepted in (None, "1.0.1", "2.1.0"):
+        with pytest.raises(
+            IssuanceTransitionError, match="--accept-euid-format-change 2.0.0"
+        ):
+            transition_issuance_profile(
+                cfg, **transition, apply=True, accept_euid_format_change=accepted
+            )
+    transition["accept_euid_format_change"] = "2.0.0"
+    with pytest.raises(IssuanceTransitionError, match="Only supply"):
+        transition_issuance_profile(cfg, **transition, preview_only=True)
     assert {item["prefix"] for item in plan["role_allocators"]} == {
         "GX",
         "TX",
@@ -1362,6 +1377,8 @@ def test_native_profile_cutover_retains_rows_and_retires_old_grants(
     result = transition_issuance_profile(cfg, **transition, apply=True)
     assert result["status"] == "applied"
     assert result["previous_profile"] == {"version": 1, "mode": "canonical"}
+    assert result["accepted_euid_spec_version"] == "2.0.0"
+    assert result["euid_format"] == impact
     assert result["new_profile"] == new_profile
     assert "tpx_instance_seq" in {
         grant["name"] for grant in result["retired_runtime_grants"]

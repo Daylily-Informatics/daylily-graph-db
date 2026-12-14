@@ -38,6 +38,7 @@ class Runtime:
         self.domain = cfg["domain_code"]
         self.owner = cfg["owner_repo_name"]
         self.engine_type = cfg["engine_type"]
+        self.region = cfg["region"]
         self.issuance_version = cfg["issuance_profile"]["version"]
         self.tenant = UUID(cfg["tenant_id"])
         self.name = cfg["user"]
@@ -70,10 +71,22 @@ class Runtime:
             connection_role="runtime",
         )
 
-    def connect(self, pool: int) -> TAPDBConnection:
+    def connect(
+        self, pool: int, *, execution=None, tuning=None, query_cache_size=None
+    ) -> TAPDBConnection:
         if pool <= 0:
             raise ValueError("The connection pool must have positive capacity")
-        return TAPDBConnection(pool_size=pool, max_overflow=0, **self._connection)
+        # Keep the 16.0.0 constructor and its imports usable for the control arm.
+        options = {}
+        if execution is not None:
+            options["execution"] = execution
+        if tuning is not None:
+            options["tuning"] = tuning
+        if query_cache_size is not None:
+            options["query_cache_size"] = query_cache_size
+        return TAPDBConnection(
+            pool_size=pool, max_overflow=0, **options, **self._connection
+        )
 
     @contextmanager
     def actor(self, op: str) -> Iterator[None]:

@@ -380,6 +380,22 @@ def _plan(
             "operator": target["operator_user"],
             "attribution": asdict(attribution),
             "expected_profile": before.to_dict(),
+            "euid_format": {
+                "current": before.euid_format(),
+                "proposed": after.euid_format(),
+                "changes": before.version != after.version,
+                "requires_acceptance": after.spec_version
+                if before.version != after.version
+                else None,
+                "warning": (
+                    "Breaking change for newly issued EUIDs. The check character "
+                    "moves from its own field to the end of the body. Readers "
+                    "must handle both stored formats before apply. Existing IDs "
+                    "will not be rewritten."
+                    if before.version != after.version
+                    else None
+                ),
+            },
             "new_profile": after.to_dict(),
             **_governance(cfg, after),
             "controls": controls,
@@ -412,6 +428,7 @@ def transition_issuance_profile(
     receipt_path: Path,
     apply: bool = False,
     preview_only: bool = False,
+    accept_euid_format_change: str | None = None,
 ) -> dict[str, Any]:
     """Plan/apply a prospective split, retaining all previously issued objects.
 
@@ -423,6 +440,17 @@ def transition_issuance_profile(
     if not isinstance(attribution, Attribution):
         raise IssuanceTransitionError("Explicit operator Attribution is required")
     before, after = _profiles(cfg, expected_profile, new_profile)
+    changes_format = before.version != after.version
+    if accept_euid_format_change is not None and not (apply and changes_format):
+        raise IssuanceTransitionError(
+            "Only supply --accept-euid-format-change on apply of a format change"
+        )
+    if apply and changes_format and accept_euid_format_change != after.spec_version:
+        raise IssuanceTransitionError(
+            "New EUIDs will use two hyphens instead of three. Existing IDs retain "
+            "their original format. Review reader compatibility and explicitly "
+            f"accept the change with --accept-euid-format-change {after.spec_version}"
+        )
     target = _target(cfg)
     receipt_path = Path(receipt_path)
     if not receipt_path.is_absolute():
@@ -551,6 +579,8 @@ def transition_issuance_profile(
             "operator": target["operator_user"],
             "attribution": asdict(attribution),
             "previous_profile": before.to_dict(),
+            "euid_format": plan["euid_format"],
+            "accepted_euid_spec_version": accept_euid_format_change,
             "new_profile": after.to_dict(),
             "retired_runtime_grants": [
                 grant

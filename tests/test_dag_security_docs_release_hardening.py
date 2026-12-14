@@ -216,7 +216,7 @@ def test_active_docs_state_identity_system_user_and_adopter_hard_cuts() -> None:
     assert "reference/external_identifier/tapdb_object/2.0" in templates
     assert "reference/external_identifier/opaque/1.0" in templates
     assert "Z-AGX-1AD" not in identity
-    assert "meridian-euid==2.0.2" in identity
+    assert "meridian-euid==2.1.0" in identity
     assert "`truncated`" in consumer
     assert "`truncation_reason`" in consumer
     assert "Kahlo remains the global visualization layer" in consumer

@@ -1,6 +1,8 @@
 """Instance factory for TAPDB."""
 
 from daylily_tapdb.factory.instance import (
+    BatchInstance,
+    BatchLink,
     IdentityClaimOutcome,
     IdentityScope,
     InstanceFactory,
@@ -11,6 +13,8 @@ from daylily_tapdb.factory.instance import (
 )
 
 __all__ = [
+    "BatchInstance",
+    "BatchLink",
     "IdentityClaimOutcome",
     "IdentityScope",
     "InstanceFactory",

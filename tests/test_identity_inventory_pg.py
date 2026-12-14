@@ -76,7 +76,14 @@ def test_historical_capture_needs_no_tapdb_runtime_schema(historical):
     history = before["tables"]["original_history"]
     assert history["row_count"] == 2
     assert {"uid", "parent_uid", "created_at"} <= set(history["immutable_columns"])
-    assert len(history["constraints"]) == 2 and history["dependencies"]
+    assert sorted(item["kind"] for item in history["constraints"]) == [
+        "f",
+        "n",
+        "n",
+        "n",
+        "p",
+    ]
+    assert history["dependencies"]
     reference = next(item for item in history["constraints"] if item["kind"] == "f")
     assert reference["referenced_schema"] == target["schema_name"]
     assert reference["referenced_table"] == "original_history"
@@ -88,6 +95,37 @@ def test_historical_capture_needs_no_tapdb_runtime_schema(historical):
     )
     assert verify_identity_inventory(before, after)["ok"]
     assert "deleted-but-preserved" not in inventory_module.canonical_json(before)
+
+
+def test_pg16_restore_preserves_column_nullability_and_real_constraints(historical):
+    engine, target = historical
+
+    def restored(connection):
+        return capture_identity_inventory(
+            connection,
+            schema_name=target["schema_name"],
+            target=target,
+            restore_source_version=160013,
+        )
+
+    with engine.begin() as connection:
+        current = capture(connection, target)
+        before = restored(connection)
+        table = before["tables"]["original_history"]
+        original = current["tables"]["original_history"]
+        assert table["columns"] == original["columns"]
+        assert [c for c in original["constraints"] if c["kind"] != "n"] == table[
+            "constraints"
+        ]
+        assert len(original["dependencies"]) - len(table["dependencies"]) == 3
+        assert not verify_identity_inventory(current, before)["ok"]
+        connection.execute(
+            text(
+                f'ALTER TABLE "{target["schema_name"]}".original_history ALTER COLUMN created_at DROP NOT NULL'
+            )
+        )
+        after = restored(connection)
+        assert not verify_identity_inventory(before, after)["ok"]
 
 
 def test_removed_history_duplicate_and_unknown_table_changes_are_detected(historical):

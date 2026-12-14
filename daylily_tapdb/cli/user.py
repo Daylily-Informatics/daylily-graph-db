@@ -43,7 +43,10 @@ def _open_connection(env: Environment, *, app_username: str) -> TAPDBConnection:
         "on",
     )
     region = str(cfg["region"]).strip()
+    from daylily_tapdb.performance import runtime_options
+
     return TAPDBConnection(
+        **runtime_options(cfg),
         db_hostname=f"{cfg['host']}:{cfg['port']}",
         db_hostaddr=cfg.get("hostaddr") or None,
         db_user=cfg["user"],

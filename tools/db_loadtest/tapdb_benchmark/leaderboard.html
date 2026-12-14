@@ -1,0 +1,124 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'">
+<title>%%TITLE%% · TapDB benchmarks</title>
+<style>
+:root{color-scheme:light;--ink:#172d39;--muted:#536775;--teal:#006d63;--plum:#65459e;--paper:#f4f6f5;--line:#d9e1e2;--hot:#a54810}
+*{box-sizing:border-box}
+body{margin:0;background:var(--paper);color:var(--ink);font:15px/1.52 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;font-variant-numeric:tabular-nums}
+header{background:#102e38;color:#fff;padding:32px 0 45px;border-top:5px solid #68dac5}
+header p{margin:4px 0 0;color:#c1d8d9} header span{color:#8de5d5}
+main,.wrap{width:min(1230px,94%);margin:auto}main{margin-top:-24px;padding-bottom:36px}
+.eyebrow,th{font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.09em}
+h1{font-size:clamp(24px,4vw,38px);letter-spacing:-.038em;line-height:1.12;margin:10px 0;max-width:970px}
+h2,h3{margin:0;line-height:1.28;letter-spacing:-.02em}h2{font-size:21px}h3{font-size:16px}
+p{margin:8px 0}a,button.link{color:var(--teal);text-underline-offset:3px}
+small,.note,figcaption,footer{font-size:13px;color:var(--muted)}small{display:block;overflow-wrap:anywhere}
+.panel,figure{padding:21px;background:white;border:1px solid var(--line);border-radius:13px;min-width:0;margin:0}
+.panel{margin-bottom:16px}
+.row{display:flex;gap:12px;flex-wrap:wrap;align-items:center;justify-content:space-between}
+.row.start{justify-content:flex-start}.row > *{min-width:0}
+.controls{display:grid;grid-template-columns: minmax(0,1.4fr) minmax(0,1fr);gap:18px}
+label{font-size:13px;color:var(--muted);font-weight:600}
+select{font:inherit;font-size:15px;color:var(--ink);display:block;width:100%;background:white;border:1px solid #a8babb;border-radius:7px;padding:10px 8px;margin-top:5px}
+button{font:inherit;cursor:pointer}button.link{padding:0;border:none;background:none;font-weight:600;text-decoration:underline;text-align:left}
+button:hover,a:hover{color:#123f49}
+button:focus-visible,a:focus-visible,select:focus-visible{outline:3px solid #e69345;outline-offset:3px}
+.box{background:#eef5f3;padding:13px 15px;border-radius:9px;margin-top:16px}
+.box b{font-weight:650}#env{display:grid;gap:8px;grid-template-columns:repeat(3,minmax(0,1fr))}
+#env>div{min-width:0;overflow-wrap:anywhere}
+#env small{margin-top:3px}
+#peers td:nth-child(2),#peers td:nth-child(3),#peers td:nth-child(4){white-space:normal;text-align:left;overflow-wrap:anywhere;min-width:120px}
+#peers table{font-size:13px}#peers th:nth-child(2),#peers th:nth-child(3),#peers th:nth-child(4){text-align:left}
+#peers td,#peers th{padding:9px 7px}
+#differences table{text-align:left;table-layout:fixed;white-space:normal;overflow-wrap:anywhere}
+#differences td:first-child{width:19%}
+#differences tr.changed td{background:#fff4e3}
+#rankPlots{margin:16px 0}
+#rankPlots .metric{flex:1 1 300px;padding:12px 14px;border:1px solid var(--line);border-radius:10px}
+#rankPlots .line{display:grid;align-items:center;gap:10px;grid-template-columns:minmax(65px,1fr) 2fr 68px;margin-top:12px}
+#rankPlots .line span{text-align:right;font-weight:600}
+#rankPlots .line b{display:block;height:10px;background:var(--teal);border-radius:2px}
+#rankPlots .line button{font-size:13px;overflow-wrap:anywhere}
+#rankPlots .metric:last-child b{background:var(--plum)}
+#comparisons button{text-align:left}
+#badgeArea{margin:14px 0}
+.figures{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(330px,100%),1fr));gap:12px;margin-bottom:16px}
+figcaption{margin-top:4px}figure{padding:18px 16px 8px}figure svg{width:100%;display:block;overflow:visible}
+svg text{font-family:inherit;font-variant-numeric:tabular-nums}
+svg .mark{cursor:pointer;outline-offset:1px}svg .mark:focus-visible{outline:2px solid #172d39}
+.scroll{overflow:auto;margin:10px 0 4px}
+table{border-collapse:collapse;width:100%;white-space:nowrap;text-align:right;font-size:14px}
+td,th{padding:10px 11px;border-bottom:1px solid #e6ebeb}th{color:var(--muted);background:#f6f8f8;letter-spacing:.035em}
+td:first-child,th:first-child{text-align:left}tr.selected{background:#e2f4ef}td:first-child{border-left:3px solid transparent}tr.selected td:first-child{border-left-color:var(--teal)}
+.meter{display:flex;align-items:center;justify-content:flex-end;gap:8px}.meter i{background:var(--teal);height:7px;border-radius:2px;display:inline-block}
+.pill{display:inline-block;padding:4px 10px;background:#e2f4ef;border-radius:30px;color:#005347;font-weight:600;font-size:13px}
+.pill.other{background:#f8f0e5;color:#85450f}
+#badgeArea a{display:inline-flex}#badges img{max-width:100%;height:auto}
+#selected{scroll-margin-top:12px}#case{overflow-wrap:anywhere}
+summary{color:var(--teal);cursor:pointer;font-weight:600;padding:8px 0}
+pre,code{font:13px/1.55 ui-monospace,SFMono-Regular,Consolas,monospace;white-space:pre-wrap;overflow-wrap:anywhere}
+pre{max-height:460px;overflow:auto;background:#f5f6f8;padding:16px;border-radius:7px}
+footer{padding-top:3px}footer a{font-weight:600}
+[hidden]{display:none!important}
+@media(max-width:760px){#env,.controls{grid-template-columns:1fr}.panel{padding:14px}.figures{grid-template-columns:1fr}.wrap,main{width:94%} header{padding:22px 0 40px}}
+@media print{body{background:white}header{color:var(--ink);background:white}header p,header span{color:var(--muted)}.scroll{overflow:visible}td,th{padding:3px;font-size:9px}.panel,figure{break-inside:avoid}footer,button.link{color:var(--ink)}}
+</style>
+</head>
+<body>
+<header><div class="wrap"><div class="eyebrow"><span>TapDB</span> &nbsp; / &nbsp; Benchmark results</div>
+<h1>%%TITLE%%</h1><p id="intro"></p></div></header>
+<main>
+<section class="panel">
+<div class="controls">
+<label>Experiment and contributor<select id="experiment"></select></label>
+<label>Measurement<select id="point"></select></label>
+</div>
+<div class="box" id="env"></div>
+<p class="note" id="protocol"></p>
+<div id="source" class="row start note"></div>
+<div class="row start" id="comparisons"><b>Ranked comparisons</b></div>
+</section>
+<div class="figures" id="charts"></div>
+<section class="panel" id="measurements">
+<div class="row"><h2 id="tableTitle">Measurements</h2><span id="window" class="note"></span></div>
+<div id="data"></div>
+<p class="note" id="method"></p>
+</section>
+<section class="panel" id="compare">
+<div class="row"><h2>Compare configurations</h2><span class="pill" id="matchStatus"></span></div>
+<p class="note">Choose another fixed-client run for the same operation to see changes in location, version and settings. The rank uses only entries in the same protocol.</p>
+<label>Comparison run<select id="otherRun"></select></label>
+<div id="differences"></div>
+<div id="paired"></div>
+<p class="note" id="pairedNote"></p>
+</section>
+<section class="panel" id="selected">
+<div class="row"><h2 id="case">Configuration</h2><span id="state" class="pill"></span></div>
+<p class="note" id="context"></p>
+<div id="badgeArea"><div id="badges" class="row start"></div>
+<p class="note">Save this configuration’s rank badge. Each entry scores once at its best measured client count.</p></div>
+<div class="row start"><a id="config">Save configuration</a><a id="result">Save measurement</a><a id="permalink">Direct link to this result</a></div>
+<details><summary>All settings and run identity</summary><pre id="raw"></pre></details>
+</section>
+<section id="peers" class="panel">
+<div class="row"><h2>Leaderboard</h2><span class="pill" id="entries"></span></div>
+<p id="peerTitle"></p><div id="rankPlots" class="row"></div><div id="ranking"></div>
+<p class="note">Each submitted run ranks by peak useful reads per second over the same client schedule. Ties share a place. A single observation is a baseline. Hardware and database engines can differ. Results are contributor supplied.</p>
+<details><summary>Comparison rules</summary>
+<p>Only fixed-client W-1 typed reads with 60 seconds of warm-up and 300 seconds of measurement qualify. The full client schedule, workload, offset, data tier, timing, telemetry, driver, issuance profile, TapDB and Meridian revisions and schema must match. Machine, backend and pool settings may vary. A short run, scheduled arrivals, conflicts, partial results or errors cannot win.</p>
+<pre id="match"></pre>
+</details>
+</section>
+
+<footer>
+<div class="row start"><a href="index.html">Detailed report</a><a href="configurations.json">All configurations</a><a href="aggregates.json">Source aggregates</a><a href="leaderboard.csv" id="csv">Comparison CSV</a><a id="badgeIndex" href="BADGES.md">Badge index</a></div>
+<p>All calculations and interactions run locally. The companion links above require the report directory. To contribute, generate an attributed report with the TapDB benchmark kit and share its public aggregates with the organizer. Keep target credentials and raw events private.</p>
+</footer>
+</main>
+<script id="results" type="application/json">%%DATA%%</script>
+<script>%%SCRIPT%%</script>
+</body></html>

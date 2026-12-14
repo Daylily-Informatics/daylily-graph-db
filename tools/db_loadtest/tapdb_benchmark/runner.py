@@ -1,23 +1,91 @@
 """Closed clients, independent scheduled arrivals and native PostgreSQL telemetry."""
 
-from collections import Counter
-from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
-from dataclasses import dataclass
-from datetime import datetime, UTC
-from queue import SimpleQueue
-from threading import Event
-from time import perf_counter as now
 import gzip
 import json
 import subprocess
 import sys
 import time
+from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from queue import SimpleQueue
+from threading import Event
+from time import perf_counter as now
 
 from sqlalchemy import text
+
 from .analysis import findings, summarize
 from .dataset import load
-from .workloads import Operations, check_work
+from .workloads import Operations, PayloadReads, check_work
+
+
+def configure(args):
+    """Resolve opt-in candidate features before opening a database connection."""
+    args.execution = args.tuning = None
+    if "W-1/independent" in args.work or "W-1/payload" in args.work:
+        if len(args.work) != 1:
+            raise ValueError("Run each plain-data comparison arm separately")
+    if args.work == ["W-1/independent"]:
+        from daylily_tapdb.execution import ExecutionConfig
+
+        if args.execution_processes is None:
+            args.execution_processes = "auto"
+        args.execution = ExecutionConfig(
+            processes=args.execution_processes,
+            workers=args.execution_workers,
+            total_pool_size=args.pool,
+        )
+    elif args.execution_workers is not None or args.execution_processes is not None:
+        raise ValueError("Execution options require W-1/independent")
+    tuned = (
+        args.work_mem_kb is not None or args.max_parallel_workers_per_gather is not None
+    )
+    if "W-1/cold" in args.work and (tuned or args.query_cache_size is not None):
+        raise ValueError("Cold connections do not use the configured workload pool")
+    if tuned:
+        from daylily_tapdb.performance import PostgreSQLTuning
+
+        args.tuning = PostgreSQLTuning(
+            work_mem_kb=args.work_mem_kb,
+            max_parallel_workers_per_gather=args.max_parallel_workers_per_gather,
+        )
+    if getattr(args, "processes", None) is not None:
+        if (
+            args.work != ["W-1/typed"]
+            or len(args.clients) != 1
+            or args.processes > min(args.pool, args.clients[0])
+            or args.tuning is not None
+            or args.query_cache_size is not None
+        ):
+            raise ValueError(
+                "--processes requires one untuned W-1/typed closed point and "
+                "at least one client and one pool slot per driver process"
+            )
+
+
+def record_processes(stage, pool, parent_cpu, *, execution=None, previous_cpu=0.0):
+    """Account for a stage's CPU, including any long-lived library workers."""
+    stage["driver_processes"] = 1
+    stage["driver_clients"] = [stage["threads"]]
+    stage["observer_connections"] = int(stage["telemetry"] == "postgres")
+    child_cpu = 0.0
+    if execution is None:
+        execution = dict(
+            processes=1,
+            active_processes=1,
+            pool_sizes=[pool],
+            overflows=[0],
+            workers=stage["threads"],
+            worker_counts=[stage["threads"]],
+        )
+    else:
+        child_cpu = execution["child_cpu_seconds"] - previous_cpu
+    stage["execution"] = execution
+    stage["parent_cpu_s"] = round(parent_cpu, 4)
+    stage["child_cpu_s"] = round(child_cpu, 4)
+    stage["client_cpu_s"] = round(parent_cpu + child_cpu, 4)
 
 
 def snapshot(rt, conn):
@@ -26,7 +94,6 @@ def snapshot(rt, conn):
             s.execute(
                 text("""
             SELECT pg_database_size(current_database()) AS db_bytes,
-                   pg_wal_lsn_diff(pg_current_wal_lsn(), '0/0') AS wal_bytes,
                    temp_bytes, blks_read AS blocks_read, blks_hit AS blocks_hit
             FROM pg_stat_database WHERE datname=current_database()
         """)
@@ -35,6 +102,14 @@ def snapshot(rt, conn):
             .one()
         )
         counters = {k: int(v) for k, v in row.items()}
+        # Aurora rejects pg_stat_get_wal and requires logical replication
+        # for WAL control functions. Only the community series measures LSNs.
+        if rt.engine_type != "aurora":
+            counters["wal_bytes"] = int(
+                s.execute(
+                    text("SELECT pg_wal_lsn_diff(pg_current_wal_lsn(), '0/0')")
+                ).scalar_one()
+            )
         for data in s.execute(
             text("""
             SELECT relname,n_tup_ins,n_tup_upd,n_tup_del,
@@ -78,21 +153,32 @@ def telemetry(rt, conn, selection, stage):
     if selection == "client":
         yield
         return
-    before = snapshot(rt, conn)
+    before = snapshot(rt, conn) if conn is not None else None
     counts = Counter()
     done = Event()
     with rt.connect(1) as observer, ThreadPoolExecutor(1) as pool:
+        if conn is None:
+            before = snapshot(rt, observer)
         sampling = pool.submit(wait_sampler, rt, observer, done, counts)
         try:
             yield
         finally:
             done.set()
             sampling.result()
-    after = snapshot(rt, conn)
+        if conn is None:
+            after = snapshot(rt, observer)
+    if conn is not None:
+        after = snapshot(rt, conn)
     stage["postgresql"] = {
         k: v - before[k] for k, v in after.items() if k != "db_bytes"
     }
-    stage["postgresql"].update(db_bytes=after["db_bytes"], wait_samples=dict(counts))
+    stage["postgresql"].update(
+        db_bytes=after["db_bytes"],
+        wait_samples=dict(counts),
+        wal_measurement="unsupported_on_aurora"
+        if rt.engine_type == "aurora"
+        else "lsn_delta",
+    )
 
 
 def write_samples(path, results):
@@ -156,13 +242,13 @@ class Schedule:
             raise RuntimeError("The arrival clock emitted no events.")
         return origin
 
-    def closed(self, ops, results):
+    def closed(self, ops, results, *, origin=None):
         def worker():
             while (tick := now()) < finish:
                 row = ops.operation(self.operation, tick)
                 results.put(dict(row, stage=0))
 
-        start = now()
+        start = now() if origin is None else origin
         if self.mode == "probe":
             for _ in range(self.repeat):
                 row = ops.operation(self.operation, now())
@@ -176,8 +262,8 @@ class Schedule:
                     job.result()
         return start
 
-    def measure(self, rt, args, ops, number):
-        stage = dict(
+    def describe(self, args, number, sequence_start):
+        return dict(
             number=number,
             op=self.operation,
             tier=args.size,
@@ -186,12 +272,19 @@ class Schedule:
             warm=self.warm,
             telemetry=args.telemetry,
             offset=args.offset,
-            sequence_start=ops.stage_start(),
+            sequence_start=sequence_start,
             started_utc=datetime.now(UTC).isoformat(),
         )
+
+    def measure(self, rt, args, ops, number):
+        stage = self.describe(args, number, ops.stage_start())
         event_dir = rt.state / "events"
         event_dir.mkdir(mode=0o700, exist_ok=True)
         path = event_dir / f"{args.run}-{number}.jsonl.gz"
+        independent = self.operation == "W-1/independent"
+        previous_cpu = (
+            ops.conn.execution_metadata["child_cpu_seconds"] if independent else 0.0
+        )
         results = SimpleQueue()
         print(
             f"Stage {number} · {self.mode} · {self.operation} · {self.clients} clients · pool {args.pool}",
@@ -212,7 +305,14 @@ class Schedule:
             finally:
                 results.put(None)
                 logged.result()
-            stage["client_cpu_s"] = round(time.process_time() - cpu, 4)
+            parent_cpu = time.process_time() - cpu
+            record_processes(
+                stage,
+                args.pool,
+                parent_cpu,
+                execution=ops.conn.execution_metadata if independent else None,
+                previous_cpu=previous_cpu,
+            )
         stage["postgres_version"] = list(
             ops.conn.engine.dialect.server_version_info or ()
         )
@@ -245,11 +345,24 @@ class Schedule:
 def run(rt, args):
     for work in args.work:
         check_work(work, args.size)
+    if getattr(args, "processes", None) is not None and args.processes > 1:
+        # No idle parent engine. Each driver owns its exact share of the pool.
+        from .drivers import run_drivers
+
+        return run_drivers(rt, args)
     rows, boundary = load(rt, args.size)
     stages = []
     errors = 0
-    with rt.connect(args.pool) as conn:
-        ops = Operations(rt, conn, rows, boundary, args.pool, args.offset, args.run)
+    with rt.connect(
+        args.pool,
+        execution=args.execution,
+        tuning=args.tuning,
+        query_cache_size=args.query_cache_size,
+    ) as conn:
+        if args.work in (["W-1/independent"], ["W-1/payload"]):
+            ops = PayloadReads(rt, conn, rows, args.offset)
+        else:
+            ops = Operations(rt, conn, rows, boundary, args.pool, args.offset, args.run)
 
         def record(plan):
             nonlocal errors

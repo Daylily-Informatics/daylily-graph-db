@@ -1,10 +1,10 @@
-"""Behavior coverage for legacy Aurora CLI control flow."""
+"""Offline behavior coverage for the private Aurora command paths."""
 
 from __future__ import annotations
 
 import sys
 from pathlib import Path
-from types import SimpleNamespace
+from unittest.mock import MagicMock
 
 import pytest
 import typer
@@ -13,363 +13,258 @@ import yaml
 import daylily_tapdb.aurora.stack_manager as stack_manager_mod
 import daylily_tapdb.cli.aurora as aurora
 
-
-class _Manager:
-    create_result = {"outputs": {}}
-    status_result = {"status": "CREATE_IN_PROGRESS", "outputs": {}}
-    stacks_result: dict[str, object] = {}
-    error_at: str | None = None
-
-    def __init__(self, *, region: str) -> None:
-        if self.error_at == "init":
-            raise RuntimeError("manager init failed")
-        self.region = region
-
-    def initiate_create_stack(self, config):
-        if self.error_at == "initiate":
-            raise RuntimeError("initiate failed")
-        return {"stack_name": f"tapdb-{config.cluster_identifier}"}
-
-    def create_stack(self, config, callback=None):
-        if callback:
-            callback("CREATE_IN_PROGRESS", 1.6)
-        if self.error_at == "create":
-            raise RuntimeError("create failed")
-        return self.create_result
-
-    def delete_stack(self, stack_name: str, *, retain_networking: bool):
-        if self.error_at == "delete":
-            raise RuntimeError("delete failed")
-        return {
-            "status": "DELETE_COMPLETE",
-            "stack": stack_name,
-            "retain": retain_networking,
-        }
-
-    def get_stack_status(self, stack_name: str):
-        if self.error_at == "status":
-            raise RuntimeError("status failed")
-        return self.status_result
-
-    def detect_existing_resources(self, *, region: str):
-        if self.error_at == "list":
-            raise RuntimeError("list failed")
-        return self.stacks_result
+STACK_ID = "arn:aws:cloudformation:us-east-1:123456789012:stack/Dayhoff-unit/abc-123"
 
 
-@pytest.fixture(autouse=True)
-def _boundaries(monkeypatch: pytest.MonkeyPatch):
-    _Manager.create_result = {"outputs": {}}
-    _Manager.status_result = {"status": "CREATE_IN_PROGRESS", "outputs": {}}
-    _Manager.stacks_result = {}
-    _Manager.error_at = None
-    monkeypatch.setattr(stack_manager_mod, "AuroraStackManager", _Manager)
-    monkeypatch.setattr(aurora, "_ensure_boto3", lambda: object())
+def _new_target() -> dict:
+    return {
+        "engine_type": "aurora",
+        "region": "us-east-1",
+        "aws_profile": "test",
+        "stack_name": "Dayhoff-unit",
+        "cluster_identifier": "dayhoff-unit",
+        "domain_code": "Z",
+        "database": "unit_db",
+        "schema_name": "unit_schema",
+        "user": "unit_user",
+        "operator": {"user": "unit_operator", "iam_auth": False},
+        "iam_auth": "false",
+        "ui_port": "8911",
+        "ssl": "verify-full",
+        "sslrootcert": "/etc/tapdb/ca.pem",
+    }
+
+
+def _creation_inputs() -> dict:
+    return {
+        "stack_name": "Dayhoff-unit",
+        "cloudformation_role_arn": None,
+        "vpc_id": "vpc-abc",
+        "subnet_ids": ["subnet-aaa", "subnet-bbb"],
+        "runner_security_group_id": "sg-abc",
+        "instance_class": "db.r6g.large",
+        "engine_version": "18.6",
+        "cost_center": "testing",
+        "project": "tapdb-unit",
+    }
+
+
+@pytest.fixture()
+def target_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    path = tmp_path / "tapdb-target.yaml"
+    path.write_text(yaml.safe_dump({"target": _new_target()}), encoding="utf-8")
     monkeypatch.setattr(
         aurora,
-        "get_db_config",
-        lambda: {"cluster_identifier": "unit-cluster", "database": "unit_db"},
+        "_configured_target",
+        lambda _region: (path, yaml.safe_load(path.read_text(encoding="utf-8"))),
     )
-
-
-def _write_config(path: Path, root: object) -> Path:
-    path.write_text(yaml.safe_dump(root, sort_keys=False), encoding="utf-8")
     return path
 
 
-def _valid_root() -> dict[str, object]:
-    return {
-        "meta": {"config_version": 4},
-        "target": {
-            "database": "unit_db",
-            "schema_name": "unit_schema",
-            "user": "unit_user",
-            "iam_auth": "true",
-            "ui_port": "8911",
-        },
-    }
+@pytest.fixture()
+def manager(monkeypatch: pytest.MonkeyPatch, target_file: Path) -> MagicMock:
+    manager = MagicMock()
+    manager.create_stack.return_value = {"stack_id": STACK_ID, "outputs": {}}
+    monkeypatch.setattr(stack_manager_mod, "AuroraStackManager", lambda **_kw: manager)
+    monkeypatch.setattr(aurora, "_ensure_boto3", lambda: object())
+    return manager
 
 
-def test_boto3_import_error_and_target_identifier(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.undo()
+def test_boto3_import_error(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setitem(sys.modules, "boto3", None)
-    with pytest.raises(typer.Exit) as exc:
+    with pytest.raises(SystemExit):
         aurora._ensure_boto3()
-    assert exc.value.exit_code == 1
-
-    monkeypatch.setattr(aurora, "get_db_config", lambda: {"database": " fallback "})
-    assert aurora._target_cluster_identifier() == "fallback"
-    monkeypatch.setattr(aurora, "get_db_config", lambda: {})
-    with pytest.raises(RuntimeError, match="cluster_identifier"):
-        aurora._target_cluster_identifier()
-    assert aurora._stack_name_for_target("abc") == "tapdb-abc"
 
 
-def test_public_ip_detection_retries_and_fails(monkeypatch: pytest.MonkeyPatch) -> None:
-    responses = iter(
-        [
-            OSError("offline"),
-            SimpleNamespace(
-                __enter__=lambda self: self,
-                __exit__=lambda *args: False,
-                read=lambda: b"203.0.113.9\n",
-            ),
-        ]
-    )
-
-    class _Response:
-        def __init__(self, value):
-            self.value = value
-
-        def __enter__(self):
-            if isinstance(self.value, Exception):
-                raise self.value
-            return self.value
-
-        def __exit__(self, *_args):
-            return False
-
-    def _open(*_args, **_kwargs):
-        value = next(responses)
-        if isinstance(value, Exception):
-            raise value
-        return _Response(value)
-
-    monkeypatch.setattr(aurora.urllib.request, "urlopen", _open)
-    assert aurora._detect_caller_public_ip() == "203.0.113.9"
-
+def test_explicit_configuration_and_region(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(aurora, "active_config_path", lambda: None)
+    with pytest.raises(RuntimeError, match="--config"):
+        aurora._configured_target(None)
+    path = Path("/private/tapdb.yaml")
+    root = {"target": _new_target()}
+    monkeypatch.setattr(aurora, "active_config_path", lambda: path)
     monkeypatch.setattr(
-        aurora.urllib.request,
-        "urlopen",
-        lambda *_args, **_kwargs: _Response(
-            SimpleNamespace(read=lambda: b"2001:db8::1")
-        ),
+        aurora.db_config, "_resolve_common_config", lambda: (None, root, path)
     )
-    with pytest.raises(RuntimeError, match="Unable to resolve"):
-        aurora._detect_caller_public_ip()
+    monkeypatch.setattr(
+        aurora.db_config, "_validate_target_meta_for_context", lambda *_args: None
+    )
+    monkeypatch.setattr(aurora.db_config, "_read_safety", lambda *_args: None)
+    with pytest.raises(RuntimeError, match="region"):
+        aurora._configured_target("us-west-2")
+    for key in ("region", "aws_profile", "cluster_identifier", "engine_type"):
+        root["target"] = _new_target()
+        del root["target"][key]
+        with pytest.raises(RuntimeError):
+            aurora._configured_target(None)
 
 
 @pytest.mark.parametrize(
-    "root, message",
+    "override",
     [
-        ([], "invalid TapDB config"),
-        ({"meta": {}}, "explicit target config"),
-        ({"meta": {}, "target": {}}, "target.database"),
-        ({"target": _valid_root()["target"]}, "meta mapping"),
+        {"operator": {}},
+        {"operator": {"user": "owner", "iam_auth": True}},
+        {"operator": {"user": "owner", "iam_auth": False, "secret_arn": "existing"}},
+        {"operator": {"user": "unit_user", "iam_auth": False}},
+        {"host": "existing.example.test"},
+        {"hostaddr": "192.0.2.1"},
+        {"stack_name": "Different"},
+        {"password": "existing"},
+        {"secret_arn": "existing"},
+        {"ssl": "require"},
+        {"sslrootcert": "relative.pem"},
+        {"database": ""},
+        {"iam_auth": "unknown"},
     ],
 )
-def test_update_config_rejects_invalid_shapes(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    root: object,
-    message: str,
+def test_create_rejects_incompatible_or_bound_target(override: dict) -> None:
+    with pytest.raises(ValueError):
+        aurora._creation_config(
+            {**_new_target(), **override},
+            **_creation_inputs(),
+            deletion_protection=True,
+        )
+
+
+@pytest.mark.parametrize("background", [False, True])
+def test_create_failure_stops_without_reuse(
+    manager: MagicMock, target_file: Path, background: bool
 ) -> None:
-    path = _write_config(tmp_path / "tapdb.yaml", root)
-    monkeypatch.setattr("daylily_tapdb.cli.db_config.get_config_paths", lambda: (path,))
-    with pytest.raises(RuntimeError, match=message):
-        aurora._update_config_file("db.example", "5432", "us-west-2")
-
-
-def test_update_config_requires_file_and_preserves_optional_values(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    path = tmp_path / "missing" / "tapdb.yaml"
-    monkeypatch.setattr("daylily_tapdb.cli.db_config.get_config_paths", lambda: (path,))
-    with pytest.raises(RuntimeError, match="explicit target config"):
-        aurora._update_config_file("db.example", "5432", "us-west-2")
-
-    root = _valid_root()
-    root["target"].update(  # type: ignore[union-attr]
-        {"cluster_identifier": "old", "secret_arn": "old-secret"}
-    )
-    _write_config(path, root)
-    aurora._update_config_file("db.example", "6432", "us-east-1")
-    actual = yaml.safe_load(path.read_text(encoding="utf-8"))["target"]
-    assert actual["cluster_identifier"] == "old"
-    assert actual["secret_arn"] == "old-secret"
-    assert actual["iam_auth"] == "true"
-
-
-def test_create_input_errors_and_background_failure(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setattr(aurora, "get_db_config", lambda: {})
-    with pytest.raises(typer.Exit) as exc:
+    manager.initiate_create_stack.side_effect = RuntimeError("create failed")
+    manager.create_stack.side_effect = RuntimeError("create failed")
+    with pytest.raises(SystemExit):
         aurora.aurora_create(
-            region="x",
-            instance_class="c",
-            engine_version="1",
-            vpc_id="",
-            cidr=None,
-            cost_center="c",
-            project=None,
-            publicly_accessible=False,
-            no_iam_auth=False,
+            region="us-east-1",
+            **_creation_inputs(),
+            background=background,
             no_deletion_protection=False,
-            background=False,
         )
-    assert exc.value.exit_code == 1
-
-    monkeypatch.setattr(aurora, "get_db_config", lambda: {"database": "db"})
-    monkeypatch.setattr(
-        aurora,
-        "_resolve_ingress_cidr",
-        lambda *_args: (_ for _ in ()).throw(RuntimeError("cidr failed")),
-    )
-    with pytest.raises(typer.Exit) as exc:
-        aurora.aurora_create(
-            region="x",
-            instance_class="c",
-            engine_version="1",
-            vpc_id="",
-            cidr=None,
-            cost_center="c",
-            project=None,
-            publicly_accessible=True,
-            no_iam_auth=False,
-            no_deletion_protection=False,
-            background=False,
-        )
-    assert exc.value.exit_code == 1
-
-    monkeypatch.setattr(aurora, "_resolve_ingress_cidr", lambda *_args: "0.0.0.0/0")
-    _Manager.error_at = "initiate"
-    with pytest.raises(typer.Exit) as exc:
-        aurora.aurora_create(
-            region="x",
-            instance_class="c",
-            engine_version="1",
-            vpc_id="",
-            cidr=None,
-            cost_center="c",
-            project="p",
-            publicly_accessible=True,
-            no_iam_auth=True,
-            no_deletion_protection=True,
-            background=True,
-        )
-    assert exc.value.exit_code == 1
+    assert yaml.safe_load(target_file.read_text())["target"] == _new_target()
+    manager.get_stack_status.assert_not_called()
+    manager.update_stack.assert_not_called()
 
 
-def test_create_endpoint_and_secret_variants(monkeypatch: pytest.MonkeyPatch) -> None:
-    updates: list[tuple[object, ...]] = []
-    monkeypatch.setattr(
-        aurora,
-        "_update_config_file",
-        lambda *args, **kwargs: updates.append((*args, kwargs)),
-    )
-    _Manager.create_result = {
-        "outputs": {
-            "ClusterEndpoint": "db.example",
-            "ClusterPort": "6432",
-            "SecretArn": "secret",
-        }
+def test_missing_runtime_secret_preserves_config(manager: MagicMock, target_file: Path):
+    manager.create_stack.return_value["outputs"] = {
+        "ClusterEndpoint": "unit.example.test",
+        "ClusterPort": "5432",
+        "SecretArn": "operator",
     }
-    aurora.aurora_create(
-        region="us-west-2",
-        instance_class="c",
-        engine_version="1",
-        vpc_id="v",
-        cidr="10.0.0.0/8",
-        cost_center="c",
-        project=None,
-        publicly_accessible=False,
-        no_iam_auth=False,
-        no_deletion_protection=False,
-        background=False,
-    )
-    assert updates and updates[0][0:3] == ("db.example", "6432", "us-west-2")
+    with pytest.raises(SystemExit):
+        aurora.aurora_create(
+            region="us-east-1",
+            **_creation_inputs(),
+            background=False,
+            no_deletion_protection=False,
+        )
+    assert yaml.safe_load(target_file.read_text())["target"] == _new_target()
 
-    _Manager.create_result = {"outputs": {}}
-    aurora.aurora_create(
-        region="x",
-        instance_class="c",
-        engine_version="1",
-        vpc_id="",
-        cidr="10/8",
-        cost_center="c",
-        project="p",
-        publicly_accessible=False,
-        no_iam_auth=False,
-        no_deletion_protection=False,
-        background=False,
+
+def test_resume_an_interrupted_local_bind(
+    manager: MagicMock, target_file: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    outputs = {
+        "ClusterEndpoint": "unit.example.test",
+        "ClusterPort": "5432",
+        "SecretArn": "operator",
+        "RuntimeSecretArn": "runtime",
+    }
+    manager.create_stack.return_value["outputs"] = outputs
+    manager.created_stack.return_value = ("Dayhoff-unit", outputs)
+
+    def fail_write(*_args):
+        raise OSError("interrupted")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "replace", fail_write)
+        with pytest.raises(SystemExit):
+            aurora.aurora_create(
+                region="us-east-1",
+                **_creation_inputs(),
+                background=False,
+                no_deletion_protection=False,
+            )
+    assert yaml.safe_load(target_file.read_text())["target"] == _new_target()
+    aurora.aurora_bind_created(stack_id=STACK_ID)
+    target = yaml.safe_load(target_file.read_text())["target"]
+    assert target["operator"]["secret_arn"] == "operator"
+    assert target["secret_arn"] == "runtime"
+    assert target["host"] == "unit.example.test"
+    manager.create_stack.assert_called_once()
+    manager.created_stack.assert_called_once_with(
+        STACK_ID, identity=aurora._new_target_identity(_new_target())
     )
-    assert len(updates) == 1
+    manager.update_stack.assert_not_called()
+    with pytest.raises(SystemExit):
+        aurora.aurora_bind_created(stack_id=STACK_ID)
 
 
 def test_delete_confirmation_rds_and_manager_branches(
-    monkeypatch: pytest.MonkeyPatch,
+    manager: MagicMock, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     import boto3
     import rich.prompt
 
+    session = MagicMock()
+    monkeypatch.setattr(boto3, "Session", session)
     monkeypatch.setattr(rich.prompt.Confirm, "ask", lambda *_args, **_kwargs: False)
     with pytest.raises(typer.Exit) as exc:
-        aurora.aurora_delete(region="x", retain_networking=True, force=False)
+        aurora.aurora_delete(region=None, retain_networking=True, force=False)
     assert exc.value.exit_code == 0
+    session.assert_not_called()
 
     monkeypatch.setattr(rich.prompt.Confirm, "ask", lambda *_args, **_kwargs: True)
-    rds = SimpleNamespace(
-        modify_db_cluster=lambda **_kwargs: (_ for _ in ()).throw(
-            RuntimeError("protected")
-        )
-    )
-    monkeypatch.setattr(boto3, "client", lambda *_args, **_kwargs: rds)
-    aurora.aurora_delete(region="x", retain_networking=False, force=False)
-
-    monkeypatch.setattr(
-        boto3,
-        "client",
-        lambda *_args, **_kwargs: SimpleNamespace(
-            modify_db_cluster=lambda **_kwargs: None
-        ),
-    )
-    _Manager.error_at = "delete"
-    with pytest.raises(typer.Exit) as exc:
-        aurora.aurora_delete(region="x", retain_networking=True, force=True)
-    assert exc.value.exit_code == 1
+    rds = session.return_value.client.return_value
+    rds.modify_db_cluster.side_effect = RuntimeError("protected")
+    with pytest.raises(SystemExit):
+        aurora.aurora_delete(region=None, retain_networking=False, force=False)
+    manager.delete_stack.assert_not_called()
+    rds.modify_db_cluster.side_effect = None
+    manager.delete_stack.side_effect = RuntimeError("delete failed")
+    with pytest.raises(SystemExit):
+        aurora.aurora_delete(region=None, retain_networking=True, force=True)
 
 
 @pytest.mark.parametrize(
-    "status",
-    ["CREATE_COMPLETE", "UPDATE_ROLLBACK_COMPLETE", "CREATE_FAILED"],
+    "status", ["CREATE_COMPLETE", "UPDATE_ROLLBACK_COMPLETE", "CREATE_FAILED"]
 )
-def test_status_human_colors_and_outputs(status: str) -> None:
-    _Manager.status_result = {"status": status, "outputs": {"ClusterEndpoint": "db"}}
-    aurora.aurora_status(region="x", as_json=False)
+def test_status_human_colors_and_outputs(manager: MagicMock, status: str) -> None:
+    manager.get_stack_status.return_value = {
+        "status": status,
+        "outputs": {"ClusterEndpoint": "db"},
+    }
+    aurora.aurora_status(region=None, as_json=False)
 
 
-def test_status_and_connect_errors(monkeypatch: pytest.MonkeyPatch) -> None:
-    _Manager.error_at = "status"
-    with pytest.raises(typer.Exit):
-        aurora.aurora_status(region="x", as_json=False)
-    with pytest.raises(typer.Exit):
-        aurora.aurora_connect(region="x", user="u", database="db", export=False)
+def test_status_and_connect_errors(manager: MagicMock, target_file: Path) -> None:
+    manager.get_stack_status.side_effect = RuntimeError("status failed")
+    with pytest.raises(SystemExit):
+        aurora.aurora_status(region=None, as_json=False)
+    with pytest.raises(SystemExit):
+        aurora.aurora_connect(region=None, user="u", database="db", export=False)
 
-    _Manager.error_at = None
-    _Manager.status_result = {"status": "CREATE_COMPLETE", "outputs": {}}
-    with pytest.raises(typer.Exit):
-        aurora.aurora_connect(region="x", user="u", database="db", export=False)
-
-    monkeypatch.setattr(
-        aurora, "get_db_config", lambda: {"cluster_identifier": "c", "database": ""}
+    manager.get_stack_status.side_effect = None
+    manager.get_stack_status.return_value = {"status": "CREATE_COMPLETE", "outputs": {}}
+    with pytest.raises(SystemExit):
+        aurora.aurora_connect(region=None, user="u", database="db", export=False)
+    target_file.write_text(
+        yaml.safe_dump({"target": {**_new_target(), "database": ""}})
     )
-    with pytest.raises(typer.Exit):
-        aurora.aurora_connect(region="x", user="u", database=None, export=False)
+    with pytest.raises(SystemExit):
+        aurora.aurora_connect(region=None, user="u", database=None, export=False)
 
 
-def test_connect_human_and_list_variants(monkeypatch: pytest.MonkeyPatch) -> None:
-    _Manager.status_result = {
+def test_connect_human_and_list_variants(
+    manager: MagicMock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    manager.get_stack_status.return_value = {
         "status": "CREATE_COMPLETE",
         "outputs": {"ClusterEndpoint": "db.example", "ClusterPort": "6432"},
     }
-    aurora.aurora_connect(region="x", user="u", database="db", export=False)
-
+    aurora.aurora_connect(region=None, user="u", database="db", export=False)
     rendered: list[object] = []
     monkeypatch.setattr(aurora, "print_renderable", rendered.append)
-    _Manager.stacks_result = {
+    manager.detect_existing_resources.return_value = {
         "ok": {
             "status": "CREATE_COMPLETE",
             "outputs": {"ClusterEndpoint": "db"},
@@ -378,11 +273,10 @@ def test_connect_human_and_list_variants(monkeypatch: pytest.MonkeyPatch) -> Non
         "roll": {"status": "UPDATE_ROLLBACK_COMPLETE"},
         "bad": {"status": "CREATE_FAILED"},
     }
-    aurora.aurora_list(region="x", as_json=False)
+    aurora.aurora_list(region="us-east-1", aws_profile="test", as_json=False)
     assert len(rendered) == 1
-
-    _Manager.stacks_result = {}
-    aurora.aurora_list(region="x", as_json=False)
-    _Manager.error_at = "list"
-    with pytest.raises(typer.Exit):
-        aurora.aurora_list(region="x", as_json=False)
+    manager.detect_existing_resources.return_value = {}
+    aurora.aurora_list(region="us-east-1", aws_profile="test", as_json=False)
+    manager.detect_existing_resources.side_effect = RuntimeError("list failed")
+    with pytest.raises(SystemExit):
+        aurora.aurora_list(region="us-east-1", aws_profile="test", as_json=False)

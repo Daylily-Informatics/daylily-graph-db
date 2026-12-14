@@ -1,6 +1,53 @@
-# Native operator migrations for TapDB 15
+# Native operator migrations for TapDB 17
 
-TapDB pins `meridian-euid==2.0.2` for wire specification `2.0.0`.
+For in-place work, start with [typed migration eligibility](typed-migrations.md).
+A compatible service can stop at M-1. M-2 handles one eligible metadata change.
+For historical SQL and identity-sensitive changes, use the full procedure here.
+The existing `db schema migrate` command keeps its original evidence contract.
+Use [debug timing](debug-timing.md) to distinguish writer exclusion, transfer,
+local evidence preparation, comparison and recording the outcome.
+
+A schema upgrade retains the issuer. Review the [configured EUID format](identity-and-scoping.md#review-an-euid-format-change)
+before changing the writer. An M-1 schema decision conveys no permission
+to switch issuance. A v1 to v2 transition needs separate, explicit consent.
+
+For a private Compose server with a separate database owner and administrator,
+use the [community migration observer](community-migration-observer.md) with
+the native schema migration and sequence commands.
+
+## Tuning migration evidence capture
+
+On either `tapdb db schema migrate --dry-run` or `tapdb db schema migrate --apply`,
+append any of these positive integer options to the normal operator command.
+Supply them on each invocation you want to tune. The receipt format, required
+evidence, recovery journal, writer fence and authorization stay the same.
+
+| Option | CLI default | What changes |
+| --- | ---: | --- |
+| `--inventory-workers` | 1 | Inline at 1. Higher values use spawned processes for CPU preparation in cursor order. |
+| `--inventory-rows-per-fetch` | 256 | Rows per ordinary cursor fetch, including full audit evidence. |
+| `--inventory-audit-rows-per-fetch` | 64 | Rows per ordered audit digest fetch, only when that mode is already approved. |
+
+For example, `--inventory-workers 4` keeps both fetch sizes unchanged.
+To try the combined configuration on a disposable copy, append
+`--inventory-workers 4 --inventory-rows-per-fetch 4096 --inventory-audit-rows-per-fetch 1024`.
+Only the owner reads the database. The same worker pool serves each inventory
+in a command, including committed recovery. Larger fetches increase buffered
+data and workers add memory and interprocess transfer. Compare on the intended
+operator host before choosing a setting. A larger fetch does not raise evidence
+limits or enable a different audit policy.
+
+Standard error reports elapsed seconds since command startup and seconds since
+the previous progress message. Each completed table includes rows, UTF-8 source
+bytes, wall time in seconds and rows per second. These are client observations,
+including transfer and encoding. They exclude row contents and stay outside
+the migration evidence. A commit message alone does not release the writer fence.
+If recovery remains pending, keep the original journal and reconcile the
+committed migration without replaying apply.
+
+For the PostgreSQL 18.6 upgrade, see [the 16.0.0 migration guide](tapdb-16-release-notes.md).
+
+TapDB pins `meridian-euid==2.1.0` for wire specification `2.0.0`.
 Install the scoped historical readers before authorizing new issuance.
 Use the explicit operator target and the reviewed migration receipts.
 The migration `20261213_150000_versioned_meridian_issuance.sql` installs
@@ -16,11 +63,11 @@ release do not publish an image. The recipe in `docker/operator.Dockerfile`
 requires the exact numeric source tag as the `TAPDB_VERSION` build argument.
 The operator publication records the pushed image and its digest.
 
-- PostgreSQL 16.15 clients and their Debian Bookworm runtime dependencies come
+- PostgreSQL 18.6 clients and their Debian Bookworm runtime dependencies come
   from one digest-pinned official PostgreSQL image.
 - Digest-pinned uv 0.11.16 installs Python 3.12.12 and the frozen TapDB lock file.
-- For TapDB 15.0.2 select the `15.0.2` source tag and set `TAPDB_VERSION=15.0.2`.
-  The lock file selects `meridian-euid==2.0.2`. The older 14.0.0 operator
+- For a release, set `TAPDB_VERSION` to its exact published source tag.
+  The lock file selects `meridian-euid==2.1.0`. The older 14.0.0 operator
   belongs to its historical release.
 - The image records installed OS package versions in `/opt/operator-os-packages.txt`.
 - It starts the TapDB CLI as UID 1000. It does not start a PostgreSQL server.

@@ -12,9 +12,10 @@ Replace the example paths, public label and revision with your own values. Keep 
 run_tapdb_auxiliary() {
   python -m tapdb_benchmark \
     --config /srv/tapdb-study/private/tapdb-config.yaml \
+    --environment /srv/tapdb-study/environment.json \
     --state /srv/tapdb-study/private/state \
     --out /srv/tapdb-study/results \
-    --label local-study --revision 15.0.2 --pool 8 "$@"
+    --label local-study --revision 17.0.0 --pool 8 "$@"
 }
 ```
 
@@ -107,3 +108,12 @@ Each directory contains private `stderr.log` and the native response in `result.
 
 `elapsed_s` measures the CLI process. On Linux and macOS, `children_peak_rss_bytes` is the operating system's high-water mark for completed children of this benchmark process. Use a fresh invocation for each phase. This metric excludes the PostgreSQL server's working set and is not a sum across concurrent processes. Aggregate checks count the native statuses. `retained_floors`, `quarantined` and `rebind_required` describe the restore outcome where available.
 
+
+### Reading response timings
+
+Kit 2.2.0 records the JSON serialization performed by the driver in W-2, W-3
+and W-4 as `serialization_ms` alongside response size in bytes. The growth
+report includes the median and p95 where available. The value is part of
+service time. It excludes the earlier graph revision serialization and
+hash, visible in the separate TapDB `graph.revision` trace. Compare paired
+samples within a run. Subtracting two p95 values does not isolate a phase.

@@ -1,0 +1,94 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Private TapDB qualification runner in a supplied VPC. No public IP or inbound rules.
+Parameters:
+  SystemName:
+    Type: String
+    MinLength: 1
+  VpcId:
+    Type: String
+  RunnerSubnetId:
+    Type: String
+  DatabaseSubnetACidr:
+    Type: String
+  DatabaseSubnetBCidr:
+    Type: String
+  UbuntuImageId:
+    Type: String
+  InstanceClass:
+    Type: String
+  ClusterIdentifier:
+    Type: String
+    AllowedPattern: '[a-z][a-z0-9-]+'
+  RoleBoundaryArn:
+    Type: String
+    MinLength: 1
+Resources:
+  RunnerGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Private test runner for TapDB
+      VpcId: !Ref VpcId
+      SecurityGroupEgress:
+        - {IpProtocol: tcp, FromPort: 443, ToPort: 443, CidrIp: 0.0.0.0/0}
+        - {IpProtocol: tcp, FromPort: 5432, ToPort: 5432, CidrIp: !Ref DatabaseSubnetACidr}
+        - {IpProtocol: tcp, FromPort: 5432, ToPort: 5432, CidrIp: !Ref DatabaseSubnetBCidr}
+  RunnerRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub '${AWS::StackName}-InstanceRole'
+      PermissionsBoundary: !Ref RoleBoundaryArn
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: {Service: ec2.amazonaws.com}
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - !Sub 'arn:${AWS::Partition}:iam::aws:policy/AmazonSSMManagedInstanceCore'
+      Policies:
+        - PolicyName: QualificationDatabaseAccess
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: secretsmanager:GetSecretValue
+                Resource:
+                  - !Sub 'arn:${AWS::Partition}:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:${ClusterIdentifier}-master-password-??????'
+                  - !Sub 'arn:${AWS::Partition}:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:${ClusterIdentifier}-runtime-password-??????'
+              - Effect: Allow
+                Action: rds:DescribeDBClusters
+                Resource: !Sub 'arn:${AWS::Partition}:rds:${AWS::Region}:${AWS::AccountId}:cluster:${ClusterIdentifier}'
+  RunnerProfile:
+    Type: AWS::IAM::InstanceProfile
+    Properties:
+      InstanceProfileName: !Sub '${AWS::StackName}-Profile'
+      Roles: [!Ref RunnerRole]
+  Runner:
+    Type: AWS::EC2::Instance
+    Properties:
+      ImageId: !Ref UbuntuImageId
+      InstanceType: !Ref InstanceClass
+      IamInstanceProfile: !Ref RunnerProfile
+      MetadataOptions:
+        HttpTokens: required
+        HttpPutResponseHopLimit: 1
+      NetworkInterfaces:
+        - DeviceIndex: '0'
+          AssociatePublicIpAddress: false
+          SubnetId: !Ref RunnerSubnetId
+          GroupSet: [!Ref RunnerGroup]
+      BlockDeviceMappings:
+        - DeviceName: /dev/sda1
+          Ebs:
+            Encrypted: true
+            VolumeSize: 24
+            VolumeType: gp3
+            DeleteOnTermination: true
+      Tags:
+        - {Key: Name, Value: !Ref 'AWS::StackName'}
+        - {Key: System, Value: !Ref SystemName}
+Outputs:
+  RunnerSecurityGroupId:
+    Value: !GetAtt RunnerGroup.GroupId
+  RunnerInstanceId:
+    Value: !Ref Runner

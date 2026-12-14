@@ -426,40 +426,21 @@ def test_local_bootstrap_and_ui_followup_branches(
         start.cell_contents = original
 
 
-def test_aurora_bootstrap_create_update_and_failure_paths(
-    config_path: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("cluster", [None, "existing-cluster-18"])
+@pytest.mark.parametrize("writer", [None, "existing-writer-18"])
+def test_aurora_bootstrap_requires_new_stack_before_database_actions(
+    config_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    cluster: str | None,
+    writer: str | None,
 ) -> None:
-    aurora = _command("bootstrap", "aurora")
-    import daylily_tapdb.aurora.stack_manager as stack_module
     import daylily_tapdb.cli.aurora as aurora_cli
+    import daylily_tapdb.cli.runtime_principal as runtime_cli
 
-    monkeypatch.setattr(aurora_cli, "_ensure_boto3", lambda: None)
-    monkeypatch.setattr(
-        aurora_cli, "_resolve_ingress_cidr", lambda *_args: "10.0.0.0/8"
-    )
+    aurora = _command("bootstrap", "aurora")
     events: list[str] = []
-
-    class Manager:
-        def __init__(self, **_kwargs):
-            pass
-
-        def get_stack_status(self, _name):
-            events.append("status")
-            return {"outputs": {"ClusterEndpoint": "db.example", "ClusterPort": "5432"}}
-
-        def update_stack(self, _desired):
-            events.append("update")
-            return {"outputs": {"ClusterEndpoint": "db.example", "ClusterPort": "5432"}}
-
-        def create_stack(self, _desired):
-            events.append("create")
-            return {"outputs": {"ClusterEndpoint": "db.example", "ClusterPort": "5432"}}
-
-    monkeypatch.setattr(stack_module, "AuroraStackManager", Manager)
     cells = dict(zip(aurora.__code__.co_freevars, aurora.__closure__, strict=True))
     replacements = {
-        "config_update": lambda **_kwargs: events.append("config"),
-        "create_database": lambda **_kwargs: events.append("database"),
         "apply_schema": lambda **_kwargs: events.append("schema"),
         "run_migrations": lambda **_kwargs: events.append("migration"),
         "seed_templates": lambda **_kwargs: events.append("seed"),
@@ -467,79 +448,48 @@ def test_aurora_bootstrap_create_update_and_failure_paths(
         "_ensure_bootstrap_config_for_aurora": lambda: config_path,
         "_maybe_start_ui_after_bootstrap": lambda **_kwargs: events.append("ui"),
     }
-    originals = {name: cells[name].cell_contents for name in replacements}
-    for name, value in replacements.items():
-        cells[name].cell_contents = value
-    try:
-        aurora("cluster", "us-west-2", "", None, False, True, True, False)
-    finally:
-        for name, value in originals.items():
-            cells[name].cell_contents = value
-    assert "update" in events and "config" in events and "seed" in events
-
-    monkeypatch.setattr(
-        aurora_cli,
-        "_resolve_ingress_cidr",
-        lambda *_args: (_ for _ in ()).throw(RuntimeError("cidr")),
-    )
-    with pytest.raises(typer.Exit):
-        aurora("cluster", "us-west-2", "", None, False, True, False, False)
-
-    class CreateManager(Manager):
-        def get_stack_status(self, _name):
-            raise RuntimeError("stack not found")
-
-    monkeypatch.setattr(stack_module, "AuroraStackManager", CreateManager)
-    cells = dict(zip(aurora.__code__.co_freevars, aurora.__closure__, strict=True))
-    replacements = {
-        "config_update": lambda **_kwargs: events.append("config-create"),
-        "create_database": lambda **_kwargs: None,
-        "apply_schema": lambda **_kwargs: None,
-        "run_migrations": lambda **_kwargs: None,
-        "seed_templates": lambda **_kwargs: None,
-        "_create_default_admin": lambda **_kwargs: None,
-        "_ensure_bootstrap_config_for_aurora": lambda: config_path,
-        "_maybe_start_ui_after_bootstrap": lambda **_kwargs: None,
+    for key, replacement in replacements.items():
+        monkeypatch.setattr(cells[key], "cell_contents", replacement)
+    kwargs = {
+        "region": "us-east-1",
+        "stack_name": "Dayhoff-unit",
+        "cluster_parameter_group_name": cluster,
+        "writer_parameter_group_name": writer,
+        "cloudformation_role_arn": "arn:aws:iam::123456789012:role/cfn",
+        "vpc_id": "vpc-abc",
+        "subnet_ids": ["subnet-aaa", "subnet-bbb"],
+        "runner_security_group_id": "sg-abc",
+        "instance_class": "db.r6g.large",
+        "cost_center": "testing",
+        "project": "tapdb-dev",
+        "engine_version": "18.6",
     }
-    originals = {name: cells[name].cell_contents for name in replacements}
-    for name, value in replacements.items():
-        cells[name].cell_contents = value
-    monkeypatch.setattr(
-        aurora_cli, "_resolve_ingress_cidr", lambda *_args: "10.0.0.0/8"
-    )
-    try:
-        aurora("cluster", "us-west-2", "", None, False, True, False, False)
-    finally:
-        for name, value in originals.items():
-            cells[name].cell_contents = value
-    assert "create" in events
 
-    class DelayedEndpointManager(Manager):
-        calls = 0
+    def create(**params):
+        assert params == {
+            **kwargs,
+            "no_deletion_protection": False,
+            "background": False,
+        }
+        events.append("create")
 
-        def get_stack_status(self, _name):
-            type(self).calls += 1
-            return {
-                "outputs": (
-                    {"ClusterEndpoint": "later.example", "ClusterPort": "5432"}
-                    if type(self).calls > 1
-                    else {}
-                )
-            }
+    def bootstrap(*, apply):
+        assert apply
+        events.append("runtime")
 
-        def update_stack(self, _desired):
-            return {"outputs": {}}
+    monkeypatch.setattr(aurora_cli, "aurora_create", create)
+    monkeypatch.setattr(runtime_cli, "bootstrap", bootstrap)
+    aurora(**kwargs, no_gui=True, include_workflow=False)
+    assert events == ["create", "runtime", "schema", "migration", "seed", "admin", "ui"]
 
-    monkeypatch.setattr(stack_module, "AuroraStackManager", DelayedEndpointManager)
-    cells = dict(zip(aurora.__code__.co_freevars, aurora.__closure__, strict=True))
-    originals = {name: cells[name].cell_contents for name in replacements}
-    for name, value in replacements.items():
-        cells[name].cell_contents = value
-    try:
-        aurora("cluster", "us-west-2", "", None, False, True, False, False)
-    finally:
-        for name, value in originals.items():
-            cells[name].cell_contents = value
+    def collision(**_kwargs):
+        raise SystemExit(1)
+
+    events.clear()
+    monkeypatch.setattr(aurora_cli, "aurora_create", collision)
+    with pytest.raises(SystemExit):
+        aurora(**kwargs, no_gui=True, include_workflow=False)
+    assert events == []
 
 
 def test_config_update_all_fields_and_validation_errors(

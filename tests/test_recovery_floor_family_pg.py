@@ -266,8 +266,9 @@ def _kill_and_take_over(cfg, control_cfg, family, directory):
     return quarantine
 
 
+@pytest.mark.parametrize("separate_source", [False, True])
 def test_subprocess_death_then_two_replacements_retain_every_family_floor(
-    historical_source, tmp_path
+    historical_source, tmp_path, pg_instance, separate_source
 ):
     cfg, settings, engine = historical_source
     initial = _capture(cfg, None)
@@ -308,23 +309,63 @@ def test_subprocess_death_then_two_replacements_retain_every_family_floor(
             "source_receipts_dir": str(roots[index]),
             "recovery_family": family,
         }
+        # A relocation uses the destination control database for local
+        # preflight. The old writer and its control session remain separate.
+        relocation = None
+        destination_cfg = current_cfg
+        destination_control = control_cfg
+        if separate_source:
+            relocation = verify.RelocationSource(current_cfg, control_cfg)
+            destination_cfg = dict(cfg, database=pg_instance["database"])
+            destination_control = destination_cfg
+            with pytest.raises(
+                verify.BackupVerificationError, match="fenced source recovery"
+            ):
+                verify.plan_restore(
+                    destination_cfg,
+                    destination_settings,
+                    backup_id=backup.backup_id,
+                    options=options,
+                    recovery_source={"purpose": "isolated_rehearsal"},
+                    control_cfg=destination_control,
+                    relocation=relocation,
+                )
         plan = verify.plan_restore(
-            current_cfg,
+            destination_cfg,
             destination_settings,
             backup_id=backup.backup_id,
             options=options,
             recovery_source=evidence,
-            control_cfg=control_cfg,
+            control_cfg=destination_control,
+            relocation=relocation,
             quarantine_receipt=quarantine,
         )
         assert plan.ok, plan.to_payload()
+        if separate_source:
+            assert "password" not in json.dumps(plan.recovery["relocation"])
+            rebound = verify.RelocationSource(
+                current_cfg, dict(control_cfg, database=pg_instance["database"])
+            )
+            with pytest.raises(verify.RestoreStageStaleError):
+                verify.restore_backup(
+                    destination_cfg,
+                    destination_settings,
+                    backup_id=backup.backup_id,
+                    options=options,
+                    recovery_source=evidence,
+                    control_cfg=destination_control,
+                    relocation=rebound,
+                    quarantine_receipt=quarantine,
+                    plan_fingerprint=plan.plan_fingerprint,
+                )
         restored = verify.restore_backup(
-            current_cfg,
+            destination_cfg,
             destination_settings,
             backup_id=backup.backup_id,
             options=options,
             recovery_source=evidence,
-            control_cfg=control_cfg,
+            control_cfg=destination_control,
+            relocation=relocation,
             quarantine_receipt=quarantine,
             plan_fingerprint=plan.plan_fingerprint,
         )

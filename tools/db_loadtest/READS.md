@@ -18,7 +18,7 @@ Choose a public label for each experiment. For example, after populating
 
 ```sh
 python -m tapdb_benchmark \
-  --config "$TARGET_CONFIG" --state "$PRIVATE_STATE" --out "$RESULTS" \
+  --config "$TARGET_CONFIG" --environment "$ENVIRONMENT" --state "$PRIVATE_STATE" --out "$RESULTS" \
   --label search-10000 --revision "$REVISION" --pool 1 \
   read-search --size 10000
 ```
@@ -50,7 +50,7 @@ private dataset and saved history boundaries out of shared results.
 
    ```sh
    python -m tapdb_benchmark \
-     --config "$TARGET_CONFIG" --state "$PRIVATE_STATE" --out "$RESULTS" \
+     --config "$TARGET_CONFIG" --environment "$ENVIRONMENT" --state "$PRIVATE_STATE" --out "$RESULTS" \
      --label capture-10000 --revision "$REVISION" --pool 1 \
      read-capture --size 10000 --boundary "$PRIVATE_STATE/d2.boundary"
    ```
@@ -63,7 +63,7 @@ private dataset and saved history boundaries out of shared results.
 
    ```sh
    python -m tapdb_benchmark \
-     --config "$TARGET_CONFIG" --state "$PRIVATE_STATE" --out "$RESULTS" \
+     --config "$TARGET_CONFIG" --environment "$ENVIRONMENT" --state "$PRIVATE_STATE" --out "$RESULTS" \
      --label asof-100000 --revision "$REVISION" --pool 1 \
      read-asof --size 100000 --boundary "$PRIVATE_STATE/d2.boundary"
    ```

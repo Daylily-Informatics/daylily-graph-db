@@ -294,6 +294,7 @@ def _build_db_config_from_section(
     file_cfg: dict[str, Any],
     section_name: str,
     target_name: str,
+    historical_copy: bool = False,
 ) -> dict[str, Any]:
     meta = root.get("meta") if isinstance(root, dict) else None
     if not isinstance(meta, dict):
@@ -577,6 +578,32 @@ def _build_db_config_from_section(
     authorization = GovernanceAuthorization.from_value(
         meta.get("governance_authorization")
     )
+    if historical_copy:
+        # Operator-only restoration retains the archived namespace. Only the
+        # normal configuration path can resolve live allocation authority.
+        from meridian_euid import validate_site
+
+        cfg["domain_code"] = validate_site(cfg["domain_code"])
+        cfg["historical_copy_only"] = True
+        return cfg
+
+    from daylily_tapdb.performance import engine_options, runtime_options
+
+    for key in ("execution", "postgresql_tuning", "query_cache_size", "debug_timing"):
+        if key in file_cfg:
+            cfg[key] = file_cfg[key]
+    try:
+        options = runtime_options(cfg)
+        options.pop("execution", None)
+        options.pop("debug_timing", None)
+        engine_options(**options)
+        if "query_cache_size" in cfg and cfg["query_cache_size"] is None:
+            raise ValueError("query_cache_size must not be null")
+    except ValueError as exc:
+        raise RuntimeError(
+            f"Config {resolved_config_path}: {section_name}.{exc}"
+        ) from exc
+
     governance = GovernanceContext.load(
         domain_code=str(cfg["domain_code"]),
         owner_repo_name=owner_repo_name,
@@ -602,6 +629,21 @@ def get_db_config(
     database_name: Optional[str] = None,
 ) -> dict[str, Any]:
     """Resolve the single explicit TapDB target from the active config."""
+    return _resolve_target(
+        config_path=config_path,
+        client_id=client_id,
+        database_name=database_name,
+        historical_copy=False,
+    )
+
+
+def _resolve_target(
+    *,
+    config_path: Optional[str | Path] = None,
+    client_id: Optional[str] = None,
+    database_name: Optional[str] = None,
+    historical_copy: bool,
+) -> dict[str, Any]:
     ctx, root, resolved_config_path = _resolve_common_config(
         config_path=config_path,
         client_id=client_id,
@@ -621,6 +663,7 @@ def get_db_config(
         file_cfg=file_cfg,
         section_name="target",
         target_name="target",
+        historical_copy=historical_copy,
     )
 
 
@@ -798,6 +841,12 @@ def get_backup_settings(
         client_id=client_id,
         database_name=database_name,
     )
+    return _backup_settings(cfg, config_path)
+
+
+def _backup_settings(
+    cfg: dict[str, Any], config_path: Optional[str | Path]
+) -> dict[str, Any]:
     root, resolved_config_path, config_exists = _load_config_with_path(
         config_path=config_path,
         client_id=cfg.get("client_id"),

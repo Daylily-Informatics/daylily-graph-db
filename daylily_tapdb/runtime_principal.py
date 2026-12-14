@@ -24,6 +24,7 @@ from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import NullPool
 
+from daylily_tapdb import timing
 from daylily_tapdb.audit_storage import audit_writer_role, grant_audit_sequences
 from daylily_tapdb.audit_uid_sequence_denial import (
     apply_audit_uid_sequence_denial,
@@ -320,6 +321,7 @@ def operator_connection(
     engine = _operator_engine(cfg, target, isolation_level)
     try:
         with engine.begin() as connection:
+            timing.instrument(connection)
             if read_only:
                 connection.execute(text("SET TRANSACTION READ ONLY"))
             _check_connection(connection, target)
@@ -330,18 +332,26 @@ def operator_connection(
 
 @contextmanager
 def operator_session(
-    cfg: Mapping[str, Any], *, isolation_level: str | None = None
+    cfg: Mapping[str, Any],
+    *,
+    isolation_level: str | None = None,
+    read_only: bool = False,
 ) -> Iterator[Connection]:
     """Retain one verified physical operator session across caller transactions.
 
     The verification transaction is closed before yielding. Callers explicitly
     own subsequent begin/commit/rollback boundaries and may hold session locks
     across them. Context exit rolls back unfinished work and closes the session.
+    A read-only observer uses the driver's read-only transaction mode from the
+    initial identity query through the last observation on this connection.
     """
     target = _target(cfg)
     engine = _operator_engine(cfg, target, isolation_level)
     try:
         with engine.connect() as connection:
+            timing.instrument(connection)
+            if read_only:
+                connection.execution_options(postgresql_readonly=True)
             _check_connection(connection, target)
             connection.rollback()
             yield connection

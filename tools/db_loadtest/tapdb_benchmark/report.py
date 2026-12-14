@@ -2,9 +2,11 @@
 
 import argparse
 import csv
-from html import escape
 import json
+from html import escape
 from pathlib import Path
+
+from . import leaderboard, provenance
 
 METRICS = (
     "total",
@@ -24,6 +26,7 @@ METRICS = (
     "nodes",
     "edges",
     "bytes",
+    "serialization_ms",
     "items",
     "targets",
     "nonuseful_ms",
@@ -119,7 +122,7 @@ def bar(n):
     )
 
 
-def document(title, docs, rows, minutes, other, annotations):
+def document(title, docs, rows, minutes, other, annotations, *, summary=""):
     import importlib.resources
 
     base = (
@@ -127,8 +130,91 @@ def document(title, docs, rows, minutes, other, annotations):
         .joinpath("report.html")
         .read_text(encoding="utf-8")
     )
-    sections = []
-    links = ["<a href='aggregates.json'>All aggregates</a>"]
+    sections = [summary] if summary else []
+    links = [
+        "<a href='leaderboard.html'>Plots and leaderboard</a>",
+        "<a href='configurations.json'>Run configurations</a>",
+        "<a href='aggregates.json'>All aggregates</a>",
+        "<a href='environment.csv'>Compute and database</a>",
+    ]
+    execution = [
+        [
+            fmt(doc["label"]),
+            fmt(stage["number"]),
+            fmt(stage["driver_processes"]),
+            fmt(stage["execution"]["processes"]),
+            fmt(stage["execution"]["active_processes"]),
+            fmt(stage["execution"]["pool_sizes"]),
+            fmt(stage["observer_connections"]),
+            fmt(stage["parent_cpu_s"]),
+            fmt(stage["child_cpu_s"]),
+            fmt(stage["client_cpu_s"]),
+            fmt(doc["run"]),
+        ]
+        for doc in docs
+        for stage in doc["result"].get("stages", [])
+        if "execution" in stage
+    ]
+    if execution:
+        sections.append("<h2>Execution layout and CPU per stage</h2>")
+        sections.append(
+            table(
+                [
+                    "Experiment",
+                    "Stage",
+                    "Drivers",
+                    "Execution processes",
+                    "Active processes",
+                    "Pool slots per process",
+                    "Observers",
+                    "Parent CPU (s)",
+                    "Child CPU (s)",
+                    "Combined CPU (s)",
+                    "Run",
+                ],
+                execution,
+            )
+        )
+    sections.append("<h2>Compute and database environment</h2>")
+    sections.append(
+        table(
+            ["Experiment", "Runner", "Database", "PostgreSQL", "Aurora", "Run"],
+            [
+                [
+                    fmt(d["label"]),
+                    " · ".join(
+                        fmt(v)
+                        for k, v in d["environment"].items()
+                        if k
+                        in {
+                            "runner_provider",
+                            "runner_region",
+                            "runner_zone",
+                            "runner_instance_type",
+                            "runner_architecture",
+                        }
+                    ),
+                    " · ".join(
+                        fmt(v)
+                        for k, v in d["environment"].items()
+                        if k
+                        in {
+                            "database_provider",
+                            "database_service",
+                            "database_region",
+                            "database_zone",
+                            "database_instance_type",
+                            "database_storage",
+                        }
+                    ),
+                    fmt(d["environment"]["postgresql_version"]),
+                    fmt(d["environment"].get("aurora_version")),
+                    fmt(d["run"]),
+                ]
+                for d in docs
+            ],
+        )
+    )
     if rows:
         if any(
             i.get("halves")
@@ -152,7 +238,7 @@ def document(title, docs, rows, minutes, other, annotations):
         Scheduled latency starts when a request was due. Useful work counts complete successes in the completion window.</p>
         <div class="filter"><label>Experiment <select id="label"></select></label>
         <label>Workload <select id="work"></select></label>
-        <label>Mode <select id="mode"></select></label><label id="timeunit">Charts <select id="detail"><option value="phases">Measured intervals</option><option value="minutes">Minute windows</option></select></label><output id="visible" aria-live="polite"></output></div><div class="figures" id="figures"><div><b>Useful operations / s</b><div id="throughput"></div></div><div><b>Scheduled p95 · ms</b><div id="latency"></div></div><div><b>Pending at phase end</b><div id="backlog"></div></div></div>
+        <label>Mode <select id="mode"></select></label><label id="timeunit">Charts <select id="detail"><option value="phases">Measured intervals</option><option value="minutes">Minute windows</option></select></label><output id="visible" aria-live="polite"></output></div><div class="figures" id="figures"><div><b>Useful throughput</b><div id="throughput"></div></div><div><b>End-to-end latency</b><div id="latency"></div></div><div><b>Unfinished work at window end</b><div id="backlog"></div></div></div>
         <p class="note" id="chart-note" aria-live="polite"></p>""")
         body = []
         for row in rows:
@@ -372,14 +458,16 @@ def document(title, docs, rows, minutes, other, annotations):
     )
 
 
-def export(docs, dest, title):
+def export(docs, dest, title, *, summary=""):
     if not docs:
         raise ValueError("No aggregate results supplied")
     rows, minutes, other, observations = [], [], [], []
     half_rows, components = [], []
     for d in docs:
-        if d.get("format") != "tapdb-benchmark/1":
-            raise ValueError("Supply only public kit aggregate files")
+        if d.get("format") != "tapdb-benchmark/2":
+            raise ValueError(
+                "Use benchmark format 2 with recorded deployment conditions"
+            )
         result = d["result"]
         for stage in result.get("stages", []):
             for p, row in enumerate(stage["intervals"], 1):
@@ -431,7 +519,36 @@ def export(docs, dest, title):
                         },
                     )
                 )
+    configs, entries = leaderboard.prepare(docs, rows)
     dest.mkdir(parents=True, exist_ok=False)
+    leaderboard.render(dest, title, configs, entries, docs)
+    csv_file(
+        dest / "leaderboard.csv",
+        sorted(
+            (r for r in entries if r.get("is_peak")),
+            key=lambda r: (r["protocol"], r["rank"], r["run"]),
+        ),
+    )
+    csv_file(dest / "measurements.csv", entries)
+    csv_file(
+        dest / "environment.csv",
+        [
+            {
+                **head(d),
+                "contributor": d.get("contributor"),
+                "started_utc": d["started_utc"],
+                "driver_version": d["tool_version"],
+                "release_tag": d.get("release_tag"),
+                "release_commit": d.get("release_commit"),
+                "kit_revision": d.get("kit_revision"),
+                "schema_revision": d["schema_revision"],
+                "python": d["python"],
+                **d["environment"],
+                **{f"package_{k}": v for k, v in d["versions"].items()},
+            }
+            for d in docs
+        ],
+    )
     csv_file(dest / "stages.csv", rows)
     csv_file(dest / "minutes.csv", minutes)
     csv_file(dest / "halves.csv", half_rows)
@@ -441,7 +558,8 @@ def export(docs, dest, title):
         json.dumps(docs, allow_nan=False, indent=2) + "\n", encoding="utf-8"
     )
     (dest / "index.html").write_text(
-        document(title, docs, rows, minutes, other, observations), encoding="utf-8"
+        document(title, docs, rows, minutes, other, observations, summary=summary),
+        encoding="utf-8",
     )
 
 
@@ -453,11 +571,25 @@ def report_cli(argv):
     parser.add_argument("--inputs", nargs="+", type=Path, required=True)
     parser.add_argument("--dest", type=Path, required=True)
     parser.add_argument("--title", required=True)
+    parser.add_argument(
+        "--contributor",
+        help="Public alias for these inputs. Omit when combining attributed submissions.",
+    )
+    provenance.options(parser)
     opts = parser.parse_args(argv)
     docs = []
     for path in opts.inputs:
         data = json.loads(path.read_text(encoding="utf-8"))
         docs.extend(data if isinstance(data, list) else [data])
+    for doc in docs:
+        provenance.attribute(doc, opts)
+    if opts.contributor:
+        from .__main__ import public_name
+
+        name = public_name(opts.contributor)
+        for doc in docs:
+            if doc.setdefault("contributor", name) != name:
+                parser.error("Cannot reassign a submission to another contributor")
     export(docs, opts.dest, opts.title)
     print("Report", opts.dest.resolve() / "index.html")
     return 0

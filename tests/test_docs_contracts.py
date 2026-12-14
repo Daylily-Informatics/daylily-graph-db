@@ -19,7 +19,7 @@ def test_readme_exists_and_points_to_examples() -> None:
     assert "tapdb --config <path> ..." in text
     assert "--json info" in text
     assert "lsmc-bio/meridian-registry" in text
-    assert "meridian-euid==2.0.2" in text
+    assert "meridian-euid==2.1.0" in text
     assert "docs/upgrading-to-15.md" in text
 
 

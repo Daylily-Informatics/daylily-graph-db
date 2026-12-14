@@ -6,7 +6,7 @@ from dataclasses import asdict
 from datetime import datetime
 from typing import Any
 
-from daylily_tapdb.audit import query_audit_trail
+from daylily_tapdb.audit import query_audit_page, query_audit_trail
 from daylily_tapdb.external_references import (
     ExternalIdentifierTarget,
     ExternalLinkSpec,
@@ -85,9 +85,14 @@ def execute_integrity_operation(
         return history.apply_correction(payload)
     if operation == "audit":
         values = dict(payload)
+        paged = values.pop("paged", False)
+        if type(paged) is not bool:
+            raise ValueError("paged must be a boolean")
         for key in ("since", "until"):
             if key in values:
                 values[key] = datetime.fromisoformat(values[key])
+        if paged:
+            return asdict(query_audit_page(session, **values))
         if "cursor" in values:
             cursor = values["cursor"]
             if not isinstance(cursor, (list, tuple)) or len(cursor) != 2:

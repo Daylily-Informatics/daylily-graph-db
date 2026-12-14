@@ -114,7 +114,10 @@ the authorized owner. Never correct a scan by guessing a nearby key.
    Supply root `--config` and `--attribution`, the old
    `--expected-profile-json`, the proposed `--new-profile-json` and an
    absolute `--receipt`. Keep the old configuration through review and apply.
-   Use the same arguments plus `--apply` for an approved plan. Update the
+   When using TapDB 17 for a format change, follow the
+   [explicit acceptance procedure](identity-and-scoping.md#review-an-euid-format-change).
+   Use `--apply --accept-euid-format-change 2.0.0` for the approved v1 to v2
+   transition on 17. For a same-format change use `--apply` alone. Update the
    operator and runtime profiles only after success. Do not switch an
    established version 2 issuer back to historical issuance. The transition
    retires surplus writer grants from the previous profile. If the reviewed

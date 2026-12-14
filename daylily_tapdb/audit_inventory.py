@@ -10,11 +10,15 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from typing import Any, Mapping
+from typing import Any, Mapping, NoReturn
 
 from sqlalchemy import text
 
 from daylily_tapdb.identity_inventory import MAX_AUDIT_SOURCE_BYTES
+from daylily_tapdb.inventory_execution import (
+    DEFAULT_AUDIT_ROWS_PER_FETCH,
+    current_execution,
+)
 
 MODE = "audit_log_ordered_digest/v1"
 LEGACY_VERSION = "tapdb-identity-inventory/audit-digest-v1"
@@ -23,7 +27,7 @@ TRANSFORMATION = "audit_log.changed_by:pg_trim_empty_to_pre92_unattributed/v1"
 REPLACEMENT = "migration:pre-9.2-unattributed"
 
 
-def fail(message: str) -> None:
+def fail(message: str) -> NoReturn:
     from daylily_tapdb.identity_inventory import IdentityInventoryError
 
     raise IdentityInventoryError(message)
@@ -35,11 +39,39 @@ def validate_mode(value: Any) -> str:
     return MODE
 
 
+def _frames(values: dict, replace: bool) -> tuple[bytes, bytes]:
+    from daylily_tapdb.identity_inventory import _evidence_hash, canonical_json
+
+    uid = values.get("uid")
+    row_hash = _evidence_hash(values)
+    raw_frame = canonical_json([uid, row_hash]).encode("utf-8")
+    expected_frame = raw_frame
+    if replace:
+        projected = dict(values, changed_by=REPLACEMENT)
+        projected_hash = _evidence_hash(projected)
+        expected_frame = canonical_json([uid, projected_hash]).encode("utf-8")
+    return raw_frame, expected_frame
+
+
+def _prepare_audit_rows(inputs: list[tuple], legacy: bool):
+    from daylily_tapdb.identity_inventory import _DecimalToken
+
+    decoder = json.JSONDecoder(parse_float=str if legacy else _DecimalToken)
+    for raw, replace in inputs:
+        values = decoder.decode(raw)
+        # Send the owner only the counters' inputs and the two digest frames.
+        fields = ("uid", "is_deleted", "domain_code", "issuer_app_code")
+        yield {name: values.get(name) for name in fields}, _frames(values, replace)
+
+
 class AuditDigest:
     """One row at a time; fixed-size hash state and counters only."""
 
     def __init__(self, *, legacy: bool = False) -> None:
+        from daylily_tapdb.identity_inventory import _DecimalToken
+
         self.legacy = legacy
+        self._decoder = json.JSONDecoder(parse_float=str if legacy else _DecimalToken)
         self.raw = hashlib.sha256(
             b"tapdb.audit.whole-row.ordered/v1\0"
             if legacy
@@ -50,14 +82,15 @@ class AuditDigest:
         self.count = self.transformed = self.source_bytes = self.largest = 0
         self.active = self.deleted = self.invalid_scope = 0
 
-    def add(self, raw: str, replace: bool) -> None:
-        from daylily_tapdb.identity_inventory import (
-            _DecimalToken,
-            _evidence_hash,
-            canonical_json,
-        )
-
-        values = json.loads(raw, parse_float=str if self.legacy else _DecimalToken)
+    def add(
+        self,
+        raw: str,
+        replace: bool,
+        *,
+        _prepared: tuple | None = None,
+        _source_bytes: int | None = None,
+    ) -> None:
+        values = self._decoder.decode(raw) if _prepared is None else _prepared[0]
         uid = values.get("uid")
         if type(uid) is not int or (
             self.previous_uid is not None and uid <= self.previous_uid
@@ -67,7 +100,7 @@ class AuditDigest:
             fail("Audit attribution predicate must be a SQL boolean")
         self.previous_uid = uid
         self.count += 1
-        size = len(raw.encode("utf-8"))
+        size = len(raw.encode("utf-8")) if _source_bytes is None else _source_bytes
         self.source_bytes += size
         self.largest = max(self.largest, size)
         self.active += values.get("is_deleted") is False
@@ -76,14 +109,10 @@ class AuditDigest:
             not str(values.get(k) or "").strip()
             for k in ("domain_code", "issuer_app_code")
         )
-        row_hash = _evidence_hash(values)
-        raw_frame = canonical_json([uid, row_hash]).encode("utf-8")
+        raw_frame, expected_frame = (
+            _frames(values, replace) if _prepared is None else _prepared[1]
+        )
         self.raw.update(len(raw_frame).to_bytes(8, "big") + raw_frame)
-        expected_frame = raw_frame
-        if replace:
-            projected = dict(values, changed_by=REPLACEMENT)
-            projected_hash = _evidence_hash(projected)
-            expected_frame = canonical_json([uid, projected_hash]).encode("utf-8")
         self.expected.update(len(expected_frame).to_bytes(8, "big") + expected_frame)
         self.transformed += replace
 
@@ -142,12 +171,34 @@ def capture(
         f"SELECT to_jsonb(t)::text, (changed_by IS NULL OR trim(changed_by)='') "
         f"FROM ONLY {quote_identifier(schema)}.audit_log t ORDER BY uid"
     )
+    execution = current_execution()
+    fetch = (
+        execution.audit_rows_per_fetch if execution else DEFAULT_AUDIT_ROWS_PER_FETCH
+    )
     cursor = connection.execute(
-        sql, execution_options={"stream_results": True, "yield_per": 64}
+        sql, execution_options={"stream_results": True, "yield_per": fetch}
+    )
+    from daylily_tapdb.timing import inventory_records
+
+    source = inventory_records(
+        cursor, fetch, parallel=bool(execution and execution.pool)
     )
     try:
-        for raw, replace in cursor:
-            size = len(raw.encode("utf-8"))
+        records = (
+            execution.ordered(
+                source,
+                _prepare_audit_rows,
+                legacy,
+                limits=limits,
+                processed_rows=processed_rows,
+                audit=True,
+            )
+            if execution and execution.pool
+            else source
+        )
+        for record in records:
+            raw, replace = record[0], record[1]
+            size = len(raw) if raw.isascii() else len(raw.encode("utf-8"))
             for name, attempted, cap in (
                 ("max_rows", processed_rows + digest.count + 1, limits.max_rows),
                 ("max_row_bytes", size, limits.max_row_bytes),
@@ -167,7 +218,12 @@ def capture(
                         configured_value=cap,
                         attempted_value=attempted,
                     )
-            digest.add(raw, replace)
+            digest.add(
+                raw,
+                replace,
+                _source_bytes=size,
+                _prepared=record[2] if execution and execution.pool else None,
+            )
     finally:
         cursor.close()
     return digest.finish(max_source_bytes=limits.max_audit_source_bytes)

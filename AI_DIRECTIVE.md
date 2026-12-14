@@ -210,11 +210,11 @@ See `docs/consumer-discoverability-guide.md` for the tested adoption flow.
 
 ## Testing and release floor
 
-TapDB 15 uses one server version for qualification, PostgreSQL 16.13.
-Run the full suite, including documentation examples, on community PostgreSQL
-16.13. Isolated Aurora PostgreSQL 16.13 acceptance is deferred to TapDB 16.0.0.
-Do not claim live Aurora qualification for 15.0.0. Keep the PostgreSQL
-privilege tests and the provider-specific unit tests in the suite.
+Run the full suite, including documentation examples, on PostgreSQL 18.6.
+Qualify Aurora PostgreSQL 18.6.2 separately with a fresh installation and
+an isolated logical restore from a disposable PostgreSQL 16.13 source.
+Keep privilege tests and provider-specific unit tests in the suite.
+Report live qualification only when the corresponding run succeeds.
 
 Every retained test must pass. Require at least 90% branch-inclusive coverage
 overall and for each changed production module. Release CI runs Ruff, mypy,

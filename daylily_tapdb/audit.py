@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any, Literal
 
 from sqlalchemy import text
 from sqlalchemy.orm import Session
+
+from daylily_tapdb.query_window import QueryWindow
+from daylily_tapdb.timing import timed
 
 
 @dataclass
@@ -53,6 +56,7 @@ LEFT JOIN generic_instance_lineage gil ON al.rel_table_name = 'generic_instance_
 """
 
 
+@timed("audit.query")
 def query_audit_trail(
     session: Session,
     *,
@@ -60,6 +64,8 @@ def query_audit_trail(
     euid: str | None = None,
     since: datetime | None = None,
     until: datetime | None = None,
+    window: str | timedelta | None = None,
+    deep: bool = False,
     domain_code: str | None = None,
     issuer_app_code: str | None = None,
     operation_type: str | None = None,
@@ -81,6 +87,13 @@ def query_audit_trail(
     are exposed separately as ``current_context``. Cursor is the last row's
     ``(changed_at, audit_uid)``. Time filtering does not establish commit order.
     """
+    if window is not None or deep is not False:
+        if cursor is not None and window is not None and until is None:
+            raise ValueError(
+                "Use query_audit_page or fix until for a relative window with a cursor"
+            )
+        bounds = QueryWindow.resolve(since=since, until=until, window=window, deep=deep)
+        since, until = bounds.since, bounds.until
     if order not in {"asc", "desc"} or not 1 <= limit <= 10000:
         raise ValueError("order must be asc/desc and limit must be 1..10000")
     if operation_type is not None:
@@ -175,3 +188,88 @@ def query_audit_trail(
             )
         )
     return entries
+
+
+@dataclass(frozen=True)
+class AuditPage:
+    entries: list[AuditEntry]
+    since: datetime | None
+    until: datetime | None
+    order: str
+    next_cursor: dict[str, Any] | None
+
+
+def query_audit_page(
+    session: Session,
+    *,
+    since: datetime | None = None,
+    until: datetime | None = None,
+    window: str | timedelta | None = None,
+    deep: bool = False,
+    order: Literal["asc", "desc"] = "desc",
+    limit: int = 500,
+    cursor: dict[str, Any] | None = None,
+    **filters: Any,
+) -> AuditPage:
+    """Repeat the filters and order, passing next_cursor instead of time options.
+
+    The cursor is a position, never an authorization token. Every read runs
+    with the caller's current session and visibility policy.
+    """
+    import hashlib
+    import json
+
+    if type(limit) is not int or not 1 <= limit <= 10000:
+        raise ValueError("limit must be 1..10000")
+    position = None
+    if cursor is None:
+        bounds = QueryWindow.resolve(since=since, until=until, window=window, deep=deep)
+    else:
+        if any(v is not None for v in (since, until, window)) or deep is not False:
+            raise ValueError("Continuation already specifies the time range")
+        try:
+            bounds = QueryWindow(
+                *(
+                    datetime.fromisoformat(cursor[k]) if cursor[k] is not None else None
+                    for k in ("since", "until")
+                )
+            )
+            stamp = datetime.fromisoformat(cursor["changed_at"])
+            uid = cursor["audit_uid"]
+            if stamp.utcoffset() is None or type(uid) is not int or uid < 1:
+                raise ValueError
+            position = (stamp, uid)
+        except (KeyError, ValueError, TypeError) as exc:
+            raise ValueError("Invalid audit page cursor") from exc
+    spec = {
+        "since": bounds.since.isoformat() if bounds.since else None,
+        "until": bounds.until.isoformat() if bounds.until else None,
+        "order": order,
+    }
+    binding = hashlib.sha256(
+        json.dumps([spec, filters], sort_keys=True).encode()
+    ).hexdigest()
+    if cursor is not None and (
+        cursor.get("binding") != binding or cursor.get("order") != order
+    ):
+        raise ValueError("Audit cursor has different bounds, order or filters")
+    # The existing public row limit remains in force even with a lookahead.
+    rows = query_audit_trail(
+        session,
+        since=bounds.since,
+        until=bounds.until,
+        cursor=position,
+        order=order,
+        limit=min(10000, limit + 1),
+        **filters,
+    )
+    continuation = None
+    if len(rows) > limit or len(rows) == limit == 10000:
+        last = rows[limit - 1]
+        continuation = dict(
+            spec,
+            binding=binding,
+            changed_at=last.changed_at.isoformat(),
+            audit_uid=last.audit_uid,
+        )
+    return AuditPage(rows[:limit], bounds.since, bounds.until, order, continuation)
