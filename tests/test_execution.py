@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import multiprocessing as mp
 import os
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import CancelledError, ThreadPoolExecutor
 from concurrent.futures.process import BrokenProcessPool
 from contextlib import contextmanager
 from dataclasses import FrozenInstanceError
@@ -319,6 +319,42 @@ def test_failed_child_never_retries_as_a_parent_read(monkeypatch, offline):
             reader.read_object(_selector())
     finally:
         reader.close()
+
+
+def test_cancelled_read_never_delivers_late_reply_to_another_caller(
+    monkeypatch, offline
+):
+    reader = _reader(offline)
+    try:
+        with _occupied_parent(reader, offline):
+            assert reader.read_object(_selector())["pid"] != os.getpid()
+            pipe = reader._children[1].available[0]
+
+            def cancel_before_receive():
+                raise CancelledError
+
+            with monkeypatch.context() as patch:
+                patch.setattr(pipe, "recv", cancel_before_receive)
+                with pytest.raises(CancelledError):
+                    reader.read_object(_selector(9))
+            assert pipe.poll(10), "the interrupted request should leave an unread reply"
+            with pytest.raises(BrokenProcessPool):
+                reader.read_object(_selector(10))
+        with pytest.raises(BrokenProcessPool):
+            reader.read_object(_selector(11))
+    finally:
+        reader.close()
+
+
+def test_worker_init_failure_does_not_disclose_connection_parameters(monkeypatch):
+    def fail(**kwargs):
+        raise ValueError("sensitive driver details")
+
+    monkeypatch.setattr(connection, "TAPDBConnection", fail)
+    with pytest.raises(RuntimeError, match="initialization failed") as error:
+        _child_main([], {})
+    assert "sensitive" not in str(error.value)
+    assert error.value.__suppress_context__
 
 
 def test_refuse_unsupported_boundaries(monkeypatch, offline):
