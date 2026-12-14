@@ -37,6 +37,7 @@ from daylily_tapdb.cli.sequences import (
 )
 from daylily_tapdb.governance import GovernanceContext
 from daylily_tapdb.migration_identity import (
+    CommittedMigrationMismatchError,
     MigrationPreflightError,
     apply_migration_preflight,
     build_migration_preflight,
@@ -1998,6 +1999,13 @@ def db_migrate(
                 "writer_fence_release": gate_release,
             },
         )
+    except CommittedMigrationMismatchError as exc:
+        message = str(exc)
+        if gate is not None:
+            message += f" Writer fence intent {gate['intent_receipt_id']}."
+        _log_operation(env.value, "MIGRATE_COMMITTED_RECOVERY_PENDING", message)
+        ccyo_out.error(message)
+        raise SystemExit(1) from exc
     except Exception as exc:
         message = (
             str(exc)

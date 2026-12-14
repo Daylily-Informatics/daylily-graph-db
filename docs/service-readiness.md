@@ -380,6 +380,25 @@ fence receipt or `--establish-writer-fence` with a different explicit control
 database. The gate must remain closed through commit, reconciliation, and
 verified release.
 
+### A committed migration with pending recovery
+
+`MIGRATE_COMMITTED_RECOVERY_PENDING` means PostgreSQL acknowledged the SQL
+commit and the subsequent comparison found a difference. **Do not rerun
+`--apply`.** Keep writers off and retain the original journal and every
+reserved allocator floor. The CLI returns exit code 1. It identifies the
+first identity finding, a changed allocator field, or both. A difference in
+schema metadata alone can stop release. This message does not establish
+record loss.
+
+Use the reported journal directory and distinguish the **recovery intent**
+from the **writer fence intent**. When the CLI established the fence it
+prints both IDs. Use the original fence intent for a takeover review.
+Review the observed state and complete native recovery before authorizing
+access. The operations log records the discrepancy, while the journal
+remains the authority for recovery and release.
+
+### Unknown commit outcome
+
 If a process dies or the commit acknowledgement is lost:
 
 1. Keep the durable intent and all reserved floors.

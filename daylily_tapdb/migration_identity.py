@@ -208,7 +208,83 @@ class MigrationPreflightError(RuntimeError):
 
 
 class MigrationReceiptMismatchError(MigrationPreflightError):
-    """Live migration evidence no longer matches the approved preflight."""
+    """Live migration evidence differs from its reviewed or applied state."""
+
+
+class CommittedMigrationMismatchError(MigrationReceiptMismatchError):
+    """The migration committed, but the recovery journal must remain pending."""
+
+
+def _identity_difference(
+    violations: list[str], expected: Mapping[str, Any], observed: Mapping[str, Any]
+) -> str:
+    """Describe one verifier finding without disclosing row keys or values."""
+    first = violations[0]
+    subject, _, reason = first.rpartition(":")
+    detail = reason.replace("_", " ")
+    if subject:
+        # Row errors include a private key digest between table and column.
+        # Render ordinary SQL names only. Never print the raw violation.
+        parts = subject.split(":")
+        name = parts[0]
+        if re.fullmatch(r"[a-zA-Z_][a-zA-Z_0-9$]*", name):
+            column = ""
+            if (
+                reason == "value_changed"
+                and len(parts) == 3
+                and re.fullmatch(r"[a-zA-Z_][a-zA-Z_0-9$]*", parts[2])
+            ):
+                column = "." + parts[2]
+            detail = f"{name}{column} {detail}"
+        if reason == "undeclared_schema_change" and subject in expected["tables"]:
+            name = subject
+            before = expected["tables"][name]
+            after = observed["tables"][name]
+            fields = [
+                key
+                for key in (
+                    "kind",
+                    "owner",
+                    "rls_enabled",
+                    "rls_forced",
+                    "columns",
+                    "constraints",
+                    "indexes",
+                    "triggers",
+                    "policies",
+                    "dependencies",
+                )
+                if before[key] != after[key]
+            ]
+            detail += " (" + ", ".join(fields) + ")"
+    count = len(violations)
+    return f"identity mismatch in {detail} ({count} finding{'s' if count != 1 else ''})"
+
+
+def _sequence_difference(
+    expected: Mapping[str, Any], observed: Mapping[str, Any]
+) -> str:
+    """Name the first differing allocator field, never its evidence payload."""
+    for key in ("target", "physical_target", "sequence_mappings", "missing_generators"):
+        if expected.get(key) != observed.get(key):
+            return f"allocator mismatch in {key}"
+    for before, after in zip(expected["sequences"], observed["sequences"]):
+        if before != after:
+            if before["name"] != after["name"]:
+                return "allocator mismatch in generator names or order"
+            name = before["name"]
+            label = (
+                name if re.fullmatch(r"[a-zA-Z_][a-zA-Z_0-9$]*", name) else "generator"
+            )
+            fields = sorted(
+                key
+                for key in before.keys() | after.keys()
+                if key not in before or key not in after or before[key] != after[key]
+            )
+            return f"allocator mismatch in {label} ({', '.join(fields)})"
+    if len(expected["sequences"]) != len(observed["sequences"]):
+        return "allocator mismatch in generator count"
+    return "allocator mismatch in inventory metadata or checksum"
 
 
 @dataclass(frozen=True)
@@ -1536,12 +1612,23 @@ def finalize_migration_recovery(
             target, payload["postflight"]["identity_inventory"]
         ),
     )
-    verified = verify_identity_inventory(
-        payload["postflight"]["identity_inventory"], identity
-    )
-    if not verified["ok"] or observed != payload["postflight"]["sequence_inventory"]:
-        raise MigrationReceiptMismatchError(
-            "post-commit migration evidence differs from apply outcome"
+    expected_identity = payload["postflight"]["identity_inventory"]
+    expected_sequences = payload["postflight"]["sequence_inventory"]
+    verified = verify_identity_inventory(expected_identity, identity)
+    differences = []
+    if not verified["ok"]:
+        differences.append(
+            _identity_difference(verified["violations"], expected_identity, identity)
+        )
+    if observed != expected_sequences:
+        differences.append(_sequence_difference(expected_sequences, observed))
+    if differences:
+        raise CommittedMigrationMismatchError(
+            "Migration committed. Recovery pending. Do not rerun --apply. "
+            + ". ".join(differences)
+            + ". Keep the writer fence in place. Review the original recovery journal "
+            + f"{receipts_dir} (recovery intent {payload['recovery_intent']['intent_receipt_id']}) "
+            + "before restoring access."
         )
     allocator_result = record_sequence_advance_outcome(
         payload["sequence_result"],

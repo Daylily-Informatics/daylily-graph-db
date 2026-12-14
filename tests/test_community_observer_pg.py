@@ -150,7 +150,12 @@ def observed(observer_target):
     return observer_target
 
 
-def test_schema_migrate_cli_uses_control_observer(observer_target, tmp_path):
+@pytest.mark.parametrize("drift", [None, "row", "allocator", "both", "schema"])
+def test_schema_migrate_cli_uses_control_observer(
+    observer_target, tmp_path, monkeypatch, drift
+):
+    from daylily_tapdb.cli import db
+
     case = observer_target
     command = ["--config", case.cfg["config_path"], "db", "schema"]
     runner = CliRunner()
@@ -168,6 +173,11 @@ def test_schema_migrate_cli_uses_control_observer(observer_target, tmp_path):
     migration = "20261213_150000_versioned_meridian_issuance.sql"
     schema = case.cfg["schema_name"]
     with operator_connection(case.cfg, isolation_level="REPEATABLE READ") as connection:
+        if drift:
+            connection.exec_driver_sql(
+                f'CREATE TABLE "{schema}".sample (uid bigserial PRIMARY KEY, note text)'
+            )
+            connection.exec_driver_sql(f'INSERT INTO "{schema}".sample DEFAULT VALUES')
         for table in ("audit_log", "tapdb_history_baseline"):
             connection.exec_driver_sql(
                 f'ALTER TABLE "{schema}".{table} DROP COLUMN lineage_parent_uid, '
@@ -202,6 +212,27 @@ def test_schema_migrate_cli_uses_control_observer(observer_target, tmp_path):
         framework_app, [*migrate, "--dry-run", "--receipt", str(preflight)]
     )
     assert reviewed.exit_code == 0, reviewed.output
+    if drift:
+        finalize = db.finalize_migration_recovery
+
+        def inject_drift(connection, result, **kwargs):
+            # Exercise the real comparisons in the new transaction. Its
+            # rollback cannot undo the already committed SQL migration.
+            if drift in ("row", "both"):
+                connection.execute(
+                    text(f'UPDATE "{schema}".sample SET note=:note'),
+                    {"note": "PRIVATE ROW CONTENT"},
+                )
+            if drift in ("allocator", "both"):
+                connection.execute(
+                    text("SELECT nextval(:sequence)"),
+                    {"sequence": f'"{schema}".sample_uid_seq'},
+                )
+            if drift == "schema":
+                connection.exec_driver_sql(f'CREATE INDEX ON "{schema}".sample (note)')
+            return finalize(connection, result, **kwargs)
+
+        monkeypatch.setattr(db, "finalize_migration_recovery", inject_drift)
     applied = runner.invoke(
         framework_app,
         [
@@ -220,6 +251,30 @@ def test_schema_migrate_cli_uses_control_observer(observer_target, tmp_path):
             str(case.observer_path),
         ],
     )
+    if drift:
+        assert applied.exit_code == 1, applied.output
+        output = " ".join(applied.output.split())
+        assert "Migration committed. Recovery pending. Do not rerun --apply." in output
+        assert "Migration refused" not in output
+        assert "PRIVATE ROW CONTENT" not in output
+        assert ("identity mismatch" in output) == (drift != "allocator")
+        if drift in ("row", "both"):
+            assert "sample.note value changed" in output
+        if drift == "schema":
+            assert "sample undeclared schema change" in output and "indexes" in output
+        if drift in ("allocator", "both"):
+            assert "allocator mismatch in sample_uid_seq" in output
+            assert "last_value" in output
+        else:
+            assert "allocator mismatch" not in output
+        history = read_receipts(case.journal)
+        assert history[-1].status == "pending_commit"
+        assert history[0].receipt_id in output
+        assert "Review the original recovery journal" in output
+        assert not result.exists()
+        with case.control_session() as control, control.begin():
+            assert control_state(control, case.target)["datallowconn"] is False
+        return
     assert applied.exit_code == 0, applied.output
     receipt = json.loads(result.read_text(encoding="utf-8"))
     assert receipt["migration_result"]["applied_migrations"] == [migration]
