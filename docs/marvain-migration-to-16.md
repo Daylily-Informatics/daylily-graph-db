@@ -4,8 +4,9 @@ Use this example when a service shares PostgreSQL with TapDB, holds issued
 identifiers and must keep its history. It covers discovery, access preparation
 and inventory from a real Aurora PostgreSQL 17.9 installation running
 TapDB 7.0.13. The quiesced provider snapshot and logical backup both
-succeeded. RDS accepted the major upgrade. The schema migration, historical
-adoption, runtime binding and application cutover are **pending**. The live preflight captured 16 pending migrations to the
+succeeded. RDS completed the in-place 17.9 to 18.6 upgrade after a
+temporary capacity change. The schema migration, historical adoption,
+runtime binding and application cutover are **pending**. The live preflight captured 16 pending migrations to the
 pre-adoption boundary. A live receipt cannot authorize a later apply.
 
 [Marvain source at 4.2.4](https://github.com/Daylily-Informatics/marvain/tree/4.2.4)
@@ -388,6 +389,51 @@ STARTED_AT=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 "${operator[@]}" await-upgrade --version-target 18.6 --started-at "$STARTED_AT"
 tapdb --config "$SOURCE_CONFIG" aurora version
 ```
+
+### When the server cannot allocate memory during a major upgrade
+
+The first attempt passed the online prechecks. The source writer then
+failed to start inside `pg_upgrade`. The cluster returned to 17.9 with
+no pending engine change. The RDS server log reported a request for
+6,353,756,160 bytes of shared memory and 5,157,982,208 bytes of system
+memory. The cluster event alone did not identify the cause.
+
+[Marvain operator 4.2.6](https://github.com/Daylily-Informatics/marvain/releases/tag/4.2.6)
+recognizes the return to the original version and exposes provider events
+and writer upgrade errors for the selected stack.
+
+```bash
+"${operator[@]}" upgrade-events --started-at "$STARTED_AT"
+"${operator[@]}" upgrade-diagnostics --started-at "$STARTED_AT"
+```
+
+After approval, keep the old writers stopped. Capture the existing range
+before changing it. The example temporarily reserves 8 ACUs on this single
+writer because there is no application load to drive automatic scale-up.
+Choose a range based on the actual failure and writer configuration.
+[Capacity settings](https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/aurora-serverless-v2.setting-capacity.html)
+affect operating cost. Some parameters take effect on reboot.
+
+```bash
+"${operator[@]}" aurora-capacity --cluster "$CLUSTER" --min-acu 8 --max-acu 8 \
+  > "$EVIDENCE/capacity-plan.json"
+"${operator[@]}" aurora-capacity --cluster "$CLUSTER" --min-acu 8 --max-acu 8 --apply
+```
+
+Repeat the authorized engine step using a new request start time and
+distinct evidence filenames. Restore the recorded range once the engine
+attempt has reached a terminal state. This example originally used 0.5–2 ACUs.
+
+```bash
+"${operator[@]}" aurora-capacity --cluster "$CLUSTER" --min-acu 0.5 --max-acu 2 --apply
+```
+
+The retry completed on the same cluster. RDS returned `available` on
+18.6 and accepted restoration to 0.5–2 ACUs. The operator command reported
+Aurora writer 18.6.2 on PostgreSQL 18.6. The configured range was
+8–8 ACUs for approximately ten minutes. No application traffic was opened.
+
+### Preflight on the upgraded writer
 
 Use the original identity configuration, external journal and recovery
 family. A physical identity mismatch requires native recovery. Do not
