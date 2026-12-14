@@ -42,14 +42,16 @@ For write operations:
 
 import logging
 from contextlib import contextmanager
-from typing import Generator, Optional
+from typing import Generator, Literal, Optional
 from urllib.parse import quote
 
 from sqlalchemy import MetaData, create_engine
+from sqlalchemy.engine import make_url
 from sqlalchemy.ext.automap import automap_base
 from sqlalchemy.orm import Session, sessionmaker
 
 from daylily_tapdb.issuance import IssuanceProfile, install_engine_profile
+from daylily_tapdb.performance import PostgreSQLTuning, engine_options
 from daylily_tapdb.security_context import (
     Attribution,
     TapdbTransactionContext,
@@ -104,6 +106,9 @@ class TAPDBConnection:
         additional_tenant_ids: tuple[str, ...] = (),
         attribution: Attribution | None = None,
         issuance_profile: IssuanceProfile | dict | None = None,
+        *,
+        tuning: PostgreSQLTuning | None = None,
+        query_cache_size: int | None = None,
     ):
         """
         Initialize database connection.
@@ -123,6 +128,8 @@ class TAPDBConnection:
             max_overflow: Max connections above pool_size
             pool_timeout: Seconds to wait for connection
             pool_recycle: Seconds before connection recycled
+            tuning: Optional PostgreSQL runtime settings for physical connections.
+            query_cache_size: SQLAlchemy compiled statement cache size per engine.
             engine_type: Connection type — "local" for local PG, "compose" for
                 explicit Docker Compose PostgreSQL, or "aurora" for Aurora
                 PostgreSQL with SSL + IAM auth.
@@ -249,6 +256,11 @@ class TAPDBConnection:
                 f"@{db_hostname}/{db_name}"
             )
 
+        if tuning is not None:
+            if connection_role != "runtime" or not postgres_target:
+                raise ValueError("tuning requires a PostgreSQL runtime connection")
+            if db_url and "options" in make_url(db_url).query:
+                raise ValueError("tuning conflicts with existing db_url options")
         # Create engine with connection pooling
         self.engine = create_engine(
             self._db_url,
@@ -258,6 +270,7 @@ class TAPDBConnection:
             pool_timeout=pool_timeout,
             pool_recycle=pool_recycle,
             pool_pre_ping=True,
+            **engine_options(tuning, query_cache_size),
         )
         if engine_type == "aurora":
             _attach_aurora_password_provider(
@@ -365,7 +378,7 @@ class TAPDBConnection:
         """Context manager entry."""
         return self
 
-    def __exit__(self, exc_type, exc_val, exc_tb) -> bool:
+    def __exit__(self, exc_type, exc_val, exc_tb) -> Literal[False]:
         """Context manager exit - cleanup resources."""
         if exc_type is not None:
             self.logger.warning(f"Exception in context: {exc_type.__name__}: {exc_val}")

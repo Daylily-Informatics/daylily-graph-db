@@ -7,6 +7,7 @@ import uuid
 from collections.abc import Mapping
 from contextvars import ContextVar
 from dataclasses import asdict, dataclass
+from functools import lru_cache
 from typing import Any
 
 from sqlalchemy import String, func, literal_column, select, text
@@ -244,6 +245,14 @@ _INSTALLED = (
 _RUNTIME_CONTEXT = select(func.pg_catalog.count(_INSTALLED.c.applied))
 
 
+@lru_cache(maxsize=128)
+def _runtime_statement(schema_name: str) -> Any:
+    """The quoted schema is the only dynamic SQL. Bind all request data afresh."""
+    schema = schema_name.replace('"', '""')
+    assertion = literal_column(f'"{schema}".tapdb_assert_runtime_role()')
+    return _RUNTIME_CONTEXT.add_columns(assertion)
+
+
 def apply_transaction_context(
     session: Any,
     context: TapdbTransactionContext,
@@ -256,11 +265,7 @@ def apply_transaction_context(
         return
     params = {"settings": json.dumps(_transaction_settings(context))}
     if assert_runtime_role:
-        # Qualify the assertion against the explicit schema. A quoted identifier
-        # is the only dynamic SQL. Keep all request data in execution parameters.
-        schema = context.schema_name.replace('"', '""')
-        assertion = literal_column(f'"{schema}".tapdb_assert_runtime_role()')
-        session.execute(_RUNTIME_CONTEXT.add_columns(assertion), params)
+        session.execute(_runtime_statement(context.schema_name), params)
     else:
         session.execute(_INSTALL_CONTEXT, params)
 

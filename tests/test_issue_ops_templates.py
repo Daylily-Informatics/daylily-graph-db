@@ -69,7 +69,7 @@ class _Session:
         self.rows = rows
         self.flush_count = 0
 
-    def execute(self, statement):
+    def execute(self, statement, params=None):
         entity = statement.column_descriptions[0].get("entity")
         return _Scalars(self.rows.get(entity, []))
 

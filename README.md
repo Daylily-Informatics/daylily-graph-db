@@ -38,13 +38,16 @@ actor, scope and revision that created it.
 **First visit** · [Install](#install) → [Run the example](#quick-start) → [Design a template](docs/template-authoring.md)  
 **Existing service** · [Breaking changes](docs/tapdb-15-release-notes.md) → [Migration](docs/upgrading-to-15.md) → [Service acceptance](docs/service-readiness.md)
 
-## TapDB 15.0.2
+## TapDB 15.0.2.1
 
-The mounted editor and template API now report HTTP 403 when PostgreSQL
-denies a global template write. This patch also exercises authenticated graph
-reads and compact recovery evidence on PostgreSQL 16.13. No schema or issuer
-change is required from 15.0.x. See the [patch notes](docs/tapdb-15.0.2-release-notes.md)
-and the [opt-in benchmark kit](tools/db_loadtest/README.md).
+Use a [read-only migration observer](docs/community-migration-observer.md)
+when the Compose database owner and the server administrator are separate.
+For independent typed reads, [request bounded threads and set connection
+resources](docs/runtime-and-cli.md#independent-reads-in-python). Existing
+sessions keep their transaction semantics. This patch requires no new schema
+or issuer transition from 15.0.2.
+
+[Patch notes](docs/tapdb-15.0.2.1-release-notes.md) · [Opt-in benchmark kit](tools/db_loadtest/README.md)
 
 Moving from 14.x? Read [Upgrading to TapDB 15](docs/upgrading-to-15.md).
 Version 15 separates Meridian issuance policy from database ownership
@@ -129,16 +132,16 @@ but never becomes the relationship authority.
 Use Python 3.12 or newer. The base distribution includes the database CLI.
 
 ```bash
-python -m pip install "daylily-tapdb==15.0.2"
+python -m pip install "daylily-tapdb==15.0.2.1"
 tapdb --help
 ```
 
 | Optional capability | Package selector |
 | --- | --- |
-| Cognito management without the GUI | `daylily-tapdb[cli]==15.0.2` |
-| Reusable FastAPI routes | `daylily-tapdb[api]==15.0.2` |
-| Standalone or embedded console | `daylily-tapdb[gui]==15.0.2` |
-| Aurora management with web support | `daylily-tapdb[aurora,gui]==15.0.2` |
+| Cognito management without the GUI | `daylily-tapdb[cli]==15.0.2.1` |
+| Reusable FastAPI routes | `daylily-tapdb[api]==15.0.2.1` |
+| Standalone or embedded console | `daylily-tapdb[gui]==15.0.2.1` |
+| Aurora management with web support | `daylily-tapdb[aurora,gui]==15.0.2.1` |
 
 Use a distinct config for each database and credential policy. The
 [operator guide](docs/operator-migrations.md) covers schema changes and
@@ -458,7 +461,7 @@ python -m build
 **PostgreSQL 16.13** with local documentation examples and branch coverage.
 The server image and the temporary fixture clusters use that same version.
 TapDB also defaults new Aurora clusters to 16.13. Existing databases are
-unchanged. TapDB 15.0.2 has no live Aurora PostgreSQL 16.13 qualification.
+unchanged. TapDB 15.0.2.1 has no live Aurora PostgreSQL 16.13 qualification.
 Isolated acceptance for that backend is deferred to TapDB 16.0.0.
 
 Release checks include Ruff, mypy, Bandit, detect-secrets, package metadata,

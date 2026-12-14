@@ -106,14 +106,13 @@ class _Session:
         self.added.append(obj)
 
     def execute(self, statement, params=None):
-        del params
         if not hasattr(statement, "column_descriptions"):
             return SimpleNamespace(
                 mappings=lambda: [],
             )
         entity = statement.column_descriptions[0]["entity"]
-        params = statement.compile().params
-        value = next(iter(params.values()))
+        bound = statement.compile().construct_params(params)
+        value = next(iter(bound.values()))
         predicate = str(statement.whereclause)
         if ".machine_uuid " in predicate:
             field = "machine_uuid"

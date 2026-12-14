@@ -2,12 +2,16 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import Any, Mapping
+from itertools import batched
+from types import MappingProxyType
+from typing import TYPE_CHECKING, Any, Mapping
 from uuid import UUID
 
-from sqlalchemy import select
+from sqlalchemy import Select, bindparam, select
 
 from daylily_tapdb.euid import binding_spec_version, exact_euid_key, parse_euid
 from daylily_tapdb.external_references import _is_xrf_coordinates
@@ -15,13 +19,41 @@ from daylily_tapdb.models.instance import generic_instance
 from daylily_tapdb.models.lineage import generic_instance_lineage
 from daylily_tapdb.models.template import generic_template
 from daylily_tapdb.revisions import apply_guarded_fields, lock_records, require_revision
+from daylily_tapdb.security_context import (
+    invocation_attribution,
+    reset_invocation_attribution,
+    set_invocation_attribution,
+)
 from daylily_tapdb.validation.governance import create_repair_record
+
+if TYPE_CHECKING:
+    from daylily_tapdb.connection import TAPDBConnection
 
 RECORD_MODELS = {
     "template": generic_template,
     "instance": generic_instance,
     "lineage": generic_instance_lineage,
 }
+
+
+def _lookup_statement(model: type, column: Any) -> Select:
+    """Share only the ORM expression. Each execution owns its value and session."""
+    return select(model).where(column == bindparam("lookup_value", type_=column.type))
+
+
+_UID_LOOKUPS = MappingProxyType(
+    {kind: _lookup_statement(model, model.uid) for kind, model in RECORD_MODELS.items()}
+)
+_EUID_LOOKUPS = MappingProxyType(
+    {
+        kind: _lookup_statement(model, model.euid)
+        for kind, model in RECORD_MODELS.items()
+    }
+)
+_MACHINE_UUID_LOOKUP = _lookup_statement(
+    generic_instance, generic_instance.machine_uuid
+)
+
 UPDATE_ALLOWLISTS = {
     "template": frozenset(),
     "instance": frozenset({"name", "bstatus", "json_addl"}),
@@ -150,31 +182,28 @@ def resolve_object(session: Any, selector: ObjectSelector) -> tuple[Any, str]:
 
     normalized = selector.validated()
     if normalized.machine_uuid is not None:
-        stmt = select(generic_instance).where(
-            generic_instance.machine_uuid == UUID(str(normalized.machine_uuid))
-        )
-        row = session.execute(stmt).scalar_one_or_none()
+        row = session.execute(
+            _MACHINE_UUID_LOOKUP, {"lookup_value": UUID(str(normalized.machine_uuid))}
+        ).scalar_one_or_none()
         if row is None:
             raise LookupError("object not found for exact machine_uuid selector")
         return row, "instance"
     if normalized.uid is not None:
         kind = str(normalized.record_type)
         row = session.execute(
-            select(RECORD_MODELS[kind]).where(RECORD_MODELS[kind].uid == normalized.uid)
+            _UID_LOOKUPS[kind], {"lookup_value": normalized.uid}
         ).scalar_one_or_none()
         if row is None:
             raise LookupError("object not found for exact uid selector")
         return row, kind
 
-    kinds = [normalized.record_type] if normalized.record_type else list(RECORD_MODELS)
+    kinds = (normalized.record_type,) if normalized.record_type else _EUID_LOOKUPS
+    params = {"lookup_value": normalized.euid}
     matches: list[tuple[Any, str]] = []
     for kind in kinds:
         if kind is None:  # Defensive guard for static and runtime callers.
             raise RuntimeError("record type resolution failed")
-        model = RECORD_MODELS[kind]
-        row = session.execute(
-            select(model).where(model.euid == normalized.euid)
-        ).scalar_one_or_none()
+        row = session.execute(_EUID_LOOKUPS[kind], params).scalar_one_or_none()
         if row is not None:
             matches.append((row, kind))
     if not matches:
@@ -196,6 +225,51 @@ def get_object(
     if getattr(obj, "is_deleted", False) and not include_deleted:
         raise LookupError("object is soft-deleted; pass include_deleted explicitly")
     return object_payload(obj, record_type)
+
+
+def read_objects(
+    connection: TAPDBConnection,
+    selectors: Iterable[ObjectSelector],
+    *,
+    max_workers: int = 1,
+    include_deleted: bool = False,
+) -> list[dict[str, Any]]:
+    """Return ordered payloads, with an independent transaction per selector.
+
+    A batch has no shared snapshot. The inline default creates no workers.
+    Parallel calls share only the runtime connection's existing engine.
+    """
+    if connection.connection_role != "runtime":
+        raise ValueError("read_objects requires a runtime connection")
+    if type(max_workers) is not int or max_workers < 1:
+        raise ValueError("max_workers must be a positive integer")
+    if max_workers > 1 and max_workers > connection.engine.pool.size():
+        raise ValueError("max_workers exceeds the configured pool_size")
+    if type(include_deleted) is not bool:
+        raise TypeError("include_deleted must be boolean")
+    actor = connection.attribution
+    if actor is None:
+        actor = invocation_attribution()
+
+    def read(selector: ObjectSelector) -> dict[str, Any]:
+        token = set_invocation_attribution(actor)
+        try:
+            with connection.session_scope(commit=False) as session:
+                return get_object(session, selector, include_deleted=include_deleted)
+        finally:
+            reset_invocation_attribution(token)
+
+    if max_workers == 1:
+        return [read(selector) for selector in selectors]
+    results: list[dict[str, Any]] = []
+    with ThreadPoolExecutor(
+        max_workers=max_workers, thread_name_prefix="tapdb-read"
+    ) as pool:
+        # Executor.map consumes its input eagerly on Python 3.12. Limit queued
+        # work too, and stop consuming the iterable at the first failing batch.
+        for batch in batched(selectors, max_workers):
+            results.extend(pool.map(read, batch))
+    return results
 
 
 def _mutation_receipt(
@@ -387,6 +461,7 @@ __all__ = [
     "UPDATE_ALLOWLISTS",
     "get_object",
     "object_payload",
+    "read_objects",
     "repair_object",
     "resolve_object",
     "soft_delete_object",

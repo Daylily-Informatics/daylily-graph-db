@@ -20,6 +20,55 @@ The config file must carry `meta.client_id` and `meta.database_name`. The runtim
 
 Config initialization requires `--config` and writes the single target that later runtime commands use directly.
 
+### Independent reads in Python
+
+Use `read_objects` for separate committed reads that can overlap. Pass the
+runtime connection and selectors for persisted objects. The result preserves
+input order and duplicates. Each payload comes from its own scoped transaction,
+so a batch can observe different committed versions. For a shared transaction
+or access to pending writes, use `get_object(session, selector)` in the caller's
+`session_scope`.
+
+```python
+from daylily_tapdb import TAPDBConnection
+from daylily_tapdb.performance import PostgreSQLTuning
+from daylily_tapdb.services.object_operations import ObjectSelector, read_objects
+
+
+def open_catalog(runtime_target):
+    # Supply the same explicit connection, identity and runtime credentials
+    # used for ordinary TAPDBConnection sessions.
+    return TAPDBConnection(
+        **runtime_target,
+        pool_size=4,
+        max_overflow=0,
+        query_cache_size=64,
+        tuning=PostgreSQLTuning(work_mem_kb=512, max_parallel_workers_per_gather=0),
+    )
+
+
+def load_instances(connection, issued_keys):
+    selectors = (ObjectSelector(record_type="instance", euid=k) for k in issued_keys)
+    return read_objects(connection, selectors, max_workers=2)
+```
+
+Keep the connection open across calls and close it at shutdown. The default
+`max_workers=1` runs inline. Larger values create threads for this call only,
+up to the configured `pool_size`. All callers share the same engine. The
+example allows four simultaneous database connections in total, with no
+overflow. Each worker receives the calling request's attribution. A missing,
+hidden or soft-deleted record raises the same lookup error as a single read.
+Set `include_deleted=True` explicitly to include visible soft-deleted rows.
+
+The numbers above illustrate resource controls. Omit `tuning` and
+`query_cache_size` to keep PostgreSQL and SQLAlchemy defaults. These are
+Python constructor options. The engine caches compiled SQL, never object data.
+`query_cache_size=0` disables its compiled cache. PostgreSQL applies
+`work_mem_kb` in KiB per operation and `max_parallel_workers_per_gather`
+per Gather node on new runtime connections. Existing URL startup options
+cannot be combined with `tuning`. Neither setting changes the server parameter
+group or the admin pool.
+
 ### Aurora web runtime certificates
 
 The canonical GUI, embedded management APIs (including saved queries and DAG

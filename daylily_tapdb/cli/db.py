@@ -30,7 +30,11 @@ from daylily_tapdb.cli.issuance import issuance_app
 from daylily_tapdb.cli.migration_run import archive_app, migration_run_app
 from daylily_tapdb.cli.output import dry_run_requested, emit_document, json_requested
 from daylily_tapdb.cli.runtime_principal import runtime_principal_app
-from daylily_tapdb.cli.sequences import sequences_app
+from daylily_tapdb.cli.sequences import (
+    _observer_scope,
+    _validate_observer_options,
+    sequences_app,
+)
 from daylily_tapdb.governance import GovernanceContext
 from daylily_tapdb.migration_identity import (
     MigrationPreflightError,
@@ -1717,7 +1721,7 @@ def db_migrate(
         Optional[Path],
         typer.Option(
             "--provider-contract",
-            help="Absolute verified Aurora provider contract for connection fencing",
+            help="Absolute pinned Aurora or community PostgreSQL provider identity JSON",
         ),
     ] = None,
     quarantine_receipt: Annotated[
@@ -1732,6 +1736,13 @@ def db_migrate(
         typer.Option(
             "--recovery-family",
             help="Absolute sealed recovery-family descriptor bound to the preflight",
+        ),
+    ] = None,
+    observer_config: Annotated[
+        Optional[Path],
+        typer.Option(
+            "--observer-config",
+            help="Absolute administrator config for statistics on the control database only",
         ),
     ] = None,
 ):
@@ -1784,6 +1795,16 @@ def db_migrate(
     if writer_fence is not None and establish_writer_fence:
         ccyo_out.error("Choose --writer-fence or --establish-writer-fence, not both")
         raise SystemExit(2)
+    if observer_config is not None and (not establish_writer_fence or not apply):
+        ccyo_out.error(
+            "--observer-config requires --apply and --establish-writer-fence"
+        )
+        raise SystemExit(2)
+    try:
+        _validate_observer_options(observer_config, control_config, provider_contract)
+    except (OSError, ValueError) as exc:
+        ccyo_out.error(str(exc))
+        raise SystemExit(2) from exc
     if effective_apply and establish_writer_fence and control_config is None:
         ccyo_out.error("--establish-writer-fence requires --control-config")
         raise SystemExit(2)
@@ -1887,15 +1908,21 @@ def db_migrate(
                 control_connection = session_stack.enter_context(
                     operator_session(control_cfg, isolation_level="REPEATABLE READ")
                 )
+                provider = (
+                    _load_evidence_object(provider_contract)
+                    if provider_contract is not None
+                    else None
+                )
+                session_stack.enter_context(
+                    _observer_scope(observer_config, cfg, control_cfg, provider)
+                )
                 progress("Acquiring the native database writer fence")
                 gate = acquire_database_writer_fence(
                     connection,
                     control_connection=control_connection,
                     inventory=approved["sequence_inventory"],
                     receipts_dir=receipts_dir,
-                    provider_contract=_load_evidence_object(provider_contract)
-                    if provider_contract
-                    else None,
+                    provider_contract=provider,
                     quarantine_receipt=_load_evidence_object(quarantine_receipt)
                     if quarantine_receipt
                     else None,
@@ -2777,9 +2804,16 @@ def run_migrations(
     provider_contract: Optional[Path] = None,
     quarantine_receipt: Optional[Path] = None,
     recovery_family: Optional[Path] = None,
+    observer_config: Optional[Path] = None,
 ) -> None:
     _ = env
-    if not dry_run and not apply and receipt is None and preflight_receipt is None:
+    if (
+        not dry_run
+        and not apply
+        and receipt is None
+        and preflight_receipt is None
+        and observer_config is None
+    ):
         # Fresh schema application already writes the packaged baseline. A
         # bootstrap must never convert this convenience call into an unfenced
         # upgrade of a populated historical database.
@@ -2811,6 +2845,7 @@ def run_migrations(
         receipts_dir=receipts_dir,
         establish_writer_fence=establish_writer_fence,
         control_config=control_config,
+        observer_config=observer_config,
         provider_contract=provider_contract,
         quarantine_receipt=quarantine_receipt,
         recovery_family=recovery_family,
