@@ -62,13 +62,18 @@ def _new_target_identity(target: dict[str, Any]) -> dict[str, str]:
     if operator.get("password") or operator.get("secret_arn"):
         raise ValueError("A new stack creates its own operator secret")
     if any(target.get(k) for k in ("host", "hostaddr", "server_port")):
-        raise ValueError("Create requires a new Aurora target without an existing endpoint")
+        raise ValueError(
+            "Create requires a new Aurora target without an existing endpoint"
+        )
     if target.get("password") or target.get("secret_arn"):
         raise ValueError("A new stack requires a separate new runtime credential")
-    if target.get("ssl") != "verify-full" or not Path(
-        str(target.get("sslrootcert", ""))
-    ).is_absolute():
-        raise ValueError("Set target.ssl to verify-full and an absolute target.sslrootcert")
+    if (
+        target.get("ssl") != "verify-full"
+        or not Path(str(target.get("sslrootcert", ""))).is_absolute()
+    ):
+        raise ValueError(
+            "Set target.ssl to verify-full and an absolute target.sslrootcert"
+        )
     for key in ("database", "user", "domain_code", "schema_name", "ui_port"):
         if not str(target.get(key) or "").strip():
             raise ValueError(f"Explicit target.{key} is required")
@@ -169,7 +174,9 @@ def _update_config_file(
 @aurora_app.command("create")
 def aurora_create(
     region: str = typer.Option(..., "--region", "-r", help="Configured AWS region"),
-    stack_name: str = typer.Option(..., "--stack-name", help="New CloudFormation stack"),
+    stack_name: str = typer.Option(
+        ..., "--stack-name", help="New CloudFormation stack"
+    ),
     cloudformation_role_arn: Optional[str] = typer.Option(
         None, "--cloudformation-role-arn", help="CloudFormation execution role ARN"
     ),
@@ -258,7 +265,9 @@ def aurora_create(
 
 @aurora_app.command("bind-created")
 def aurora_bind_created(
-    stack_id: str = typer.Option(..., "--stack-id", help="StackId ARN returned by create"),
+    stack_id: str = typer.Option(
+        ..., "--stack-id", help="StackId ARN returned by create"
+    ),
 ) -> None:
     """Finish a background or interrupted create by binding its outputs locally."""
     from daylily_tapdb.aurora.stack_manager import AuroraStackManager
@@ -366,7 +375,9 @@ def aurora_version() -> None:
     if cfg["engine_type"] != "aurora":
         raise typer.BadParameter("Aurora version requires an explicit Aurora target")
     with operator_connection(cfg, read_only=True) as connection:
-        if connection.execute(text("SELECT pg_catalog.pg_is_in_recovery()")).scalar_one():
+        if connection.execute(
+            text("SELECT pg_catalog.pg_is_in_recovery()")
+        ).scalar_one():
             raise RuntimeError("Aurora version requires the writer endpoint")
         patch = require_aurora_version(connection)
     emit_document(
@@ -483,7 +494,9 @@ def aurora_connect(
         ccyo_out.print_text(f"export PGDATABASE={shlex.quote(db_name)}")
         ccyo_out.print_text(f"export PGUSER={shlex.quote(user)}")
         ccyo_out.print_text("export PGSSLMODE=verify-full")
-        ccyo_out.print_text(f"export PGSSLROOTCERT={shlex.quote(target['sslrootcert'])}")
+        ccyo_out.print_text(
+            f"export PGSSLROOTCERT={shlex.quote(target['sslrootcert'])}"
+        )
     else:
         ccyo_out.print_text(
             "\n[bold cyan]━━━ Aurora Connect (explicit target) ━━━[/bold cyan]"

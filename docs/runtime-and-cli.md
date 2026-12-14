@@ -327,3 +327,38 @@ missing section fails explicitly.
 
 For the pinned operator image, native migration stages, progress, and preserved
 versus fresh upgrade flows, see [operator migrations](operator-migrations.md).
+
+### Provisioning a private writer
+
+The caller supplies the VPC, two or more private database subnets in
+different availability zones and the runner's security group. Creation adds
+one PostgreSQL ingress rule from that group on port 5432. It never discovers
+subnets or opens an address range. The runner template is in
+[qualification-runner.yaml](../tools/aurora/qualification-runner.yaml).
+
+Use a new target with a cluster identifier, explicit database, schema,
+region, AWS profile, TLS trust bundle and distinct password-mode users.
+Omit the endpoint and secret references until CloudFormation supplies them.
+
+```bash
+tapdb --config "$CONFIG" aurora create --region "$REGION" \
+  --stack-name "$STACK" --cloudformation-role-arn "$EXECUTION_ROLE" \
+  --vpc-id "$VPC" --subnet-id "$SUBNET_A" --subnet-id "$SUBNET_B" \
+  --runner-security-group-id "$RUNNER_GROUP" --instance-class "$CLASS" \
+  --engine-version 18.6 --cost-center "$COST_CENTER" --project "$PROJECT"
+```
+
+Foreground creation writes the writer endpoint and both secret references to
+the selected config. For background creation, put the exact stack name in
+the unbound config first. After CloudFormation succeeds, run
+`tapdb --config "$CONFIG" aurora bind-created --stack-id "$STACK_ARN"`.
+A failed creation retains resources for explicit disposition.
+
+The runner needs network access to the writer and permission to resolve the
+two named secrets. The provider profile needs `rds:DescribeDBClusters` on
+this cluster for protected recovery. Use `tapdb --config "$CONFIG" aurora version`
+on the runner before setup. It uses the authenticated operator connection
+and rejects a reader or a different build. Run runtime-principal bootstrap,
+schema apply, template seeding and the receipt-bound bind as described in
+[service readiness](service-readiness.md). Core templates use a global
+operator transaction. The immutable application tenant scope is unchanged.

@@ -28,7 +28,7 @@ def capture(monkeypatch):
     monkeypatch.setattr(
         inv, "catalog_tables", lambda *a: [{"kind": "r", "name": "history"}]
     )
-    monkeypatch.setattr(inv, "_metadata", lambda *a: deepcopy(table))
+    monkeypatch.setattr(inv, "_metadata", lambda *a, **kw: deepcopy(table))
 
     def run(values, limits, *, keyed=True, key_columns=("id",), **options):
         table["primary_key"] = list(key_columns) if keyed else []

@@ -77,7 +77,11 @@ def test_historical_capture_needs_no_tapdb_runtime_schema(historical):
     assert history["row_count"] == 2
     assert {"uid", "parent_uid", "created_at"} <= set(history["immutable_columns"])
     assert sorted(item["kind"] for item in history["constraints"]) == [
-        "f", "n", "n", "n", "p"
+        "f",
+        "n",
+        "n",
+        "n",
+        "p",
     ]
     assert history["dependencies"]
     reference = next(item for item in history["constraints"] if item["kind"] == "f")
@@ -110,11 +114,15 @@ def test_pg16_restore_preserves_column_nullability_and_real_constraints(historic
         table = before["tables"]["original_history"]
         original = current["tables"]["original_history"]
         assert table["columns"] == original["columns"]
-        assert [c for c in original["constraints"] if c["kind"] != "n"] == table["constraints"]
+        assert [c for c in original["constraints"] if c["kind"] != "n"] == table[
+            "constraints"
+        ]
         assert len(original["dependencies"]) - len(table["dependencies"]) == 3
         assert not verify_identity_inventory(current, before)["ok"]
         connection.execute(
-            text(f'ALTER TABLE "{target["schema_name"]}".original_history ALTER COLUMN created_at DROP NOT NULL')
+            text(
+                f'ALTER TABLE "{target["schema_name"]}".original_history ALTER COLUMN created_at DROP NOT NULL'
+            )
         )
         after = restored(connection)
         assert not verify_identity_inventory(before, after)["ok"]

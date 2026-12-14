@@ -697,9 +697,7 @@ def _metadata(
                 "JOIN pg_attribute a ON a.attrelid=c.confrelid AND a.attnum=k.num ORDER BY k.ord) AS referenced_columns "
                 "FROM pg_constraint c LEFT JOIN pg_class rc ON rc.oid=c.confrelid "
                 "LEFT JOIN pg_namespace rn ON rn.oid=rc.relnamespace "
-                "WHERE c.conrelid=:oid "
-                + constraint_filter
-                + "ORDER BY c.conname"
+                "WHERE c.conrelid=:oid " + constraint_filter + "ORDER BY c.conname"
             ),
             {"oid": oid},
         ).mappings()
@@ -754,7 +752,9 @@ def _metadata(
                 {"oid": oid},
             ).mappings()
         ],
-        "dependencies": catalog_dependencies(connection, oid, pg16_columns=pg16_columns),
+        "dependencies": catalog_dependencies(
+            connection, oid, pg16_columns=pg16_columns
+        ),
         "primary_key": primary_key,
         "immutable_columns": sorted(immutable),
     }
@@ -1158,6 +1158,13 @@ def _null_reference_changes(
     return contract["changes"]
 
 
+def _ordered_dependencies(table: Mapping[str, Any]) -> Mapping[str, Any]:
+    # pg_describe_object emits human-readable labels. For example, C and
+    # en_US sort "TOAST storage" and "sequence" differently. Compare the
+    # complete multiset without mutating the signed evidence or its row order.
+    return {**table, "dependencies": sorted(table["dependencies"], key=canonical_json)}
+
+
 def verify_identity_inventory(
     before: Mapping[str, Any],
     after: Mapping[str, Any],
@@ -1272,7 +1279,8 @@ def verify_identity_inventory(
         if name not in after["tables"]:
             violations.append(f"{name}:table_missing")
             continue
-        current = after["tables"][name]
+        original = _ordered_dependencies(original)
+        current = _ordered_dependencies(after["tables"][name])
         contract = declared.get(name, {})
         if mode is not None and name == "audit_log":
             if contract not in ({}, {"audit_contract": audit.TRANSFORMATION}):

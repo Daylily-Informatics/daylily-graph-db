@@ -400,3 +400,37 @@ These are source-contract inputs, not claims about deployed binaries:
 
 Each service must still capture its actual installed package, source commit,
 config, physical database, and registry evidence before conversion.
+
+## Rehearsing a logical transfer from 16.13
+
+Use separate, disposable databases with the same schema name. Run the
+[application cases](../tools/aurora/qualification.py) only on dedicated
+fixtures. They create attributed objects for a primary tenant and exactly
+one additional authorized tenant, and expect a third tenant to be denied.
+The fresh case delivers one outbox event to an in-process receiver. Never
+point it at a shared queue. Run these cases explicitly, outside normal CI.
+
+```bash
+"$CANDIDATE_PYTHON" "$CASES" --case fresh --config "$FRESH_CONFIG"
+"$RELEASE_15_0_2_PYTHON" "$CASES" --case source --config "$SOURCE_CONFIG" > "$SOURCE_RESULT"
+```
+
+Pause writes, capture the 15.0.2 source inventory and make a native full
+backup. Retain the original scope, including the absolute config identity
+and operator and runtime role names. Follow the isolated restore procedure
+above with an explicit control database on the destination writer. Keep
+a quarantined database closed and retain its journal. After a successful
+restore and receipt-bound principal bind, run the last case.
+
+```bash
+"$CANDIDATE_PYTHON" "$CASES" --case restored --config "$RESTORED_CONFIG" \
+  --source-result "$SOURCE_RESULT"
+```
+
+When the source is 16.13 and the destination is 18.6, recovery compares
+validated, enforced, local column NOT NULL declarations through the column's
+nullability. PostgreSQL 18 also represents them as constraint rows with
+automatic dependencies. A lost constraint still fails comparison. Dependency
+labels can sort differently under different database collations. The verifier
+compares the complete entries including multiplicities, independent of order,
+without changing either receipt.

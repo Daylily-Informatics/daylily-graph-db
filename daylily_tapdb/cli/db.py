@@ -2355,11 +2355,15 @@ def _tapdb_connection_for_env(
         schema_name=str(cfg["schema_name"]),
         # Core templates are global. The audit writer applies the operator's
         # transaction scope, even when the runtime login is tenant-bound.
-        tenant_id=None if global_template_seed else str(cfg.get("tenant_id") or "") or None,
+        tenant_id=None
+        if global_template_seed
+        else str(cfg.get("tenant_id") or "") or None,
         additional_tenant_ids=(
             () if global_template_seed else tuple(cfg.get("additional_tenant_ids", ()))
         ),
-        allow_global_rows=False if global_template_seed else bool(cfg.get("allow_global_claims")),
+        allow_global_rows=False
+        if global_template_seed
+        else bool(cfg.get("allow_global_claims")),
         config_identity=str(cfg["config_path"]),
         echo_sql=False,
         connection_role=connection_role,

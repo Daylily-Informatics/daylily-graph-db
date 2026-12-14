@@ -134,17 +134,28 @@ def test_aurora_help(app=None):
 
 def _create_args() -> list[str]:
     return [
-        "aurora", "create",
-        "--region", "us-east-1",
-        "--stack-name", "tapdb-dev",
-        "--cloudformation-role-arn", "arn:aws:iam::123456789012:role/dayhoff-cfn",
-        "--vpc-id", "vpc-abc",
-        "--subnet-id", "subnet-abc",
-        "--subnet-id", "subnet-def",
-        "--runner-security-group-id", "sg-abc",
-        "--instance-class", "db.r6g.large",
-        "--project", "tapdb-dev",
-        "--cost-center", "testing",
+        "aurora",
+        "create",
+        "--region",
+        "us-east-1",
+        "--stack-name",
+        "tapdb-dev",
+        "--cloudformation-role-arn",
+        "arn:aws:iam::123456789012:role/dayhoff-cfn",
+        "--vpc-id",
+        "vpc-abc",
+        "--subnet-id",
+        "subnet-abc",
+        "--subnet-id",
+        "subnet-def",
+        "--runner-security-group-id",
+        "sg-abc",
+        "--instance-class",
+        "db.r6g.large",
+        "--project",
+        "tapdb-dev",
+        "--cost-center",
+        "testing",
     ]
 
 
@@ -161,7 +172,9 @@ def test_create_success(mock_mgr_cls, tmp_path):
     config = mock_mgr.create_stack.call_args.args[0]
     assert config.cluster_identifier == "dev"
     assert config.stack_name == "tapdb-dev"
-    assert config.cloudformation_role_arn == "arn:aws:iam::123456789012:role/dayhoff-cfn"
+    assert (
+        config.cloudformation_role_arn == "arn:aws:iam::123456789012:role/dayhoff-cfn"
+    )
     assert config.engine_version == "18.6"
     assert config.vpc_id == "vpc-abc"
     assert config.subnet_ids == ("subnet-abc", "subnet-def")
@@ -171,18 +184,22 @@ def test_create_success(mock_mgr_cls, tmp_path):
     assert config.runtime_user == "tapdb_runtime"
 
 
-@pytest.mark.parametrize("option", ["--vpc-id", "--subnet-id", "--runner-security-group-id"])
+@pytest.mark.parametrize(
+    "option", ["--vpc-id", "--subnet-id", "--runner-security-group-id"]
+)
 @patch("daylily_tapdb.aurora.stack_manager.AuroraStackManager")
 def test_explicit_network_is_required(mock_mgr_cls, tmp_path, option):
     args = _create_args()
     i = args.index(option)
-    del args[i:i + 2]
+    del args[i : i + 2]
     result = runner.invoke(build_app(), _namespaced(tmp_path, args))
     assert result.exit_code != 0
     mock_mgr_cls.assert_not_called()
 
 
-@pytest.mark.parametrize("option", [["--publicly-accessible"], ["--cidr", "10.0.0.0/8"]])
+@pytest.mark.parametrize(
+    "option", [["--publicly-accessible"], ["--cidr", "10.0.0.0/8"]]
+)
 @patch("daylily_tapdb.aurora.stack_manager.AuroraStackManager")
 def test_no_public_or_cidr_switch(mock_mgr_cls, tmp_path, option):
     result = runner.invoke(build_app(), _namespaced(tmp_path, _create_args() + option))
@@ -249,7 +266,8 @@ def test_list_json(mock_mgr_cls):
     mock_mgr_cls.return_value = mock_mgr
 
     result = runner.invoke(
-        build_app(), ["aurora", "list", "--region", "us-east-1", "--aws-profile", "test", "--json"]
+        build_app(),
+        ["aurora", "list", "--region", "us-east-1", "--aws-profile", "test", "--json"],
     )
 
     assert result.exit_code == 0
@@ -303,9 +321,7 @@ def test_background_returns_immediately(mock_mgr_cls, tmp_path):
 
     result = runner.invoke(
         build_app(),
-        _namespaced(
-            tmp_path, [*_create_args(), "--background"]
-        ),
+        _namespaced(tmp_path, [*_create_args(), "--background"]),
     )
 
     assert result.exit_code == 0, result.output
@@ -323,11 +339,15 @@ def test_aurora_version_requires_writer(tmp_path, reader):
     with (
         patch("daylily_tapdb.cli.db_config.get_db_config", return_value=cfg),
         patch("daylily_tapdb.runtime_principal.operator_connection") as connect,
-        patch("daylily_tapdb.sequence_fence.require_aurora_version", return_value="18.6.2") as version,
+        patch(
+            "daylily_tapdb.sequence_fence.require_aurora_version", return_value="18.6.2"
+        ) as version,
     ):
         connection = connect.return_value.__enter__.return_value
         connection.execute.return_value.scalar_one.return_value = reader
-        result = runner.invoke(build_app(), _namespaced(tmp_path, ["aurora", "version"]))
+        result = runner.invoke(
+            build_app(), _namespaced(tmp_path, ["aurora", "version"])
+        )
         connect.assert_called_once_with(cfg, read_only=True)
         if reader:
             assert result.exit_code != 0

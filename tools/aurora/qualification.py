@@ -57,9 +57,13 @@ def exercise_runtime(conn, factory, primary, other, case, source):
         raise AssertionError("an unbound tenant was writable")
 
     with conn.session_scope(commit=True) as session:
-        if session.scalar(select(func.has_database_privilege(func.current_database(), "CREATE"))):
+        if session.scalar(
+            select(func.has_database_privilege(func.current_database(), "CREATE"))
+        ):
             raise AssertionError("runtime can create database objects")
-        if session.scalar(select(func.has_database_privilege(func.current_database(), "TEMP"))):
+        if session.scalar(
+            select(func.has_database_privilege(func.current_database(), "TEMP"))
+        ):
             raise AssertionError("runtime can create temporary tables")
         if case == "restored":
             for tenant, key in ((primary, "parent"), (other, "child")):
@@ -91,16 +95,28 @@ def exercise_runtime(conn, factory, primary, other, case, source):
         )
         session.add(edge)
         session.flush()
-        ids = dict(parent=parent.euid, child=child.euid, deleted=deleted.euid, lineage=edge.euid)
+        ids = dict(
+            parent=parent.euid,
+            child=child.euid,
+            deleted=deleted.euid,
+            lineage=edge.euid,
+        )
         if not all(ids.values()) or len(set(ids.values())) != len(ids):
             raise AssertionError("missing or duplicate native identifiers")
         update_object(
-            session, ObjectSelector(euid=parent.euid), {"name": "edited synthetic parent"},
-            actor=ACTOR, dry_run=False, expected_revision=parent.record_revision,
+            session,
+            ObjectSelector(euid=parent.euid),
+            {"name": "edited synthetic parent"},
+            actor=ACTOR,
+            dry_run=False,
+            expected_revision=parent.record_revision,
         )
         soft_delete_object(
-            session, ObjectSelector(euid=deleted.euid), actor=ACTOR,
-            dry_run=False, expected_revision=deleted.record_revision,
+            session,
+            ObjectSelector(euid=deleted.euid),
+            actor=ACTOR,
+            dry_run=False,
+            expected_revision=deleted.record_revision,
         )
         changes = query_audit_trail(session, euid=parent.euid, actor_subject=ACTOR)
         if not any(row.operation_type == "UPDATE" for row in changes):
@@ -109,8 +125,13 @@ def exercise_runtime(conn, factory, primary, other, case, source):
             return ids
         key = str(uuid4())
         message = enqueue_event(
-            session, primary, "qualification.created", parent.euid,
-            {"case": case}, "qualification-local", key,
+            session,
+            primary,
+            "qualification.created",
+            parent.euid,
+            {"case": case},
+            "qualification-local",
+            key,
         )
 
     sessions = sessionmaker(bind=conn.engine)
@@ -127,8 +148,13 @@ def exercise_runtime(conn, factory, primary, other, case, source):
         received.append(item.message.machine_uuid)
         return DeliveryResult.processed(uuid4())
 
-    dispatch_batch(sessions, deliver, batch_size=1, domain_code=conn.domain_code,
-                   issuer_app_code=conn.owner_repo_name)
+    dispatch_batch(
+        sessions,
+        deliver,
+        batch_size=1,
+        domain_code=conn.domain_code,
+        issuer_app_code=conn.owner_repo_name,
+    )
     with conn.session_scope() as session:
         state = session.scalars(select(outbox_event).filter_by(dedupe_key=key)).one()
         if received != [message] or state.status != "processed":
@@ -139,17 +165,23 @@ def exercise_runtime(conn, factory, primary, other, case, source):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", required=True, type=Path)
-    parser.add_argument("--case", required=True, choices=("fresh", "source", "restored"))
+    parser.add_argument(
+        "--case", required=True, choices=("fresh", "source", "restored")
+    )
     parser.add_argument("--source-result", type=Path)
     args = parser.parse_args()
     if (args.case == "restored") != bool(args.source_result):
-        parser.error("--source-result applies only to the restored case and is required there")
+        parser.error(
+            "--source-result applies only to the restored case and is required there"
+        )
     set_cli_context(config_path=args.config)
     cfg = get_db_config()
     source = json.loads(args.source_result.read_text()) if args.source_result else None
     primary = UUID(cfg["tenant_id"])
     (other,) = (UUID(value) for value in cfg["additional_tenant_ids"])
-    actor = Attribution("service", "daylily-tapdb", ACTOR, ACTOR, str(uuid4()), args.case)
+    actor = Attribution(
+        "service", "daylily-tapdb", ACTOR, ACTOR, str(uuid4()), args.case
+    )
     factory = InstanceFactory(TemplateManager(), domain_code=cfg["domain_code"])
     with _tapdb_connection_for_env(
         Environment.target, app_username=ACTOR, attribution=actor
