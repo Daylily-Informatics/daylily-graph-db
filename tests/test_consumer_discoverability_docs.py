@@ -59,6 +59,7 @@ def test_consumer_guide_has_the_complete_discovery_contract() -> None:
 
 def test_consumer_examples_use_only_persisted_euid_placeholders() -> None:
     text = _text()
+    assert "external_euid_spec_version=<declared-spec-version>" in text
     assert "<persisted-euid>" in text
     assert "Never replace" in text
     assert "/Users/" not in text
@@ -81,3 +82,19 @@ def test_readme_and_docs_index_link_the_guide() -> None:
     assert "external-references-and-federation.md" in (
         ROOT / "docs" / "README.md"
     ).read_text(encoding="utf-8")
+
+
+def test_reverse_lookup_docs_carry_the_owning_specification():
+    for relative in (
+        "README.md",
+        "docs/dag_spec.md",
+        "docs/consumer-discoverability-guide.md",
+        "docs/external-references-and-federation.md",
+    ):
+        guide = (ROOT / relative).read_text(encoding="utf-8")
+        for field in (
+            "external_service_id",
+            "external_object_euid",
+            "external_euid_spec_version",
+        ):
+            assert field in guide, (relative, field)

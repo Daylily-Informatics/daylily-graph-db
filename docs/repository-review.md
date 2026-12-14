@@ -1,5 +1,7 @@
 # TapDB 10.0 Repository Reconciliation
 
+> Historical record of TapDB 10.0. Use the [current documentation](README.md) and [TapDB 15 upgrade guide](upgrading-to-15.md) for new work.
+
 This is a current-code reconciliation for the TapDB 10.0 release line. It
 records what was reviewed, the contracts the repository now exposes, the
 deliberate hard cuts, and the work that remains outside TapDB. It is not a

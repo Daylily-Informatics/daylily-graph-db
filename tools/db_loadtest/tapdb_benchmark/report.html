@@ -1,0 +1,116 @@
+<!DOCTYPE html><html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{TITLE}}</title>
+<style>
+:root{font:16px/1.55 system-ui,sans-serif;--ink:#143344;--brand:#07695f;--bg:#eff5f4;--edge:#d8e3e1}
+*{box-sizing:border-box}body{margin:0;color:var(--ink);background:var(--bg)}
+main,header>div{max-width:1500px;margin:auto;padding:clamp(18px,4.2vw,62px)}
+header{background:#103342;color:white;border-bottom:6px solid #32b39c}
+small{letter-spacing:.13em;font-weight:650;color:#9ee5d9}h1,h2{letter-spacing:-.038em;line-height:1.14}
+h1{font-size:clamp(36px,4.2vw,62px);margin:.38em 0}h2{margin:1.65em 0 .6em;font-size:27px}
+p{max-width:84ch}nav{display:flex;gap:1.2em;flex-wrap:wrap}nav a{color:#adf4e6;font-size:15px}
+section{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));border-radius:10px;overflow:hidden;gap:1px;background:#c9dcda}
+section div{background:white;padding:17px 24px}section b{font-size:32px;color:var(--brand);display:block}
+.scroll{overflow:auto;max-height:76vh;background:white;border:1px solid var(--edge);border-radius:9px;box-shadow:0 6px 20px #09292605}
+table{border-collapse:separate;border-spacing:0;min-width:100%;font-size:14px;font-variant-numeric:tabular-nums}
+th,td{text-align:left;padding:10px 13px;border-bottom:1px solid var(--edge);overflow-wrap:anywhere}
+th{position:sticky;top:0;background:#dfeae9;color:#264956;white-space:nowrap;z-index:2}
+td:first-child,td:nth-child(2){font-weight:600;min-width:110px}
+.stages td{white-space:nowrap;text-align:right}.stages td:nth-child(-n+3){text-align:left}
+.details td:last-child{line-height:1.9;font-size:13px;min-width:360px}
+.details td:last-child b{color:#40616d;font-weight:500}
+tr:hover td{background:#eef9f6}
+.trace{display:block;padding:0 3px 6px;min-width:76px;position:relative}
+.trace i{display:block;position:absolute;bottom:0;left:0;background:#118675;height:4px;border-radius:2px}
+td:nth-child(10) .trace i{background:#ce702c}.note,footer{font-size:14px;color:#536b74}
+details{background:white;margin:1.2rem 0;padding:14px;border-radius:10px;border:1px solid var(--edge)}
+summary{cursor:pointer;font-weight:650;color:var(--brand)}details[open] summary{margin-bottom:1rem}
+.filter{display:flex;gap:15px;align-items:end;flex-wrap:wrap;padding:12px 0}
+label{font-size:13px;font-weight:600}select{display:block;font:15px system-ui;min-width:145px;max-width:85vw;padding:8px;border-radius:5px;border:1px solid #c0cecd;background:white;color:var(--ink)}
+output{margin-left:auto;font-size:14px}footer{margin-top:2rem}
+@media(max-width:600px){section div{padding:10px;font-size:12px}section b{font-size:23px}main{padding:14px}}
+@media print{header{color:var(--ink);background:white}nav,.filter{display:none}.scroll{overflow:visible;max-height:none}th{position:static}table{font-size:9px}.stages :is(td,th):nth-child(n+12){display:none}td,th{padding:3px}tr{break-inside:avoid}}
+.figures:not([hidden]){display:grid;grid-template-columns:repeat(auto-fit,minmax(245px,1fr));gap:12px;margin:12px 0}
+.figures>div{background:white;border-radius:10px;padding:16px;border:1px solid var(--edge)}
+.figures b{display:block;font-size:14px}.figures svg{width:100%;display:block;margin-top:6px}.figures>div>div{color:#60737d;font-size:14px}
+</style></head><body>
+<header><div><small>TAPDB &nbsp; / &nbsp; STANDALONE BENCHMARK</small>
+<h1>{{TITLE}}</h1><nav>{{LINKS}}</nav></div></header>
+<main><section><div><b>{{RUNS}}</b>Result sets</div><div><b>{{STAGES}}</b>Measured intervals</div><div><b>{{REVS}}</b>Source revisions</div></section>
+{{BODY}}
+<footer>Rates are operations per second. Nearest-rank p50, p95 and p99 use the intended arrival cohort. Counts exclude warm-up except in the minute windows. Error counts are per start. Compare measured results only within the stated conditions.</footer>
+</main>
+<script>
+const table=document.querySelector(".stages");
+if(table){
+ const rows=[...table.tBodies[0].rows];
+ const picks=["label","work","mode"].map(id=>document.getElementById(id));
+ const value=(row,i)=>row.cells[i].textContent;
+ for(let i=0;i<picks.length;i++){
+  const options=[...new Set(rows.map(row=>value(row,i)))].sort();
+  picks[i].add(new Option("All",""));
+  for(const k of options)picks[i].add(new Option(k,k));
+  picks[i].addEventListener("change",update)
+ }
+ const el=id=>document.getElementById(id);
+ const num=(r,c)=>{let v=value(r,c);return v==="—"?null:Number(v.replaceAll(",",""))};
+ const minutes=[...document.querySelectorAll(".minutes tbody tr")];
+ el("timeunit").hidden=!minutes.length;
+ el("detail").addEventListener("change",update);
+ function draw(target,series,col,color,byMinute=false){
+    const points=series.map((r,i)=>[i,num(r,col)]).filter(p=>p[1]!=null);
+    const node=el(target);
+    if(!points.length){node.textContent="No measurements";return;}
+    const max=Math.max(...points.map(p=>p[1]),0);
+    const x=i=>48+264*(series.length===1 ? .5 :i/(series.length-1));
+    const y=v=>109-86*v/(max||1);
+    const labels=[0,Math.floor((series.length-1)/2),series.length-1];
+    const title=byMinute?"Window from start":series.length===1?"one interval":value(series[0],2)==="closed"?"Active clients":"Phase";
+    const compact=v=>Intl.NumberFormat("en",{notation:"compact",maximumSignificantDigits:3}).format(v);
+    const horizontal=series.map((r,i)=>byMinute?i+1:value(r,2)==="closed"?num(r,4):num(r,19));
+    let svg='<svg viewBox="0 0 345 158" aria-hidden="true"><path d="M48 23H312M48 66H312M48 109H312" stroke="#d3dfdb" fill="none"/>';
+    svg+='<g fill="#425f65" font-size="11" text-anchor="end"><text x="41" y="27">'+compact(max)+'</text><text x="41" y="113">0</text></g>';
+    svg+='<g fill="#425f65" font-size="11" text-anchor="middle">';
+    for(const i of new Set(labels))svg+='<text x="'+x(i)+'" y="126">'+horizontal[i]+'</text>';
+    svg+='<text x="180" y="148">'+title+'</text></g>';
+    svg+='<polyline fill="none" stroke="'+color+'" stroke-width="2.5" points="'+points.map(([i,n])=>x(i)+','+y(n)).join(' ')+'"/>';
+    for(const [i,n] of points)svg+='<circle cx="'+x(i)+'" cy="'+y(n)+'" r="4" fill="'+color+'"><title>'+title+' '+horizontal[i]+' · '+n+'</title></circle>';
+    node.innerHTML=svg+'</svg>';
+ }
+ function plot(visible){
+    const primary=visible.find(r=>value(r,2)!=="probe");
+    el("figures").hidden=!primary;
+    if(!primary){el("chart-note").textContent="";return;}
+    const series=visible.filter(r=>[0,1,2,3,5,6,18,20].every(i=>value(r,i)===value(primary,i)) &&
+      (value(r,2)==="closed" || value(r,21)===value(primary,21)));
+    if(el("detail").value==="minutes"){
+      const bins=minutes.filter(r=>value(r,10)===value(primary,20) && value(r,11)===value(primary,21));
+      draw("throughput",bins,6,"#087469",true);
+      draw("latency",bins,8,"#c35c23",true);
+      draw("backlog",bins,7,"#61508e",true);
+      el("chart-note").textContent=[0,1,2].map(i=>value(primary,i)).join(" · ")+" · "+value(primary,4)+" clients · pool "+value(primary,5)+" · "+bins.length+" minute windows including warm-up, from the first visible timed stage.";
+      return;
+    }
+    draw("throughput",series,8,"#087469");
+    draw("latency",series,9,"#c35c23");
+    draw("backlog",series,14,"#61508e");
+    el("chart-note").textContent="First visible series · "+[0,1,2].map(i=>value(primary,i)).join(" · ")+" · "+value(primary,3)+" objects · pool "+value(primary,5)+" · "+value(primary,6)+" s windows. Points are in run order. Choose a different experiment above to change the series.";
+ }
+ function update(){
+  const visible=[];
+  for(const row of rows){
+   row.hidden=picks.some((p,i)=>p.value!==""&&p.value!==value(row,i));
+   if(!row.hidden)visible.push(row);
+  }
+  plot(visible);
+  for(const col of [8,9]){
+    const series=visible.map(r=>r.cells[col].querySelector(".trace")).filter(Boolean);
+    const metric=s=>Number(s.dataset.value.replaceAll(",",""));
+    const max=series.reduce((m,s)=>Math.max(m,metric(s)),0);
+    for(const s of series)s.firstElementChild.style.width=(max?metric(s)/max*100:0)+"%";
+  }
+  document.getElementById("visible").textContent=visible.length+" of "+rows.length+" intervals"
+ }
+ update()
+}
+</script></body></html>

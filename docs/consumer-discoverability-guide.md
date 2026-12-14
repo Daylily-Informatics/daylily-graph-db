@@ -86,20 +86,22 @@ EUID. It is normal evidence, not permission to try an alias or older endpoint.
 Ordinary search accepts exact record filters and bounded free text. External
 search adds one of two mutually exclusive groups:
 
-- `external_service_id` and `external_object_euid`; or
+- `external_service_id`, `external_object_euid` and `external_euid_spec_version` for a TapDB target, or
 - `external_namespace`, `external_kind`, and `external_value`.
 
 `external_relationship_type` may narrow either group. External filters require
 `record_type=instance`. Incomplete groups, mixed groups, and other record types
 return `422`.
 
-Example:
+Use the persisted key and the owning service’s declaration together. Replace
+the host, service, token, version and key before running this request.
 
 ~~~bash
 curl -fsS -G "https://service.example/api/dag/v2/search" \
   -H "Authorization: Bearer <service-token>" \
   --data-urlencode "record_type=instance" \
   --data-urlencode "external_service_id=atlas" \
+  --data-urlencode "external_euid_spec_version=<declared-spec-version>" \
   --data-urlencode "external_object_euid=<persisted-euid>" \
   --data-urlencode "limit=100"
 ~~~

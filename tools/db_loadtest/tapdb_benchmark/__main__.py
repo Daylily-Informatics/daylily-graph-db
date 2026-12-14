@@ -1,0 +1,250 @@
+"""Command-line interface. Public results contain only selected, aggregate fields."""
+
+from argparse import ArgumentParser, ArgumentTypeError
+from datetime import datetime, UTC
+from importlib.metadata import version
+from pathlib import Path
+from time import perf_counter
+from uuid import uuid4
+import json
+import math
+import os
+import platform
+import re
+import sys
+
+from . import __version__
+
+
+def absolute(value):
+    p = Path(value)
+    if not p.is_absolute():
+        raise ArgumentTypeError("Supply an absolute path")
+    return p
+
+
+def positive(value):
+    n = int(value)
+    if n < 1:
+        raise ArgumentTypeError("Use a positive integer")
+    return n
+
+
+def interval(value):
+    seconds = float(value)
+    if seconds <= 0 or not math.isfinite(seconds):
+        raise ArgumentTypeError("Expected a finite positive number")
+    return seconds
+
+
+def warmup(value):
+    seconds = float(value)
+    if seconds < 0 or not math.isfinite(seconds):
+        raise ArgumentTypeError("Expected a nonnegative warm-up interval")
+    return seconds
+
+
+def public_name(value):
+    if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._-]*", value):
+        raise ArgumentTypeError(
+            "Use a public label of letters, digits, dots, hyphens or underscores"
+        )
+    return value
+
+
+def main():
+    if sys.argv[1:2] == ["report"]:
+        from .report import report_cli
+
+        return report_cli(sys.argv[2:])
+    if sys.argv[1:2] == ["templates"]:
+        from .dataset import templates
+
+        parser = ArgumentParser(prog="python -m tapdb_benchmark templates")
+        parser.add_argument(
+            "--path", required=True, type=absolute, help="New study pack directory"
+        )
+        parser.add_argument(
+            "--prefix", required=True, help="Explicit assigned template prefix"
+        )
+        opts = parser.parse_args(sys.argv[2:])
+        templates(opts.path, opts.prefix)
+        return 0
+
+    from . import auxiliary, dataset, reads, runner, writes
+    from .runtime import Runtime
+
+    parser = ArgumentParser(
+        description="Benchmark a dedicated TapDB target with explicit configuration.",
+        epilog="Standalone actions: python -m tapdb_benchmark templates --help or python -m tapdb_benchmark report --help",
+    )
+    parser.add_argument(
+        "--config", required=True, type=absolute, help="Native private TapDB v4 config"
+    )
+    parser.add_argument(
+        "--state",
+        required=True,
+        type=absolute,
+        help="Private dataset, event streams and receipts",
+    )
+    parser.add_argument(
+        "--out",
+        required=True,
+        type=absolute,
+        help="Separate aggregate result directory",
+    )
+    parser.add_argument(
+        "--label",
+        required=True,
+        type=public_name,
+        help="Public experiment label, no identifiers",
+    )
+    parser.add_argument(
+        "--revision",
+        required=True,
+        type=public_name,
+        help="Tested source SHA or released tag",
+    )
+    parser.add_argument(
+        "--schema-revision",
+        type=public_name,
+        help="Public source SHA or tag used to provision the schema, if known",
+    )
+    parser.add_argument(
+        "--pool",
+        required=True,
+        type=positive,
+        help="Maximum worker pool, zero overflow",
+    )
+    subs = parser.add_subparsers(required=True, dest="command")
+    seed = subs.add_parser(
+        "populate", help="Write native objects, links and a history boundary"
+    )
+    seed.add_argument("--shape", choices=("tiered", "recovery"), required=True)
+    seed.add_argument("--size", type=positive, required=True)
+    for mode, detail in (
+        ("probe", "Sequential samples"),
+        ("closed", "Fixed active client counts"),
+        ("open", "Scheduled arrivals with a separate clock"),
+        ("curve", "Closed sweep then arrivals at fractions of observed peak"),
+    ):
+        cmd = subs.add_parser(mode, help=detail)
+        cmd.add_argument("--size", type=positive, required=True)
+        cmd.add_argument(
+            "--work",
+            required=True,
+            nargs="+",
+            help="Workload names listed in README.md",
+        )
+        cmd.add_argument(
+            "--offset", type=int, default=765, help="First key index before striding"
+        )
+        cmd.add_argument("--telemetry", choices=("client", "postgres"), required=True)
+        if mode == "probe":
+            cmd.add_argument("--repeat", type=positive, required=True)
+        else:
+            cmd.add_argument("--warm", required=True, type=warmup)
+            cmd.add_argument("--seconds", required=True, type=interval)
+        if mode in ("closed", "curve"):
+            cmd.add_argument("--clients", type=positive, nargs="+", required=True)
+        if mode in ("open", "curve"):
+            cmd.add_argument("--workers", type=positive, required=True)
+            cmd.add_argument(
+                "--rates",
+                type=interval,
+                nargs="+",
+                required=True,
+                help="Multipliers of matched peak Q",
+            )
+        if mode == "open":
+            cmd.add_argument(
+                "--q",
+                type=interval,
+                required=True,
+                help="Measured useful operations per second",
+            )
+        cmd.set_defaults(func=runner.run)
+    auxiliary.add_commands(subs)
+    reads.add_commands(subs)
+    writes.add_commands(subs)
+    args = parser.parse_args()
+    rt = Runtime(args.config, args.state)
+    out = args.out.resolve()
+    if (
+        rt.state.is_relative_to(out)
+        or out.is_relative_to(rt.state)
+        or args.config.resolve().is_relative_to(out)
+    ):
+        parser.error(
+            "Use a separate aggregate directory outside the private state and config"
+        )
+    out.mkdir(parents=True, exist_ok=True)
+    args.run = uuid4().hex
+    header = dict(
+        format="tapdb-benchmark/1",
+        tool_version=__version__,
+        run=args.run,
+        started_utc=datetime.now(UTC).isoformat(),
+        label=args.label,
+        revision=args.revision,
+        command=args.command,
+        pool=args.pool,
+        backend=rt.engine_type,
+        schema_revision=args.schema_revision,
+        issuance_version=rt.issuance_version,
+        pool_overflow=0,
+        parameters={
+            k: v
+            for k, v in vars(args).items()
+            if k
+            in {
+                "size",
+                "shape",
+                "work",
+                "offset",
+                "telemetry",
+                "warm",
+                "seconds",
+                "repeat",
+                "clients",
+                "workers",
+                "rates",
+                "q",
+                "fanouts",
+                "messages",
+                "batch_size",
+                "payload_bytes",
+                "phase",
+                "batches",
+                "shared_offset",
+            }
+            and isinstance(v, (int, float, str, list))
+        },
+        platform=platform.system(),
+        architecture=platform.machine(),
+        logical_cpus=os.cpu_count(),
+        python=platform.python_version(),
+        versions={
+            k: version(k)
+            for k in ("daylily-tapdb", "meridian-euid", "SQLAlchemy", "psycopg2-binary")
+        },
+    )
+    start = perf_counter()
+    if args.command == "populate":
+        records, _ = dataset.populate(rt, args.size, args.shape, pool=args.pool)
+        result = dict(
+            objects=len(records), links=2 * len(records), shape=args.shape, exit_code=0
+        )
+    else:
+        result = args.func(rt, args)
+    header.update(elapsed_s=round(perf_counter() - start, 5), result=result)
+    filename = out / f"{args.label}-{args.run}.json"
+    with filename.open("x", encoding="utf-8") as target:
+        json.dump(header, target, indent=2, allow_nan=False)
+        target.write("\n")
+    print(f"Aggregate result {filename}", flush=True)
+    return result["exit_code"]
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

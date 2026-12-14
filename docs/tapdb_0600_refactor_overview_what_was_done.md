@@ -1,5 +1,7 @@
 # TapDB 6.0.x Refactor Overview: What Was Done
 
+> Historical record of TapDB 6.0. Use the [current documentation](README.md) and [TapDB 15 upgrade guide](upgrading-to-15.md) for new work.
+
 ## Purpose
 
 This document is a handoff summary for downstream orchestration and deployment work.

@@ -14,8 +14,10 @@ from sqlalchemy.orm import Session
 from daylily_tapdb import runtime_principal as rp
 from daylily_tapdb.external_references import (
     ExternalLinkSpec,
+    ExternalReferenceContractError,
     ExternalReferenceService,
     TapDBObjectTarget,
+    _target_from_reference,
 )
 from daylily_tapdb.factory import InstanceFactory
 from daylily_tapdb.issuance import install_engine_profile, profile_from_config
@@ -34,6 +36,65 @@ UNAVAILABLE = (
     "Template unavailable for generic_instance allocation in the current domain "
     "and issuer scope"
 )
+
+
+def test_historical_issuer_round_trips_a_persisted_base23_target(
+    principal_database, governed_tenant
+):
+    """The remote key has a declaration independent of its local reference."""
+    remote, _, templates = governed_tenant
+    local = principal_database
+    resource = files("daylily_tapdb").joinpath(
+        "core_config", "system", "external_reference_base23.json"
+    )
+    (definition,) = json.loads(resource.read_text())["templates"]
+    with rp.operator_connection(local) as db, Session(db) as session:
+        apply_transaction_context(
+            session,
+            replace(_context(local), allow_global_rows=True),
+            assert_runtime_role=False,
+        )
+        db.exec_driver_sql("CREATE SEQUENCE xrf_instance_seq")
+        db.execute(insert(generic_template.__table__).values(**definition))
+        source = InstanceFactory(
+            TemplateManager(), domain_code=local["domain_code"]
+        ).create_instance(
+            session,
+            "set/scope-0/generic/1.0/",
+            "Historical source",
+            tenant_id=UUID(local["tenant_id"]),
+            create_children=False,
+        )
+        target = TapDBObjectTarget(
+            remote["owner_repo_name"],
+            templates["3.0"].euid,
+            target_euid_spec_version="2.0.0",
+            target_object_kind="template",
+        )
+        outcome = ExternalReferenceService(session).attach(
+            source,
+            ExternalLinkSpec(
+                target=target,
+                relationship_type="references",
+                assertion_authority="tests.issuer",
+                asserted_at=datetime.now(UTC),
+                assertion_provenance="Cross-version template reference",
+            ),
+            expected_source_revision=source.record_revision,
+        )
+        reference = outcome.reference
+        session.refresh(reference)
+        assert reference.version == "3.0"
+        assert reference.euid_spec_version in (None, "1.0.1")
+        assert _target_from_reference(reference) == target
+        # Simulate bad input to the reader without writing a damaged row.
+        with session.no_autoflush:
+            props = dict(reference.json_addl["properties"])
+            props["target_euid_spec_version"] = "1.0.1"
+            reference.json_addl = {"properties": props}
+            with pytest.raises(ExternalReferenceContractError, match="VERSION"):
+                _target_from_reference(reference)
+            session.expire(reference, ["json_addl"])
 
 
 def _allocation_failure(db, template_uid):

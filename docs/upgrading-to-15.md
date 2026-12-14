@@ -241,10 +241,10 @@ same target.
 Host applications keep their own sign-in flow. Provide an active host
 identity with access to the configured tenant. Map the verified principal
 to `actor_issuer` and `actor_subject` in the [host bridge](integration-and-embedding.md).
-The private Login broker and its GUI share release 4.5.18 and the CLI Core
-and Cognito pins above. A host using that broker owns handoff consumption,
-application grants and its own session. The broker installs separately.
-Validate live sign-in and logout when that service is deployed.
+The host verifies its own sessions and owns application grants, sign-in
+and logout. Test those flows in the host application. TapDB accepts the
+verified host identity through the bridge. No shared login broker, private
+repository or deployment of another product is required.
 
 Database metrics use the explicit engine configuration even when the caller
 has no CLI context. Each target has its own queue, dropped count and rotating

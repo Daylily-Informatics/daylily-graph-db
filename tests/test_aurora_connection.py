@@ -676,10 +676,14 @@ def test_ensure_boto3_missing_gives_clear_error(monkeypatch):
         _ensure_boto3()
 
 
-def test_build_connection_url_no_auth_raises(_ca_bundle):
+@pytest.mark.parametrize(
+    ("defer_credentials", "reason"),
+    [(False, "requires iam_auth"), (True, "explicit authentication mode")],
+)
+def test_build_connection_url_no_auth_raises(_ca_bundle, defer_credentials, reason):
     from daylily_tapdb.aurora.connection import AuroraConnectionBuilder
 
-    with pytest.raises(ValueError, match="requires iam_auth"):
+    with pytest.raises(ValueError, match=reason):
         AuroraConnectionBuilder.build_connection_url(
             host="mydb.cluster-xyz.us-east-1.rds.amazonaws.com",
             port=5432,
@@ -687,6 +691,7 @@ def test_build_connection_url_no_auth_raises(_ca_bundle):
             user="tapdb_admin",
             region="us-east-1",
             iam_auth=False,
+            defer_credentials=defer_credentials,
         )
 
 

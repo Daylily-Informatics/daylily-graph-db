@@ -19,10 +19,33 @@
   <a href="docs/backup-and-recovery.md">Recover</a>
 </p>
 
-## TapDB 15.0.0
+## Build a traceable record
 
-Read [Upgrading to TapDB 15](docs/upgrading-to-15.md) before changing a dependency.
-This breaking release separates Meridian issuance policy from database ownership
+A webhook can be delivered twice. Use an identity claim to keep one stored
+event, attach its source through typed lineage, and put delivery work in
+the same transaction. An operator can then trace the event back to the
+actor, scope and revision that created it.
+
+| When you need to… | Use | Start with |
+| --- | --- | --- |
+| Import a record idempotently by business key | An explicit global or tenant identity claim | [Python API](#python-api) |
+| Trace where an object came from | Directed lineage, revisions and audit evidence | [Object model](#object-model) |
+| Connect records owned by different services | A typed external reference and a lineage edge | [External references](#canonical-external-references) |
+| Explore a bounded graph | Authenticated search, exact lookup and traversal | [DAG v2](#discoverable-dag-v2) |
+| Add an operator console | Native sign-in or a verified host session | [Embedding](#web-and-gui-embedding) |
+| Prepare a database change | Explicit operator credentials, receipts and rehearsed recovery | [Operations](docs/operator-migrations.md) |
+
+**First visit** · [Install](#install) → [Run the example](#quick-start) → [Design a template](docs/template-authoring.md)  
+**Existing service** · [Breaking changes](docs/tapdb-15-release-notes.md) → [Migration](docs/upgrading-to-15.md) → [Service acceptance](docs/service-readiness.md)
+
+## TapDB 15.0.1
+
+This patch adds runnable examples, regression coverage and a separately
+invoked [benchmark kit](tools/db_loadtest/README.md). It requires no schema
+or issuer change from 15.0.0. See the [patch notes](docs/tapdb-15.0.1-release-notes.md).
+
+Moving from 14.x? Read [Upgrading to TapDB 15](docs/upgrading-to-15.md).
+Version 15 separates Meridian issuance policy from database ownership
 and tenant access. Read exact stored keys under their original declarations.
 TapDB pins `meridian-euid==2.0.2` with wire specification `2.0.0`.
 Existing allocation profiles remain explicit. Installing the package never
@@ -35,7 +58,9 @@ pins `daylily-auth-cognito[web,cli]==4.0.0`.
 
 Choose [native Cognito sign-in](docs/cognito-native-admin.md) for a
 standalone console or [host sessions](docs/integration-and-embedding.md)
-when the embedding service already authenticates users. See the
+when the embedding service already authenticates users. The base library
+requires no login service. The optional GUI works without any private
+repository or shared sign-in broker. See the
 [15.0.0 release notes](docs/tapdb-15-release-notes.md) for upgrade order,
 session changes and compatibility limits.
 
@@ -99,54 +124,61 @@ but never becomes the relationship authority.
 
 ## Install
 
-Python 3.12 or newer is required. Choose the same release on
-[PyPI](https://pypi.org/project/daylily-tapdb/) and
-[GitHub](https://github.com/Daylily-Informatics/daylily-tapdb/tags).
-Use an explicit configuration file and the approved issuance profile for
-the selected target. The [operator guide](docs/operator-migrations.md)
-covers migrations and recovery. See [the identity contract](docs/identity-and-scoping.md)
-for role allocations and historical profiles.
-
-The receipt-bound runtime-principal bind revokes database `TEMP`
-from `PUBLIC` and the configured runtime principal. When the reviewed plan shows
-that revocation would remove the operator's pre-existing effective `TEMP`, it
-records an explicit operator preservation grant. This database-wide change also
-affects other roles that relied on `PUBLIC TEMP`; applications that need
-temporary objects require an explicit design change. Service adoption must close
-and recreate existing runtime sessions because TapDB does not terminate them or
-claim that existing temporary objects were removed. The qualified
-managed-allocator resolution remains required defense in depth.
+Use Python 3.12 or newer. The base distribution includes the database CLI.
 
 ```bash
-python -m pip install "daylily-tapdb[aurora,gui]==15.0.0"
+python -m pip install "daylily-tapdb==15.0.1"
+tapdb --help
 ```
+
+| Optional capability | Package selector |
+| --- | --- |
+| Cognito management without the GUI | `daylily-tapdb[cli]==15.0.1` |
+| Reusable FastAPI routes | `daylily-tapdb[api]==15.0.1` |
+| Standalone or embedded console | `daylily-tapdb[gui]==15.0.1` |
+| Aurora management with web support | `daylily-tapdb[aurora,gui]==15.0.1` |
+
+Use a distinct config for each database and credential policy. The
+[operator guide](docs/operator-migrations.md) covers schema changes and
+recovery. See [identity and scoping](docs/identity-and-scoping.md) for
+role assignments and historical profiles.
 
 ## Quick start
 
-From a source checkout:
+**Runnable from a source checkout.** Use a disposable local target and
+PostgreSQL 16.13 tools on `PATH`. The example creates its own registries,
+schema, operator and runtime roles. It uses a historical canonical profile
+for the local example only. Start in a fresh shell at the checkout root.
+Choose free ports and a new working directory.
 
 ```bash
 source ./activate
-tapdb --help
-tapdb --config <path> ...
-tapdb --config <path> bootstrap local --no-gui
-tapdb --config <path> --json info
+export TAPDB_DOCS_WORKDIR="$(mktemp -d)"
+export TAPDB_DOCS_CONFIG="$TAPDB_DOCS_WORKDIR/.config/tapdb/docs/demo/tapdb-config.yaml"
+export TAPDB_DOCS_DB_PORT=15533 TAPDB_DOCS_UI_PORT=18911
+export XDG_STATE_HOME="$TAPDB_DOCS_WORKDIR/state"
+
+bash examples/readme/00_smoke.sh
+bash examples/readme/10_bootstrap_local.sh
+python examples/readme/20_python_api.py
+tapdb --config "$TAPDB_DOCS_CONFIG" --json info
+tapdb --config "$TAPDB_DOCS_CONFIG" pg stop-local
 ```
 
-Every stateful command takes one explicit config path. There is no environment
-selector, ambient database discovery, or implicit fallback target. Config
-initialization records the client, logical database, physical database,
-schema, Meridian domain, prefix registry, and owner repository in one file.
+The Python example opens a scoped transaction, selects the webhook event
+template and commits a typed instance. Its JSON output includes the
+persisted `instance_euid` and `issuer_app_code`. Each run creates a new event.
+The last command stops the local server and keeps its data under the
+working directory. If you stop early, run that command before leaving.
 
-Runnable examples live in the repository:
+- [Smoke script](examples/readme/00_smoke.sh) shows the installed CLI and library.
+- [Local bootstrap](examples/readme/10_bootstrap_local.sh) provisions this isolated target.
+- [First transaction](examples/readme/20_python_api.py) shows the complete connection and write.
 
-- [`examples/readme/00_smoke.sh`](examples/readme/00_smoke.sh) activates the
-  checkout and verifies the CLI.
-- [`examples/readme/10_bootstrap_local.sh`](examples/readme/10_bootstrap_local.sh)
-  creates an isolated PostgreSQL target from an explicit config.
-- [`examples/readme/20_python_api.py`](examples/readme/20_python_api.py) creates
-  an object through the public Python API and prints the EUID that TapDB
-  actually persisted.
+For an existing installation, use `tapdb --config <path> ...` with the
+selected config. Never run the example bootstrap on a service database.
+The Python snippets below illustrate host integration. Supply the service’s
+own actor, config, identity keys and authenticated request handlers.
 
 Meridian 2.0.2 references the public
 [registry release 0.3.0](https://github.com/lsmc-bio/meridian-registry/releases/tag/0.3.0).
@@ -174,6 +206,18 @@ security is forced on protected tables. Runtime roles with `SUPERUSER` or
 leaving runtime DML grants unchanged. Schema operators must use the distinct
 migration connection role; application startup, reads, and writes must never
 create schema objects, including through `CREATE TABLE IF NOT EXISTS`.
+
+### Adopting database privileges
+
+The receipt-bound runtime-principal bind revokes database `TEMP`
+from `PUBLIC` and the configured runtime principal. When the reviewed plan shows
+that revocation would remove the operator's pre-existing effective `TEMP`, it
+records an explicit operator preservation grant. This database-wide change also
+affects other roles that relied on `PUBLIC TEMP`; applications that need
+temporary objects require an explicit design change. Service adoption must close
+and recreate existing runtime sessions because TapDB does not terminate them or
+claim that existing temporary objects were removed. The qualified
+managed-allocator resolution remains required defense in depth.
 
 ### Bundled templates
 
@@ -244,8 +288,7 @@ with connection.session_scope(commit=True) as session:
 ```
 
 Any replay of the same identity key returns `EXISTING` and the stored winner;
-TapDB does not compare consumer payload fingerprints. A race-safe consumer such
-as Dewey first claims or reads the committed stored winner, then compares its
+TapDB does not compare consumer payload fingerprints. A race-safe consumer first claims or reads the committed stored winner, then compares its
 client-owned fingerprint and returns its own divergent-payload `409` without
 creating a second receipt. The claim API requires an already-active transaction
 and never commits or rolls back its caller's transaction.
@@ -343,7 +386,8 @@ persisted external-reference object plus lineage, and it never fetches a remote
 v2 service on the caller's behalf.
 
 Exact external-reference search is part of the same endpoint. Supply either
-`external_service_id` plus `external_object_euid`, or
+`external_service_id`, `external_object_euid` and the owner’s
+`external_euid_spec_version`, or
 `external_namespace`, `external_kind`, and `external_value`; an optional
 `external_relationship_type` narrows either group. Incomplete or mixed groups
 fail with `422`.
@@ -412,7 +456,7 @@ python -m build
 **PostgreSQL 16.13** with local documentation examples and branch coverage.
 The server image and the temporary fixture clusters use that same version.
 TapDB also defaults new Aurora clusters to 16.13. Existing databases are
-unchanged. TapDB 15.0.0 has no live Aurora PostgreSQL 16.13 qualification.
+unchanged. TapDB 15.0.1 has no live Aurora PostgreSQL 16.13 qualification.
 Isolated acceptance for that backend is deferred to TapDB 16.0.0.
 
 Release checks include Ruff, mypy, Bandit, detect-secrets, package metadata,
@@ -427,6 +471,8 @@ database ACL, `PUBLIC` and runtime `TEMP` revocations, any explicit operator
 runtime session.
 
 ## Documentation
+
+[Browse the task index](docs/README.md) or [run an opt-in capacity study](tools/db_loadtest/README.md) on a dedicated database. The study is separate from release CI.
 
 - [`docs/architecture.md`](docs/architecture.md): structural model and write path
 - [`docs/identity-and-scoping.md`](docs/identity-and-scoping.md): EUID, tenant,

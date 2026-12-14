@@ -9,6 +9,50 @@ import pytest
 from fastapi import HTTPException
 
 import admin.auth as auth
+from admin.login_attempts import Attempts, PasswordChallenge
+
+
+@pytest.mark.anyio
+async def test_embedded_scope_does_not_revive_an_inactive_host_actor():
+    actor = {
+        "email": "operator@example.org",
+        "actor_issuer": "host",
+        "actor_subject": "operator",
+        "role": "admin",
+        "is_active": True,
+    }
+    request = SimpleNamespace(scope={"tapdb_host_user": actor})
+    user = await auth.get_current_user(request)
+    assert user["actor_subject"] == "operator"
+    assert user["authentication_source"] == "host"
+    actor["is_active"] = False
+    assert await auth.get_current_user(request) is None
+
+
+def test_password_change_requires_an_account_before_starting_sign_in(monkeypatch):
+    monkeypatch.setattr(
+        auth, "get_cognito_admin_client", lambda: pytest.fail("unexpected sign-in")
+    )
+    with pytest.raises(auth.AccessDenied, match="No password account"):
+        auth.change_cognito_password({"email": "   "}, "current", "new")
+
+
+def test_consumed_challenge_expiry_cannot_evict_a_reused_key(monkeypatch):
+    clock = 100
+    monkeypatch.setattr("admin.login_attempts.time", lambda: clock)
+    pending = Attempts[PasswordChallenge]()
+    first = PasswordChallenge("local", "one@example.org", "one", "first", 105)
+    second = PasswordChallenge("local", "two@example.org", "two", "second", 110)
+    pending.put("key", first)
+    with pytest.raises(ValueError, match="Duplicate"):
+        pending.put("key", second)
+    assert pending.take("key") is first
+    assert pending.take("key") is None
+    pending.put("key", second)
+    clock = 105
+    assert pending.peek("key") is second
+    clock = 110
+    assert pending.take("key") is None
 
 
 def _signed_bloom_cookie(

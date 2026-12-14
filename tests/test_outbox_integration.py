@@ -13,7 +13,9 @@ from daylily_tapdb.outbox.repository import (
     claim_events,
     enqueue_event,
     enqueue_fanout,
+    mark_dead_letter,
     mark_received,
+    mark_rejected,
 )
 from tests.test_integration import (
     _drop_schema,
@@ -297,7 +299,15 @@ def test_postgres_outbox_domain_scoping_isolates_dedupe_and_queries(pytestconfig
         _drop_schema(operator_dsn, schema_name, runtime_dsns=(dsn_a, dsn_b))
 
 
-def test_postgres_outbox_claim_and_deliver(pytestconfig):
+@pytest.mark.parametrize(
+    ("complete", "status", "timestamp"),
+    [
+        (mark_received, "received", "receipt_received_dt"),
+        (mark_rejected, "rejected", "rejected_dt"),
+        (mark_dead_letter, "dead_letter", "dead_letter_dt"),
+    ],
+)
+def test_postgres_outbox_claim_and_deliver(pytestconfig, complete, status, timestamp):
     """claim_events returns outbox rows with eagerly-loaded message."""
     tenant_id = uuid.uuid4()
     operator_dsn, dsn, schema_name, config_identity = _setup_schema(
@@ -336,21 +346,28 @@ def test_postgres_outbox_claim_and_deliver(pytestconfig):
             assert ev.message.json_addl["payload"]["to_state"] == "SUBMITTED"
 
             token, attempt = ev.claim_token, ev.attempt_count
-            assert not mark_received(
+            for missing, number in [(None, attempt), (token, 0)]:
+                with pytest.raises(ValueError, match="positive attempt_no"):
+                    complete(session, ev.id, claim_token=missing, attempt_no=number)
+            assert not complete(
                 session, ev.id, claim_token=uuid.uuid4(), attempt_no=attempt
             )
-            assert not mark_received(
+            assert not complete(
                 session, ev.id, claim_token=token, attempt_no=attempt + 1
             )
-            assert mark_received(session, ev.id, claim_token=token, attempt_no=attempt)
+            details = {} if status == "received" else {"error": "receiver refused"}
+            assert complete(
+                session, ev.id, claim_token=token, attempt_no=attempt, **details
+            )
+            # A late success must never overwrite either negative outcome.
             assert not mark_received(
                 session, ev.id, claim_token=token, attempt_no=attempt
             )
-            received = session.execute(
-                select(outbox_event).where(outbox_event.id == ev.id)
-            ).scalar_one()
-            assert received.status == "received"
-            assert received.receipt_received_dt is not None
+            session.refresh(ev)
+            assert ev.status == status
+            assert getattr(ev, timestamp) is not None
+            if details:
+                assert ev.last_error == details["error"]
     finally:
         _drop_schema(operator_dsn, schema_name, runtime_dsns=(dsn,))
 

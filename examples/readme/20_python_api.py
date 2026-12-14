@@ -16,25 +16,11 @@ from daylily_tapdb.cli.db_config import get_db_config
 TEMPLATE_CODE = "message/webhook/event/1.0/"
 
 
-def _default_config_path() -> Path:
-    explicit = os.environ.get("TAPDB_DOCS_CONFIG")
-    if explicit:
-        return Path(explicit).expanduser().resolve()
-
-    workdir = Path(os.environ.get("TAPDB_DOCS_WORKDIR", "~/.tapdb-docs")).expanduser()
-    client_id = os.environ.get("TAPDB_DOCS_CLIENT_ID", "docs")
-    database_name = os.environ.get("TAPDB_DOCS_DATABASE_NAME", "demo")
-    return (
-        workdir / ".config" / "tapdb" / client_id / database_name / "tapdb-config.yaml"
-    ).resolve()
-
-
 def main() -> None:
-    config_path = _default_config_path()
-    instance_name = os.environ.get(
-        "TAPDB_DOCS_INSTANCE_NAME",
-        "README Webhook Event",
-    )
+    if not os.environ.get("TAPDB_DOCS_CONFIG"):
+        raise SystemExit("Set TAPDB_DOCS_CONFIG to the example config path")
+    config_path = Path(os.environ["TAPDB_DOCS_CONFIG"]).expanduser().resolve()
+    instance_name = "README Webhook Event"
 
     if not config_path.exists():
         raise SystemExit(

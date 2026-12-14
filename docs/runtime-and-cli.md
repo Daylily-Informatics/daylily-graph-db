@@ -155,10 +155,11 @@ tapdb --config <path> bootstrap local --no-gui
 Local initialization creates the cluster as the configured operator, keeps the
 database and schema operator-owned, and creates the runtime login as
 `NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE NOREPLICATION`. The operator
-must be distinct from `target.user`. `target.tenant_id`, when present, is a
-fixed canonical UUID; when absent the runtime is deliberately global-only.
-`target.allow_global_claims` is bound to the authenticated runtime principal
-and cannot be enabled by changing a session GUC.
+must be distinct from `target.user`. A runtime binding names the primary
+`target.tenant_id` and any explicitly authorized `target.additional_tenant_ids`.
+An omitted primary tenant never grants access to every tenant. Global rows
+require the separate `target.allow_global_claims` permission on the bound
+principal. A session setting cannot expand that permission.
 
 ### Runtime DDL boundary
 
@@ -306,10 +307,13 @@ IAM signing; TapDB does not guess it.
   PostgreSQL superuser authority. Complete operator visibility and the runtime
   role's lack of elevation, managed-schema/startup DDL, broad default
   privileges, and unmanaged-object access are verified from the target
-  catalogs. Database `TEMP` may remain available; managed allocator functions
-  use qualified object resolution so temporary objects cannot redirect them.
-
-That keeps the README and local docs aligned with the current CLI contract and avoids mixing cloud rollout mechanics into the core mental model.
+  catalogs.
+- Bootstrap alone does not revoke database `TEMP`. The reviewed bind
+  revokes it from `PUBLIC` and the runtime login and requires the login's
+  effective `TEMP` privilege to be false. Check which other roles relied on
+  the public grant. The plan preserves existing operator maintenance access.
+  Recreate old runtime connections separately. Binding leaves existing
+  sessions and their temporary objects in place. See [service readiness](service-readiness.md).
 
 ## Scoped configuration updates
 

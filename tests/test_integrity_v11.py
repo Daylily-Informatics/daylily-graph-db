@@ -862,6 +862,7 @@ def test_exact_10111_adoption_preserves_original_evidence(db, tmp_path):
     from sqlalchemy.pool import NullPool
 
     from daylily_tapdb.cli.db_config import get_db_config
+    from daylily_tapdb.euid import HistoricalParts, parse_euid
     from daylily_tapdb.integrity_lifecycle import (
         _context,
         adopt_integrity,
@@ -922,6 +923,14 @@ def test_exact_10111_adoption_preserves_original_evidence(db, tmp_path):
             ),
             {"euid": identity},
         )
+    # The historical trigger persisted this key with the check attached.
+    # Its owning release, rather than its spelling, selects the reader.
+    parsed = parse_euid(identity, spec_version="1.0.1")
+    assert isinstance(parsed, HistoricalParts)
+    assert parsed.format_version == 2
+    assert parsed.canonical == identity
+    assert parsed.domain_code == cfg["domain_code"]
+    assert parsed.prefix == "MSG"
     # Retain the existing exact-source restore contract; restoration is not adoption.
     from daylily_tapdb.backup import service, verify
     from daylily_tapdb.backup.source_contract import capture_source_contract
