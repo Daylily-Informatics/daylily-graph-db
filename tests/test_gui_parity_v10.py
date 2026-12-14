@@ -7,13 +7,20 @@ import json
 from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
-from urllib.error import HTTPError, URLError
+from unittest.mock import Mock
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
+from daylily_auth_cognito.admin.client import CognitoAdminClient
+from daylily_auth_cognito.errors import AccessDenied, InvalidCredentials, Unavailable
+from daylily_auth_cognito.runtime import (
+    CognitoVerifier,
+    VerifiedAccess,
+    VerifiedIdentity,
+    VerifiedLogin,
+)
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.testclient import TestClient
-from starlette.middleware.sessions import SessionMiddleware
 
 import daylily_tapdb.gui.auth_routes as auth_routes
 import daylily_tapdb.gui.router as gui_router
@@ -747,743 +754,556 @@ def test_canonical_search_retains_combined_advanced_filters_and_forward_paginati
 
 
 @pytest.fixture
-def client(monkeypatch):
-    async def no_user(_request):
-        return None
-
-    monkeypatch.setattr(auth_routes, "get_current_user", no_user)
-    monkeypatch.setattr(
-        auth_routes.native_auth, "native_session_target", lambda: "local"
+def native(monkeypatch):
+    """Use the real 4.x flow, challenge, browser and signed-cookie code, with no network."""
+    auth = auth_routes.native_auth
+    service = Mock()
+    client = CognitoAdminClient(
+        user_pool_id="us-east-1_Fixture",
+        region="us-east-1",
+        app_client_id="fixture",
+        app_client_secret="confidential-fixture",
+        client=service,
     )
-    monkeypatch.setattr(
-        auth_routes,
-        "resolve_tapdb_pool_config",
-        lambda: SimpleNamespace(pool_id="fixture-pool"),
+    pool = SimpleNamespace(
+        callback_url="https://localhost/auth/callback",
+        domain="tenant.auth.example",
+        app_client_secret=client.app_client_secret,
     )
-    monkeypatch.setattr(
-        "daylily_tapdb.cli.db_config.get_db_config", lambda: {"client_id": "gui-tests"}
+    actor = {
+        "uid": 17,
+        "username": "person",
+        "email": "person@example.com",
+        "role": "user",
+        "is_active": True,
+        "require_password_change": False,
+    }
+    result = SimpleNamespace(
+        target="local",
+        actor=actor,
+        service=service,
+        pool=pool,
+        settings={"auth_mode": "tapdb", "session_secret": "x" * 32},
+        claims={"email": actor["email"], "name": "Person", "email_verified": True},
+        access_subject="account-subject",
+        issuer="https://issuer.example",
+        tokens={
+            "IdToken": "private-id",
+            "AccessToken": "private-access",
+            "RefreshToken": "private-refresh",
+            "ExpiresIn": 600,
+        },
+        resolve=Mock(return_value=None),
+        provision=Mock(return_value=actor),
+        current=Mock(return_value=actor),
+        recorded=Mock(),
     )
+    service.admin_initiate_auth.return_value = {"AuthenticationResult": result.tokens}
+    service.admin_respond_to_auth_challenge.return_value = {
+        "AuthenticationResult": result.tokens
+    }
+    result.http = Mock(
+        side_effect=lambda *_a, **_kw: io.BytesIO(
+            json.dumps(
+                {
+                    "id_token": result.tokens["IdToken"],
+                    "access_token": result.tokens["AccessToken"],
+                }
+            ).encode()
+        )
+    )
+    monkeypatch.setattr("urllib.request.urlopen", result.http)
+    monkeypatch.setattr(auth, "_admin_settings", lambda: result.settings)
+    monkeypatch.setattr(auth, "native_session_target", lambda: result.target)
+    monkeypatch.setattr(auth, "get_user_by_uid", result.current)
+    monkeypatch.setattr(auth, "get_cognito_admin_client", lambda: client)
+    monkeypatch.setattr(auth_routes, "get_cognito_admin_client", lambda: client)
+    monkeypatch.setattr(
+        auth_routes, "get_db_config", lambda: {"client_id": "gui-tests"}
+    )
+    monkeypatch.setattr(auth_routes, "get_user_by_username", result.resolve)
+    monkeypatch.setattr(auth_routes, "get_or_create_user_from_email", result.provision)
+    monkeypatch.setattr(auth_routes, "update_last_login", result.recorded)
+    monkeypatch.setattr(auth_routes, "resolve_tapdb_pool_config", lambda: pool)
     monkeypatch.setattr(
         auth_routes,
         "get_cognito_token_verifier",
-        lambda: SimpleNamespace(verify_token=lambda token: {"sub": "account-subject"}),
+        lambda: CognitoVerifier(
+            region=client.region,
+            user_pool_id=client.user_pool_id,
+            client_id=client.app_client_id,
+        ),
     )
+
+    def verify_id(self, token, *, access_token):
+        assert token == "private-id" and access_token == "private-access"
+        return VerifiedIdentity(
+            result.issuer,
+            "account-subject",
+            self.client_id,
+            2_000_000_000,
+            result.claims,
+        )
+
+    def verify_access(self, token, *, required_scopes):
+        assert token == "private-access" and required_scopes == frozenset()
+        return VerifiedAccess(
+            result.issuer,
+            result.access_subject,
+            self.client_id,
+            2_000_000_000,
+            frozenset(),
+            {},
+        )
+
+    monkeypatch.setattr(CognitoVerifier, "verify_id", verify_id)
+    monkeypatch.setattr(CognitoVerifier, "verify_access", verify_access)
     app = FastAPI()
-    app.add_middleware(SessionMiddleware, secret_key="test-session-secret")
     app.include_router(create_tapdb_gui_auth_router(templates=_build_templates(None)))
-    return TestClient(app, base_url="https://localhost")
+
+    @app.get("/current")
+    async def current(request: Request):
+        return await auth.get_current_user(request)
+
+    with TestClient(
+        app, base_url="https://localhost", follow_redirects=False
+    ) as browser:
+        result.browser = browser
+        yield result
 
 
-def test_login_provisions_a_user_and_preserves_cognito_session(client, monkeypatch):
-    monkeypatch.setattr(auth_routes, "get_user_by_username", lambda _value: None)
-    monkeypatch.setattr(
-        auth_routes,
-        "authenticate_with_cognito",
-        lambda username, password: {
-            "access_token": f"token-for-{username}-{len(password)}"
+def _login(native):
+    return native.browser.post(
+        "/login", data={"username": native.actor["email"], "password": "temporary-pass"}
+    )
+
+
+def _begin_challenge(native):
+    native.service.admin_initiate_auth.return_value = {
+        "ChallengeName": "NEW_PASSWORD_REQUIRED",
+        "Session": "private-session",
+        "ChallengeParameters": {"USER_ID_FOR_SRP": "canonical-user"},
+    }
+    response = _login(native)
+    assert response.headers["location"] == "/change-password"
+    assert "private-session" not in response.headers["set-cookie"]
+    assert native.browser.get("/current").json() is None
+    native.provision.assert_not_called()
+    native.recorded.assert_not_called()
+
+
+def _change(native, **fields):
+    return native.browser.post(
+        "/change-password",
+        data={
+            "new_password": "replacement",
+            "confirm_password": "replacement",
+            **fields,
         },
     )
-    monkeypatch.setattr(
-        auth_routes,
-        "get_or_create_user_from_email",
-        lambda email, **_kwargs: {"uid": 17, "email": email, "role": "user"},
-    )
-    updated = []
-    monkeypatch.setattr(auth_routes, "update_last_login", updated.append)
-
-    response = client.post(
-        "/login",
-        data={"username": "person@example.com", "password": "correct-horse"},
-        follow_redirects=False,
-    )
-
-    assert response.status_code == 302
-    assert response.headers["location"] == "/"
-    assert updated == [17]
 
 
-def test_new_password_challenge_and_signup_validation_are_retained(client, monkeypatch):
-    monkeypatch.setattr(
-        auth_routes,
-        "get_user_by_username",
-        lambda _value: {
-            "uid": 18,
-            "email": "person@example.com",
-            "role": "user",
-        },
-    )
-    monkeypatch.setattr(
-        auth_routes,
-        "authenticate_with_cognito",
-        lambda *_args: {"challenge": "NEW_PASSWORD_REQUIRED", "session": "opaque"},
-    )
-    monkeypatch.setattr(auth_routes, "update_last_login", lambda _uid: None)
-    response = client.post(
-        "/login",
-        data={"username": "person@example.com", "password": "temporary-pass"},
-        follow_redirects=False,
+def test_login_provisions_verified_actor_and_stores_no_provider_credentials(native):
+    response = _login(native)
+    assert response.status_code == 302 and response.headers["location"] == "/"
+    cookies = response.headers["set-cookie"]
+    assert "__Host-tapdb-native-v4=" in cookies
+    assert "Secure" in cookies and "HttpOnly" in cookies
+    assert "private-" not in cookies
+    assert native.provision.call_args.args == ("person@example.com",)
+    opts = native.provision.call_args.kwargs
+    assert opts["display_name"] == "Person" and opts["role"] == "user"
+    assert opts["attribution"].actor_issuer == native.issuer
+    assert opts["attribution"].actor_subject == "account-subject"
+    native.recorded.assert_called_once_with(17)
+    assert native.browser.get("/current").json() == native.actor
+    native.actor.update(role="admin")
+    assert native.browser.get("/current").json()["role"] == "admin"
+    native.actor.update(is_active=False)
+    assert native.browser.get("/current").json() is None
+    native.current.return_value = None
+    assert native.browser.get("/current").json() is None
+
+
+def test_existing_alias_maps_only_to_the_verified_local_actor(native):
+    native.actor["require_password_change"] = True
+    native.resolve.return_value = native.actor
+    response = native.browser.post(
+        "/login", data={"username": "person", "password": "pw"}
     )
     assert response.headers["location"] == "/change-password"
+    assert native.browser.get("/login").headers["location"] == "/change-password"
+    auth = native.service.admin_initiate_auth.call_args.kwargs["AuthParameters"]
+    assert auth["USERNAME"] == native.actor["email"]
+    assert auth["SECRET_HASH"]
+    native.provision.assert_not_called()
 
-    invalid = client.post(
-        "/signup",
-        data={
-            "email": "invalid",
-            "password": "long-enough",
-            "confirm_password": "long-enough",
-        },
+
+def test_disabled_local_alias_blocks_verified_email_reenrollment(native):
+    native.resolve.side_effect = [None, {**native.actor, "is_active": False}]
+    assert "Invalid username or password" in _login(native).text
+    assert native.resolve.call_args.kwargs == {"include_inactive": True}
+    native.provision.assert_not_called()
+    native.recorded.assert_not_called()
+
+
+def test_alias_without_a_mailbox_cannot_select_a_password_account(native):
+    native.resolve.return_value = {**native.actor, "email": None}
+    response = native.browser.post(
+        "/login", data={"username": "person", "password": "pw"}
     )
-    assert invalid.status_code == 200
-    assert "Valid email is required" in invalid.text
+    assert "Invalid username or password" in response.text
+    native.service.admin_initiate_auth.assert_not_called()
 
 
-def test_oauth_state_is_exact_and_post_auth_redirect_cannot_leave_tapdb(
-    client, monkeypatch
+def test_native_enrollment_requires_cognito_access_evidence(native):
+    identity = VerifiedIdentity(
+        native.issuer, "account-subject", "fixture", 2_000_000_000, native.claims
+    )
+    with pytest.raises(AccessDenied, match="Cognito access evidence"):
+        auth_routes._resolve(VerifiedLogin(identity=identity, access=None))
+    native.resolve.assert_not_called()
+    native.provision.assert_not_called()
+
+
+@pytest.mark.parametrize("username,password", [("", "x"), (" ", "x"), ("abc", "")])
+def test_login_missing_credentials_cannot_reach_the_identity_provider(
+    native, username, password
 ):
-    runtime = {
-        "domain": "pool.auth.example",
-        "callback_url": "https://tapdb.example/auth/callback",
-        "client_id": "client-id",
-        "client_secret": "",
-        "scope": "openid email profile",
-    }
-    monkeypatch.setattr(auth_routes, "_resolve_cognito_oauth_runtime", lambda: runtime)
-    begin = client.get(
-        "/auth/login", params={"next": "https://evil.example"}, follow_redirects=False
+    response = native.browser.post(
+        "/login", data={"username": username, "password": password}
     )
-    state = parse_qs(urlsplit(begin.headers["location"]).query)["state"][0]
-    invalid = client.get(
-        "/auth/callback", params={"state": f"{state}x", "code": "code"}
-    )
-    assert "invalid state" in invalid.text
+    assert "Invalid username or password" in response.text
+    native.service.admin_initiate_auth.assert_not_called()
 
-    begin = client.get(
-        "/auth/login", params={"next": "//evil.example"}, follow_redirects=False
-    )
-    state = parse_qs(urlsplit(begin.headers["location"]).query)["state"][0]
+
+@pytest.mark.parametrize(
+    "claims",
+    [
+        {"email_verified": False},
+        {"email_verified": "true"},
+        {"email": None},
+        {"email": "other@example.com"},
+    ],
+)
+def test_login_rejects_unverified_or_substituted_email_before_provisioning(
+    native, claims
+):
+    native.claims.update(claims)
+    assert "Invalid username or password" in _login(native).text
+    assert native.browser.get("/current").json() is None
+    native.provision.assert_not_called()
+    native.recorded.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "invalid", ["missing", "subjects", "revoked", "offline", "inactive", "audit"]
+)
+def test_login_fails_closed_without_secrets_in_error_pages(
+    native, monkeypatch, invalid
+):
+    if invalid == "missing":
+        native.tokens.pop("AccessToken")
+    elif invalid == "subjects":
+        native.access_subject = "other"
+    elif invalid == "revoked":
+        monkeypatch.setattr(
+            CognitoVerifier,
+            "verify_access",
+            Mock(side_effect=InvalidCredentials("private-detail")),
+        )
+    elif invalid == "offline":
+        native.service.admin_initiate_auth.side_effect = Unavailable("private-detail")
+    elif invalid == "inactive":
+        native.actor["is_active"] = False
+    else:
+        native.recorded.side_effect = RuntimeError("private-detail")
+    response = _login(native)
+    assert "Invalid username or password" in response.text
+    assert "private-" not in response.text
+    assert native.browser.get("/current").json() is None
+
+
+def test_login_requires_native_signing_key_before_requesting_password_auth(native):
+    native.settings["session_secret"] = "short"
+    response = _login(native)
+    assert response.status_code == 503 and "admin.session.secret" in response.text
+    native.service.admin_initiate_auth.assert_not_called()
+
+
+def test_production_native_gui_rejects_short_signing_key_at_startup(monkeypatch):
     monkeypatch.setattr(
-        auth_routes,
-        "_exchange_oauth_authorization_code",
-        lambda *_args: {"access_token": "opaque-token"},
-    )
-    monkeypatch.setattr(
-        auth_routes,
-        "_resolve_oauth_user_profile",
-        lambda *_args: {
-            "email": "person@example.com",
-            "display_name": "Person",
-            "subject": "account-subject",
+        gui_router,
+        "get_admin_settings",
+        lambda **_: {
+            "auth_mode": "tapdb",
+            "production_like": True,
+            "session_secret": "short",
         },
     )
-    monkeypatch.setattr(
-        auth_routes,
-        "get_or_create_user_from_email",
-        lambda *_args, **_kwargs: {"uid": 19, "email": "person@example.com"},
-    )
-    monkeypatch.setattr(auth_routes, "update_last_login", lambda _uid: None)
-    callback = client.get(
-        "/auth/callback",
-        params={"state": state, "code": "code"},
-        follow_redirects=False,
-    )
-    assert callback.status_code == 302
-    assert callback.headers["location"] == "/"
+    with pytest.raises(Unavailable, match="admin.session.secret"):
+        gui_router.create_tapdb_gui_app(config_path="/fixture.yaml")
 
 
-def test_logout_clears_the_session(client):
-    response = client.get("/logout", follow_redirects=False)
-    assert response.status_code == 302
-    assert response.headers["location"] == "/login"
+def test_signed_session_rejects_tampering_and_fails_closed_on_store_outage(native):
+    _login(native)
+    key = auth_routes.native_auth.SESSION_COOKIE_NAME
+    original = native.browser.cookies[key]
+    native.browser.cookies.clear()
+    native.browser.cookies.set(key, original + "x")
+    assert native.browser.get("/current").json() is None
+    native.browser.cookies.set(key, original)
+    native.current.side_effect = OSError("database-detail")
+    response = native.browser.get("/current")
+    assert response.status_code == 503 and "database-detail" not in response.text
+
+
+def test_challenge_uses_canonical_username_and_is_consumed_only_once(native):
+    _begin_challenge(native)
+    page = native.browser.get("/change-password")
+    assert (
+        "person@example.com" in page.text and 'name="current_password"' not in page.text
+    )
+    assert "at least 8" in _change(native, new_password="short").text
+    assert "do not match" in _change(native, confirm_password="different").text
+    key = auth_routes._CHALLENGE_COOKIE
+    previous = native.browser.cookies[key]
+    assert _change(native).headers["location"] == "/"
+    assert key not in native.browser.cookies
+    call = native.service.admin_respond_to_auth_challenge.call_args.kwargs
+    assert call["Session"] == "private-session"
+    assert call["ChallengeResponses"]["USERNAME"] == "canonical-user"
+    assert native.browser.get("/current").json()["uid"] == 17
+    native.browser.cookies.clear()
+    native.browser.cookies.set(key, previous)
+    assert _change(native).headers["location"] == "/login"
+    native.service.admin_respond_to_auth_challenge.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    "outcome", ["wrong-target", "expired", "followup", "provider-denied"]
+)
+def test_pending_challenge_cannot_cross_targets_expire_or_grant_access(
+    native, monkeypatch, outcome
+):
+    _begin_challenge(native)
+    if outcome == "wrong-target":
+        native.target = "another"
+    elif outcome == "expired":
+        monkeypatch.setattr("admin.login_attempts.time", lambda: 2**40)
+    elif outcome == "provider-denied":
+        native.service.admin_respond_to_auth_challenge.side_effect = InvalidCredentials(
+            "private"
+        )
+    else:
+        native.service.admin_respond_to_auth_challenge.return_value = {
+            "ChallengeName": "SOFTWARE_TOKEN_MFA",
+            "Session": "another",
+        }
+    response = _change(native)
+    if outcome in ("wrong-target", "expired"):
+        assert response.headers["location"] == "/login"
+        native.service.admin_respond_to_auth_challenge.assert_not_called()
+    else:
+        assert "Password update failed" in response.text
+    native.target = "local"
+    assert native.browser.get("/change-password").headers["location"] == "/login"
+    native.provision.assert_not_called()
+    native.recorded.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "challenge,session", [("NEW_PASSWORD_REQUIRED", ""), ("SMS_MFA", "pending")]
+)
+def test_login_refuses_unknown_or_incomplete_challenges(native, challenge, session):
+    native.service.admin_initiate_auth.return_value = {
+        "ChallengeName": challenge,
+        "Session": session,
+    }
+    assert "Invalid username or password" in _login(native).text
+    assert native.browser.get("/change-password").headers["location"] == "/login"
+
+
+def test_authenticated_change_password_gets_one_fresh_grant(native):
+    _login(native)
+    native.tokens.pop("RefreshToken")
+    assert 'name="current_password"' in native.browser.get("/change-password").text
+    assert "Current password is required" in _change(native).text
+    result = _change(native, current_password="present")
+    assert "Password changed successfully" in result.text
+    assert "private-" not in result.text
+    assert native.service.admin_initiate_auth.call_count == 2
+    native.service.change_password.assert_called_once_with(
+        AccessToken="private-access",
+        PreviousPassword="present",
+        ProposedPassword="replacement",
+    )
+
+
+def test_rejected_password_change_does_not_reuse_the_grant(native):
+    _login(native)
+    native.service.change_password.side_effect = InvalidCredentials("private-denial")
+    failure = _change(native, current_password="present")
+    assert "Password update failed" in failure.text
+    assert "private-" not in failure.text
+    native.service.change_password.side_effect = None
+    native.service.admin_initiate_auth.side_effect = Unavailable("offline")
+    assert "Password update failed" in _change(native, current_password="present").text
+    native.service.change_password.assert_called_once()
+
+
+@pytest.mark.parametrize("case", ["subject", "email", "missing-expiry", "challenge"])
+def test_change_password_refuses_a_different_or_incomplete_identity(native, case):
+    _login(native)
+    if case == "subject":
+        native.access_subject = "another"
+    if case == "email":
+        native.claims["email"] = "another@example.com"
+    if case == "missing-expiry":
+        native.tokens.pop("ExpiresIn")
+    if case == "challenge":
+        native.service.admin_initiate_auth.return_value = {
+            "ChallengeName": "NEW_PASSWORD_REQUIRED",
+            "Session": "pending",
+        }
+    response = _change(native, current_password="present")
+    assert "Password update failed" in response.text
+    native.service.change_password.assert_not_called()
+
+
+def _begin_oauth(native, destination="/"):
+    response = native.browser.get("/auth/login", params={"next": destination})
+    assert response.status_code == 303
+    data = parse_qs(urlsplit(response.headers["location"]).query)
+    assert data["identity_provider"] == ["Google"]
+    assert data["code_challenge_method"] == ["S256"]
+    assert data["code_challenge"] and "code_verifier" not in data
+    native.claims["nonce"] = data["nonce"][0]
+    return data["state"][0]
+
+
+def _callback(native, state, code="code"):
+    return native.browser.get("/auth/callback", params={"state": state, "code": code})
+
+
+@pytest.mark.parametrize(
+    "destination", ["//evil.example", "https://evil.example", "/%2fexample"]
+)
+def test_oauth_state_is_exact_and_post_auth_redirect_cannot_leave_tapdb(
+    native, destination
+):
+    state = _begin_oauth(native, destination)
+    assert "OAuth login failed" in _callback(native, state + "x").text
+    native.http.assert_not_called()
+    result = _callback(native, state)
+    assert result.status_code == 303 and result.headers["location"] == "/"
+    fields = parse_qs(native.http.call_args.args[0].data.decode())
+    assert fields["code_verifier"] and fields["client_secret"]
+    assert native.browser.get("/current").json()["uid"] == 17
+    assert "OAuth login failed" in _callback(native, state).text
+    native.http.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "target",
+        "cookie",
+        "callback",
+        "nonce",
+        "subject",
+        "unverified",
+        "provider",
+        "missing-code",
+    ],
+)
+def test_oauth_denies_mismatched_identity_state_and_unavailable_exchange(native, case):
+    state = _begin_oauth(native, "/search")
+    if case == "target":
+        native.target = "changed"
+    elif case == "cookie":
+        native.browser.cookies.clear()
+    elif case == "callback":
+        native.pool.callback_url = "https://different.example/auth/callback"
+    elif case == "nonce":
+        native.claims["nonce"] = "another"
+    elif case == "subject":
+        native.access_subject = "another"
+    elif case == "unverified":
+        native.claims["email_verified"] = False
+    elif case == "provider":
+        native.http.side_effect = OSError("private-provider-error")
+    response = _callback(native, state, "" if case == "missing-code" else "code")
+    assert "OAuth login failed" in response.text
+    assert "private-" not in response.text
+    native.provision.assert_not_called()
+    native.recorded.assert_not_called()
+    if case in ("target", "cookie", "callback", "missing-code"):
+        native.http.assert_not_called()
+
+
+def test_auth_pages_and_oauth_failure_decisions(native):
+    assert "Email or username" in native.browser.get("/login").text
+    assert "Create account" in native.browser.get("/signup").text
+    native.pool.domain = "http://wrong-origin.example"
+    assert "OAuth login is unavailable" in native.browser.get("/auth/login").text
+    response = native.browser.get(
+        "/auth/callback?error=denied&error_description=private"
+    )
+    assert "private" not in response.text
+    assert "OAuth login failed" in response.text
 
 
 def test_safe_next_path_respects_an_embedded_root_path():
-    request = Request(
-        {
-            "type": "http",
-            "method": "GET",
-            "path": "/auth/login",
-            "root_path": "/tapdb",
-            "headers": [],
-            "query_string": b"",
-            "scheme": "https",
-            "server": ("localhost", 443),
-        }
-    )
+    request = Request({"type": "http", "root_path": "/tapdb"})
     assert auth_routes._safe_next_path(request, "/tapdb/search") == "/tapdb/search"
     assert auth_routes._safe_next_path(request, "https://evil.example") == "/tapdb/"
     assert auth_routes._safe_next_path(request, "/search") == "/tapdb/search"
 
 
-class _UrlResponse:
-    def __init__(self, payload):
-        self.payload = payload
-
-    def __enter__(self):
-        return self
-
-    def __exit__(self, *_args):
-        return False
-
-    def read(self):
-        return self.payload
-
-
-def test_canonical_auth_helpers_cover_success_and_fail_closed_paths(monkeypatch):
-    assert (
-        auth_routes._require_https_url("https://auth.example/path", label="endpoint")
-        == "https://auth.example/path"
-    )
-    with pytest.raises(RuntimeError, match="https URL"):
-        auth_routes._require_https_url("http://auth.example", label="endpoint")
-    with pytest.raises(RuntimeError, match="not configured"):
-        auth_routes._normalize_cognito_domain("")
-    for invalid in ("https://pool.example", "pool.example/path", "pool example"):
-        with pytest.raises(RuntimeError, match="Invalid cognito_domain"):
-            auth_routes._normalize_cognito_domain(invalid)
-    assert auth_routes._normalize_cognito_domain(" pool.example ") == "pool.example"
-
-    pool = SimpleNamespace(
-        domain="pool.example",
-        callback_url="",
-        app_client_id="client-id",
-        app_client_secret="secret",
-    )
-    monkeypatch.setattr(auth_routes, "resolve_tapdb_pool_config", lambda: pool)
-    with pytest.raises(RuntimeError, match="callback_url"):
-        auth_routes._resolve_cognito_oauth_runtime()
-    pool.callback_url = "https://service.example/auth/callback"
-    pool.app_client_id = ""
-    with pytest.raises(RuntimeError, match="app_client_id"):
-        auth_routes._resolve_cognito_oauth_runtime()
-    pool.app_client_id = "client-id"
-    runtime = auth_routes._resolve_cognito_oauth_runtime()
-    assert runtime["client_secret"] == "secret"
-    authorize = auth_routes._build_cognito_authorize_url(runtime, "state-token")
-    assert parse_qs(urlsplit(authorize).query)["state"] == ["state-token"]
-
-    seen = []
-
-    def success(request, timeout):
-        seen.append((request, timeout))
-        return _UrlResponse(b'{"access_token":"opaque-access"}')
-
-    monkeypatch.setattr(auth_routes, "urlopen", success)
-    assert auth_routes._exchange_oauth_authorization_code(runtime, "code") == {
-        "access_token": "opaque-access"
+def test_signup_uses_provider_verification_before_permitting_sign_in(native):
+    form = {
+        "email": native.actor["email"],
+        "password": "new-password",
+        "confirm_password": "new-password",
     }
-    assert seen[0][0].get_header("Authorization").startswith("Basic ")
-
-    public_runtime = {**runtime, "client_secret": ""}
-    seen.clear()
-    assert auth_routes._exchange_oauth_authorization_code(public_runtime, "code")
-    assert seen[0][0].get_header("Authorization") is None
-    assert b"client_id=client-id" in seen[0][0].data
-
-    monkeypatch.setattr(
-        auth_routes,
-        "urlopen",
-        lambda *_args, **_kwargs: _UrlResponse(b"not-json"),
+    for invalid in (
+        {"email": "bad"},
+        {"password": "short"},
+        {"confirm_password": "other"},
+    ):
+        assert native.browser.post("/signup", data=form | invalid).status_code == 200
+    native.service.sign_up.assert_not_called()
+    native.service.sign_up.return_value = {"UserConfirmed": False}
+    assert "confirmation code" in native.browser.post("/signup", data=form).text
+    native.service.admin_initiate_auth.assert_not_called()
+    native.service.admin_create_user.assert_not_called()
+    native.provision.assert_not_called()
+    confirm = {"email": form["email"], "confirmation_code": "fixture"}
+    native.service.confirm_sign_up.side_effect = InvalidCredentials("private")
+    assert (
+        "Account confirmation failed"
+        in native.browser.post("/signup", data=confirm).text
     )
-    with pytest.raises(RuntimeError, match="not valid JSON"):
-        auth_routes._exchange_oauth_authorization_code(runtime, "code")
-    monkeypatch.setattr(
-        auth_routes,
-        "urlopen",
-        lambda *_args, **_kwargs: _UrlResponse(b"[]"),
-    )
-    with pytest.raises(RuntimeError, match="not an object"):
-        auth_routes._exchange_oauth_authorization_code(runtime, "code")
-    monkeypatch.setattr(
-        auth_routes,
-        "urlopen",
-        lambda *_args, **_kwargs: _UrlResponse(
-            b'{"error":"invalid_grant","error_description":"expired"}'
-        ),
-    )
-    with pytest.raises(RuntimeError, match="expired"):
-        auth_routes._exchange_oauth_authorization_code(runtime, "code")
-
-    http_error = HTTPError(
-        "https://pool.example/oauth2/token",
-        400,
-        "bad request",
-        hdrs=None,
-        fp=io.BytesIO(b"provider detail"),
-    )
-    monkeypatch.setattr(
-        auth_routes,
-        "urlopen",
-        lambda *_args, **_kwargs: (_ for _ in ()).throw(http_error),
-    )
-    with pytest.raises(RuntimeError, match="provider detail"):
-        auth_routes._exchange_oauth_authorization_code(runtime, "code")
-    unreadable_error = HTTPError(
-        "https://pool.example/oauth2/token",
-        400,
-        "bad request",
-        hdrs=None,
-        fp=None,
-    )
-    unreadable_error.read = lambda: (_ for _ in ()).throw(OSError("unreadable"))
-    monkeypatch.setattr(
-        auth_routes,
-        "urlopen",
-        lambda *_args, **_kwargs: (_ for _ in ()).throw(unreadable_error),
-    )
-    with pytest.raises(RuntimeError, match="bad request"):
-        auth_routes._exchange_oauth_authorization_code(runtime, "code")
-    monkeypatch.setattr(
-        auth_routes,
-        "urlopen",
-        lambda *_args, **_kwargs: (_ for _ in ()).throw(URLError("offline")),
-    )
-    with pytest.raises(RuntimeError, match="unreachable"):
-        auth_routes._exchange_oauth_authorization_code(runtime, "code")
+    native.service.confirm_sign_up.side_effect = None
+    assert native.browser.post("/signup", data=confirm).headers["location"] == "/login"
+    assert native.browser.get("/current").json() is None
+    native.service.sign_up.return_value = {"UserConfirmed": True}
+    assert native.browser.post("/signup", data=form).headers["location"] == "/login"
+    native.service.sign_up.side_effect = OSError("private")
+    assert "Account creation failed" in native.browser.post("/signup", data=form).text
 
 
-def test_canonical_oauth_claim_resolution_is_exact(monkeypatch):
-    runtime = {
-        "domain": "pool.example",
-        "callback_url": "https://service.example/auth/callback",
-        "client_id": "client-id",
-        "client_secret": "",
-        "scope": "openid email profile",
+def test_logout_clears_the_signed_session_and_pending_challenge(native):
+    _login(native)
+    assert native.browser.get("/signup").headers["location"] == "/"
+    assert native.browser.get("/auth/login").headers["location"] == "/"
+    assert native.browser.get("/logout").headers["location"] == "/login"
+    assert native.browser.get("/current").json() is None
+    native.service.admin_initiate_auth.return_value = {
+        "ChallengeName": "NEW_PASSWORD_REQUIRED",
+        "Session": "private-session",
     }
-    claims = {"sub": "account-subject"}
-    info = {"sub": "account-subject", "email": "PERSON@EXAMPLE.COM", "name": "Person"}
-    verifier = SimpleNamespace(verify_token=lambda token: claims)
-    monkeypatch.setattr(auth_routes, "get_cognito_token_verifier", lambda: verifier)
-    monkeypatch.setattr(
-        auth_routes,
-        "urlopen",
-        lambda *_a, **_k: _UrlResponse(json.dumps(info).encode()),
-    )
-    tokens = {"access_token": "opaque-token"}
-    assert auth_routes._resolve_oauth_user_profile(tokens, runtime) == {
-        "email": "person@example.com",
-        "display_name": "Person",
-        "subject": "account-subject",
-    }
-    with pytest.raises(RuntimeError, match="missing an access token"):
-        auth_routes._resolve_oauth_user_profile({"id_token": "opaque-id"}, runtime)
-    info["sub"] = "other-subject"
-    with pytest.raises(RuntimeError, match="subject must match"):
-        auth_routes._resolve_oauth_user_profile(tokens, runtime)
-    info["sub"] = "account-subject"
-    del info["email"]
-    with pytest.raises(RuntimeError, match="no email"):
-        auth_routes._resolve_oauth_user_profile(tokens, runtime)
-    monkeypatch.setattr(auth_routes, "urlopen", lambda *_a, **_k: _UrlResponse(b"[]"))
-    with pytest.raises(RuntimeError, match="not an object"):
-        auth_routes._resolve_oauth_user_profile(tokens, runtime)
-    verifier.verify_token = lambda _token: (_ for _ in ()).throw(
-        ValueError("bad token")
-    )
-    with pytest.raises(ValueError, match="bad token"):
-        auth_routes._resolve_oauth_user_profile(tokens, runtime)
-
-
-def test_auth_pages_and_oauth_failure_decisions(client, monkeypatch):
-    user = {
-        "uid": 21,
-        "email": "person@example.com",
-        "role": "user",
-        "require_password_change": False,
-    }
-
-    async def current(_request):
-        return user
-
-    monkeypatch.setattr(auth_routes, "get_current_user", current)
-    assert client.get("/auth/login", follow_redirects=False).headers["location"] == "/"
-    assert client.get("/login", follow_redirects=False).headers["location"] == "/"
-    assert client.get("/signup", follow_redirects=False).headers["location"] == "/"
-    user["require_password_change"] = True
-    assert client.get("/login", follow_redirects=False).headers["location"] == (
-        "/change-password"
-    )
-
-    async def anonymous(_request):
-        return None
-
-    monkeypatch.setattr(auth_routes, "get_current_user", anonymous)
-    assert client.get("/login").status_code == 200
-    assert client.get("/signup").status_code == 200
-    monkeypatch.setattr(
-        auth_routes,
-        "_resolve_cognito_oauth_runtime",
-        lambda: (_ for _ in ()).throw(RuntimeError("missing config")),
-    )
-    assert "not configured" in client.get("/auth/login").text
-    assert (
-        "provider denied"
-        in client.get(
-            "/auth/callback",
-            params={"error": "access_denied", "error_description": "provider denied"},
-        ).text
-    )
-
-    runtime = {
-        "domain": "pool.example",
-        "callback_url": "https://service.example/auth/callback",
-        "client_id": "client-id",
-        "client_secret": "",
-        "scope": "openid email profile",
-    }
-    monkeypatch.setattr(auth_routes, "_resolve_cognito_oauth_runtime", lambda: runtime)
-    begin = client.get("/auth/login", follow_redirects=False)
-    state = parse_qs(urlsplit(begin.headers["location"]).query)["state"][0]
-    assert (
-        "missing authorization code"
-        in client.get("/auth/callback", params={"state": state}).text
-    )
-
-    begin = client.get("/auth/login", follow_redirects=False)
-    state = parse_qs(urlsplit(begin.headers["location"]).query)["state"][0]
-    monkeypatch.setattr(
-        auth_routes,
-        "_exchange_oauth_authorization_code",
-        lambda *_args: (_ for _ in ()).throw(RuntimeError("exchange refused")),
-    )
-    assert (
-        "exchange refused"
-        in client.get(
-            "/auth/callback", params={"state": state, "code": "opaque-code"}
-        ).text
-    )
-
-
-def test_login_signup_and_password_failure_surfaces(client, monkeypatch):
-    monkeypatch.setattr(auth_routes, "get_user_by_username", lambda _value: None)
-    monkeypatch.setattr(
-        auth_routes,
-        "authenticate_with_cognito",
-        lambda *_args: (_ for _ in ()).throw(ValueError("bad credentials")),
-    )
-    assert (
-        "Invalid username or password"
-        in client.post(
-            "/login", data={"username": "person@example.com", "password": "bad"}
-        ).text
-    )
-    monkeypatch.setattr(
-        auth_routes,
-        "authenticate_with_cognito",
-        lambda *_args: (_ for _ in ()).throw(RuntimeError("provider offline")),
-    )
-    assert (
-        "provider offline"
-        in client.post(
-            "/login", data={"username": "person@example.com", "password": "bad"}
-        ).text
-    )
-
-    monkeypatch.setattr(
-        auth_routes,
-        "authenticate_with_cognito",
-        lambda *_args: {"access_token": "opaque-access"},
-    )
-    monkeypatch.setattr(
-        auth_routes,
-        "get_or_create_user_from_email",
-        lambda *_args, **_kwargs: (_ for _ in ()).throw(RuntimeError("store offline")),
-    )
-    assert (
-        "failed to provision"
-        in client.post(
-            "/login", data={"username": "person@example.com", "password": "valid-pass"}
-        ).text
-    )
-
-    user = {
-        "uid": 22,
-        "email": "person@example.com",
-        "role": "user",
-        "require_password_change": False,
-    }
-    monkeypatch.setattr(auth_routes, "get_user_by_username", lambda _value: user)
-    monkeypatch.setattr(auth_routes, "update_last_login", lambda _uid: None)
-    monkeypatch.setattr(auth_routes, "authenticate_with_cognito", lambda *_args: {})
-    assert (
-        "no access token"
-        in client.post(
-            "/login", data={"username": "person@example.com", "password": "valid-pass"}
-        ).text
-    )
-
-    base_signup = {
-        "email": "person@example.com",
-        "display_name": "Person",
-        "password": "long-enough",
-        "confirm_password": "long-enough",
-    }
-    assert (
-        "at least 8"
-        in client.post(
-            "/signup",
-            data={**base_signup, "password": "short", "confirm_password": "short"},
-        ).text
-    )
-    assert (
-        "do not match"
-        in client.post(
-            "/signup", data={**base_signup, "confirm_password": "different-pass"}
-        ).text
-    )
-    monkeypatch.setattr(
-        auth_routes,
-        "create_cognito_user_account",
-        lambda *_args, **_kwargs: (_ for _ in ()).throw(RuntimeError("signup offline")),
-    )
-    assert "signup offline" in client.post("/signup", data=base_signup).text
-
-
-def test_signup_and_password_challenge_and_regular_success_paths(client, monkeypatch):
-    user = {
-        "uid": 23,
-        "email": "person@example.com",
-        "role": "user",
-        "require_password_change": False,
-    }
-    monkeypatch.setattr(
-        auth_routes, "create_cognito_user_account", lambda *_a, **_k: None
-    )
-    writes = []
-
-    def provision(email, *, attribution, display_name, role):
-        assert email == "person@example.com"
-        assert display_name == "Person" and role == "user"
-        assert attribution.actor_issuer == "cognito:fixture-pool"
-        assert attribution.actor_subject == "account-subject"
-        writes.append("provision")
-        return user
-
-    monkeypatch.setattr(auth_routes, "get_or_create_user_from_email", provision)
-    monkeypatch.setattr(auth_routes, "update_last_login", writes.append)
-    monkeypatch.setattr(
-        auth_routes,
-        "authenticate_with_cognito",
-        lambda *_args: {"challenge": "NEW_PASSWORD_REQUIRED", "session": "opaque"},
-    )
-    response = client.post(
-        "/signup",
-        data={
-            "email": "PERSON@example.com",
-            "display_name": "Person",
-            "password": "long-enough",
-            "confirm_password": "long-enough",
-        },
-        follow_redirects=False,
-    )
-    assert response.headers["location"] == "/change-password"
-
-    assert writes == []
-    assert "change password" in client.get("/change-password").text.lower()
-    assert (
-        "at least 8"
-        in client.post(
-            "/change-password",
-            data={"new_password": "short", "confirm_password": "short"},
-        ).text
-    )
-    assert (
-        "do not match"
-        in client.post(
-            "/change-password",
-            data={"new_password": "long-enough", "confirm_password": "different-pass"},
-        ).text
-    )
-    monkeypatch.setattr(
-        auth_routes,
-        "respond_to_new_password_challenge",
-        lambda *_args: (_ for _ in ()).throw(RuntimeError("challenge refused")),
-    )
-    assert (
-        "challenge refused"
-        in client.post(
-            "/change-password",
-            data={"new_password": "long-enough", "confirm_password": "long-enough"},
-        ).text
-    )
-    monkeypatch.setattr(
-        auth_routes, "respond_to_new_password_challenge", lambda *_args: {}
-    )
-    missing_token = client.post(
-        "/change-password",
-        data={"new_password": "long-enough", "confirm_password": "long-enough"},
-    )
-    assert "No access token returned" in missing_token.text
-    assert writes == []
-    monkeypatch.setattr(
-        auth_routes,
-        "respond_to_new_password_challenge",
-        lambda *_args: {"access_token": "new-access"},
-    )
-    assert (
-        client.post(
-            "/change-password",
-            data={"new_password": "long-enough", "confirm_password": "long-enough"},
-            follow_redirects=False,
-        ).headers["location"]
-        == "/"
-    )
-
-    assert writes == ["provision", 23]
-    client.get("/logout")
-    monkeypatch.setattr(
-        auth_routes,
-        "authenticate_with_cognito",
-        lambda *_args: {"access_token": "signup-access"},
-    )
-    assert (
-        client.post(
-            "/signup",
-            data={
-                "email": "person@example.com",
-                "display_name": "Person",
-                "password": "long-enough",
-                "confirm_password": "long-enough",
-            },
-            follow_redirects=False,
-        ).headers["location"]
-        == "/"
-    )
-    client.get("/logout")
-
-    async def current(_request):
-        return user
-
-    monkeypatch.setattr(auth_routes, "get_current_user", current)
-    monkeypatch.setattr(auth_routes, "get_user_by_username", lambda _value: user)
-    monkeypatch.setattr(
-        auth_routes,
-        "authenticate_with_cognito",
-        lambda *_args: {"access_token": "regular-access"},
-    )
-    client.post(
-        "/login",
-        data={"username": "person@example.com", "password": "long-enough"},
-    )
-    assert (
-        "Current password is required"
-        in client.post(
-            "/change-password",
-            data={"new_password": "long-enough", "confirm_password": "long-enough"},
-        ).text
-    )
-    monkeypatch.setattr(auth_routes, "change_cognito_password", lambda *_args: None)
-    response = client.post(
-        "/change-password",
-        data={
-            "current_password": "old-password",
-            "new_password": "long-enough",
-            "confirm_password": "long-enough",
-        },
-    )
-    assert "Password changed successfully" in response.text
-
-
-@pytest.mark.parametrize(
-    "username,password,user",
-    [
-        (" ", "entered", None),
-        ("person", "", None),
-        ("person", "entered", {"email": None}),
-    ],
-)
-def test_login_missing_credentials_cannot_reach_the_identity_provider(
-    client, monkeypatch, username, password, user
-):
-    def lookup(value):
-        assert value and password
-        return user
-
-    monkeypatch.setattr(auth_routes, "get_user_by_username", lookup)
-    monkeypatch.setattr(
-        auth_routes,
-        "authenticate_with_cognito",
-        lambda *_: pytest.fail("invalid credentials"),
-    )
-    response = client.post("/login", data={"username": username, "password": password})
-    assert response.status_code == 200
-    assert "Invalid username or password" in response.text
-
-
-def test_login_refuses_a_challenge_without_a_provider_session(client, monkeypatch):
-    monkeypatch.setattr(auth_routes, "get_user_by_username", lambda _: None)
-    monkeypatch.setattr(
-        auth_routes,
-        "authenticate_with_cognito",
-        lambda *_: {"challenge": "NEW_PASSWORD_REQUIRED"},
-    )
-    monkeypatch.setattr(
-        auth_routes,
-        "get_or_create_user_from_email",
-        lambda *a, **kw: pytest.fail("unverified user"),
-    )
-    response = client.post(
-        "/login",
-        data={"username": "person@example.test", "password": "temporary"},
-        follow_redirects=False,
-    )
-    assert "Missing Cognito challenge session" in response.text
-    assert (
-        client.get("/change-password", follow_redirects=False).headers["location"]
-        == "/login"
-    )
-
-
-def test_successful_login_discards_prior_challenge_state_after_auditing(monkeypatch):
-    monkeypatch.setattr(
-        auth_routes.native_auth, "native_session_target", lambda: "local"
-    )
-    request = SimpleNamespace(
-        session={
-            "cognito_challenge": "NEW_PASSWORD_REQUIRED",
-            "cognito_challenge_session": "pending",
-            "cognito_challenge_display_name": "Earlier account",
-            "oauth_next": "/pending",
-        }
-    )
-
-    def record(uid):
-        assert uid == 37
-        assert "user_uid" not in request.session
-
-    monkeypatch.setattr(auth_routes, "update_last_login", record)
-    auth_routes._start_authenticated_session(
-        request, {"uid": 37}, "current@example.test", "access"
-    )
-    assert request.session == {
-        "user_uid": 37,
-        "tapdb_target": "local",
-        "cognito_username": "current@example.test",
-        "cognito_access_token": "access",
-    }
-
-
-def test_pending_challenge_cannot_cross_targets_or_retain_access_tokens(
-    client, monkeypatch
-):
-    monkeypatch.setattr(auth_routes, "get_user_by_username", lambda _identity: None)
-    monkeypatch.setattr(
-        auth_routes,
-        "authenticate_with_cognito",
-        lambda *_args: {"challenge": "NEW_PASSWORD_REQUIRED", "session": "pending"},
-    )
-    first = client.post(
-        "/login", data={"username": "caller", "password": "pw"}, follow_redirects=False
-    )
-    assert first.headers["location"] == "/change-password"
-    monkeypatch.setattr(
-        auth_routes.native_auth, "native_session_target", lambda: "other"
-    )
-    response = client.get("/change-password", follow_redirects=False)
-    assert response.headers["location"] == "/login"
-    monkeypatch.setattr(
-        auth_routes.native_auth, "native_session_target", lambda: "local"
-    )
-    assert (
-        client.get("/change-password", follow_redirects=False).headers["location"]
-        == "/login"
-    )
+    assert _login(native).headers["location"] == "/change-password"
+    native.browser.get("/logout")
+    assert _change(native).headers["location"] == "/login"

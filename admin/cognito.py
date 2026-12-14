@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import lru_cache
 from pathlib import Path
 from typing import Optional
@@ -17,7 +17,7 @@ class TapdbPoolConfig:
 
     pool_id: str
     app_client_id: str
-    app_client_secret: str
+    app_client_secret: str = field(repr=False)
     client_name: str
     region: str
     aws_profile: Optional[str]
@@ -90,18 +90,18 @@ def _admin_client(pool_cfg: TapdbPoolConfig):
 
 
 def get_cognito_token_verifier(env_name: Optional[str] = None):
-    """Build the pinned native verifier for Cognito access tokens."""
+    """Build the native verifier for paired ID and access tokens."""
     return _token_verifier(resolve_tapdb_pool_config(env_name))
 
 
 @lru_cache(maxsize=8)
 def _token_verifier(pool_cfg: TapdbPoolConfig):
-    from daylily_auth_cognito import CognitoTokenVerifier
+    from daylily_auth_cognito.runtime import CognitoVerifier
 
-    return CognitoTokenVerifier(
+    return CognitoVerifier(
         region=pool_cfg.region,
         user_pool_id=pool_cfg.pool_id,
-        app_client_id=pool_cfg.app_client_id,
+        client_id=pool_cfg.app_client_id,
     )
 
 

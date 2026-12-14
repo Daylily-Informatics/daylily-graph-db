@@ -374,46 +374,23 @@ def test_auth_database_and_cognito_helpers_cover_error_paths(
 
     calls = []
 
-    from daylily_auth_cognito.admin import passwords, users
+    from unittest.mock import Mock
 
-    client = object()
-    monkeypatch.setattr(auth_mod, "get_cognito_admin_client", lambda: client)
-    monkeypatch.setattr(
-        users, "create_user", lambda admin, **kwargs: calls.append(("create", kwargs))
+    from daylily_auth_cognito.admin.client import CognitoAdminClient
+
+    client = Mock()
+    client.sign_up.return_value = {"UserConfirmed": True}
+    adapter = CognitoAdminClient(
+        region="us-east-1", app_client_id="client", client=client
     )
-    monkeypatch.setattr(
-        passwords,
-        "set_user_password",
-        lambda admin, **kwargs: calls.append(("set-password", kwargs)),
+    monkeypatch.setattr(auth_mod, "get_cognito_admin_client", lambda: adapter)
+    assert auth_mod.create_cognito_user_account("Alice@example.com", "Password1!")
+    client.sign_up.assert_called_once_with(
+        ClientId="client",
+        Username="alice@example.com",
+        Password="Password1!",
+        UserAttributes=[{"Name": "email", "Value": "alice@example.com"}],
     )
-    monkeypatch.setattr(passwords, "authenticate", lambda admin, **kwargs: kwargs)
-    monkeypatch.setattr(
-        passwords, "respond_to_new_password_challenge", lambda admin, **kwargs: kwargs
-    )
-    monkeypatch.setattr(
-        passwords,
-        "change_password",
-        lambda admin, **kwargs: calls.append(("change-password", kwargs)),
-    )
-    auth_mod.create_cognito_user_account(
-        "Alice@example.com",
-        "Password1!",
-        display_name="Alice",
-    )
-    assert calls[0][0] == "create"
-    assert auth_mod.authenticate_with_cognito("alice@example.com", "pw") == {
-        "email": "alice@example.com",
-        "password": "pw",
-    }
-    assert auth_mod.respond_to_new_password_challenge(
-        "alice@example.com", "new", "sess"
-    ) == {
-        "email": "alice@example.com",
-        "new_password": "new",
-        "session": "sess",
-    }
-    auth_mod.change_cognito_password("token", "old", "new")
-    assert calls[-1][0] == "change-password"
 
     monkeypatch.setattr(
         auth_mod,

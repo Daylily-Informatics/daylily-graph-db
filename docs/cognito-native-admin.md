@@ -1,90 +1,124 @@
 # Native Cognito Admin authentication
 
-TapDB uses the pinned `daylily-auth-cognito` public boundaries. Standalone
-password login calls `CognitoAdminClient` and its native password functions.
-Authenticated provisioning uses a verified Cognito **access token** and its
-stable subject. The native token verifier expects the access-token `client_id`
-claim; an ID token is not interchangeable with that contract.
+TapDB 15 uses `daylily-auth-cognito[web,cli]==4.0.0` and `cli-core-yo==3.0.3`.
+Review the [upstream 4.0.0 migration guide](https://github.com/Daylily-Informatics/daylily-auth-cognito/blob/4.0.0/MIGRATING_TO_4_0_0.md)
+when upgrading a standalone GUI. **Require a fresh sign-in.** Previous
+TapDB session cookies and unfinished logins carry no authority in this version.
 
 ```mermaid
 flowchart LR
-  Operator[Explicit selected AWS profile] --> CLI[TapDB Cognito CLI]
-  CLI --> Daycog[Native daycog flat auth config]
-  Daycog --> Cognito[Selected pool and tapdb app client]
-  CLI --> Actor[Native TapDB actor using runtime DB target]
-  Browser[Admin login form] --> Password[Native Cognito password API]
-  Password --> Cognito
-  Browser --> Session[TapDB authenticated session]
-  Session --> Actor
+  Operator[Operator with attribution] --> CLI[TapDB Cognito CLI]
+  CLI --> Daycog[Daycog and private flat config]
+  Daycog --> Pool[Selected pool and app client]
+  CLI --> Actor[Local TapDB actor]
+  Password[PasswordFlow] --> Pool
+  Google[Google federation through Cognito] --> Pool
+  Pool --> Pair[Verify ID and access token pair]
+  Pair --> Email[Verified email]
+  Email --> Actor
+  Actor --> Cookie[Target-scoped signed session]
+  Cookie --> Active{Live actor active?}
+  Active -->|Yes| Grants[Current local role and grants]
+  Active -->|No| Denied[Access denied]
 ```
 
-## Explicit configuration
+## Configure one target
 
 Set `target.cognito_auth_config_path` using
-`tapdb db-config update --cognito-auth-config-path` and an absolute path. Every
-TapDB-to-Daycog command passes that exact file with `daycog --config`. Native
-Daycog 2.1.9 uses a flat file. Legacy `contexts` / `active_context` stores,
-home-directory inference, environment-shaped context emulation and automatic
-format conversion are not supported.
+`tapdb db-config update --cognito-auth-config-path` with an absolute path.
+TapDB passes that exact flat file to `daycog --config`. Keep the file private,
+including any Google client credentials. The CLI does not infer a home
+directory config or translate old context stores.
 
-The standalone GUI requires explicit `target.cognito_user_pool_id`,
-`cognito_app_client_id`, `cognito_client_name` (exactly `tapdb`) and
-`cognito_region`. `cognito bind` copies these values, plus the selected optional
-hosted-login URLs, from the native auth-config file. It requires the exact pool
-and client IDs; they must match that selected file. Native password login does
-not require hosted-login URLs. Clients with a secret require the actual secret
-in `target.cognito_app_client_secret` through the existing configuration command.
-A binding never overwrites that separately supplied secret.
+| Setting | Required value |
+| --- | --- |
+| `target.cognito_user_pool_id`, `target.cognito_region` | Selected pool and matching region |
+| `target.cognito_client_name`, `target.cognito_app_client_id` | The exact name `tapdb` and registered app client ID |
+| `target.aws_profile` | Explicit AWS profile for the native Cognito admin client used by password operations |
+| `target.cognito_app_client_secret` | Actual client secret for a confidential app. Supply separately. Binding never imports or overwrites it. |
+| `target.cognito_domain`, `target.cognito_callback_url` | For Google federation, use the bare Cognito hostname and a fixed registered HTTPS callback ending in `/auth/callback`. Password login needs neither field. |
+| `admin.session.secret` | Dedicated service and environment signing key with at least 32 random bytes. Keep it private. |
+| `admin.auth.mode` | Select `tapdb` for standalone authentication. Host-session integrations retain their own authentication contract. |
 
-## Existing pool: create only the new app client
+Configure the app client for `ALLOW_ADMIN_USER_PASSWORD_AUTH`, readable
+`email` and `email_verified`, and any additional attributes the deployment
+requires. A verified address is required for login. For hosted Google
+federation, enable Google on the selected pool and client, use the code flow
+with `openid email profile`, and map the verified email attributes.
 
-Use these commands with the selected TapDB target config and actual values:
+## Prepare an existing pool
 
-1. `cognito add-app --pool-name ... --app-name tapdb --profile ... --region ...
-   --callback-url ... --logout-url ... --read-attributes ...` delegates native
-   app-client creation. Supply explicit comma-separated readable attribute names
-   supported by the selected pool. Include only attributes needed by this client;
-   custom attributes retain their native `custom:` names. The wrapper forwards
-   this list unchanged to Daycog's published CLI. Daycog retains its existing
-   email-only write permission for the new client.
-   It rejects an existing client; it does not edit the pool, an existing client
-   or the pool's hosted domain. The callback/logout URLs must describe the
-   selected HTTPS GUI.
-   The selected auth-config file may not exist yet: native `add-app` explicitly
-   permits a missing config when the AWS profile and region are supplied.
-2. `cognito config create --pool-id ... --client-name tapdb --profile ...
-   --region ...` imports the selected pool/client through native
-   `daycog auth-config create`. The native command writes the supported flat
-   file. `config update` explicitly refreshes an existing selected file;
-   neither command fabricates a context or chooses among multiple clients.
-3. `cognito bind --pool-id ... --client-id ...` binds those actual identities
-   from the imported file to the selected TapDB GUI config.
-4. With an explicit native attribution envelope, run `cognito add-user EMAIL
-   --password ... --role admin --name ... --no-verify` to create the Cognito
-   identity and its native actor. The native Daycog user operation sets
-   `suppress_message=True`, which sends `MessageAction=SUPPRESS` to Cognito.
-   With `--no-verify` and an explicit password it marks email verified and sets
-   that password permanently. It sends no invitation. Secrets belong in private
-   inputs and must not be echoed into logs.
-5. Launch the native Admin with the runtime database target and its selected
-   HTTPS certificate/key. The application receives no operator DB config.
+Run the following command groups against the selected TapDB config. Pass
+actual operator-approved values for the named options.
 
-The Cognito identity is created before the TapDB actor. If actor creation fails,
-the command reports that partial result and stops. There is no automatic retry,
-account deletion, privilege upgrade or alternate authentication path.
+1. Use `cognito add-app` with `--pool-name`, `--app-name tapdb`, `--profile`,
+   `--region`, `--callback-url`, `--logout-url`, and `--read-attributes`.
+   Supply the readable attributes as a comma-separated list. For a confidential
+   client, supply `--secret-file` pointing to a new absolute file under a
+   private directory. This operation creates one app client and rejects a
+   duplicate. It leaves the pool's existing clients and domain in place.
+2. Use `cognito config create` with `--pool-id`, `--client-name tapdb`,
+   `--profile` and `--region` to import the selected pool and client through
+   `daycog auth-config create`. Use `cognito config update` to refresh an
+   existing selected file.
+3. Use `cognito bind` with `--pool-id` and `--client-id`. Both must match
+   the selected native auth config.
+4. To enroll an operator, supply root `--attribution` and use
+   `cognito add-user EMAIL` with the intended `--role`, optional `--name`,
+   and `--password-file` for a new private file. Select `--email-verified`
+   only for an independently verified address. With `--email-unverified`,
+   complete verification through the pool before signing in. Daycog writes
+   a generated temporary password, suppresses the invitation, and creates
+   the identity. Deliver that credential privately. Native actor enrollment
+   follows the Cognito operation. If enrollment fails, resolve the actor
+   without recreating the remote user. A file alone does not establish
+   successful enrollment.
+5. Launch the native Admin over HTTPS with the runtime database target and
+   its selected certificate and key. Keep operator database credentials out
+   of the application.
 
-For a pool exposing `custom:tenant_id`, include that exact name in the explicit
-read-attribute list. This permits reading the existing verified claim; it does
-not create a claim value, provision membership, or authorize a tenant. The host
-application maps verified claims into its native UUID `tenant_id` context and
-enforces its own membership and role rules. Cognito subjects identify users;
-tenant IDs identify data scope; Meridian issuance ownership is independent of
-both. A `custom:customer_id` attribute is not a substitute for that contract.
+The separate `cognito setup` and `setup-with-google` flows provision pools.
+They have broader effects than the existing-pool procedure.
 
-`cognito setup` and `setup-with-google` retain native pool provisioning. They
-require an explicit pool name, region and AWS profile and write the same native
-flat config before binding it. These commands have broader effects than adding
-one client and are not the existing-pool client-only procedure above.
+## Login and authorization
+
+- Native password login uses `PasswordFlow`. Google federation uses the
+  upstream browser login with a fixed callback, PKCE, state and nonce.
+  Both flows supply `VerifiedLogin` evidence with matching issuer, client
+  and subject across ID and access tokens. TapDB requires the ID token’s
+  `email_verified` claim to be true. For password login, the address must
+  also match the submitted account.
+- The verified email resolves a local actor. First login can provision
+  an ordinary user under verified issuer and subject attribution. Existing
+  roles remain unchanged. Provider claims never grant an administrator
+  role or authorize a tenant. Preserve the selected database's runtime
+  principal, UUID tenant scope and issuance policy independently.
+- Public signup follows the pool's self-registration and confirmation
+  policy. Where confirmation is required, enter the provider code and
+  sign in separately. The form cannot grant email verification. Supplying
+  a display name requires permission to write the `name` attribute. Leave
+  the field blank on an email-only app client.
+- A temporary password can result in `NEW_PASSWORD_REQUIRED`. The browser
+  receives an opaque handle. No authenticated session exists until the
+  challenge completes and the paired tokens are verified. Unsupported
+  challenges require a new login. A signed-in password change uses the
+  supplied current password for fresh authentication. The access-only
+  credential handler consumes its grant during that request. It requires
+  no refresh token. Access and refresh tokens never enter the browser
+  session. Independent local actor restrictions remain authoritative.
+- The standard standalone server uses one worker. Each app keeps pending
+  OAuth transactions and password challenges in memory for at most five
+  minutes of validity. Completion consumes an attempt once. Expired entries
+  are removed on subsequent access. A restart or a callback delivered to
+  another worker requires a fresh sign-in. This store does not support
+  distributed login attempts across replicas.
+- The HTTPS-only `__Host-tapdb-native-v4` cookie is signed, readable and
+  bounded to 24 hours. It carries a scoped local subject and timing data.
+  Each request resolves the live local actor. Disabling the actor blocks
+  access, and changes to its role apply on the next request. Logout clears
+  the current browser. Copies can remain valid until expiry, and upstream
+  revocation alone does not revoke a local signed cookie. To retire all
+  sessions, rotate the signing key on every serving instance.
 
 ## Launch contract
 
@@ -94,7 +128,7 @@ The supported image entrypoint reads explicit `TAPDB_CONFIG_PATH`,
 match `target.ui_port`. Bind the config to its recorded absolute path. Keep the
 same runtime principal, tenant scope, issuance profile and attribution policy.
 An existing selected AWS profile can be provided with its actual
-`AWS_CONFIG_FILE` and `AWS_PROFILE`; the auth wrapper does not infer another
+`AWS_CONFIG_FILE` and `AWS_PROFILE`. The auth wrapper does not infer another
 profile or repair credentials.
 
 The source repair does not establish a successful live login. Native account

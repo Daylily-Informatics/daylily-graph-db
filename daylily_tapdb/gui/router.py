@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import secrets
 from collections.abc import Mapping
 from contextlib import asynccontextmanager
 from dataclasses import asdict
@@ -25,10 +24,9 @@ from meridian_euid import CodecError
 from pydantic import ValidationError
 from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
-from starlette.middleware.sessions import SessionMiddleware
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from admin.auth import SESSION_COOKIE_NAME
+from admin.auth import native_session_key
 from admin.db_metrics import (
     build_metrics_page_context,
     request_method_var,
@@ -3113,15 +3111,6 @@ def create_tapdb_gui_app(
             request_path_var.reset(token_path)
             request_method_var.reset(token_method)
 
-    session_secret = str(settings.get("session_secret") or "").strip()
-    app.add_middleware(
-        SessionMiddleware,
-        secret_key=session_secret or secrets.token_hex(32),
-        session_cookie=SESSION_COOKIE_NAME,
-        max_age=86400,
-        same_site="lax",
-        https_only=production_like,
-    )
     allow_local = not production_like
     allowed_origins = validate_allowed_origins(
         [str(item) for item in settings.get("allowed_origins") or []],
@@ -3154,7 +3143,12 @@ def create_tapdb_gui_app(
     templates = _build_templates(host_bridge)
     from daylily_tapdb.gui.auth_routes import create_tapdb_gui_auth_router
 
-    app.include_router(create_tapdb_gui_auth_router(templates=templates))
+    if auth_mode == "tapdb" and not (
+        host_bridge is not None and host_bridge.auth_mode == "host_session"
+    ):
+        if production_like:
+            native_session_key(settings)
+        app.include_router(create_tapdb_gui_auth_router(templates=templates))
     app.include_router(
         create_tapdb_gui_router(
             config_path=resolved_config_path,

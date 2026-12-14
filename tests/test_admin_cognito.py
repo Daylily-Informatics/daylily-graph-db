@@ -6,7 +6,7 @@ import os
 from pathlib import Path
 
 import pytest
-from fastapi import Request
+from fastapi import Request, Response
 
 from admin.cognito import resolve_tapdb_pool_config
 from daylily_tapdb.cli.context import clear_cli_context, set_cli_context
@@ -241,59 +241,52 @@ def test_request_config_restores_parent_after_failure_and_isolates_explicit_cli(
 def test_native_signed_cookie_requires_same_target_before_resolving_local_uid(
     tmp_path, monkeypatch
 ):
+    from daylily_auth_cognito.sessions import Subject
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
-    from starlette.middleware.sessions import SessionMiddleware
 
     from admin import auth
-    from daylily_tapdb.gui import auth_routes
 
     cfg = _write_config(tmp_path, "  cognito_user_pool_id: first\n")
     set_cli_context(config_path=cfg)
-    monkeypatch.setattr(auth_routes, "update_last_login", lambda uid: None)
     monkeypatch.setattr(auth, "_auth_disabled", lambda: False)
     monkeypatch.setattr(auth, "_shared_auth_enabled", lambda: False)
+    monkeypatch.setattr(auth, "_admin_settings", lambda: {"session_secret": "a" * 32})
     lookups = []
 
     def resolve(uid):
         lookups.append(uid)
-        return {"uid": uid, "username": "current"}
+        return {"uid": uid, "username": "current", "is_active": True}
 
     monkeypatch.setattr(auth, "get_user_by_uid", resolve)
     app = FastAPI()
-    app.add_middleware(SessionMiddleware, secret_key="same-fixture-signing-key")
 
     @app.post("/login")
-    async def issue(request: Request, bound: bool = True):
-        if bound:
-            auth_routes._start_authenticated_session(
-                request, {"uid": 54}, "current", "token"
-            )
-        else:
-            request.session.update(user_uid=54, cognito_access_token="old")
-        request.session["host_setting"] = "retained"
+    def issue(request: Request, response: Response):
+        auth.native_browser(request).establish(
+            request, response, Subject(auth.native_session_target(), "54")
+        )
 
     @app.get("/who")
     async def who(request: Request):
-        user = await auth.get_current_user(request)
-        return {"user": user, "keys": sorted(request.session)}
+        return await auth.get_current_user(request)
 
-    with TestClient(app) as client:
-        client.post("/login?bound=false")
-        denied = {"user": None, "keys": ["host_setting"]}
-        assert client.get("/who").json() == denied
+    with TestClient(app, base_url="https://localhost") as client:
+        client.cookies.set("tapdb_session", "retired")
+        assert client.get("/who").json() is None
         assert not lookups
-        client.post("/login")
-        assert client.get("/who").json()["user"]["uid"] == 54
+        assert client.post("/login").status_code == 200
+        assert client.get("/who").json()["uid"] == 54
         _write_config(tmp_path, "  cognito_user_pool_id: second\n")
-        assert client.get("/who").json() == denied
-        client.post("/login")
+        assert client.get("/who").json() is None
+        assert lookups == [54, 54]
+        assert client.post("/login").status_code == 200
         _write_config(
             tmp_path,
             "  cognito_user_pool_id: second\n  tenant_id: 00000000-0000-0000-0000-000000000003\n",
         )
-        assert client.get("/who").json() == denied
-        assert lookups == [54]
+        assert client.get("/who").json() is None
+        assert lookups == [54, 54, 54]
 
 
 def test_native_cookie_audience_tracks_endpoint_identity_not_credential_refresh(

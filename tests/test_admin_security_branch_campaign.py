@@ -165,64 +165,42 @@ def test_admin_auth_user_store_decisions(monkeypatch, attributed_write):
     assert calls == [(connection.session, 29)]
 
 
-class _UsernameExistsError(Exception):
-    pass
+def test_self_signup_uses_pool_verification_and_confidential_client(monkeypatch):
+    from unittest.mock import Mock
 
+    from daylily_auth_cognito.admin.client import CognitoAdminClient
 
-class _InvalidPasswordError(Exception):
-    pass
-
-
-class _CognitoExceptions:
-    UsernameExistsException = _UsernameExistsError
-    InvalidPasswordException = _InvalidPasswordError
-
-
-class _CognitoClient:
-    exceptions = _CognitoExceptions
-
-    def __init__(self):
-        self.failure = None
-        self.calls = []
-
-    def admin_create_user(self, **kwargs):
-        self.calls.append(("create", kwargs))
-        if self.failure:
-            raise self.failure
-        return {"User": {"Username": kwargs["Username"]}}
-
-    def admin_set_user_password(self, **kwargs):
-        self.calls.append(("password", kwargs))
-
-
-def test_admin_auth_cognito_account_outcomes(monkeypatch):
-    client = _CognitoClient()
-    adapter = SimpleNamespace(
-        cognito=client,
-        require_user_pool_id=lambda: "pool-1",
-        validate_email_domain=lambda email: None,
+    client = Mock()
+    adapter = CognitoAdminClient(
+        region="us-east-1",
+        app_client_id="client",
+        app_client_secret="fixture",
+        client=client,
     )
     monkeypatch.setattr(auth, "get_cognito_admin_client", lambda: adapter)
-
     with pytest.raises(ValueError, match="Email is required"):
         auth.create_cognito_user_account("", "secret")
-
-    auth.create_cognito_user_account(
+    client.sign_up.return_value = {"UserConfirmed": False}
+    assert not auth.create_cognito_user_account(
         " PERSON@EXAMPLE.COM ", "secret", display_name=" Person "
     )
-    assert client.calls[0][1]["Username"] == "person@example.com"
-    assert {"Name": "name", "Value": "Person"} in client.calls[0][1]["UserAttributes"]
-    auth.create_cognito_user_account("person@example.com", "secret")
-
-    client.failure = client.exceptions.UsernameExistsException()
-    with pytest.raises(ValueError, match="already exists"):
-        auth.create_cognito_user_account("person@example.com", "secret")
-    client.failure = client.exceptions.InvalidPasswordException()
-    with pytest.raises(ValueError, match="policy requirements"):
-        auth.create_cognito_user_account("person@example.com", "secret")
-    client.failure = OSError("offline")
-    with pytest.raises(RuntimeError, match="offline"):
-        auth.create_cognito_user_account("person@example.com", "secret")
+    params = {
+        "Username": "person@example.com",
+        "ClientId": "client",
+        "SecretHash": adapter.compute_secret_hash("person@example.com"),
+    }
+    client.sign_up.assert_called_once_with(
+        **params,
+        Password="secret",
+        UserAttributes=[
+            {"Name": "email", "Value": "person@example.com"},
+            {"Name": "name", "Value": "Person"},
+        ],
+    )
+    auth.confirm_cognito_user_account("person@example.com", "code")
+    client.confirm_sign_up.assert_called_once_with(**params, ConfirmationCode="code")
+    client.admin_create_user.assert_not_called()
+    client.admin_set_user_password.assert_not_called()
 
 
 @pytest.mark.anyio
@@ -394,7 +372,7 @@ def test_admin_clients_and_verifiers_follow_selected_target_and_credential_rotat
     monkeypatch.setattr(
         "daylily_auth_cognito.admin.client.CognitoAdminClient", SimpleNamespace
     )
-    monkeypatch.setattr("daylily_auth_cognito.CognitoTokenVerifier", SimpleNamespace)
+    monkeypatch.setattr("daylily_auth_cognito.runtime.CognitoVerifier", SimpleNamespace)
     try:
         first = cognito.get_cognito_admin_client()
         verifier = cognito.get_cognito_token_verifier()
@@ -414,7 +392,8 @@ def test_admin_clients_and_verifiers_follow_selected_target_and_credential_rotat
         for item in (second, second_verifier):
             assert item.region == "us-east-2"
             assert item.user_pool_id == "pool-second"
-            assert item.app_client_id == "client-second"
+        assert second.app_client_id == "client-second"
+        assert second_verifier.client_id == "client-second"
         cfg["cognito_app_client_secret"] = "new-fixture-secret"
         rotated = cognito.get_cognito_admin_client()
         assert rotated is not second
