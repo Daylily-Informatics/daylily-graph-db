@@ -23,6 +23,34 @@ Compare each workload to its own baseline and retain partial responses and
 errors. A failure stops the driver. Preserve a pending dataset for recovery.
 Do not replay an interrupted load.
 
+### Compare checkpoints offline
+
+Use the aggregate files from one study. Keep private dataset indexes and
+connection settings out of the report. Choose a new destination for each
+snapshot. A completed baseline supports a partial report during growth.
+
+```bash
+python -m tapdb_benchmark growth --inputs "$RESULTS"/"$STUDY_LABEL"-*.json \
+  --dest "$GROWTH_REPORT" --title "TapDB read performance by object count"
+```
+
+Open the generated `index.html`. Each row links to its recorded host,
+database, client and build configuration. The report also writes
+`growth.csv` for plots and `growth.json` for the measured brackets. Use
+separate reports for different hardware, concurrency or software revisions.
+
+* Compare useful operations per second against the same workload at 10,000
+  objects. Flag an early warning when both measured halves fall at least
+  20% below that reference. This is a descriptive convention, not a service SLA.
+* Use the existing latency and capacity rules below, substituting object
+  count for offered rate. The latency rule needs a repeat at the next size.
+  At the final tier inspect the raw p95 even when confirmation is unavailable.
+* Keep partial graphs, failed calls and missing latency visible. A graph
+  uses the same hub across tiers. This isolates database growth from changes
+  in neighborhood size. These are fixed-concurrency library reads. They
+  cannot establish application capacity, maximum writer load or an exact
+  object limit between two measured sizes.
+
 ## Historical study
 
 Use the [installation and shell function](README.md) and [native setup](SETUP.md). Each operator brings a private configuration with assigned registry inputs. Keep the client, schema, tenant policy, seed shape, worker placement and sampling mode fixed across comparable points. Run on a dedicated backend. Use a fresh target for each independent write or recovery condition. Repeat read-only measurements on a known dataset if that matches the question.

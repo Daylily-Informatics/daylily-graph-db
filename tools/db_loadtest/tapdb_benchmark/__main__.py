@@ -64,6 +64,10 @@ def public_name(value):
 
 
 def main():
+    if sys.argv[1:2] == ["growth"]:
+        from .growth import growth_cli
+
+        return growth_cli(sys.argv[2:])
     if sys.argv[1:2] == ["matched"]:
         from .matched import matched_cli
 
@@ -91,7 +95,7 @@ def main():
 
     parser = ArgumentParser(
         description="Benchmark a dedicated TapDB target with explicit configuration.",
-        epilog="Standalone actions include templates, report and matched.",
+        epilog="Standalone actions include templates, report, growth and matched.",
     )
     parser.add_argument(
         "--config", required=True, type=absolute, help="Native private TapDB v4 config"

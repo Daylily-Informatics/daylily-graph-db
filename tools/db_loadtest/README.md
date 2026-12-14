@@ -118,4 +118,8 @@ W-6 two-prefix runs require the native `set/generic/generic/1.0` template and a 
 - A nonzero status means the invocation encountered an error or could not complete the specified operation. Read the recorded disposition. Partial graphs and expected revision conflicts are distinct from unexpected errors. They do not count as complete useful operations. A successful command makes no claim about an acceptable rate.
 - Open-loop tests continue to enqueue arrivals under overload. Memory, disk use, and time to drain can increase significantly. Run only on resources dedicated to the experiment. Reset through the owner's normal lifecycle outside this kit.
 
-The report command uses only Python's standard library and local files. All other commands use the TapDB API at the selected revision. [Study notes](STUDY.md) distinguish the early experiments and the portable runner.
+Use [object-count scaling](STUDY.md#compare-checkpoints-offline) to compare
+the same reads from 10,000 through 100 million objects. The `growth`,
+`matched` and `report` commands work offline from saved aggregates with
+Python's standard library. Run the separate population and measurement
+commands only on a dedicated target.
