@@ -363,6 +363,20 @@ def aurora_delete(
     ccyo_out.success(f"Stack {stack_name} deleted (status: {result['status']}).")
 
 
+@aurora_app.command("extensions")
+def aurora_extensions() -> None:
+    """Identify installed extensions on a source that predates the target engine."""
+    from daylily_tapdb.runtime_principal import operator_connection
+    from daylily_tapdb.sequence_fence import extension_inventory
+
+    cfg = db_config.get_db_config()
+    if cfg["engine_type"] != "aurora":
+        raise typer.BadParameter("Select the Aurora source configuration")
+    with operator_connection(cfg, read_only=True) as connection:
+        extensions = extension_inventory(connection)
+    emit_document({"database": cfg["database"], "extensions": extensions})
+
+
 @aurora_app.command("version")
 def aurora_version() -> None:
     """Report the pinned PostgreSQL and Aurora versions on the configured writer."""

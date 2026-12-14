@@ -395,17 +395,35 @@ def worker_baseline(
     return {"settings": settings, "target_operator_overrides": overrides}
 
 
-def target_extensions(connection: Any) -> list[dict[str, Any]]:
-    extensions = [
+def extension_inventory(connection: Any) -> list[dict[str, Any]]:
+    """Read extension identity without opening or modifying any writer gate."""
+    return [
         dict(row)
         for row in connection.execute(
-            text("SELECT extname,extversion FROM pg_extension ORDER BY extname")
+            text(
+                "SELECT extname,extversion,pg_catalog.pg_get_userbyid(extowner)::text AS owner, "
+                "n.nspname::text AS schema_name FROM pg_catalog.pg_extension e "
+                "JOIN pg_catalog.pg_namespace n ON n.oid=e.extnamespace ORDER BY extname"
+            )
         ).mappings()
     ]
-    if any(
-        row["extname"] not in {"plpgsql", "pg_stat_statements", "pgcrypto", "uuid-ossp"}
-        for row in extensions
-    ):
+
+
+def target_extensions(connection: Any, *, aurora: bool = False) -> list[dict[str, Any]]:
+    extensions = extension_inventory(connection)
+    for row in extensions:
+        if row["extname"] in {"plpgsql", "pg_stat_statements", "pgcrypto", "uuid-ossp"}:
+            continue
+        # Aurora's pgvector 0.8.1 provides types and indexes. It has no
+        # scheduler. Require provider ownership on the authenticated writer.
+        if (
+            aurora
+            and row["extname"] == "vector"
+            and row["extversion"] == "0.8.1"
+            and row["owner"] == "rdsadmin"
+            and row["schema_name"] == "public"
+        ):
+            continue
         _fail("Unsupported target extension prevents allocator fencing")
     return extensions
 
@@ -1069,7 +1087,7 @@ def apply_writer_fence_takeover(
                 database_oid=state["database_oid"],
                 retained_backend=backend,
             )
-            extensions = target_extensions(connection)
+            extensions = target_extensions(connection, aurora=target["engine_type"] == "aurora")
             baseline = worker_baseline(
                 connection,
                 database_oid=state["database_oid"],
@@ -1433,7 +1451,7 @@ def validate_writer_quarantine(
         operator_role=role,
         aurora=target["engine_type"] == "aurora",
     )
-    target_extensions(connection)
+    target_extensions(connection, aurora=target["engine_type"] == "aurora")
     census(
         connection,
         database=target["database"],
@@ -1796,7 +1814,7 @@ def reconcile_original_acl_restoration(
                         operator_role=state["operator_role"],
                         aurora=exact["engine_type"] == "aurora",
                     )
-                    extensions = target_extensions(connection)
+                    extensions = target_extensions(connection, aurora=exact["engine_type"] == "aurora")
                     inventory = capture_sequence_inventory(
                         connection, schema_name=exact["schema_name"], target=target
                     )

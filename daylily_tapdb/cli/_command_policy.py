@@ -9,6 +9,8 @@ from typing import Any
 from cli_core_yo.spec import CommandPolicy
 
 JSON_COMMANDS: set[tuple[str | None, str]] = {
+    ("aurora", "extensions"),
+    ("aurora", "version"),
     ("db/migration-run", "prepare"),
     ("db/migration-run", "resume"),
     ("db/migration-run", "reconcile"),

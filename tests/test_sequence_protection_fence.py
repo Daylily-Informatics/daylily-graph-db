@@ -489,6 +489,18 @@ def test_target_role_setting_overrides_and_unknown_extensions_are_not_ignored():
         fence.target_extensions(connection)
 
 
+def test_vector_requires_the_reviewed_aurora_extension_identity():
+    vector = dict(extname="vector", extversion="0.8.1", owner="rdsadmin", schema_name="public")
+    connection = SimpleNamespace(execute=lambda *args: Result([vector]))
+    assert fence.target_extensions(connection, aurora=True) == [vector]
+    with pytest.raises(SequenceProtectionError, match="extension"):
+        fence.target_extensions(connection, aurora=False)
+    for changes in ({"extversion": "0.8.0"}, {"owner": "customer"}, {"schema_name": "other"}):
+        connection.execute = lambda *args, changes=changes: Result([{**vector, **changes}])
+        with pytest.raises(SequenceProtectionError, match="extension"):
+            fence.target_extensions(connection, aurora=True)
+
+
 def test_inherited_operator_membership_is_rejected_even_without_current_connect():
     provider = {
         "provider_role": None,

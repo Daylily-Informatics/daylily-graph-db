@@ -686,7 +686,7 @@ def validate_writer_fence(
         operator_role=role,
         aurora=inventory["target"]["engine_type"] == "aurora",
     )
-    target_extensions(connection)
+    target_extensions(connection, aurora=inventory["target"]["engine_type"] == "aurora")
     census(
         connection,
         database=inventory["target"]["database"],
