@@ -354,6 +354,66 @@ def test_integrity_cli_requires_a_separate_reviewed_apply(
     )
 
 
+@pytest.mark.parametrize(
+    ("options", "required"),
+    [([], "--apply"), (["--apply"], "--attribution")],
+)
+def test_reference_write_requires_explicit_apply_and_actor(
+    tmp_path, capsys, options, required
+):
+    config = _write_config(tmp_path / "tapdb-config.yaml")
+    assert run(spec, ["--config", str(config), "references", "register", *options]) != 0
+    result = capsys.readouterr()
+    assert not result.out
+    assert required in unstyle(result.err)
+
+
+def test_identity_cli_keeps_limit_diagnostics_out_of_receipts(
+    tmp_path, monkeypatch, capsys
+):
+    from contextlib import nullcontext
+    from unittest.mock import Mock
+
+    from daylily_tapdb import identity_prefix_inventory
+    from daylily_tapdb.cli import identity
+    from daylily_tapdb.identity_inventory import InventoryLimitExceededError
+
+    cfg = _write_config(tmp_path / "tapdb-config.yaml")
+    receipt = tmp_path / "inventory.json"
+    command = ["--config", str(cfg), "--json", "db", "identity", "inventory"]
+    operator = Mock(return_value=nullcontext(object()))
+    monkeypatch.setattr(identity, "operator_connection", operator)
+    error = InventoryLimitExceededError(
+        table="audit_log",
+        processed_rows=2,
+        accumulated_bytes=1020,
+        attempted_bytes=1300,
+        limit_name="max_receipt_bytes",
+        configured_value=1024,
+        attempted_value=1300,
+    )
+    full = Mock(side_effect=error)
+    monkeypatch.setattr(identity, "capture_identity_inventory", full)
+    assert run(spec, [*command, "--receipt-only"]) == 2
+    assert "--receipt" in json.loads(capsys.readouterr().err)["error"]["message"]
+    operator.assert_not_called()
+
+    assert run(spec, [*command, "--receipt", str(receipt)]) == 2
+    result = capsys.readouterr()
+    assert not result.out and not receipt.exists()
+    problem = json.loads(result.err)["error"]
+    assert problem["code"] == "identity_inventory_limit"
+    assert problem["details"] == error.diagnostics
+
+    # Discovery remains a separate, explicitly selected operation after refusal.
+    prefix = Mock(return_value={"has_database_use": False})
+    monkeypatch.setattr(identity_prefix_inventory, "capture_prefix_usage", prefix)
+    assert run(spec, [*command, "--prefix", "LX"]) == 0
+    assert json.loads(capsys.readouterr().out) == {"has_database_use": False}
+    assert prefix.call_args.kwargs["prefix"] == "LX"
+    full.assert_called_once()
+
+
 def test_framework_info_is_shared_runtime_payload_with_local_or_global_json(
     tmp_path: Path,
 ) -> None:
