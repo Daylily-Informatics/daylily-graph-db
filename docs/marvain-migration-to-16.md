@@ -177,6 +177,54 @@ If later growth exceeds native capacity, stop on that error and resolve the
 supported capture method with TapDB. Do not omit history or raise the limit
 as part of an application deploy.
 
+### 5. Prepare provider recovery while the application is running
+
+The [Marvain 4.2.2 operator](https://github.com/Daylily-Informatics/marvain/releases/tag/4.2.2)
+records the source and restart settings without pausing service. The source
+in this example had one encrypted writer, one day of automated retention,
+four enabled schedules, five active event mappings and one responder.
+Use the actual receipt for your installation. A missing concurrency
+reservation means unreserved. A zero reservation prevents invocation.
+
+```bash
+umask 077
+marvain --json --config "$APP_CONFIG" --env "$ENVIRONMENT" \
+  --profile "$OPERATOR_PROFILE" --region "$REGION" deployment maintenance-inputs \
+  > "$EVIDENCE/maintenance-inputs.json"
+tapdb --config "$SOURCE_CONFIG" db-config update \
+  --backup-storage-uri "$STORAGE_URI" --backup-receipts-directory "$JOURNAL"
+```
+
+Use an existing private canonical journal directory. The explicit storage
+URI must contain no credentials. In the source config, set
+`backup.provider_snapshots.enabled` to true and
+`backup.provider_snapshots.cluster_identifier` to the source cluster.
+Use the selected AWS profile and region for the provider SDK too.
+
+```bash
+export AWS_CONFIG_FILE="$OPERATOR_AWS_CONFIG"
+export AWS_PROFILE="$OPERATOR_PROFILE"
+export AWS_REGION="$REGION"
+tapdb --config "$SOURCE_CONFIG" --json backup create --class provider-snapshot \
+  --note "Pre-maintenance recovery point with active writers" \
+  > "$EVIDENCE/provider-create.json"
+```
+
+Pass the returned `manifest.content_inventory.snapshot_identifier` as
+`SNAPSHOT_ID` to the asynchronous RDS waiter.
+
+```bash
+marvain --json --config "$APP_CONFIG" --env "$ENVIRONMENT" \
+  --profile "$OPERATOR_PROFILE" --region "$REGION" deployment await-snapshot \
+  --snapshot "$SNAPSHOT_ID" > "$EVIDENCE/provider-state.json"
+```
+
+RDS returned available for the encrypted 17.9 snapshot. It captures the
+cluster at that point. Writes after that instant require a later recovery
+point. Restore creates a separate cluster, so retain the original connection
+and authorization information and keep both writers closed during recovery.
+See [Aurora backup and restore](https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/Aurora.Managing.Backups.html).
+
 ## What still requires an approved maintenance window
 
 ### Establish the engine path before stopping service
