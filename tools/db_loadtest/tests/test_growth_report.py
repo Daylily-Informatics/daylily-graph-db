@@ -60,6 +60,8 @@ class GrowthReportTests(unittest.TestCase):
         self.assertIsNone(result["points"][-1]["p95_ms"])
 
     def test_missing_or_mixed_conditions_and_duplicate_tiers(self):
+        with self.assertRaisesRegex(ValueError, "selector_index"):
+            compare([sample(0), dict(sample(1), selector_index="memory-mapped JSONL")])
         for change in (
             {"revision": "different"},
             {"environment": {}},
@@ -108,6 +110,7 @@ class GrowthReportTests(unittest.TestCase):
             html = (dest / "index.html").read_text()
             self.assertIn("No sustained signal through 100,000,000 objects", html)
             self.assertIn("leaderboard.html#graph-1-1", html)
+            self.assertIn("Selector method unrecorded", html)
             self.assertIn("Typed lookup · Throughput (operations/s)", html)
             self.assertIn("Typed lookup · p95 latency (ms)", html)
             self.assertEqual(html.count("Populated objects (count, log scale)"), 2)

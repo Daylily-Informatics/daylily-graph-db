@@ -13,6 +13,7 @@ def key_for(doc, row):
     return json.dumps(
         {
             "driver": doc["tool_version"],
+            "selector_index": doc.get("selector_index"),
             "format": doc["format"],
             "shape": "tiered",
             "client_revision": doc["revision"],

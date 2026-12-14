@@ -26,6 +26,7 @@ from .runtime import Runtime
 
 type Row = tuple[int, str]
 TIERS = (1_000, 10_000, 100_000, 1_000_000, 10_000_000, 100_000_000)
+SELECTOR_INDEX = "memory-mapped JSONL"
 
 
 class IndexedRows(Sequence[Row]):
@@ -95,9 +96,9 @@ def _read(rt: Runtime, *, size: int | None = None, shape: str | None = None) -> 
         boundary = header.get("boundary")
         if not isinstance(boundary, str) or not boundary:
             raise ValueError("Dataset is missing its captured history boundary")
-        # Keep the existing format and entry validation. At large sizes retain
-        # just the positions and page in the selected records on demand.
-        indexed = header["size"] >= 100_000
+        # Every measured read uses the same selector path, including the
+        # 10k baseline. Only initial population needs to append to a list.
+        indexed = size is not None or header["size"] >= 10_000
         offsets = array("Q", [stream.tell()])
         objects = []
         for line in stream:

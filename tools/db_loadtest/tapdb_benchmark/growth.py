@@ -49,6 +49,7 @@ def _measurement(doc):
     # A tier change is the only independent variable within a workload.
     config = {k: doc[k] for k in CONDITIONS}
     config.update(
+        selector_index=doc.get("selector_index"),
         release_tag=doc.get("release_tag"),
         release_commit=doc.get("release_commit"),
         parameters={k: v for k, v in params.items() if k not in ("size", "work")},
@@ -158,6 +159,9 @@ def compare(docs):
                     if elapsed and cpu is not None
                     else None,
                     "sql_p50_ms": row.get("sql_p50"),
+                    "checkout_p50_ms": row.get("checkout_p50"),
+                    "close_p50_ms": row.get("close_p50"),
+                    "database_bytes": stats.get("db_bytes"),
                     "statements_p50": row.get("stmts_p50"),
                     "rows_p50": row.get("rows_p50"),
                     "lineage_query_rows_p50": row.get("edge_rows_p50"),
@@ -235,6 +239,7 @@ def render(result):
         env.get("runner_instance_type"),
         env.get("database_instance_type"),
         env.get("aurora_version"),
+        c["selector_index"],
         f"{c['stage']['threads']} clients",
         f"pool {c['pool']}",
     ]
@@ -248,6 +253,12 @@ def render(result):
         "Intervals bound the first observed change. The highest tested point cannot establish a hard limit.</p>",
         "<p><a href='growth.csv'>Scaling table</a> · <a href='growth.json'>Conditions and findings</a></p>",
     ]
+    if c["selector_index"] is None:
+        html.append(
+            "<p><strong>Selector method unrecorded.</strong> Earlier kits changed from an in-memory "
+            "list at 10,000 objects to a mapped index at 100,000. Treat that step as an end-to-end "
+            "comparison. The rate change alone cannot identify a database limit.</p>"
+        )
     for work, name in WORK.items():
         if work not in result["workloads"]:
             html.append(f"<h3>{name}</h3><p>Awaiting the first measurement.</p>")
@@ -331,6 +342,8 @@ def render(result):
                 "Objects (count)",
                 "Client CPU (cores)",
                 "SQL (ms)",
+                "Checkout (ms)",
+                "Close (ms)",
                 "Statements (count)",
                 "Rows returned (count)",
                 "Nodes (count)",
@@ -348,6 +361,8 @@ def render(result):
                         "objects",
                         "client_cpu_cores",
                         "sql_p50_ms",
+                        "checkout_p50_ms",
+                        "close_p50_ms",
                         "statements_p50",
                         "rows_p50",
                         "nodes_p50",

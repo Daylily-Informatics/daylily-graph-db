@@ -39,6 +39,12 @@ database, client and build configuration. The report also writes
 `growth.csv` for plots and `growth.json` for the measured brackets. Use
 separate reports for different hardware, concurrency or software revisions.
 
+The kit records `selector_index` for measured runs. Use the same mapped
+index from the first tier onward. Older growth runs that switched from a
+list at 10,000 to mapped access at 100,000 include that change in the
+end-to-end result. Keep their original records and qualify any inference
+about the database at that step.
+
 * Compare useful operations per second against the same workload at 10,000
   objects. Flag an early warning when both measured halves fall at least
   20% below that reference. This is a descriptive convention, not a service SLA.

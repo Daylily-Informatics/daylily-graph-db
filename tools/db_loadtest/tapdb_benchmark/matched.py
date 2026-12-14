@@ -130,6 +130,8 @@ def compare(historical, pairs):
                 historical["versions"].keys() - {"daylily-tapdb"},
             )
             _same(control, doc, ("environment", "tool_version", "kit_revision"))
+            if control.get("selector_index") != doc.get("selector_index"):
+                raise ValueError("Matched runs differ in selector index")
             if _dependencies(doc) != dependencies:
                 raise ValueError("Matched runs differ in installed dependencies")
         order = (change, release) if i == 2 else (release, change)

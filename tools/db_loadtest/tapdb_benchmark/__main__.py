@@ -306,6 +306,8 @@ def main():
             for k in ("daylily-tapdb", "meridian-euid", "SQLAlchemy", "psycopg2-binary")
         },
     )
+    if args.command in ("probe", "closed", "open", "curve"):
+        header["selector_index"] = dataset.SELECTOR_INDEX
     provenance.attribute(header, args)
     start = perf_counter()
     if args.command == "populate":

@@ -161,8 +161,8 @@ per record on average. The loader uses one writer unless you specify
 `populate --population-workers N` with enough pool slots. This option
 parallelizes independent tiered components beyond 10,000 records. Each
 worker owns its transaction. A single writer publishes the private index
-in deterministic selector order. From 100,000 records the client maps the
-index read-only with one 8-byte offset per record. Allow local space for
+in deterministic selector order. The measured client maps the same
+read-only index at every size with one 8-byte offset per record. Allow local space for
 the old index, the new rows and their replacement file during population.
 Keep setup time separate from workload timing.
 

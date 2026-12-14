@@ -80,6 +80,11 @@ class PairedStudyTests(unittest.TestCase):
         self.assertEqual(result["pairs"][0]["historical_ratio"], 2)
         self.assertEqual(result["pairs"][1]["first"], "candidate")
 
+    def test_compared_arms_must_share_the_same_selector_index(self):
+        self.pairs[0][1]["selector_index"] = "memory-mapped JSONL"
+        with self.assertRaisesRegex(ValueError, "selector index"):
+            compare(self.historical, self.pairs)
+
     def test_tails_are_part_of_historical_target(self):
         for idx, value in ((1, 39.7701), (2, 49.5201)):
             with self.subTest(idx=idx):

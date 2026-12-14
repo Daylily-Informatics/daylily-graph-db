@@ -47,6 +47,13 @@ class GrowthTests(unittest.TestCase):
         with self.assertRaises(IndexError):
             _ = rows[len(rows)]
 
+    def test_measured_baseline_uses_the_same_index_as_growth(self):
+        self.fixture(10_000)
+        rows, _ = dataset.load(self.rt, 10_000)
+        self.assertIsInstance(rows, dataset.IndexedRows)
+        self.addCleanup(rows.content.close)
+        self.assertEqual(rows[765], (765, "opaque label 765"))
+
     def test_native_batches_cover_each_component_and_end_at_the_requested_size(self):
         for first, last in zip(dataset.TIERS[1:], dataset.TIERS[2:]):
             self.assertEqual((last - first) % 16, 0)
