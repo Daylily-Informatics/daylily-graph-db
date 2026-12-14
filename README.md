@@ -411,8 +411,9 @@ python -m build
 [Release CI](.github/workflows/ci.yml) runs the complete suite on
 **PostgreSQL 16.13** with local documentation examples and branch coverage.
 The server image and the temporary fixture clusters use that same version.
-TapDB also defaults new Aurora clusters to 16.13. Isolated Aurora PostgreSQL 16.13
-acceptance covers that backend separately. Existing databases are unchanged.
+TapDB also defaults new Aurora clusters to 16.13. Existing databases are
+unchanged. TapDB 15.0.0 has no live Aurora PostgreSQL 16.13 qualification.
+Isolated acceptance for that backend is deferred to TapDB 16.0.0.
 
 Release checks include Ruff, mypy, Bandit, detect-secrets, package metadata,
 schema and migration assets, and installed core and GUI wheels.

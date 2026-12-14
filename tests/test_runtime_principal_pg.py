@@ -1,7 +1,7 @@
 """Actual PostgreSQL proofs with an operator lacking SUPERUSER and BYPASSRLS.
 
-This exercises Aurora-compatible privilege semantics; an actual isolated
-Aurora run remains a separate release acceptance requirement.
+These tests exercise privilege semantics on community PostgreSQL.
+They cannot establish acceptance on a live Aurora cluster.
 """
 
 from __future__ import annotations

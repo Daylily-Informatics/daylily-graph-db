@@ -54,10 +54,13 @@ A conflicting direct pin in the application must be reconciled before installati
   use one database round trip. Inventory hashing processes ordered rows
   incrementally. The complete backup evidence still consumes memory and
   the existing inventory limits still apply.
+- **Aurora qualification.** Live testing on an isolated Aurora PostgreSQL
+  16.13 cluster is deferred to TapDB 16.0.0. The 15.0.0 community PostgreSQL
+  suite cannot establish provider-specific authentication, role or recovery
+  behavior. See [service readiness](service-readiness.md) before adoption.
 - **Separate service acceptance.** Login broker and GUI 4.5.18 use the same
   CLI Core and Cognito pins. They deploy separately. Host handoff and
-  logout require the deployed broker for end-to-end acceptance. Community
-  PostgreSQL results do not establish Aurora acceptance.
+  logout require the deployed broker for end-to-end acceptance.
 
 For configuration examples and a migration sequence, follow the
 [TapDB 15 upgrade guide](upgrading-to-15.md). If a migration stops,
