@@ -5,11 +5,11 @@ identifiers and must keep its history. It covers discovery, access preparation
 and inventory from a real Aurora PostgreSQL 17.9 installation running
 TapDB 7.0.13. The quiesced provider snapshot and logical backup both
 succeeded. RDS completed the in-place 17.9 to 18.6 upgrade after a
-temporary capacity change. The schema migration, historical adoption,
-runtime binding and application cutover are **pending**. The live preflight captured 16 pending migrations to the
-pre-adoption boundary. A live receipt cannot authorize a later apply.
+temporary capacity change. The first 16 schema changes and explicit history
+adoption succeeded. The remaining schema changes, runtime binding and
+application cutover are **pending**.
 
-[Marvain source at 4.2.4](https://github.com/Daylily-Informatics/marvain/tree/4.2.4)
+[Marvain source at 4.2.6](https://github.com/Daylily-Informatics/marvain/tree/4.2.6)
 contains the service commands and writer changes. See the
 [16.0.0 release notes](tapdb-16-release-notes.md) and
 [operator migration contract](operator-migrations.md) for the native operations.
@@ -456,16 +456,74 @@ tapdb --config "$SOURCE_CONFIG" --attribution "$MIGRATION_ACTOR" \
 
 ### Adopt integrity after reaching the pre-11 boundary
 
+The first 16 migrations committed and the native gate reopened.
+The original 7.0.13 source lacked the GVR generator needed by the new
+correction receipt. The adoption planner refused to proceed. The
+[operator branch at d21a33d](https://github.com/Daylily-Informatics/daylily-tapdb/commit/d21a33d)
+provisions absent generators only for the two bundled definitions.
+It consults the original recovery history, refuses to recreate a retained
+generator, and never issues an identifier during provisioning.
+The existing `public` schema requires an explicit owner-selected scope,
+with public creation denied. The binding code recognizes the catalog
+membership of Aurora's provider-owned `vector` 0.8.1 and `pgcrypto` 1.3
+routines with their default invoker privileges. It grants neither
+extension to the application. Custom routines remain subject to the
+ordinary restrictions.
+
 ```bash
-tapdb --config "$SOURCE_CONFIG" integrity-adopt plan \
+tapdb --config "$SOURCE_CONFIG" integrity-adopt provision-prefixes \
+  --receipts-dir "$JOURNAL" --recovery-family "$FAMILY" \
+  --receipt "$EVIDENCE/prefixes.plan.json"
+# Only GVR was missing in this installation.
+tapdb --config "$SOURCE_CONFIG" integrity-adopt provision-prefixes \
+  --receipts-dir "$JOURNAL" --recovery-family "$FAMILY" \
+  --receipt "$EVIDENCE/prefixes.apply.json" --apply
+```
+
+Use the same physical operator target for recovery. Supply the target
+config for the current template registry claims. In the old registry
+Marvain owned XRF and TPX. The current canonical profile reserves them
+for TapDB. Never rewrite an issued object's identity to match today's
+registry. Select the hosted path explicitly on both plan and apply.
+The immutable login scope must be the one the Hub and writer will present.
+
+```bash
+tapdb --config "$SOURCE_CONFIG" integrity-adopt plan --seed-config "$TARGET_CONFIG" \
+  --hosted-config-identity /tmp/marvain-tapdb.json \
   --receipts-dir "$JOURNAL" --recovery-family "$FAMILY" \
   --output "$EVIDENCE/adoption.plan.json"
 
 # Only after review, with the provider contract selected for this Aurora recovery.
-tapdb --config "$SOURCE_CONFIG" integrity-adopt apply \
+tapdb --config "$SOURCE_CONFIG" integrity-adopt apply --seed-config "$TARGET_CONFIG" \
+  --hosted-config-identity /tmp/marvain-tapdb.json \
   --plan "$EVIDENCE/adoption.plan.json" --control-config "$CONTROL_CONFIG" \
   --receipts-dir "$JOURNAL" --provider-contract "$PROVIDER_CONTRACT" \
   --receipt "$EVIDENCE/adoption.result.json" --apply
+```
+
+The plan contained 35 original templates, 12,277 instances, 29,228 lineage
+rows and 76,130 audit entries. Adoption succeeded with two new definitions
+and no existing definitions updated. The new history epoch describes the
+state observed at adoption. Older audit events retain their original meaning.
+
+### Complete the remaining tracked schema changes
+
+After the first migration records the native prefix bindings, keep the
+same family and journal and start a new plan for the remaining assets.
+The historical sequence declarations were needed only for the first
+stage in this installation.
+
+```bash
+tapdb --config "$SOURCE_CONFIG" db schema migrate --dry-run \
+  --receipts-dir "$JOURNAL" --recovery-family "$FAMILY" \
+  --receipt "$EVIDENCE/final16.plan.json"
+
+# After reviewing the new plan
+tapdb --config "$SOURCE_CONFIG" --attribution "$MIGRATION_ACTOR" \
+  db schema migrate --apply --preflight-receipt "$EVIDENCE/final16.plan.json" \
+  --receipts-dir "$JOURNAL" --recovery-family "$FAMILY" \
+  --establish-writer-fence --control-config "$CONTROL_CONFIG" \
+  --provider-contract "$PROVIDER_CONTRACT" --receipt "$EVIDENCE/final16.result.json"
 ```
 
 ### Convert the application and bind the hosted identity
@@ -480,8 +538,7 @@ objects and 7,881 XRF instances. Of their original edges, 7,878 were
 Use the persisted links under the original authorization policy. Never
 recreate them from a name, a prefix or a copied ID.
 
-Seed the current application and core definitions separately with native
-tools. Current writes use the semantic `marvain` category, the approved
+Seed the current application and core definitions with the native loader. Current writes use the semantic `marvain` category, the approved
 `MVN` allocator and typed identifier service. Existing operational receipts
 keep their original command keys. An old completed delivery that is
 redelivered must return its committed outcome without issuing another ID.
@@ -505,26 +562,33 @@ results, rejects missing or conflicting projections and commits all changes
 in one operator transaction. It does not migrate template coordinates,
 issue keys or create relationships.
 
-The [4.2.5 operator](https://github.com/Daylily-Informatics/marvain/releases/tag/4.2.5)
-uses the target registries for native template loading and binds the
-runtime identity for the Linux Hub and writer. The native loader keeps
-the existing definitions. The operator config stays on the maintenance
-host. Its tunnel and TLS settings select the writer while TapDB binds
-the exact application identity `/tmp/marvain-tapdb.json`.
-Do not ship the operator stanza to Lambda or bind a temporary workstation
-path. Close all runtime sessions first. Review the plan, in particular
-the domain, issuer, tenant scope and TEMP revocations, before applying it.
+Use the [TapDB migration operator](https://github.com/Daylily-Informatics/daylily-tapdb/commit/d21a33d)
+for both seeding and binding on this installation. It supports an explicitly
+selected, operator-owned public schema shared with another application.
+Use the hosted identity already selected at adoption. Supply the full
+application pack directory as `MARVAIN_TEMPLATES`. The loader also includes
+the packaged core definitions. Keep the original definitions and skip
+existing coordinates.
+
+The operator config stays on the maintenance host. Its tunnel and TLS
+settings select the writer while TapDB binds the actual Linux path
+`/tmp/marvain-tapdb.json`. Never ship the operator stanza to Lambda.
+Close all runtime sessions first. Review the plan, in particular the
+domain, issuer, tenant scope and TEMP revocations, before applying it.
 
 ```bash
-"${operator[@]}" seed-preserved-templates --operator-config "$TARGET_CONFIG" \
-  --cluster "$CLUSTER" --attribution "$MIGRATION_ACTOR" --apply
+tapdb --config "$TARGET_CONFIG" --attribution "$MIGRATION_ACTOR" \
+  db data seed --config "$MARVAIN_TEMPLATES" --skip-existing \
+  --hosted-config-identity /tmp/marvain-tapdb.json
 
-"${operator[@]}" bind-hosted-runtime --operator-config "$TARGET_CONFIG" \
-  --cluster "$CLUSTER" --receipt "$EVIDENCE/runtime-bind.plan.json"
+tapdb --config "$TARGET_CONFIG" --json db runtime-principal bind \
+  --hosted-config-identity /tmp/marvain-tapdb.json \
+  --receipt "$EVIDENCE/runtime16.plan.json"
 
 # After reviewing the exact plan
-"${operator[@]}" bind-hosted-runtime --operator-config "$TARGET_CONFIG" \
-  --cluster "$CLUSTER" --receipt "$EVIDENCE/runtime-bind.plan.json" --apply
+tapdb --config "$TARGET_CONFIG" --json db runtime-principal bind \
+  --hosted-config-identity /tmp/marvain-tapdb.json \
+  --receipt "$EVIDENCE/runtime16.plan.json" --apply
 ```
 
 Stop the native runner at `runtime_bind` when activation belongs to the
