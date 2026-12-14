@@ -4,11 +4,11 @@ This is the operator contract for preparing an existing TapDB-backed service
 for inventory, recovery, schema migration, and service acceptance.
 
 Read [Upgrading to TapDB 15](upgrading-to-15.md) before changing a service
-pin. TapDB 15 uses one server version, PostgreSQL 16.13. Community PostgreSQL
-16.13 runs the full release suite. Live Aurora PostgreSQL 16.13 acceptance
-is deferred to TapDB 16.0.0. TapDB 15.0.2 provides no live Aurora result for
-IAM authentication, TLS, managed database privileges or writer fencing. Each
-service still owns acceptance of its database and runtime configuration.
+pin. This branch targets community PostgreSQL 18.6 and Aurora PostgreSQL
+18.6.2. Keep the ordinary suite, empty Aurora installation and isolated
+restore from PostgreSQL 16.13 as separate results. A successful restore
+demonstrates a logical transfer. Each service still owns acceptance of
+its upgrade method, database and runtime configuration.
 
 TapDB supplies substrate evidence and guarded lifecycle operations. The service
 still owns its data conversion, dependency pin, deployment, policy, runtime

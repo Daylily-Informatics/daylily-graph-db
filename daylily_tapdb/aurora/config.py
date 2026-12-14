@@ -1,58 +1,70 @@
-"""Aurora-specific configuration dataclass.
-
-Holds all parameters needed to provision and connect to an AWS RDS Aurora
-PostgreSQL cluster.  The ``tags`` field always includes the mandatory
-``lsmc-cost-center`` and ``lsmc-project`` keys (with sensible defaults).
-"""
+"""Explicit inputs for provisioning a private Aurora PostgreSQL writer."""
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+import re
+from dataclasses import dataclass
 from typing import Any
 
-from daylily_tapdb.aurora.cfn_template import DEFAULT_ENGINE_VERSION
+from daylily_tapdb.postgres_versions import POSTGRES_VERSION
 
 
-def _default_tags() -> dict[str, str]:
-    return {
-        "lsmc-cost-center": "global",
-        "lsmc-project": "tapdb-us-west-2",
-    }
-
-
-@dataclass
+@dataclass(frozen=True, kw_only=True)
 class AuroraConfig:
-    """Configuration for an Aurora PostgreSQL cluster.
+    """The supplied subnets and runner security group belong to the caller."""
 
-    Attributes:
-        region: AWS region (e.g. ``us-west-2``).
-        cluster_identifier: RDS cluster identifier.
-        instance_class: Instance class (e.g. ``db.r6g.large``).
-        engine_version: Aurora PostgreSQL engine version.
-        vpc_id: VPC to deploy into.
-        subnet_ids: Subnets for the DB subnet group.
-        security_group_ids: Security groups attached to the cluster.
-        iam_auth: Whether IAM database authentication is enabled.
-        ssl: Whether to require SSL connections.
-        tags: AWS resource tags.  ``lsmc-cost-center`` and ``lsmc-project``
-            are always present (defaults: ``global`` / ``tapdb-{region}``).
-    """
-
-    region: str = "us-west-2"
-    cluster_identifier: str = ""
-    instance_class: str = "db.r6g.large"
-    engine_version: str = DEFAULT_ENGINE_VERSION
-    vpc_id: str = ""
-    cidr: str = "10.0.0.0/8"
-    subnet_ids: list[str] = field(default_factory=list)
-    security_group_ids: list[str] = field(default_factory=list)
-    iam_auth: bool = True
-    ssl: bool = True
-    publicly_accessible: bool = False
+    region: str
+    stack_name: str
+    cluster_identifier: str
+    instance_class: str
+    vpc_id: str
+    subnet_ids: tuple[str, ...]
+    runner_security_group_id: str
+    database: str
+    operator_user: str
+    runtime_user: str
+    iam_auth: bool
+    tags: dict[str, str]
+    engine_version: str = POSTGRES_VERSION
     deletion_protection: bool = True
-    tags: dict[str, str] = field(default_factory=_default_tags)
+    cloudformation_role_arn: str | None = None
 
     def __post_init__(self) -> None:
+        for name in ("region", "cluster_identifier", "instance_class", "database"):
+            value = getattr(self, name)
+            if not isinstance(value, str) or not value or value != value.strip():
+                raise ValueError(f"AuroraConfig requires an explicit {name}")
+        if not re.fullmatch(r"[A-Za-z][A-Za-z0-9-]{0,127}", self.stack_name):
+            raise ValueError("Specify an explicit CloudFormation stack name")
+        if self.cloudformation_role_arn is not None and not re.fullmatch(
+            r"arn:aws(?:-us-gov|-cn)?:iam::[0-9]{12}:role/"
+            r"(?:[A-Za-z0-9_+=,.@-]+/)*[A-Za-z0-9_+=,.@-]{1,64}",
+            self.cloudformation_role_arn,
+        ):
+            raise ValueError("Invalid CloudFormation execution role ARN")
+        if self.engine_version != POSTGRES_VERSION:
+            raise ValueError(
+                f"Aurora PostgreSQL EngineVersion must be {POSTGRES_VERSION}"
+            )
+        if not re.fullmatch(r"vpc-[0-9a-f]+", self.vpc_id):
+            raise ValueError("An explicit VPC ID is required")
+        if not re.fullmatch(r"sg-[0-9a-f]+", self.runner_security_group_id):
+            raise ValueError("An explicit runner security group ID is required")
+        if (
+            not isinstance(self.subnet_ids, (tuple, list))
+            or len(self.subnet_ids) < 2
+            or any(not re.fullmatch(r"subnet-[0-9a-f]+", s) for s in self.subnet_ids)
+            or len(self.subnet_ids) != len(set(self.subnet_ids))
+        ):
+            raise ValueError("Specify at least two distinct private subnet IDs")
+        object.__setattr__(self, "subnet_ids", tuple(self.subnet_ids))
+        for name in (self.operator_user, self.runtime_user):
+            if not re.fullmatch(r"[a-zA-Z][a-zA-Z0-9_]{0,62}", name):
+                raise ValueError("Explicit database role names are required")
+        if self.operator_user == self.runtime_user:
+            raise ValueError("Operator and runtime users must differ")
+        if not isinstance(self.iam_auth, bool):
+            raise ValueError("Specify runtime iam_auth as true or false")
         required = ("lsmc-cost-center", "lsmc-project")
         missing = [key for key in required if not str(self.tags.get(key) or "").strip()]
         if missing:
@@ -62,7 +74,5 @@ class AuroraConfig:
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> AuroraConfig:
-        """Build an ``AuroraConfig`` from a plain dict (e.g. parsed YAML)."""
-        known_fields = {f.name for f in cls.__dataclass_fields__.values()}  # type: ignore[attr-defined]
-        filtered = {k: v for k, v in data.items() if k in known_fields}
-        return cls(**filtered)
+        """Reject obsolete public or CIDR inputs instead of silently ignoring them."""
+        return cls(**data)

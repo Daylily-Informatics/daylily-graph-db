@@ -148,7 +148,7 @@ role assignments and historical profiles.
 ## Quick start
 
 **Runnable from a source checkout.** Use a disposable local target and
-PostgreSQL 16.13 tools on `PATH`. The example creates its own registries,
+PostgreSQL 18.6 tools on `PATH`. The example creates its own registries,
 schema, operator and runtime roles. It uses a historical canonical profile
 for the local example only. Start in a fresh shell at the checkout root.
 Choose free ports and a new working directory.
@@ -455,11 +455,15 @@ python -m build
 ```
 
 [Release CI](.github/workflows/ci.yml) runs the complete suite on
-**PostgreSQL 16.13** with local documentation examples and branch coverage.
-The server image and the temporary fixture clusters use that same version.
-TapDB also defaults new Aurora clusters to 16.13. Existing databases are
-unchanged. TapDB 15.0.2 has no live Aurora PostgreSQL 16.13 qualification.
-Isolated acceptance for that backend is deferred to TapDB 16.0.0.
+**PostgreSQL 18.6** with local documentation examples and branch coverage.
+The service and disposable fixtures use that same version. This branch targets
+**Aurora PostgreSQL 18.6.2** separately. RDS identifies the compatible engine
+as `18.6`. The writer must report `18.6.2` during protected operations.
+A community suite result alone cannot establish Aurora acceptance.
+
+The published 15.0.2 release was tested on PostgreSQL 16.13. Use that
+version as the source of the [migration rehearsal](docs/service-readiness.md).
+Installing the library does not upgrade an existing database.
 
 Release checks include Ruff, mypy, Bandit, detect-secrets, package metadata,
 schema and migration assets, and installed core and GUI wheels.

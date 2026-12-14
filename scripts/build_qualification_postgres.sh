@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Build the exact release-gate server, independently of a package manager's
-# moving PostgreSQL 16 package. Caller supplies new absolute artifact paths.
+# moving PostgreSQL package. Caller supplies new absolute artifact paths.
 set -euo pipefail
 
 if [[ $# != 3 || "$2" != /* || "$3" != /* ]]; then
@@ -11,6 +11,8 @@ qualification_version="$1"
 qualification_prefix="$2"
 qualification_build="$3"
 case "$qualification_version" in
+    18.6) qualification_expected_hash=555610c24d53e4316da5b7d3fc25c279d96856d5e0e23ee308c328c5fa881d9f ;;
+    # 16.13 is the source of the data transfer rehearsal only.
     16.13) qualification_expected_hash=dc2ddbbd245c0265a689408e3d2f2f3f9ba2da96bd19318214b313cdd9797287 ;;
     *) echo "Unsupported qualification PostgreSQL version: $qualification_version" >&2; exit 2 ;;
 esac
@@ -30,7 +32,7 @@ if [[ "${qualification_hash%% *}" != "$qualification_expected_hash" ]]; then
 fi
 tar -xjf "postgresql-$qualification_version.tar.bz2"
 cd "postgresql-$qualification_version"
-./configure --prefix="$qualification_prefix" --without-readline --without-zlib --without-icu
+./configure --prefix="$qualification_prefix" --without-readline --without-icu --with-ssl=openssl
 make -s -j 4
 make -s install
 "$qualification_prefix/bin/postgres" --version

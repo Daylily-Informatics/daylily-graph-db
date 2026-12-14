@@ -142,6 +142,7 @@ MUTATING_COMMANDS = {
     ("cognito/config", "create"),
     ("cognito/config", "update"),
     ("aurora", "create"),
+    ("aurora", "bind-created"),
     ("aurora", "delete"),
     ("backup", "create"),
     ("backup", "restore"),

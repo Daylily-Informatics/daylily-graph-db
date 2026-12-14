@@ -281,10 +281,11 @@ loads the same `create_tapdb_gui_app(...)` factory used for embedding.
 
 ## Aurora
 
-The release suite targets PostgreSQL 16.13 only. The Aurora configuration,
-CloudFormation template, bootstrap command and cluster creation command
-default to that version. An existing target keeps its configured version.
-The native Aurora writer fence requires the 16.13 provider contract.
+The community suite targets PostgreSQL 18.6. For Aurora PostgreSQL 18.6.2,
+set the RDS engine version and provider contract to `18.6`. The writer
+fence requires PostgreSQL version number `180006` and an exact
+`pg_catalog.aurora_version()` result of `18.6.2`. A different build
+blocks the operation. Existing targets keep their configured versions.
 The [operator image](operator-migrations.md) provides client tools and
 does not run a database server.
 

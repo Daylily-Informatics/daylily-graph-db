@@ -10,25 +10,24 @@ from cli_core_yo.runtime import service_settings
 
 from daylily_tapdb import euid, governance
 from daylily_tapdb.aurora import cfn_template
-from daylily_tapdb.aurora.config import AuroraConfig
 from daylily_tapdb.aurora.connection import AuroraConnectionBuilder
 from daylily_tapdb.aurora.schema_deployer import AuroraSchemaDeployer
 from daylily_tapdb.aurora.stack_manager import (
     AuroraStackManager,
+    StackNotFoundError,
     _cfn_events_summary,
 )
 from daylily_tapdb.cli import context, db_config
 from daylily_tapdb.cli.spec import spec
+from tests.aurora_provisioning import provisioning_config
 
 
-def test_general_campaign_cfn_default_and_explicit_tags_and_output(
+def test_general_campaign_cfn_explicit_tags_and_output(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    assert cfn_template._build_tags(region="eu-west-1")[1] == {
-        "Key": "lsmc-project",
-        "Value": "tapdb-eu-west-1",
-    }
-    assert cfn_template._build_tags(project="explicit")[1]["Value"] == "explicit"
+    parameters = cfn_template.generate_template()["Parameters"]
+    assert "Default" not in parameters["Project"]
+    assert "Default" not in parameters["CostCenter"]
     monkeypatch.setattr(cfn_template, "__file__", str(tmp_path / "cfn_template.py"))
     written = cfn_template.save_template()
     assert written == tmp_path / "templates/aurora-postgres.json"
@@ -119,14 +118,16 @@ def test_general_campaign_stack_event_reason_and_failure() -> None:
 
 
 def _manager() -> AuroraStackManager:
-    return AuroraStackManager(cfn_client=MagicMock(), ec2_client=MagicMock())
+    return AuroraStackManager(
+        cfn_client=MagicMock(), region="us-east-1", aws_profile="test"
+    )
 
 
 def test_general_campaign_stack_update_and_delete_failures(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     manager = _manager()
-    config = AuroraConfig(cluster_identifier="branch")
+    config = provisioning_config(stack_name="tapdb-branch", cluster_identifier="branch")
     monkeypatch.setattr(
         manager,
         "_stack_request",
@@ -215,7 +216,7 @@ def test_general_campaign_stack_detection_and_wait_paths(
     monkeypatch.setattr(
         manager,
         "get_stack_status",
-        lambda _name: (_ for _ in ()).throw(RuntimeError("deleted")),
+        lambda _name: (_ for _ in ()).throw(StackNotFoundError("deleted")),
     )
     monkeypatch.setattr(
         "daylily_tapdb.aurora.stack_manager.time.monotonic", lambda: 0.0

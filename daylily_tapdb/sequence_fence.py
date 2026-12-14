@@ -23,6 +23,11 @@ from daylily_tapdb.identity_inventory import (
     validate_receipt,
     validate_target,
 )
+from daylily_tapdb.postgres_versions import (
+    AURORA_VERSION,
+    POSTGRES_VERSION,
+    POSTGRES_VERSION_NUM,
+)
 
 TAKEOVER_VERSION = "tapdb-writer-fence-takeover/v1"
 FENCE_VERSION = "tapdb-writer-fence/v1"
@@ -134,6 +139,28 @@ def role_catalog(connection: Any) -> tuple[list[dict[str, Any]], list[dict[str, 
     return roles, memberships
 
 
+def require_aurora_version(connection: Any) -> str:
+    """Check the server version and Aurora patch on the authenticated writer."""
+    version = connection.execute(
+        text("SELECT current_setting('server_version_num')::int")
+    ).scalar_one()
+    if version != POSTGRES_VERSION_NUM:
+        _fail(
+            "The live server does not corroborate the pinned Aurora provider identity"
+        )
+    # Aurora exposes this provider builtin without a pg_proc row. Resolve
+    # it directly in pg_catalog, never through an application search path.
+    aurora_version = connection.execute(
+        text("SELECT pg_catalog.aurora_version()")
+    ).scalar_one()
+    if aurora_version != AURORA_VERSION:
+        _fail(
+            f"Aurora writer must report patch {AURORA_VERSION}, "
+            f"received {aurora_version!r}"
+        )
+    return str(aurora_version)
+
+
 def provider_evidence(
     connection: Any,
     *,
@@ -167,7 +194,7 @@ def provider_evidence(
             or set(provider_contract) != fields
             or provider_contract["schema_version"] != PROVIDER_VERSION
             or provider_contract["engine"] != "aurora-postgresql"
-            or provider_contract["engine_version"] != "16.13"
+            or provider_contract["engine_version"] != POSTGRES_VERSION
             or provider_contract["writer_endpoint"] != target["host"]
             or provider_contract["sslmode"] != "verify-full"
             or any(
@@ -231,20 +258,7 @@ def provider_evidence(
             _fail(
                 "Aurora provider/operator role attributes or memberships are unsupported"
             )
-        version = connection.execute(
-            text("SELECT current_setting('server_version_num')::int")
-        ).scalar_one()
-        if version != 160013:
-            _fail(
-                "The live server does not corroborate the pinned Aurora provider identity"
-            )
-        # Aurora exposes this provider builtin without a pg_proc row. Resolve
-        # it directly in pg_catalog, never through an application search path.
-        aurora_version = connection.execute(
-            text("SELECT pg_catalog.aurora_version()")
-        ).scalar_one()
-        if not isinstance(aurora_version, str) or not aurora_version.strip():
-            _fail("Aurora version identity is unavailable")
+        aurora_version = require_aurora_version(connection)
     elif provider_contract is not None:
         _fail("Community PostgreSQL must not receive an Aurora provider exception")
     permitted_superusers = {operator_role} | (
@@ -361,8 +375,7 @@ def worker_baseline(
             {"oid": database_oid, "role": operator_role},
         ).mappings()
     ]
-    # These are the provider-loaded baseline on the authenticated Aurora16.13
-    # target, not customer schedulers or arbitrary configurable extensions.
+    # Keep the established allowlist until the new writer has been qualified.
     allowed = {"pg_stat_statements"} | (
         {"rdsutils", "rds_casts", "writeforward", "aws_s3_native", "rds_blue_green"}
         if aurora

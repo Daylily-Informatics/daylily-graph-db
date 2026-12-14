@@ -1,25 +1,21 @@
 {
   "AWSTemplateFormatVersion": "2010-09-09",
-  "Description": "Aurora PostgreSQL cluster for TAPDB",
+  "Description": "Private Aurora PostgreSQL cluster for TapDB",
   "Conditions": {
-    "HasProject": {
-      "Fn::Not": [
-        {
-          "Fn::Equals": [
-            {
-              "Ref": "Project"
-            },
-            ""
-          ]
-        }
-      ]
-    },
-    "IsPubliclyAccessible": {
+    "RuntimeUsesIAM": {
       "Fn::Equals": [
         {
-          "Ref": "PubliclyAccessible"
+          "Ref": "RuntimeIAM"
         },
         "true"
+      ]
+    },
+    "RuntimeUsesPassword": {
+      "Fn::Equals": [
+        {
+          "Ref": "RuntimeIAM"
+        },
+        "false"
       ]
     },
     "IsDeletionProtectionEnabled": {
@@ -33,50 +29,48 @@
   },
   "Parameters": {
     "ClusterIdentifier": {
-      "Type": "String",
-      "Description": "Identifier for the Aurora PostgreSQL cluster"
+      "Type": "String"
     },
     "InstanceClass": {
-      "Type": "String",
-      "Default": "db.r6g.large",
-      "Description": "DB instance class for the writer instance"
+      "Type": "String"
     },
     "EngineVersion": {
       "Type": "String",
-      "Default": "16.6",
-      "Description": "Aurora PostgreSQL engine version"
+      "Default": "18.6",
+      "AllowedValues": [
+        "18.6"
+      ],
+      "Description": "PostgreSQL engine for Aurora 18.6.2 qualification"
     },
     "VpcId": {
-      "Type": "AWS::EC2::VPC::Id",
-      "Description": "VPC ID for the Aurora cluster"
-    },
-    "MasterUsername": {
       "Type": "String",
-      "Default": "tapdb_admin",
-      "Description": "Master username for the Aurora cluster"
-    },
-    "DatabaseName": {
-      "Type": "String",
-      "Default": "tapdb",
-      "Description": "Name of the default database"
+      "AllowedPattern": "vpc-[0-9a-f]+"
     },
     "SubnetIds": {
-      "Type": "List<AWS::EC2::Subnet::Id>",
-      "Description": "Subnet IDs for the DB subnet group"
+      "Type": "CommaDelimitedList",
+      "AllowedPattern": "subnet-[0-9a-f]+",
+      "Description": "Explicit private DB subnets in separate Availability Zones"
     },
-    "IngressCIDR": {
+    "RunnerSecurityGroupId": {
       "Type": "String",
-      "Default": "10.0.0.0/8",
-      "Description": "CIDR block allowed to connect on port 5432"
+      "AllowedPattern": "sg-[0-9a-f]+",
+      "Description": "Dedicated EC2 runner security group in this VPC"
     },
-    "PubliclyAccessible": {
+    "DatabaseName": {
+      "Type": "String"
+    },
+    "MasterUsername": {
+      "Type": "String"
+    },
+    "RuntimeUsername": {
+      "Type": "String"
+    },
+    "RuntimeIAM": {
       "Type": "String",
-      "Default": "false",
       "AllowedValues": [
         "true",
         "false"
-      ],
-      "Description": "Whether the DB instance is publicly accessible"
+      ]
     },
     "DeletionProtection": {
       "Type": "String",
@@ -84,24 +78,24 @@
       "AllowedValues": [
         "true",
         "false"
-      ],
-      "Description": "Whether deletion protection is enabled on the cluster"
+      ]
     },
     "CostCenter": {
       "Type": "String",
-      "Default": "global",
-      "Description": "Value for lsmc-cost-center tag"
+      "MinLength": 1
     },
     "Project": {
       "Type": "String",
-      "Default": "",
-      "Description": "Value for lsmc-project tag. If empty, defaults to tapdb-{region}."
+      "MinLength": 1
     }
   },
   "Resources": {
     "DBSubnetGroup": {
       "Type": "AWS::RDS::DBSubnetGroup",
       "Properties": {
+        "DBSubnetGroupName": {
+          "Fn::Sub": "${ClusterIdentifier}-private"
+        },
         "DBSubnetGroupDescription": {
           "Fn::Sub": "Subnet group for ${ClusterIdentifier}"
         },
@@ -118,15 +112,7 @@
           {
             "Key": "lsmc-project",
             "Value": {
-              "Fn::If": [
-                "HasProject",
-                {
-                  "Ref": "Project"
-                },
-                {
-                  "Fn::Sub": "tapdb-${AWS::Region}"
-                }
-              ]
+              "Ref": "Project"
             }
           }
         ]
@@ -135,8 +121,11 @@
     "ClusterSecurityGroup": {
       "Type": "AWS::EC2::SecurityGroup",
       "Properties": {
+        "GroupName": {
+          "Fn::Sub": "${ClusterIdentifier}-database"
+        },
         "GroupDescription": {
-          "Fn::Sub": "Security group for Aurora cluster ${ClusterIdentifier}"
+          "Fn::Sub": "Private Aurora writer for ${ClusterIdentifier}"
         },
         "VpcId": {
           "Ref": "VpcId"
@@ -146,8 +135,8 @@
             "IpProtocol": "tcp",
             "FromPort": 5432,
             "ToPort": 5432,
-            "CidrIp": {
-              "Ref": "IngressCIDR"
+            "SourceSecurityGroupId": {
+              "Ref": "RunnerSecurityGroupId"
             }
           }
         ],
@@ -161,15 +150,7 @@
           {
             "Key": "lsmc-project",
             "Value": {
-              "Fn::If": [
-                "HasProject",
-                {
-                  "Ref": "Project"
-                },
-                {
-                  "Fn::Sub": "tapdb-${AWS::Region}"
-                }
-              ]
+              "Ref": "Project"
             }
           }
         ]
@@ -180,9 +161,6 @@
       "Properties": {
         "Name": {
           "Fn::Sub": "${ClusterIdentifier}-master-password"
-        },
-        "Description": {
-          "Fn::Sub": "Master password for Aurora cluster ${ClusterIdentifier}"
         },
         "GenerateSecretString": {
           "SecretStringTemplate": {
@@ -202,15 +180,38 @@
           {
             "Key": "lsmc-project",
             "Value": {
-              "Fn::If": [
-                "HasProject",
-                {
-                  "Ref": "Project"
-                },
-                {
-                  "Fn::Sub": "tapdb-${AWS::Region}"
-                }
-              ]
+              "Ref": "Project"
+            }
+          }
+        ]
+      }
+    },
+    "RuntimeSecret": {
+      "Condition": "RuntimeUsesPassword",
+      "Type": "AWS::SecretsManager::Secret",
+      "Properties": {
+        "Name": {
+          "Fn::Sub": "${ClusterIdentifier}-runtime-password"
+        },
+        "GenerateSecretString": {
+          "SecretStringTemplate": {
+            "Fn::Sub": "{\"username\": \"${RuntimeUsername}\"}"
+          },
+          "GenerateStringKey": "password",
+          "PasswordLength": 32,
+          "ExcludeCharacters": "\"@/\\"
+        },
+        "Tags": [
+          {
+            "Key": "lsmc-cost-center",
+            "Value": {
+              "Ref": "CostCenter"
+            }
+          },
+          {
+            "Key": "lsmc-project",
+            "Value": {
+              "Ref": "Project"
             }
           }
         ]
@@ -218,6 +219,7 @@
     },
     "AuroraCluster": {
       "Type": "AWS::RDS::DBCluster",
+      "DeletionPolicy": "Snapshot",
       "Properties": {
         "DBClusterIdentifier": {
           "Ref": "ClusterIdentifier"
@@ -230,7 +232,7 @@
           "Ref": "DatabaseName"
         },
         "MasterUsername": {
-          "Fn::Sub": "{{resolve:secretsmanager:${MasterSecret}:SecretString:username}}"
+          "Ref": "MasterUsername"
         },
         "MasterUserPassword": {
           "Fn::Sub": "{{resolve:secretsmanager:${MasterSecret}:SecretString:password}}"
@@ -246,7 +248,13 @@
             ]
           }
         ],
-        "EnableIAMDatabaseAuthentication": true,
+        "EnableIAMDatabaseAuthentication": {
+          "Fn::If": [
+            "RuntimeUsesIAM",
+            true,
+            false
+          ]
+        },
         "StorageEncrypted": true,
         "DeletionProtection": {
           "Fn::If": [
@@ -265,15 +273,7 @@
           {
             "Key": "lsmc-project",
             "Value": {
-              "Fn::If": [
-                "HasProject",
-                {
-                  "Ref": "Project"
-                },
-                {
-                  "Fn::Sub": "tapdb-${AWS::Region}"
-                }
-              ]
+              "Ref": "Project"
             }
           }
         ]
@@ -292,13 +292,7 @@
           "Ref": "InstanceClass"
         },
         "Engine": "aurora-postgresql",
-        "PubliclyAccessible": {
-          "Fn::If": [
-            "IsPubliclyAccessible",
-            true,
-            false
-          ]
-        },
+        "PubliclyAccessible": false,
         "Tags": [
           {
             "Key": "lsmc-cost-center",
@@ -309,15 +303,7 @@
           {
             "Key": "lsmc-project",
             "Value": {
-              "Fn::If": [
-                "HasProject",
-                {
-                  "Ref": "Project"
-                },
-                {
-                  "Fn::Sub": "tapdb-${AWS::Region}"
-                }
-              ]
+              "Ref": "Project"
             }
           }
         ]
@@ -325,12 +311,10 @@
     },
     "DatabaseIAMPolicy": {
       "Type": "AWS::IAM::ManagedPolicy",
+      "Condition": "RuntimeUsesIAM",
       "Properties": {
         "ManagedPolicyName": {
           "Fn::Sub": "tapdb-${ClusterIdentifier}-rds-connect"
-        },
-        "Description": {
-          "Fn::Sub": "Allow IAM database auth to TAPDB ${ClusterIdentifier} Aurora cluster"
         },
         "PolicyDocument": {
           "Version": "2012-10-17",
@@ -339,7 +323,7 @@
               "Effect": "Allow",
               "Action": "rds-db:connect",
               "Resource": {
-                "Fn::Sub": "arn:aws:rds-db:${AWS::Region}:${AWS::AccountId}:dbuser:${AuroraCluster.DbClusterResourceId}/${MasterUsername}"
+                "Fn::Sub": "arn:${AWS::Partition}:rds-db:${AWS::Region}:${AWS::AccountId}:dbuser:${AuroraCluster.DBClusterResourceId}/${RuntimeUsername}"
               }
             }
           ]
@@ -349,21 +333,14 @@
   },
   "Outputs": {
     "ClusterEndpoint": {
-      "Description": "Aurora cluster writer endpoint",
       "Value": {
         "Fn::GetAtt": [
           "AuroraCluster",
           "Endpoint.Address"
         ]
-      },
-      "Export": {
-        "Name": {
-          "Fn::Sub": "${ClusterIdentifier}-endpoint"
-        }
       }
     },
     "ClusterPort": {
-      "Description": "Aurora cluster port",
       "Value": {
         "Fn::GetAtt": [
           "AuroraCluster",
@@ -371,14 +348,35 @@
         ]
       }
     },
+    "ClusterArn": {
+      "Value": {
+        "Fn::GetAtt": [
+          "AuroraCluster",
+          "DBClusterArn"
+        ]
+      }
+    },
+    "ClusterResourceId": {
+      "Value": {
+        "Fn::GetAtt": [
+          "AuroraCluster",
+          "DBClusterResourceId"
+        ]
+      }
+    },
     "SecretArn": {
-      "Description": "ARN of the Secrets Manager secret for master credentials",
+      "Description": "Operator credential for the new database",
       "Value": {
         "Ref": "MasterSecret"
       }
     },
+    "RuntimeSecretArn": {
+      "Condition": "RuntimeUsesPassword",
+      "Value": {
+        "Ref": "RuntimeSecret"
+      }
+    },
     "SecurityGroupId": {
-      "Description": "Security group ID for the Aurora cluster",
       "Value": {
         "Fn::GetAtt": [
           "ClusterSecurityGroup",
@@ -387,7 +385,7 @@
       }
     },
     "DatabaseIAMPolicyArn": {
-      "Description": "ARN of the IAM policy for database authentication",
+      "Condition": "RuntimeUsesIAM",
       "Value": {
         "Ref": "DatabaseIAMPolicy"
       }

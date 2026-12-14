@@ -59,7 +59,7 @@ def provider(monkeypatch):
     contract = {
         "schema_version": fence.PROVIDER_VERSION,
         "engine": "aurora-postgresql",
-        "engine_version": "16.13",
+        "engine_version": "18.6",
         "aws_profile": "explicit-test-profile",
         "region": "us-west-2",
         "cluster_identifier": "owned-test-cluster",
@@ -79,8 +79,8 @@ def provider(monkeypatch):
         Endpoint=contract["writer_endpoint"],
     )
     values = {
-        "version": 160013,
-        "aurora_version": "16.13.provider-build",
+        "version": 180006,
+        "aurora_version": "18.6.2",
     }
     calls = []
 
@@ -144,6 +144,7 @@ def test_aurora_exception_requires_authenticated_exact_resource_and_catalog(prov
     result = prove(provider)
     assert result["provider_role"] == provider.catalog[1]
     assert result["provider_metadata"] == provider.metadata
+    assert result["aurora_version"] == "18.6.2"
     assert ("profile", "explicit-test-profile") in provider.calls
     assert ("describe", {"DBClusterIdentifier": "owned-test-cluster"}) in provider.calls
 
@@ -194,7 +195,7 @@ def test_name_or_config_alone_never_proves_provider_identity(provider, change):
     elif change == "missing":
         provider.contract.pop("cluster_resource_id")
     elif change == "version":
-        provider.contract["engine_version"] = "16.12"
+        provider.contract["engine_version"] = "16.13"
     elif change == "engine":
         provider.contract["engine"] = "postgres"
     elif change == "endpoint":
@@ -261,7 +262,12 @@ def test_provider_as_membership_grantor_is_not_a_membership_path(provider):
 @pytest.mark.parametrize(
     "field,value",
     [
-        ("version", 160012),
+        ("version", 160013),
+        ("version", 180007),
+        ("aurora_version", "18.6"),
+        ("aurora_version", "18.6.1"),
+        ("aurora_version", "18.6.3"),
+        ("aurora_version", None),
         ("aurora_version", ""),
         ("clusters", []),
     ],
@@ -527,7 +533,7 @@ def test_fence_control_identity_is_exact_and_uses_explicit_server_port():
         control_database="control",
         server_address="127.0.0.1",
         server_port=5432,
-        server_version_num=160013,
+        server_version_num=180006,
     )
     connection = SimpleNamespace(
         engine=SimpleNamespace(

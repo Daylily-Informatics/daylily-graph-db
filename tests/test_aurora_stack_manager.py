@@ -5,15 +5,18 @@ All boto3 CloudFormation calls are mocked — no live AWS required.
 
 from __future__ import annotations
 
+from dataclasses import replace
 from unittest.mock import MagicMock, patch
 
 import pytest
+from botocore.exceptions import ClientError
 
-from daylily_tapdb.aurora.config import AuroraConfig
 from daylily_tapdb.aurora.stack_manager import (
     AuroraStackManager,
+    StackNotFoundError,
     _cfn_events_summary,
 )
+from tests.aurora_provisioning import provisioning_config
 
 # ---------------------------------------------------------------------------
 # Fixtures
@@ -27,54 +30,39 @@ def mock_cfn():
 
 
 @pytest.fixture()
-def mock_ec2():
-    """Return a MagicMock pretending to be a boto3 EC2 client."""
-    ec2 = MagicMock()
-    ec2.describe_vpcs.return_value = {
-        "Vpcs": [{"VpcId": "vpc-default123", "IsDefault": True}]
-    }
-    ec2.describe_subnets.return_value = {
-        "Subnets": [
-            {"SubnetId": "subnet-aaa"},
-            {"SubnetId": "subnet-bbb"},
-        ]
-    }
-    return ec2
-
-
-@pytest.fixture()
-def manager(mock_cfn, mock_ec2):
-    """Return an AuroraStackManager with mocked CFN and EC2 clients."""
+def manager(mock_cfn):
     return AuroraStackManager(
-        cfn_client=mock_cfn, ec2_client=mock_ec2, region="us-west-2"
+        cfn_client=mock_cfn, region="us-east-1", aws_profile="test"
     )
 
 
 @pytest.fixture()
 def sample_config():
-    """Return a minimal AuroraConfig for testing."""
-    return AuroraConfig(
-        region="us-west-2",
-        cluster_identifier="test-cluster",
-        vpc_id="vpc-abc123",
+    return provisioning_config()
+
+
+def _missing_stack():
+    return ClientError(
+        {"Error": {"Code": "ValidationError", "Message": "Stack test does not exist"}},
+        "DescribeStacks",
     )
 
 
-# ---------------------------------------------------------------------------
-# Constructor
-# ---------------------------------------------------------------------------
-
-
 class TestConstructor:
-    def test_accepts_injected_client(self, mock_cfn, mock_ec2):
-        mgr = AuroraStackManager(cfn_client=mock_cfn, ec2_client=mock_ec2)
-        assert mgr._cfn is mock_cfn
-        assert mgr._ec2 is mock_ec2
+    def test_accepts_injected_client(self, manager, mock_cfn):
+        assert manager._cfn is mock_cfn
+
+    @patch("boto3.Session")
+    def test_create_only_needs_cloudformation(self, session, sample_config):
+        mgr = AuroraStackManager(region="us-east-1", aws_profile="test")
+        mgr.initiate_create_stack(sample_config)
+        session.assert_called_once_with(profile_name="test", region_name="us-east-1")
+        session.return_value.client.assert_called_once_with("cloudformation")
 
     def test_missing_boto3_raises_import_error(self):
         with patch.dict("sys.modules", {"boto3": None}):
             with pytest.raises(ImportError, match="boto3 is required"):
-                AuroraStackManager()
+                AuroraStackManager(region="us-east-1", aws_profile="test")
 
 
 # ---------------------------------------------------------------------------
@@ -107,13 +95,13 @@ class TestGetStackStatus:
         assert result["outputs"]["ClusterPort"] == "5432"
 
     def test_raises_on_missing_stack(self, manager, mock_cfn):
-        mock_cfn.describe_stacks.side_effect = Exception("Stack not found")
-        with pytest.raises(RuntimeError, match="not found"):
+        mock_cfn.describe_stacks.side_effect = _missing_stack()
+        with pytest.raises(StackNotFoundError, match="not found"):
             manager.get_stack_status("nonexistent")
 
     def test_raises_on_empty_stacks_list(self, manager, mock_cfn):
         mock_cfn.describe_stacks.return_value = {"Stacks": []}
-        with pytest.raises(RuntimeError, match="not found"):
+        with pytest.raises(RuntimeError, match="No status returned"):
             manager.get_stack_status("tapdb-empty")
 
 
@@ -138,9 +126,14 @@ class TestWaitForStack:
         assert result["status"] == "CREATE_FAILED"
 
     def test_delete_complete_on_missing_stack(self, manager, mock_cfn):
-        mock_cfn.describe_stacks.side_effect = Exception("does not exist")
+        mock_cfn.describe_stacks.side_effect = _missing_stack()
         result = manager.wait_for_stack("tapdb-test", "DELETE_COMPLETE", timeout=5)
         assert result["status"] == "DELETE_COMPLETE"
+
+    def test_permission_error_is_not_deletion_success(self, manager, mock_cfn):
+        mock_cfn.describe_stacks.side_effect = RuntimeError("AccessDenied")
+        with pytest.raises(RuntimeError, match="AccessDenied"):
+            manager.wait_for_stack("tapdb-test", "DELETE_COMPLETE")
 
     @patch("daylily_tapdb.aurora.stack_manager.time.sleep")
     def test_timeout(self, mock_sleep, manager, mock_cfn):
@@ -154,8 +147,8 @@ class TestWaitForStack:
 # create_stack
 # ------------------------------------------------------------------
 
-_FAKE_STACK_ID = "arn:aws:cloudformation:us-west-2:123:stack/tapdb-test-cluster/abc"
-_FAKE_SHORT_ID = "arn:aws:cf:us-west-2:123:stack/x/y"
+_FAKE_STACK_ID = "arn:aws:cloudformation:us-east-1:123456789012:stack/Dayhoff-test-cluster/abc"
+_FAKE_SHORT_ID = "arn:aws:cf:us-east-1:123:stack/x/y"
 
 
 class TestCreateStack:
@@ -174,7 +167,7 @@ class TestCreateStack:
             "StackId": _FAKE_STACK_ID,
         }
         ep = "ep.rds.amazonaws.com"
-        secret = "arn:aws:sm:us-west-2:123:secret:pw"
+        secret = "arn:aws:sm:us-east-1:123:secret:pw"
         mock_cfn.describe_stacks.return_value = {
             "Stacks": [
                 {
@@ -195,7 +188,7 @@ class TestCreateStack:
 
         result = manager.create_stack(sample_config)
 
-        assert result["stack_name"] == "tapdb-test-cluster"
+        assert result["stack_name"] == "Dayhoff-test-cluster"
         assert "arn:" in result["stack_id"]
         assert result["outputs"]["ClusterEndpoint"] == ep
         assert list(tmp_path.rglob("aurora-stacks.json")) == []
@@ -237,71 +230,90 @@ class TestCreateStack:
         manager.create_stack(sample_config)
 
         call_kwargs = mock_cfn.create_stack.call_args[1]
-        assert call_kwargs["StackName"] == "tapdb-test-cluster"
+        assert call_kwargs["StackName"] == "Dayhoff-test-cluster"
         assert call_kwargs["Capabilities"] == ["CAPABILITY_NAMED_IAM"]
         params = {
             p["ParameterKey"]: p["ParameterValue"] for p in call_kwargs["Parameters"]
         }
-        assert params["EngineVersion"] == "16.13"
+        assert params["EngineVersion"] == "18.6"
         assert params["ClusterIdentifier"] == sample_config.cluster_identifier
         assert params["VpcId"] == sample_config.vpc_id
         assert params["SubnetIds"] == "subnet-aaa,subnet-bbb"
-        assert params["PubliclyAccessible"] == "false"
+        assert params["RunnerSecurityGroupId"] == sample_config.runner_security_group_id
+        assert params["MasterUsername"] == sample_config.operator_user
+        assert params["RuntimeUsername"] == sample_config.runtime_user
+        assert params["RuntimeIAM"] == "false"
+        assert params["DatabaseName"] == sample_config.database
         assert params["DeletionProtection"] == "true"
-        assert params["IngressCIDR"] == "10.0.0.0/8"
+        assert "PubliclyAccessible" not in params
+        assert "IngressCIDR" not in params
+        assert "RoleARN" not in call_kwargs
+        assert call_kwargs["DisableRollback"] is True
 
+    def test_collision_never_updates_or_reuses(self, manager, mock_cfn, sample_config):
+        mock_cfn.create_stack.side_effect = RuntimeError("AlreadyExistsException")
+        with pytest.raises(RuntimeError, match="AlreadyExistsException"):
+            manager.create_stack(sample_config)
+        mock_cfn.update_stack.assert_not_called()
+        mock_cfn.describe_stacks.assert_not_called()
+        mock_cfn.delete_stack.assert_not_called()
 
-# ------------------------------------------------------------------
-# VPC / subnet auto-discovery
-# ------------------------------------------------------------------
-
-
-class TestResolveVpcAndSubnets:
-    def test_uses_config_vpc_id(self, manager, mock_ec2):
-        """When config has vpc_id, use it (don't discover)."""
-        config = AuroraConfig(vpc_id="vpc-explicit", cluster_identifier="x")
-        vpc_id, subnets = manager._resolve_vpc_and_subnets(config)
-        assert vpc_id == "vpc-explicit"
-        mock_ec2.describe_vpcs.assert_not_called()
-
-    def test_auto_discovers_default_vpc(self, manager, mock_ec2):
-        """When config.vpc_id is empty, discover default VPC."""
-        config = AuroraConfig(vpc_id="", cluster_identifier="x")
-        vpc_id, subnets = manager._resolve_vpc_and_subnets(config)
-        assert vpc_id == "vpc-default123"
-        assert len(subnets) == 2
-        mock_ec2.describe_vpcs.assert_called_once()
-
-    def test_no_default_vpc_raises(self, manager, mock_ec2):
-        """No default VPC and no --vpc-id → RuntimeError."""
-        mock_ec2.describe_vpcs.return_value = {"Vpcs": []}
-        config = AuroraConfig(vpc_id="", cluster_identifier="x")
-        with pytest.raises(RuntimeError, match="No default VPC"):
-            manager._resolve_vpc_and_subnets(config)
-
-    def test_no_subnets_raises(self, manager, mock_ec2):
-        """VPC exists but has no subnets → RuntimeError."""
-        mock_ec2.describe_subnets.return_value = {"Subnets": []}
-        config = AuroraConfig(vpc_id="vpc-empty", cluster_identifier="x")
-        with pytest.raises(RuntimeError, match="No subnets found"):
-            manager._resolve_vpc_and_subnets(config)
-
-
-# ------------------------------------------------------------------
-# initiate_create_stack
-# ------------------------------------------------------------------
+    def test_region_mismatch(self, manager, mock_cfn, sample_config):
+        with pytest.raises(ValueError, match="region"):
+            manager.create_stack(replace(sample_config, region="eu-west-1"))
+        mock_cfn.create_stack.assert_not_called()
 
 
 class TestInitiateCreateStack:
-    def test_returns_without_waiting(self, manager, mock_cfn, mock_ec2):
+    def test_scoped_role_without_waiting(self, manager, mock_cfn, sample_config):
         mock_cfn.create_stack.return_value = {"StackId": _FAKE_STACK_ID}
-        config = AuroraConfig(cluster_identifier="bg-test")
+        role_arn = "arn:aws:iam::123456789012:role/cfn/execution-role"
+        config = replace(sample_config, cloudformation_role_arn=role_arn)
         result = manager.initiate_create_stack(config)
-        assert result["stack_name"] == "tapdb-bg-test"
-        assert "arn:" in result["stack_id"]
-        assert result["vpc_id"] == "vpc-default123"
-        # Should NOT have called describe_stacks (no waiting)
+        assert result["stack_name"] == config.stack_name
+        assert result["stack_id"] == _FAKE_STACK_ID
+        assert result["vpc_id"] == config.vpc_id
+        assert mock_cfn.create_stack.call_args.kwargs["RoleARN"] == role_arn
         mock_cfn.describe_stacks.assert_not_called()
+
+
+class TestBindCreated:
+    def test_resume_by_stack_arn_only(self, manager, mock_cfn):
+        mock_cfn.describe_stacks.return_value = {
+            "Stacks": [
+                {
+                    "StackName": "Dayhoff-test-cluster",
+                    "StackStatus": "CREATE_COMPLETE",
+                    "Parameters": [
+                        {"ParameterKey": "DatabaseName", "ParameterValue": "tapdb"}
+                    ],
+                    "Outputs": [{"OutputKey": "ClusterPort", "OutputValue": "5432"}],
+                }
+            ]
+        }
+        name, outputs = manager.created_stack(
+            _FAKE_STACK_ID, identity={"DatabaseName": "tapdb"}
+        )
+        assert name == "Dayhoff-test-cluster"
+        assert outputs == {"ClusterPort": "5432"}
+        mock_cfn.describe_stacks.assert_called_once_with(StackName=_FAKE_STACK_ID)
+        mock_cfn.create_stack.assert_not_called()
+        mock_cfn.update_stack.assert_not_called()
+
+    def test_name_or_wrong_region_cannot_select_a_stack(self, manager, mock_cfn):
+        for stack in ("Dayhoff-test-cluster", _FAKE_STACK_ID.replace("east", "west")):
+            with pytest.raises(ValueError, match="StackId"):
+                manager.created_stack(stack, identity={"DatabaseName": "tapdb"})
+        mock_cfn.describe_stacks.assert_not_called()
+
+    def test_failed_or_different_stack_cannot_bind(self, manager, mock_cfn):
+        stack = {"StackStatus": "CREATE_FAILED"}
+        mock_cfn.describe_stacks.return_value = {"Stacks": [stack]}
+        with pytest.raises(RuntimeError, match="CREATE_FAILED"):
+            manager.created_stack(_FAKE_STACK_ID, identity={"DatabaseName": "tapdb"})
+        stack["StackStatus"] = "CREATE_COMPLETE"
+        with pytest.raises(ValueError, match="DatabaseName"):
+            manager.created_stack(_FAKE_STACK_ID, identity={"DatabaseName": "tapdb"})
 
 
 class TestUpdateStack:
@@ -324,11 +336,11 @@ class TestUpdateStack:
 
         result = manager.update_stack(sample_config)
 
-        assert result["stack_name"] == "tapdb-test-cluster"
+        assert result["stack_name"] == "Dayhoff-test-cluster"
         assert result["status"] == "UPDATE_COMPLETE"
         call_kwargs = mock_cfn.update_stack.call_args[1]
         param_keys = {p["ParameterKey"] for p in call_kwargs["Parameters"]}
-        assert "IngressCIDR" in param_keys
+        assert "RunnerSecurityGroupId" in param_keys
 
     def test_update_stack_noop_returns_current_status(
         self, manager, mock_cfn, sample_config
@@ -362,7 +374,7 @@ class TestUpdateStack:
 class TestDeleteStack:
     @patch("daylily_tapdb.aurora.stack_manager.time.sleep")
     def test_delete_with_retain_networking(self, mock_sleep, manager, mock_cfn):
-        mock_cfn.describe_stacks.side_effect = Exception("does not exist")
+        mock_cfn.describe_stacks.side_effect = _missing_stack()
 
         result = manager.delete_stack("tapdb-test", retain_networking=True)
 
@@ -373,7 +385,7 @@ class TestDeleteStack:
 
     @patch("daylily_tapdb.aurora.stack_manager.time.sleep")
     def test_delete_without_retain(self, mock_sleep, manager, mock_cfn):
-        mock_cfn.describe_stacks.side_effect = Exception("does not exist")
+        mock_cfn.describe_stacks.side_effect = _missing_stack()
 
         result = manager.delete_stack("tapdb-test", retain_networking=False)
 
@@ -405,7 +417,7 @@ class TestDetectExistingResources:
                     "StackStatus": "CREATE_COMPLETE",
                     "Outputs": [],
                     "Tags": [
-                        {"Key": "lsmc-project", "Value": "tapdb-us-west-2"},
+                        {"Key": "lsmc-project", "Value": "tapdb-us-east-1"},
                     ],
                 }
             ]

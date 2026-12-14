@@ -796,29 +796,24 @@ def build_app():
 
         ccyo_out.success("\n✓ Local bootstrap complete")
 
+    from daylily_tapdb.postgres_versions import POSTGRES_VERSION
+
     @bootstrap_app.command("aurora")
     def bootstrap_aurora(
-        cluster: str = typer.Option(
-            ...,
-            "--cluster",
-            help="Aurora cluster identifier to provision/reuse",
+        region: str = typer.Option(..., "--region", "-r"),
+        stack_name: str = typer.Option(..., "--stack-name"),
+        cloudformation_role_arn: Optional[str] = typer.Option(
+            None, "--cloudformation-role-arn"
         ),
-        region: str = typer.Option("us-west-2", "--region", "-r", help="AWS region"),
-        vpc_id: str = typer.Option("", "--vpc-id", help="VPC ID to deploy into"),
-        cidr: Optional[str] = typer.Option(
-            None,
-            "--cidr",
-            help=(
-                "Ingress CIDR for Aurora security group. Defaults to the current "
-                "public IP (/32) when --publicly-accessible is set, otherwise "
-                "10.0.0.0/8."
-            ),
+        vpc_id: str = typer.Option(..., "--vpc-id"),
+        subnet_ids: list[str] = typer.Option(
+            ..., "--subnet-id", help="Repeat for private DB subnets in different AZs"
         ),
-        publicly_accessible: bool = typer.Option(
-            False,
-            "--publicly-accessible/--no-publicly-accessible",
-            help="Whether the Aurora writer instance is publicly accessible",
-        ),
+        runner_security_group_id: str = typer.Option(..., "--runner-security-group-id"),
+        instance_class: str = typer.Option(..., "--instance-class"),
+        cost_center: str = typer.Option(..., "--cost-center"),
+        project: str = typer.Option(..., "--project"),
+        engine_version: str = typer.Option(POSTGRES_VERSION, "--engine-version"),
         no_gui: bool = typer.Option(
             False, "--no-gui", help="Skip starting the TapDB GUI"
         ),
@@ -828,130 +823,33 @@ def build_app():
             "-w",
             help="Include optional non-core templates if present in config",
         ),
-        insecure_dev_defaults: bool = typer.Option(
-            False,
-            "--insecure-dev-defaults",
-            help="LOCAL/SHARED ONLY: create default admin user (tapdb_admin/passw0rd)",
-        ),
     ):
-        """Bootstrap Aurora TAPDB stack (infra + DB + schema + seed + optional UI)."""
-        from daylily_tapdb.aurora.config import AuroraConfig
-        from daylily_tapdb.aurora.stack_manager import AuroraStackManager
-        from daylily_tapdb.cli.aurora import _ensure_boto3, _resolve_ingress_cidr
+        """Create a private Aurora stack and bootstrap its initial TapDB database."""
+        from daylily_tapdb.cli.aurora import aurora_create
+        from daylily_tapdb.cli.runtime_principal import bootstrap as bootstrap_runtime
 
-        _ensure_boto3()
         env = _resolve_bootstrap_env()
-        stack_name = cluster
-
-        ccyo_out.print_text(
-            f"\n[bold cyan]━━━ Bootstrap Aurora (explicit target -> {cluster})"
-            " ━━━[/bold cyan]"
-        )
-
-        ccyo_out.print_text("\n[bold]Step 1/8: Verify explicit TapDB config[/bold]")
-        config_path = _ensure_bootstrap_config_for_aurora()
-        ccyo_out.success(f"  Config ready: {config_path}")
-
-        ccyo_out.print_text("\n[bold]Step 2/8: Ensure Aurora cluster[/bold]")
-        try:
-            resolved_cidr = _resolve_ingress_cidr(cidr, publicly_accessible)
-        except RuntimeError as exc:
-            ccyo_out.error(str(exc))
-            raise typer.Exit(1)
-        ccyo_out.print_text(f"  Ingress CIDR: {resolved_cidr}")
-        desired_stack = AuroraConfig(
+        _ensure_bootstrap_config_for_aurora()
+        aurora_create(
             region=region,
-            cluster_identifier=cluster,
-            instance_class="db.r6g.large",
+            stack_name=stack_name,
+            cloudformation_role_arn=cloudformation_role_arn,
             vpc_id=vpc_id,
-            cidr=resolved_cidr,
-            iam_auth=True,
-            publicly_accessible=publicly_accessible,
-            deletion_protection=True,
-            tags={
-                "lsmc-cost-center": "global",
-                "lsmc-project": f"tapdb-{region}",
-            },
-        )
-        mgr = AuroraStackManager(region=region)
-        try:
-            mgr.get_stack_status(stack_name)
-            info = mgr.update_stack(desired_stack)
-            ccyo_out.success(f"  Reconciled existing stack {stack_name}")
-        except RuntimeError as exc:
-            if "not found" not in str(exc).lower():
-                ccyo_out.error(f"Aurora stack reconciliation failed: {exc}")
-                raise typer.Exit(1)
-            info = mgr.create_stack(desired_stack)
-            ccyo_out.success(f"  Created Aurora stack {stack_name}")
-
-        outputs = info.get("outputs", {})
-        endpoint = outputs.get("ClusterEndpoint", "")
-        port = str(outputs.get("ClusterPort", "5432"))
-        if not endpoint:
-            info = mgr.get_stack_status(stack_name)
-            outputs = info.get("outputs", {})
-            endpoint = outputs.get("ClusterEndpoint", "")
-            port = str(outputs.get("ClusterPort", "5432"))
-        if not endpoint:
-            ccyo_out.error(f"Aurora endpoint not available for {stack_name}")
-            raise typer.Exit(1)
-
-        ccyo_out.print_text("\n[bold]Step 3/8: TAPDB target config[/bold]")
-        config_update(
-            engine_type="aurora",
-            host=endpoint,
-            port=int(port),
-            ui_port=None,
-            user=None,
-            password=None,
-            database=None,
-            schema_name=None,
-            cognito_auth_config_path=None,
-            cognito_user_pool_id=None,
-            cognito_app_client_id=None,
-            cognito_app_client_secret=None,
-            cognito_client_name=None,
-            cognito_region=None,
-            cognito_domain=None,
-            cognito_callback_url=None,
-            cognito_logout_url=None,
-            domain_code=None,
-            owner_repo_name=None,
-            domain_registry_path=None,
-            prefix_ownership_registry_path=None,
-            governance_authorization_json=None,
-            issuance_profile_json=None,
-            support_email=None,
-            admin_repo_url=None,
-            admin_session_secret=None,
-            admin_auth_mode=None,
-            admin_disabled_user_email=None,
-            admin_disabled_user_role=None,
-            admin_shared_host_session_secret=None,
-            admin_shared_host_session_cookie=None,
-            admin_shared_host_session_max_age_seconds=None,
-            admin_allowed_origin=[],
-            admin_tls_cert_path=None,
-            admin_tls_key_path=None,
-            admin_metrics_enabled=None,
-            admin_metrics_queue_max=None,
-            admin_metrics_flush_seconds=None,
-            clear=[],
-            safety_tier="production",
-            destructive_operations="blocked",
+            subnet_ids=subnet_ids,
+            runner_security_group_id=runner_security_group_id,
+            instance_class=instance_class,
+            cost_center=cost_center,
+            project=project,
+            engine_version=engine_version,
+            no_deletion_protection=False,
+            background=False,
         )
 
-        ccyo_out.print_text("\n[bold]Step 4/8: Ensure database exists[/bold]")
-        create_database(env=env, owner=None)
-
-        ccyo_out.print_text("\n[bold]Step 5/8: Apply schema[/bold]")
+        # The stack owns the initial database. Prepare the constrained login
+        # before any schema grants, without exposing the master credential.
+        bootstrap_runtime(apply=True)
         apply_schema(env=env, reinitialize=False)
-
-        ccyo_out.print_text("\n[bold]Step 6/8: Run migrations[/bold]")
         run_migrations(env=env, dry_run=False)
-
-        ccyo_out.print_text("\n[bold]Step 7/8: Seed templates[/bold]")
         seed_templates(
             env=env,
             config_path=None,
@@ -959,14 +857,9 @@ def build_app():
             skip_existing=True,
             dry_run=False,
         )
-
-        ccyo_out.print_text("\n[bold]Step 8/8: Ensure admin user[/bold]")
-        _create_default_admin(env=env, insecure_dev_defaults=insecure_dev_defaults)
-
-        ccyo_out.print_text("\n[bold]UI startup[/bold]")
+        _create_default_admin(env=env, insecure_dev_defaults=False)
         _maybe_start_ui_after_bootstrap(no_gui=no_gui)
-
-        ccyo_out.success("\n✓ Aurora bootstrap complete")
+        ccyo_out.success("Aurora bootstrap complete")
 
     def _read_yaml_or_json_file(path: Path, *, allow_create: bool = False) -> dict:
         if not path.exists():

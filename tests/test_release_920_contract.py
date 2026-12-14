@@ -91,8 +91,8 @@ def test_consumer_and_service_readiness_guides_are_public_safe() -> None:
     assert "meridian-euid==2.0.2" in readme
     for text in (readme, directive):
         normalized = " ".join(text.split())
-        assert "PostgreSQL 16.13" in normalized
-        assert "Aurora PostgreSQL 16.13" in normalized
+        assert "PostgreSQL 18.6" in normalized
+        assert "Aurora PostgreSQL 18.6.2" in normalized
 
 
 def test_service_readiness_requires_complete_explicit_recovery_evidence() -> None:
@@ -138,9 +138,9 @@ def test_ci_runs_the_complete_release_matrix() -> None:
     workflow = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
     for required in (
         "fail-fast: false",
-        "postgres_label: '16.13'",
-        "postgres_image: postgres:16.13",
-        "postgres_major: '16'",
+        "postgres_label: '18.6'",
+        "postgres_image: postgres:18.6",
+        "postgres_major: '18'",
         "image: ${{ matrix.postgres_image }}",
         '"postgresql-${{ matrix.postgres_major }}"',
         '"postgresql-client-${{ matrix.postgres_major }}"',

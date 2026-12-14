@@ -2,28 +2,11 @@
 
 from __future__ import annotations
 
-import importlib.util
 import json
-from pathlib import Path
 
 import pytest
 
-# Load module directly to avoid importing the full daylily_tapdb package
-# (which requires sqlalchemy and other deps not needed for this test).
-_spec = importlib.util.spec_from_file_location(
-    "cfn_template",
-    str(
-        Path(__file__).resolve().parent.parent
-        / "daylily_tapdb"
-        / "aurora"
-        / "cfn_template.py"
-    ),
-)
-_mod = importlib.util.module_from_spec(_spec)
-_spec.loader.exec_module(_mod)
-
-generate_template = _mod.generate_template
-save_template = _mod.save_template
+from daylily_tapdb.aurora.cfn_template import generate_template, save_template
 
 
 @pytest.fixture
@@ -52,8 +35,8 @@ class TestTemplateStructure:
         assert "Outputs" in template
 
     def test_has_conditions(self, template):
-        assert "HasProject" in template["Conditions"]
-        assert "IsPubliclyAccessible" in template["Conditions"]
+        assert "RuntimeUsesIAM" in template["Conditions"]
+        assert "RuntimeUsesPassword" in template["Conditions"]
         assert "IsDeletionProtectionEnabled" in template["Conditions"]
 
 
@@ -67,10 +50,11 @@ REQUIRED_PARAMS = [
     "SubnetIds",
     "MasterUsername",
     "DatabaseName",
-    "IngressCIDR",
+    "RunnerSecurityGroupId",
+    "RuntimeUsername",
+    "RuntimeIAM",
     "CostCenter",
     "Project",
-    "PubliclyAccessible",
     "DeletionProtection",
 ]
 
@@ -80,19 +64,21 @@ class TestParameters:
     def test_required_parameter_exists(self, template, param):
         assert param in template["Parameters"]
 
-    def test_instance_class_default(self, template):
-        assert template["Parameters"]["InstanceClass"]["Default"] == "db.r6g.large"
+    def test_no_implicit_network_or_instance(self, template):
+        for key in ("VpcId", "SubnetIds", "RunnerSecurityGroupId", "InstanceClass"):
+            assert "Default" not in template["Parameters"][key]
 
-    def test_engine_version_default(self, template):
-        assert template["Parameters"]["EngineVersion"]["Default"] == "16.13"
+    def test_engine_selection(self, template):
+        parameter = template["Parameters"]["EngineVersion"]
+        assert parameter["Default"] == "18.6"
+        assert parameter["AllowedValues"] == ["18.6"]
+        assert "18.6.2" in parameter["Description"]
 
-    def test_vpc_id_type(self, template):
-        assert template["Parameters"]["VpcId"]["Type"] == "AWS::EC2::VPC::Id"
-
-    def test_subnet_ids_type(self, template):
-        assert (
-            template["Parameters"]["SubnetIds"]["Type"] == "List<AWS::EC2::Subnet::Id>"
-        )
+    def test_explicit_ids_do_not_require_deploy_role_lookups(self, template):
+        params = template["Parameters"]
+        assert params["VpcId"]["Type"] == "String"
+        assert params["RunnerSecurityGroupId"]["Type"] == "String"
+        assert params["SubnetIds"]["Type"] == "CommaDelimitedList"
 
 
 # --- Resources ---
@@ -101,6 +87,7 @@ REQUIRED_RESOURCES = [
     "DBSubnetGroup",
     "ClusterSecurityGroup",
     "MasterSecret",
+    "RuntimeSecret",
     "AuroraCluster",
     "WriterInstance",
     "DatabaseIAMPolicy",
@@ -120,11 +107,8 @@ class TestResources:
         """SubnetIds must use Ref (not Fn::ImportValue)."""
         props = template["Resources"]["DBSubnetGroup"]["Properties"]
         assert props["SubnetIds"] == {"Ref": "SubnetIds"}
-        # Verify no ImportValue anywhere in subnet group
-        import json
-
-        raw = json.dumps(props)
-        assert "ImportValue" not in raw
+        assert props["DBSubnetGroupName"] == {"Fn::Sub": "${ClusterIdentifier}-private"}
+        assert "ImportValue" not in json.dumps(props)
 
     def test_security_group_type(self, template):
         r = template["Resources"]["ClusterSecurityGroup"]
@@ -132,21 +116,46 @@ class TestResources:
 
     def test_security_group_ingress_port(self, template):
         sg = template["Resources"]["ClusterSecurityGroup"]["Properties"]
-        ingress = sg["SecurityGroupIngress"][0]
-        assert ingress["FromPort"] == 5432
-        assert ingress["ToPort"] == 5432
+        assert sg["VpcId"] == {"Ref": "VpcId"}
+        assert sg["SecurityGroupIngress"] == [
+            {
+                "IpProtocol": "tcp",
+                "FromPort": 5432,
+                "ToPort": 5432,
+                "SourceSecurityGroupId": {"Ref": "RunnerSecurityGroupId"},
+            }
+        ]
+        cluster = template["Resources"]["AuroraCluster"]["Properties"]
+        assert cluster["VpcSecurityGroupIds"] == [
+            {"Fn::GetAtt": ["ClusterSecurityGroup", "GroupId"]}
+        ]
 
     def test_secret_type(self, template):
         r = template["Resources"]["MasterSecret"]
         assert r["Type"] == "AWS::SecretsManager::Secret"
 
+    def test_master_is_separate_from_runtime(self, template):
+        resources = template["Resources"]
+        props = resources["AuroraCluster"]["Properties"]
+        assert props["MasterUsername"] == {"Ref": "MasterUsername"}
+        assert "${MasterSecret}" in props["MasterUserPassword"]["Fn::Sub"]
+        assert resources["RuntimeSecret"]["Condition"] == "RuntimeUsesPassword"
+        assert resources["DatabaseIAMPolicy"]["Condition"] == "RuntimeUsesIAM"
+        outputs = template["Outputs"]
+        assert outputs["SecretArn"]["Value"] == {"Ref": "MasterSecret"}
+        assert outputs["RuntimeSecretArn"]["Value"] == {"Ref": "RuntimeSecret"}
+        assert outputs["RuntimeSecretArn"]["Condition"] == "RuntimeUsesPassword"
+        assert outputs["DatabaseIAMPolicyArn"]["Condition"] == "RuntimeUsesIAM"
+
     def test_cluster_engine(self, template):
         props = template["Resources"]["AuroraCluster"]["Properties"]
         assert props["Engine"] == "aurora-postgresql"
 
-    def test_cluster_iam_auth_enabled(self, template):
+    def test_cluster_iam_auth_selected(self, template):
         props = template["Resources"]["AuroraCluster"]["Properties"]
-        assert props["EnableIAMDatabaseAuthentication"] is True
+        assert props["EnableIAMDatabaseAuthentication"] == {
+            "Fn::If": ["RuntimeUsesIAM", True, False]
+        }
 
     def test_cluster_storage_encrypted(self, template):
         props = template["Resources"]["AuroraCluster"]["Properties"]
@@ -156,21 +165,19 @@ class TestResources:
         props = template["Resources"]["WriterInstance"]["Properties"]
         assert props["Engine"] == "aurora-postgresql"
 
-    def test_writer_publicly_accessible_uses_condition(self, template):
+    def test_writer_is_always_private(self, template):
         props = template["Resources"]["WriterInstance"]["Properties"]
-        pa = props["PubliclyAccessible"]
-        assert pa == {"Fn::If": ["IsPubliclyAccessible", True, False]}
+        assert props["PubliclyAccessible"] is False
 
     def test_cluster_deletion_protection_uses_condition(self, template):
         props = template["Resources"]["AuroraCluster"]["Properties"]
         dp = props["DeletionProtection"]
         assert dp == {"Fn::If": ["IsDeletionProtectionEnabled", True, False]}
 
-    def test_publicly_accessible_default_false(self, template):
-        assert template["Parameters"]["PubliclyAccessible"]["Default"] == "false"
-
-    def test_ingress_cidr_default_restrictive(self, template):
-        assert template["Parameters"]["IngressCIDR"]["Default"] == "10.0.0.0/8"
+    def test_no_public_or_cidr_parameters(self, template):
+        assert "PubliclyAccessible" not in template["Parameters"]
+        assert "IngressCIDR" not in template["Parameters"]
+        assert "CidrIp" not in json.dumps(template)
 
     def test_deletion_protection_default_true(self, template):
         assert template["Parameters"]["DeletionProtection"]["Default"] == "true"
@@ -190,6 +197,7 @@ class TestResources:
         resource = policy["PolicyDocument"]["Statement"][0]["Resource"]
         assert "Fn::Sub" in resource
         assert "DBClusterResourceId" in resource["Fn::Sub"]
+        assert resource["Fn::Sub"].endswith("/${RuntimeUsername}")
 
 
 # --- Tags ---
@@ -198,6 +206,7 @@ TAGGED_RESOURCES = [
     "DBSubnetGroup",
     "ClusterSecurityGroup",
     "MasterSecret",
+    "RuntimeSecret",
     "AuroraCluster",
     "WriterInstance",
 ]
