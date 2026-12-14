@@ -3,8 +3,9 @@
 Use this example when a service shares PostgreSQL with TapDB, holds issued
 identifiers and must keep its history. It covers discovery, access preparation
 and inventory from a real Aurora PostgreSQL 17.9 installation running
-TapDB 7.0.13. The engine change, historical conversion, runtime binding and
-application cutover below are **pending**. The live preflight captured 16 pending migrations to the
+TapDB 7.0.13. The quiesced provider snapshot and logical backup both
+succeeded. RDS accepted the major upgrade. The schema migration, historical
+adoption, runtime binding and application cutover are **pending**. The live preflight captured 16 pending migrations to the
 pre-adoption boundary. A live receipt cannot authorize a later apply.
 
 [Marvain source at 4.2.4](https://github.com/Daylily-Informatics/marvain/tree/4.2.4)
@@ -299,6 +300,34 @@ pre-upgrade source contract belongs to the original catalog. The engine
 change can alter how PostgreSQL represents constraints. Never modify or
 reuse an earlier live preflight as authorization for the new catalog.
 
+### Two operator issues specific to a shared schema
+
+The source uses a relation named `agent_tokens`. The 16.0.0 backup code
+rejected `row_counts.agent_tokens` even though the value was a PostgreSQL
+count. The first attempt failed before creating a usable backup.
+[Operator change 2cef789](https://github.com/Daylily-Informatics/daylily-tapdb/commit/2cef789)
+allows only ordinary relation names with exact nonnegative bigint counts
+at that location. Keep the table in the backup. Do not remove manifest
+fields, redact away a count or disable the secret filter.
+
+Marvain also has vector columns for embeddings. Identify the installed
+extension before closing the native database gate. The
+[operator changes at 7ee8ea0](https://github.com/Daylily-Informatics/daylily-tapdb/commit/7ee8ea0)
+include a catalog command and recognize Aurora's provider-owned
+`vector` 0.8.1 in `public`. This installation also had `pgcrypto` 1.3 and
+`plpgsql` 1.0. The extension decision applies to the writer fence only.
+Runtime function privileges are a separate binding decision. These two
+changes are on the operator branch. The published 16.0.0 distribution
+predates them.
+
+```bash
+tapdb --config "$SOURCE_CONFIG" --json aurora extensions
+```
+
+See the [AWS extension list](https://docs.aws.amazon.com/AmazonRDS/latest/AuroraPostgreSQLReleaseNotes/AuroraPostgreSQL.Extensions.html)
+and [pgvector initialization](https://github.com/pgvector/pgvector/blob/v0.8.1/src/vector.c#L40-L51).
+Do not drop an extension to make a migration pass.
+
 ## Provider maintenance and native migration
 
 ### Establish the engine path before stopping service
@@ -342,13 +371,52 @@ protected under the selected route.
    with the resulting evidence. Do not skip the adoption step by replaying
    SQL or editing the migration tracker.
 
+### In-place engine change and first schema stage
+
+The approved run then used the existing Aurora cluster and the provider's
+default PostgreSQL 18 cluster and instance parameter groups. Substitute the
+groups approved for your environment. This is an irreversible engine change.
+Do not submit a second request when the first is pending. The operator's
+first response described the old version as available. The waiter observes
+the requested engine version and its status.
+
 ```bash
-tapdb --config "$TARGET_CONFIG" integrity-adopt plan \
+STARTED_AT=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+"${operator[@]}" upgrade-aurora --cluster "$CLUSTER" --version-target 18.6 \
+  --cluster-parameter-group default.aurora-postgresql18 \
+  --instance-parameter-group default.aurora-postgresql18 --apply
+"${operator[@]}" await-upgrade --version-target 18.6 --started-at "$STARTED_AT"
+tapdb --config "$SOURCE_CONFIG" aurora version
+```
+
+Use the original identity configuration, external journal and recovery
+family. A physical identity mismatch requires native recovery. Do not
+rewrite the family or edit a preflight receipt. Set a new name for each
+stage and keep distinct preflight and application results.
+
+```bash
+tapdb --config "$SOURCE_CONFIG" db schema migrate --dry-run \
+  --sequence-mappings "$MAPPINGS" --receipts-dir "$JOURNAL" \
+  --recovery-family "$FAMILY" --receipt "$EVIDENCE/pre11.plan.json"
+
+# Review the pending closure before applying.
+tapdb --config "$SOURCE_CONFIG" --attribution "$MIGRATION_ACTOR" \
+  db schema migrate --apply --preflight-receipt "$EVIDENCE/pre11.plan.json" \
+  --sequence-mappings "$MAPPINGS" --receipts-dir "$JOURNAL" \
+  --recovery-family "$FAMILY" --establish-writer-fence \
+  --control-config "$CONTROL_CONFIG" --provider-contract "$PROVIDER_CONTRACT" \
+  --receipt "$EVIDENCE/pre11.result.json"
+```
+
+### Adopt integrity after reaching the pre-11 boundary
+
+```bash
+tapdb --config "$SOURCE_CONFIG" integrity-adopt plan \
   --receipts-dir "$JOURNAL" --recovery-family "$FAMILY" \
   --output "$EVIDENCE/adoption.plan.json"
 
 # Only after review, with the provider contract selected for this Aurora recovery.
-tapdb --config "$TARGET_CONFIG" integrity-adopt apply \
+tapdb --config "$SOURCE_CONFIG" integrity-adopt apply \
   --plan "$EVIDENCE/adoption.plan.json" --control-config "$CONTROL_CONFIG" \
   --receipts-dir "$JOURNAL" --provider-contract "$PROVIDER_CONTRACT" \
   --receipt "$EVIDENCE/adoption.result.json" --apply
@@ -391,21 +459,26 @@ results, rejects missing or conflicting projections and commits all changes
 in one operator transaction. It does not migrate template coordinates,
 issue keys or create relationships.
 
-Use the Linux hosted config identity for runtime binding. In Marvain, the
-Hub and writer resolve `/tmp/marvain-tapdb.json`. Stage a protected operator
-config at that exact path on an isolated operator host, using the real
-writer endpoint and server port. Do not bind to a workstation tunnel path
-or ship the operator stanza to Lambda. Close all sessions for the selected
-runtime before applying its plan. A refusal concerning unmanaged objects,
-routine privileges or tenant scope needs an explicit owner resolution.
+The [4.2.5 operator](https://github.com/Daylily-Informatics/marvain/releases/tag/4.2.5)
+uses the target registries for native template loading and binds the
+runtime identity for the Linux Hub and writer. The native loader keeps
+the existing definitions. The operator config stays on the maintenance
+host. Its tunnel and TLS settings select the writer while TapDB binds
+the exact application identity `/tmp/marvain-tapdb.json`.
+Do not ship the operator stanza to Lambda or bind a temporary workstation
+path. Close all runtime sessions first. Review the plan, in particular
+the domain, issuer, tenant scope and TEMP revocations, before applying it.
 
 ```bash
-tapdb --config /tmp/marvain-tapdb.json db runtime-principal bind \
-  --receipt "$EVIDENCE/runtime-bind.plan.json"
+"${operator[@]}" seed-preserved-templates --operator-config "$TARGET_CONFIG" \
+  --cluster "$CLUSTER" --attribution "$MIGRATION_ACTOR" --apply
 
-# Use the unchanged plan after review.
-tapdb --config /tmp/marvain-tapdb.json db runtime-principal bind \
-  --receipt "$EVIDENCE/runtime-bind.plan.json" --apply
+"${operator[@]}" bind-hosted-runtime --operator-config "$TARGET_CONFIG" \
+  --cluster "$CLUSTER" --receipt "$EVIDENCE/runtime-bind.plan.json"
+
+# After reviewing the exact plan
+"${operator[@]}" bind-hosted-runtime --operator-config "$TARGET_CONFIG" \
+  --cluster "$CLUSTER" --receipt "$EVIDENCE/runtime-bind.plan.json" --apply
 ```
 
 Stop the native runner at `runtime_bind` when activation belongs to the
