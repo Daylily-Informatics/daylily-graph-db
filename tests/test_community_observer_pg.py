@@ -150,13 +150,25 @@ def observed(observer_target):
     return observer_target
 
 
-@pytest.mark.parametrize("drift", [None, "row", "allocator", "both", "schema"])
+@pytest.mark.parametrize(
+    "drift", [None, "row", "allocator", "both", "schema", "refresh", "stale"]
+)
 def test_schema_migrate_cli_uses_control_observer(
     observer_target, tmp_path, monkeypatch, drift
 ):
+    from daylily_tapdb import migration_identity
     from daylily_tapdb.cli import db
 
     case = observer_target
+    # Exercise the Aurora-specific DDL with a real PostgreSQL sequence and a
+    # real local fence. The fixture never impersonates an AWS provider.
+    assert migration_identity._plan_sequence_refresh({"engine_type": "aurora"})
+    assert not migration_identity._plan_sequence_refresh(case.target)
+    refresh = drift in ("refresh", "allocator", "both", "stale")
+    if refresh:
+        monkeypatch.setattr(
+            migration_identity, "_plan_sequence_refresh", lambda target: True
+        )
     command = ["--config", case.cfg["config_path"], "db", "schema"]
     runner = CliRunner()
     # Only fresh schema installation needs to create the nonlogin audit writer.
@@ -177,7 +189,15 @@ def test_schema_migrate_cli_uses_control_observer(
             connection.exec_driver_sql(
                 f'CREATE TABLE "{schema}".sample (uid bigserial PRIMARY KEY, note text)'
             )
+            if refresh:
+                connection.exec_driver_sql(
+                    f'ALTER SEQUENCE "{schema}".sample_uid_seq INCREMENT 3 CACHE 4'
+                )
             connection.exec_driver_sql(f'INSERT INTO "{schema}".sample DEFAULT VALUES')
+            if refresh:
+                position_sql = f'SELECT last_value, is_called, log_cnt FROM "{schema}".sample_uid_seq'
+                before = connection.exec_driver_sql(position_sql).one()
+                assert before.log_cnt > 0
         for table in ("audit_log", "tapdb_history_baseline"):
             connection.exec_driver_sql(
                 f'ALTER TABLE "{schema}".{table} DROP COLUMN lineage_parent_uid, '
@@ -212,7 +232,24 @@ def test_schema_migrate_cli_uses_control_observer(
         framework_app, [*migrate, "--dry-run", "--receipt", str(preflight)]
     )
     assert reviewed.exit_code == 0, reviewed.output
-    if drift:
+    pre = json.loads(preflight.read_text(encoding="utf-8"))
+    planned = pre["allocator_recovery"].get("sequence_refresh", [])
+    if refresh:
+        assert {
+            "name": "sample_uid_seq",
+            "cache_size": 4,
+            "log_cnt": before.log_cnt,
+        } in planned
+        assert all("log_cnt" not in item for item in pre["sequences"])
+    else:
+        assert not planned
+    if drift == "stale":
+        with operator_connection(case.cfg) as connection:
+            connection.execute(
+                text("SELECT nextval(:sequence)"),
+                {"sequence": f'"{schema}".sample_uid_seq'},
+            )
+    if drift in ("row", "allocator", "both", "schema"):
         finalize = db.finalize_migration_recovery
 
         def inject_drift(connection, result, **kwargs):
@@ -233,6 +270,12 @@ def test_schema_migrate_cli_uses_control_observer(
             return finalize(connection, result, **kwargs)
 
         monkeypatch.setattr(db, "finalize_migration_recovery", inject_drift)
+        if drift == "both":
+
+            def deny_log(*args):
+                raise PermissionError("read-only operations log")
+
+            monkeypatch.setattr(db, "_log_operation", deny_log)
     applied = runner.invoke(
         framework_app,
         [
@@ -251,9 +294,18 @@ def test_schema_migrate_cli_uses_control_observer(
             str(case.observer_path),
         ],
     )
-    if drift:
+    if drift == "stale":
         assert applied.exit_code == 1, applied.output
         output = " ".join(applied.output.split())
+        assert "allocator mismatch in sample_uid_seq" in output
+        assert "No new fence acquired" in output
+        assert "Migration committed" not in output
+        return
+    if drift and drift != "refresh":
+        assert applied.exit_code == 1, applied.output
+        output = " ".join(applied.output.split())
+        if drift == "both":
+            assert "read-only operations log" in output
         assert "Migration committed. Recovery pending. Do not rerun --apply." in output
         assert "Migration refused" not in output
         assert "PRIVATE ROW CONTENT" not in output
@@ -280,6 +332,23 @@ def test_schema_migrate_cli_uses_control_observer(
     assert receipt["migration_result"]["applied_migrations"] == [migration]
     assert receipt["recovery_completion"]["status"] == "committed"
     assert receipt["writer_fence_release"]["phase"] == "released"
+    if refresh:
+        result_data = receipt["migration_result"]
+        assert result_data["recovery_intent"]["evidence"]["sequence_refresh"] == planned
+        assert result_data["sequence_pre_state"] == result_data["sequence_post_state"]
+        with operator_connection(case.cfg) as connection:
+            assert connection.exec_driver_sql(position_sql).one() == (
+                before.last_value,
+                before.is_called,
+                0,
+            )
+            assert (
+                connection.execute(
+                    text("SELECT nextval(:sequence)"),
+                    {"sequence": f'"{schema}".sample_uid_seq'},
+                ).scalar_one()
+                == before.last_value + 3
+            )
 
 
 def test_census_uses_read_only_control_admin_without_granting_owner_visibility(

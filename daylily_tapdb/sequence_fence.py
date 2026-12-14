@@ -1216,6 +1216,7 @@ def acquire_database_writer_fence(
     from daylily_tapdb.sequences import (
         INVENTORY_VERSION,
         capture_sequence_inventory,
+        sequence_difference,
         validate_writer_fence,
     )
 
@@ -1240,7 +1241,11 @@ def acquire_database_writer_fence(
             connection, schema_name=inventory["schema_name"], target=target
         )
         if current != inventory:
-            _fail("Writer fence inventory no longer matches the reviewed target")
+            _fail(
+                "Writer fence inventory no longer matches the reviewed target "
+                f"({sequence_difference(inventory, current)}). No new fence acquired. "
+                "Review allocator activity and refresh the preflight."
+            )
         backend = backend_identity(connection)
         lock_session(connection, inventory["physical_target"]["database_oid"])
     with control_connection.begin():
@@ -1359,7 +1364,10 @@ def acquire_database_writer_fence(
             connection, schema_name=inventory["schema_name"], target=target
         )
         if final != inventory:
-            _fail("Allocator changed while the database fence was being acquired")
+            _fail(
+                "Allocator changed while the database fence was being acquired "
+                f"({sequence_difference(inventory, final)}). Retain the fence intent for recovery."
+            )
     receipt = seal_receipt(
         {
             "schema_version": FENCE_VERSION,

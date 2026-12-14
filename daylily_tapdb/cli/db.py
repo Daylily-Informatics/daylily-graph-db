@@ -2003,8 +2003,11 @@ def db_migrate(
         message = str(exc)
         if gate is not None:
             message += f" Writer fence intent {gate['intent_receipt_id']}."
-        _log_operation(env.value, "MIGRATE_COMMITTED_RECOVERY_PENDING", message)
         ccyo_out.error(message)
+        try:
+            _log_operation(env.value, "MIGRATE_COMMITTED_RECOVERY_PENDING", message)
+        except OSError as log_error:
+            ccyo_out.error(f"Could not write the migration operations log: {log_error}")
         raise SystemExit(1) from exc
     except Exception as exc:
         message = (

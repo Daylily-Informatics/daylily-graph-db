@@ -81,6 +81,32 @@ def _integer(value: Any, field: str) -> int:
     return value
 
 
+def sequence_difference(
+    expected: Mapping[str, Any], observed: Mapping[str, Any]
+) -> str:
+    """Name the first differing allocator field, never its evidence payload."""
+    for key in ("target", "physical_target", "sequence_mappings", "missing_generators"):
+        if expected.get(key) != observed.get(key):
+            return f"allocator mismatch in {key}"
+    for before, after in zip(expected["sequences"], observed["sequences"]):
+        if before != after:
+            if before["name"] != after["name"]:
+                return "allocator mismatch in generator names or order"
+            name = before["name"]
+            label = (
+                name if re.fullmatch(r"[a-zA-Z_][a-zA-Z_0-9$]*", name) else "generator"
+            )
+            fields = sorted(
+                key
+                for key in before.keys() | after.keys()
+                if key not in before or key not in after or before[key] != after[key]
+            )
+            return f"allocator mismatch in {label} ({', '.join(fields)})"
+    if len(expected["sequences"]) != len(observed["sequences"]):
+        return "allocator mismatch in generator count"
+    return "allocator mismatch in inventory metadata or checksum"
+
+
 def sequence_definition(state: Mapping[str, Any]) -> dict[str, Any]:
     """Validate and return the complete portable generator definition."""
     if not isinstance(state, Mapping) or set(_DEFINITION_FIELDS) - set(state):
@@ -149,6 +175,7 @@ def _capture_sequence_inventory(
     schema_name: str,
     target: Mapping[str, Any],
     managed_tables: frozenset[str] | None = None,
+    prelogged: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Enumerate every generator and prove mappings using catalogs and bindings.
 
@@ -357,12 +384,26 @@ def _capture_sequence_inventory(
             )
         ):
             continue
+        # The WAL lookahead is transient. Keep it out of portable inventories,
+        # source contracts and allocator floors. A migration can request it in
+        # the same position read to plan a transactional refresh.
+        position_fields = (
+            "last_value,is_called" if prelogged is None else "last_value,is_called,log_cnt"
+        )
         position = (
-            connection.execute(text(f"SELECT last_value,is_called FROM {qualified}"))
+            connection.execute(text(f"SELECT {position_fields} FROM {qualified}"))
             .mappings()
             .one()
         )
-        state.update(position)
+        state.update(last_value=position["last_value"], is_called=position["is_called"])
+        if prelogged is not None and position["log_cnt"] > 0:
+            prelogged.append(
+                {
+                    "name": name,
+                    "cache_size": state["cache_size"],
+                    "log_cnt": position["log_cnt"],
+                }
+            )
         floor = None
         if ownership:
             if len(ownership) != 1 or ownership[0]["schema_name"] != schema_name:
@@ -418,12 +459,16 @@ def _capture_sequence_inventory(
 
 
 def capture_sequence_inventory(
-    connection: Any, *, schema_name: str, target: Mapping[str, Any]
+    connection: Any,
+    *,
+    schema_name: str,
+    target: Mapping[str, Any],
+    prelogged: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Capture every allocator with deterministic catalog qualifications."""
     with catalog_capture_context(connection, schema_name=schema_name):
         return _capture_sequence_inventory(
-            connection, schema_name=schema_name, target=target
+            connection, schema_name=schema_name, target=target, prelogged=prelogged
         )
 
 

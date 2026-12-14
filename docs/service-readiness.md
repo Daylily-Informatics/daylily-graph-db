@@ -380,6 +380,27 @@ fence receipt or `--establish-writer-fence` with a different explicit control
 database. The gate must remain closed through commit, reconciliation, and
 verified release.
 
+### Sequence positions during Aurora migrations
+
+PostgreSQL can log future sequence positions before the application asks for
+them. A page rebuilt from that log can therefore advance the visible counter
+even with all writers stopped. A forward jump alone cannot identify its cause.
+
+For pending Aurora schema changes, the preflight records the generators with
+outstanding WAL lookahead under `allocator_recovery.sequence_refresh`. Review
+the names, cache sizes and `log_cnt` values. A dry run never changes them.
+Under the writer fence, TapDB records this plan in the recovery intent and
+reapplies each generator's existing `CACHE` setting within the SQL transaction.
+On the supported PostgreSQL version this writes the current position with
+no outstanding lookahead. The operation requires permission to alter those
+sequences. It preserves the cache size, called flag and next unreserved value.
+The normal allocator floor plan still governs any reviewed advances.
+
+If the position moves before the fence, review activity and prepare a new
+preflight. If the fence has closed, retain the original intent and use the
+native recovery procedure. A changed position after commit still blocks
+release. Never edit an old receipt or replay a committed migration.
+
 ### A committed migration with pending recovery
 
 `MIGRATE_COMMITTED_RECOVERY_PENDING` means PostgreSQL acknowledged the SQL

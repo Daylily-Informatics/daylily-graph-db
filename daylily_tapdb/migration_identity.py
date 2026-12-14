@@ -261,32 +261,6 @@ def _identity_difference(
     return f"identity mismatch in {detail} ({count} finding{'s' if count != 1 else ''})"
 
 
-def _sequence_difference(
-    expected: Mapping[str, Any], observed: Mapping[str, Any]
-) -> str:
-    """Name the first differing allocator field, never its evidence payload."""
-    for key in ("target", "physical_target", "sequence_mappings", "missing_generators"):
-        if expected.get(key) != observed.get(key):
-            return f"allocator mismatch in {key}"
-    for before, after in zip(expected["sequences"], observed["sequences"]):
-        if before != after:
-            if before["name"] != after["name"]:
-                return "allocator mismatch in generator names or order"
-            name = before["name"]
-            label = (
-                name if re.fullmatch(r"[a-zA-Z_][a-zA-Z_0-9$]*", name) else "generator"
-            )
-            fields = sorted(
-                key
-                for key in before.keys() | after.keys()
-                if key not in before or key not in after or before[key] != after[key]
-            )
-            return f"allocator mismatch in {label} ({', '.join(fields)})"
-    if len(expected["sequences"]) != len(observed["sequences"]):
-        return "allocator mismatch in generator count"
-    return "allocator mismatch in inventory metadata or checksum"
-
-
 @dataclass(frozen=True)
 class MigrationResult:
     receipt: dict[str, Any]
@@ -605,6 +579,11 @@ def _validate_scope_and_sequences(
             raise MigrationPreflightError("generators are behind assigned identities")
 
 
+def _plan_sequence_refresh(target: Mapping[str, Any]) -> bool:
+    """Aurora can reconstruct a sequence page at its WAL lookahead position."""
+    return target.get("engine_type") == "aurora"
+
+
 def build_migration_preflight(
     connection: Connection,
     *,
@@ -688,8 +667,15 @@ def build_migration_preflight(
         validate_pending(pending)
     if progress is not None:
         progress("Capturing allocator inventory and retained recovery floors")
+    prelogged: list[dict[str, Any]] = []
+    capture_lookahead = (
+        _reviewed_recovery is None and bool(pending) and _plan_sequence_refresh(target)
+    )
     sequence_inventory = capture_sequence_inventory(
-        connection, schema_name=schema_name, target=target
+        connection,
+        schema_name=schema_name,
+        target=target,
+        prelogged=prelogged if capture_lookahead else None,
     )
     from daylily_tapdb.backup.recovery import (
         inventory_floors,
@@ -729,6 +715,7 @@ def build_migration_preflight(
         require_retained_definitions(sequence_inventory, retained["inventories"])
         allocator_recovery = {
             "receipts_dir": str(receipts_dir) if receipts_dir is not None else None,
+            **({"sequence_refresh": prelogged} if prelogged else {}),
             "state_sha256": _sha256(retained),
             "state": retained,
             "plan": build_sequence_advance_plan(
@@ -1395,7 +1382,7 @@ def apply_migration_preflight(
     from daylily_tapdb.backup.receipts import SURFACE_CLI, Actor
     from daylily_tapdb.backup.recovery import begin_recovery, observe_recovery
     from daylily_tapdb.identity_inventory import catalog_tables
-    from daylily_tapdb.sequences import validate_writer_fence
+    from daylily_tapdb.sequences import sequence_difference, validate_writer_fence
 
     if writer_fence is None or receipts_dir is None:
         raise MigrationPreflightError(
@@ -1425,6 +1412,21 @@ def apply_migration_preflight(
         progress=progress,
     )
     if _receipt_comparable(current) != _receipt_comparable(preflight):
+        if current["sequence_inventory"] != preflight["sequence_inventory"]:
+            detail = sequence_difference(
+                preflight["sequence_inventory"], current["sequence_inventory"]
+            )
+            raise MigrationReceiptMismatchError(
+                f"live target no longer matches the preflight receipt ({detail}). "
+                "No migration SQL ran. Review allocator activity and capture a new preflight."
+            )
+        if current["allocator_recovery"].get("sequence_refresh") != preflight[
+            "allocator_recovery"
+        ].get("sequence_refresh"):
+            raise MigrationReceiptMismatchError(
+                "Sequence WAL lookahead changed. No migration SQL ran. "
+                "Review allocator activity and capture a new preflight."
+            )
         raise MigrationReceiptMismatchError(
             "live target no longer matches the preflight receipt"
         )
@@ -1441,6 +1443,7 @@ def apply_migration_preflight(
             {"envelope": attribution.to_json()},
         )
 
+    refresh = current["allocator_recovery"].get("sequence_refresh", [])
     recovery_intent = begin_recovery(
         receipts_dir,
         target=preflight["target"],
@@ -1448,6 +1451,7 @@ def apply_migration_preflight(
         evidence={
             "purpose": "fenced_migration",
             "preflight_sha256": preflight["evidence_sha256"],
+            **({"sequence_refresh": refresh} if refresh else {}),
         },
         actor=Actor(surface=SURFACE_CLI, username="migration:tapdb"),
         recovery_family=preflight.get("recovery_family"),
@@ -1465,6 +1469,20 @@ def apply_migration_preflight(
 
     sequence_result: dict[str, Any] | None = None
     try:
+        # PostgreSQL 16/18 init_params rewrites the sequence transactionally
+        # and clears log_cnt even when CACHE is unchanged. Use its live tuple,
+        # never a copied last_value. The normal interim and postcommit checks
+        # still reject every unreviewed position change, including a single ID.
+        if refresh and progress is not None:
+            progress(
+                f"Persisting {len(refresh)} sequence positions with unchanged cache sizes"
+            )
+        for item in refresh:
+            qualified = (
+                f"{_quote_identifier(schema_name)}.{_quote_identifier(item['name'])}"
+            )
+            statement = f"ALTER SEQUENCE {qualified} CACHE {item['cache_size']}"
+            connection.exec_driver_sql(statement.replace("%", "%%"))
         asset_by_name = {
             item["filename"]: item
             for item in _migration_assets(migrations_dir, pre_adoption=pre_adoption)
@@ -1591,6 +1609,7 @@ def finalize_migration_recovery(
     from daylily_tapdb.sequences import (
         capture_sequence_inventory,
         record_sequence_advance_outcome,
+        sequence_difference,
         validate_writer_fence,
     )
 
@@ -1621,7 +1640,7 @@ def finalize_migration_recovery(
             _identity_difference(verified["violations"], expected_identity, identity)
         )
     if observed != expected_sequences:
-        differences.append(_sequence_difference(expected_sequences, observed))
+        differences.append(sequence_difference(expected_sequences, observed))
     if differences:
         raise CommittedMigrationMismatchError(
             "Migration committed. Recovery pending. Do not rerun --apply. "
