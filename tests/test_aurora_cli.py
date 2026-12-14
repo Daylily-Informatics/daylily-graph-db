@@ -315,3 +315,24 @@ def test_background_returns_immediately(mock_mgr_cls, tmp_path):
     assert "bind-created" in out
     mock_mgr.initiate_create_stack.assert_called_once()
     mock_mgr.create_stack.assert_not_called()
+
+
+@pytest.mark.parametrize("reader", [False, True])
+def test_aurora_version_requires_writer(tmp_path, reader):
+    cfg = {"engine_type": "aurora", "host": "writer.example", "database": "qa"}
+    with (
+        patch("daylily_tapdb.cli.db_config.get_db_config", return_value=cfg),
+        patch("daylily_tapdb.runtime_principal.operator_connection") as connect,
+        patch("daylily_tapdb.sequence_fence.require_aurora_version", return_value="18.6.2") as version,
+    ):
+        connection = connect.return_value.__enter__.return_value
+        connection.execute.return_value.scalar_one.return_value = reader
+        result = runner.invoke(build_app(), _namespaced(tmp_path, ["aurora", "version"]))
+        connect.assert_called_once_with(cfg, read_only=True)
+        if reader:
+            assert result.exit_code != 0
+            version.assert_not_called()
+        else:
+            assert result.exit_code == 0, result.output
+            assert "18.6.2" in result.output
+            version.assert_called_once_with(connection)

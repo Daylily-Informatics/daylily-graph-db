@@ -628,7 +628,31 @@ def catalog_columns(connection: Connection, oid: int) -> list[dict[str, Any]]:
     ]
 
 
-def catalog_dependencies(connection: Connection, oid: int) -> list[dict[str, Any]]:
+# PostgreSQL 16 represents a column NOT NULL only through attnotnull.
+# 18 also creates a constraint and an automatic dependency on that column.
+# Use the old representation solely for a 16.13 restore into 18.6. Unvalidated,
+# inherited, non-enforced and NO INHERIT constraints must remain visible.
+_PG16_COLUMN_NOT_NULL = (
+    "c.contype='n' AND c.convalidated AND c.conenforced AND c.conislocal "
+    "AND c.coninhcount=0 AND NOT c.connoinherit AND cardinality(c.conkey)=1 "
+    "AND EXISTS (SELECT 1 FROM pg_attribute nn WHERE nn.attrelid=c.conrelid "
+    "AND nn.attnum=c.conkey[1] AND nn.attnotnull AND NOT nn.attisdropped)"
+)
+
+
+def catalog_dependencies(
+    connection: Connection, oid: int, *, pg16_columns: bool = False
+) -> list[dict[str, Any]]:
+    dependency_filter = ""
+    if pg16_columns:
+        dependency_filter = (
+            "AND NOT EXISTS (SELECT 1 FROM pg_constraint c "
+            "WHERE d.classid='pg_constraint'::regclass AND d.objid=c.oid "
+            "AND d.refclassid='pg_class'::regclass AND d.refobjid=c.conrelid "
+            "AND d.refobjsubid=c.conkey[1] AND d.deptype='a' AND "
+            + _PG16_COLUMN_NOT_NULL
+            + ") "
+        )
     return [
         dict(row)
         for row in connection.execute(
@@ -643,16 +667,22 @@ def catalog_dependencies(connection: Connection, oid: int) -> list[dict[str, Any
                 "FROM pg_depend d "
                 "LEFT JOIN pg_class depowner ON d.classid='pg_class'::regclass AND depowner.reltoastrelid=d.objid "
                 "LEFT JOIN pg_class refowner ON d.refclassid='pg_class'::regclass AND refowner.reltoastrelid=d.refobjid "
-                "WHERE (d.classid='pg_class'::regclass AND d.objid=:oid) "
-                "OR (d.refclassid='pg_class'::regclass AND d.refobjid=:oid) "
-                "ORDER BY kind,dependent,referenced"
+                "WHERE ((d.classid='pg_class'::regclass AND d.objid=:oid) "
+                "OR (d.refclassid='pg_class'::regclass AND d.refobjid=:oid)) "
+                + dependency_filter
+                + "ORDER BY kind,dependent,referenced"
             ),
             {"oid": oid},
         ).mappings()
     ]
 
 
-def _metadata(connection: Connection, table: Mapping[str, Any]) -> dict[str, Any]:
+def _metadata(
+    connection: Connection, table: Mapping[str, Any], *, pg16_columns: bool = False
+) -> dict[str, Any]:
+    constraint_filter = (
+        "AND NOT (" + _PG16_COLUMN_NOT_NULL + ") " if pg16_columns else ""
+    )
     oid = table["oid"]
     columns = catalog_columns(connection, oid)
     constraints = [
@@ -667,7 +697,9 @@ def _metadata(connection: Connection, table: Mapping[str, Any]) -> dict[str, Any
                 "JOIN pg_attribute a ON a.attrelid=c.confrelid AND a.attnum=k.num ORDER BY k.ord) AS referenced_columns "
                 "FROM pg_constraint c LEFT JOIN pg_class rc ON rc.oid=c.confrelid "
                 "LEFT JOIN pg_namespace rn ON rn.oid=rc.relnamespace "
-                "WHERE c.conrelid=:oid ORDER BY c.conname"
+                "WHERE c.conrelid=:oid "
+                + constraint_filter
+                + "ORDER BY c.conname"
             ),
             {"oid": oid},
         ).mappings()
@@ -722,7 +754,7 @@ def _metadata(connection: Connection, table: Mapping[str, Any]) -> dict[str, Any
                 {"oid": oid},
             ).mappings()
         ],
-        "dependencies": catalog_dependencies(connection, oid),
+        "dependencies": catalog_dependencies(connection, oid, pg16_columns=pg16_columns),
         "primary_key": primary_key,
         "immutable_columns": sorted(immutable),
     }
@@ -735,6 +767,7 @@ def _capture_identity_inventory(
     target: Mapping[str, Any],
     limits: InventoryLimits | Mapping[str, Any] | None = None,
     progress: Callable[[str], None] | None = None,
+    pg16_columns: bool = False,
 ) -> dict[str, Any]:
     """Capture all physical table rows, identities, and catalog dependencies."""
     from daylily_tapdb import audit_inventory as audit
@@ -776,7 +809,7 @@ def _capture_identity_inventory(
         name = table["name"]
         if progress is not None:
             progress(f"Capturing identity inventory: {schema_name}.{name}")
-        entry = _metadata(connection, table)
+        entry = _metadata(connection, table, pg16_columns=pg16_columns)
         if mode is not None and name == "audit_log":
             policy_roles = connection.execute(
                 text(
@@ -923,8 +956,9 @@ def capture_identity_inventory(
     target: Mapping[str, Any],
     limits: InventoryLimits | Mapping[str, Any] | None = None,
     progress: Callable[[str], None] | None = None,
+    restore_source_version: int | None = None,
 ) -> dict[str, Any]:
-    """Capture all physical tables in a stable read-only catalog context."""
+    """Capture physical tables, retaining the source catalog shape during restore."""
     with catalog_capture_context(connection, schema_name=schema_name):
         return _capture_identity_inventory(
             connection,
@@ -932,6 +966,10 @@ def capture_identity_inventory(
             target=target,
             limits=limits,
             progress=progress,
+            pg16_columns=(
+                restore_source_version == 160013
+                and connection.dialect.server_version_info == (18, 6)
+            ),
         )
 
 

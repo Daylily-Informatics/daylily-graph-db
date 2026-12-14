@@ -673,6 +673,7 @@ def run_all(
         session,
         schema_name=target_schema,
         target=with_inventory_limits(target, identity_inventory),
+        restore_source_version=manifest.postgres.get("server_version_num"),
     )
     result = verify_identity_inventory(
         identity_inventory,
