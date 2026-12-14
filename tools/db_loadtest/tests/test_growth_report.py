@@ -81,7 +81,13 @@ class GrowthReportTests(unittest.TestCase):
         docs = [sample(i) for i in range(5)]
         graph = sample(0, work="W-3/8/32")
         graph["run"] = "graph"
-        graph["result"]["stages"][0]["intervals"][0]["partial"] = 1
+        stage = graph["result"]["stages"][0]
+        stage.update(
+            client_cpu_s=450,
+            elapsed_s=360,
+            postgresql={"generic_instance_seq_tup_read": 240},
+        )
+        stage["intervals"][0].update(partial=1, nodes=[25, 35, 50], stmts=[11, 20, 30])
         docs.append(graph)
         with TemporaryDirectory() as workspace:
             src = Path(workspace) / "source.json"
@@ -93,6 +99,12 @@ class GrowthReportTests(unittest.TestCase):
             result = json.loads((dest / "growth.json").read_text())["workloads"]
             self.assertIsNone(result["W-1/typed"]["rate_drop"])
             self.assertEqual(result["W-3/8/32"]["first_incomplete"], 10_000)
+            point = result["W-3/8/32"]["points"][0]
+            self.assertEqual(point["nodes_p50"], 25)
+            self.assertEqual(point["statements_p50"], 11)
+            self.assertEqual(point["client_cpu_cores"], 1.25)
+            self.assertEqual(point["instance_scan_rows"], 240)
+            self.assertIsNone(point["temp_bytes"])
             html = (dest / "index.html").read_text()
             self.assertIn("No sustained signal through 100,000,000 objects", html)
             self.assertIn("leaderboard.html#graph-1-1", html)

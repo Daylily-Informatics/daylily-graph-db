@@ -134,6 +134,8 @@ def compare(docs):
                 rate_drop = [windows[-1]["rate"], size]
             windows.append(dict(interval, rate=size))
             stats = stage.get("postgresql", {})
+            elapsed = stage.get("elapsed_s")
+            cpu = stage.get("client_cpu_s")
             points.append(
                 {
                     "work": work,
@@ -152,6 +154,16 @@ def compare(docs):
                     "unexpected": row["unexpected"],
                     "conflicts": row["conflicts"],
                     "failed": failed,
+                    "client_cpu_cores": cpu / elapsed
+                    if elapsed and cpu is not None
+                    else None,
+                    "sql_p50_ms": row.get("sql_p50"),
+                    "statements_p50": row.get("stmts_p50"),
+                    "rows_p50": row.get("rows_p50"),
+                    "lineage_query_rows_p50": row.get("edge_rows_p50"),
+                    "nodes_p50": row.get("nodes_p50"),
+                    "edges_p50": row.get("edges_p50"),
+                    "response_p50_bytes": row.get("bytes_p50"),
                     "blocks_read": stats.get("blocks_read"),
                     "temp_bytes": stats.get("temp_bytes"),
                     "instance_scan_rows": stats.get("generic_instance_seq_tup_read"),
@@ -305,6 +317,53 @@ def render(result):
                 ],
             )
         )
+    html.append(
+        "<details><summary>Diagnose a change in throughput or latency</summary>"
+        "<p>Per-request medians exclude warm-up. Client CPU in cores is process CPU seconds "
+        "divided by elapsed seconds for the whole stage. Database counters are observer deltas "
+        "over the stage, including warm-up. SQL timings include driver and network time. "
+        "Percentiles cannot be added or subtracted to recover time spent in other steps.</p>"
+    )
+    html.append(
+        report.table(
+            [
+                "Workload",
+                "Objects (count)",
+                "Client CPU (cores)",
+                "SQL (ms)",
+                "Statements (count)",
+                "Rows returned (count)",
+                "Nodes (count)",
+                "Edges (count)",
+                "Payload (bytes)",
+                "Object rows scanned (count)",
+                "Link rows scanned (count)",
+                "Temp writes (bytes)",
+            ],
+            [
+                [
+                    report.fmt(p[k])
+                    for k in (
+                        "work",
+                        "objects",
+                        "client_cpu_cores",
+                        "sql_p50_ms",
+                        "statements_p50",
+                        "rows_p50",
+                        "nodes_p50",
+                        "edges_p50",
+                        "response_p50_bytes",
+                        "instance_scan_rows",
+                        "link_scan_rows",
+                        "temp_bytes",
+                    )
+                ]
+                for group in result["workloads"].values()
+                for p in group["points"]
+            ],
+        )
+    )
+    html.append("</details>")
     return "".join(html)
 
 
