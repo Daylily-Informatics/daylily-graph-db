@@ -648,7 +648,7 @@ backup:
   encryption:
     mode: none
   signing:
-    mode: none                       # none | kms
+    mode: none                       # unkeyed checksum only, KMS signing unavailable
     kms_key_arn: ""
   provider_snapshots:
     enabled: false

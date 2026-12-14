@@ -232,6 +232,13 @@ Set `admin.security.production_like: true` explicitly for production web
 targets. The GUI also recognizes certain production target names. The
 database safety tier alone does not enable the GUI setting.
 
+Keep GUI health and readiness endpoints on a restricted operational path.
+The host session bridge exempts these probes, and responses can include
+configuration paths and database details. An authenticated administrator
+readiness page has a separate access policy. A host that uses browser
+cookies must protect state-changing requests against forgery independently
+of its CORS configuration.
+
 ## Removed integration paths
 
 These retired paths remain unavailable in TapDB 15.
