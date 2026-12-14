@@ -165,6 +165,54 @@ def _integrity_templates():
     return rows
 
 
+def provision_adoption_prefixes(
+    connection: Any, cfg: Mapping[str, Any], *, receipts_dir: Path,
+    recovery_family: Mapping[str, Any], apply: bool,
+) -> dict[str, Any]:
+    """Prepare only absent bundled generators before planning adoption. Never issue an ID."""
+    from daylily_tapdb.adoption_allocators import adoption_history
+    from daylily_tapdb.sequences import ensure_instance_prefix_sequence
+
+    _context(connection, cfg, "provision-adoption-prefixes")
+    schema = cfg["schema_name"]
+    if connection.execute(
+        text("SELECT to_regclass(:table)"), {"table": _q(schema) + ".tapdb_history_epoch"}
+    ).scalar_one() is not None:
+        raise ValueError("Prefix preparation is only for a pre-adoption installation")
+    inventory = capture_sequence_inventory(connection, schema_name=schema, target=_target(cfg))
+    history = adoption_history(inventory, receipts_dir, recovery_family)
+    profile = profile_from_config(cfg)
+    bundled = {profile.instance_prefix(t["instance_prefix"]) for t in _integrity_templates()}
+    present = {
+        s["mapping"]["prefix"] for s in inventory["sequences"] if s["mapping"]["kind"] == "prefix"
+    }
+    missing = sorted(bundled - present)
+    for prefix in missing:
+        name = prefix.lower() + "_instance_seq"
+        if any(s["name"] == name for s in inventory["sequences"]) or any(
+            floor["name"] == name for floor in history["floors"]
+        ):
+            raise ValueError("An existing or retained generator requires native recovery")
+        if apply:
+            ensure_instance_prefix_sequence(connection, prefix, configured_schema=schema)
+    return seal_receipt({
+        "schema_version": "tapdb.adoption-prefixes/v1", "target": inventory["target"],
+        "recovery_family_sha256": recovery_family["sha256"], "inventory_sha256": inventory["sha256"],
+        "status": "applied" if apply else "planned", "prefixes": missing,
+    })
+
+
+def _adoption_runtime(cfg: Mapping[str, Any]) -> dict[str, Any]:
+    """Keep the recovery-family operator target independent from the hosted principal."""
+    runtime = dict(cfg)
+    if "hosted_config_identity" in cfg:
+        path = cfg["hosted_config_identity"]
+        if not Path(path).is_absolute() or ".." in Path(path).parts or str(Path(path)) != path:
+            raise ValueError("Hosted identity must be an exact absolute target path")
+        runtime["config_path"] = path
+    return runtime
+
+
 def _adoption_snapshot(connection: Any, cfg: Mapping[str, Any]) -> dict[str, Any]:
     _context(connection, cfg, "plan-adoption")
     schema = cfg["schema_name"]
@@ -183,6 +231,17 @@ def _adoption_snapshot(connection: Any, cfg: Mapping[str, Any]) -> dict[str, Any
     plan = {
         "format": "tapdb.integrity-adoption/v2",
         "target": _target(cfg),
+        "runtime_identity": {
+            "config_path": str(_adoption_runtime(cfg)["config_path"]),
+            "seed_registries": {
+                key: str(cfg[key])
+                for key in ("domain_registry_path", "prefix_ownership_registry_path")
+            },
+            "user": cfg["user"],
+            "tenant_id": cfg.get("tenant_id"),
+            "additional_tenant_ids": list(cfg.get("additional_tenant_ids", ())),
+            "allow_global_claims": cfg["allow_global_claims"],
+        },
         "audit_uid_sequence_denial": plan_audit_uid_sequence_denial(connection, cfg),
         "tables": _digest(connection, schema),
         "catalog": _catalog_evidence(connection, schema),
@@ -361,8 +420,9 @@ def apply_adoption(
             cfg["schema_name"], cfg["user"], operator_user=cfg["operator_user"]
         ).replace("%", "%%")
     )
+    runtime = _adoption_runtime(cfg)
     connection.exec_driver_sql(
-        runtime_scope_binding_sql(cfg["schema_name"], cfg).replace("%", "%%")
+        runtime_scope_binding_sql(cfg["schema_name"], runtime).replace("%", "%%")
     )
     grant_audit_sequences(
         connection, database=cfg["database"], schema=cfg["schema_name"]
@@ -390,7 +450,7 @@ def apply_adoption(
     }
     if before_states != after_states:
         raise RuntimeError("adoption unexpectedly changed identity allocation state")
-    catalog_proof = require_bounded_allocation_surface(connection, cfg)
+    catalog_proof = require_bounded_allocation_surface(connection, runtime)
     # Install only these two exact bundled definitions, using the native loader.
     # Their new identities are issued normally; no old identity or floor changes.
     from dataclasses import asdict
@@ -415,6 +475,7 @@ def apply_adoption(
             prefix_registry_path=Path(cfg["prefix_ownership_registry_path"]),
             governance_authorization=cfg.get("governance_authorization"),
             create_governance_objects=False,
+            configured_schema=cfg["schema_name"],
         )
         session.flush()
     if (
@@ -474,6 +535,10 @@ def adopt_integrity(
     validate_receipt(plan, "tapdb.integrity-adoption/v2")
     if plan["history"]["receipts_dir"] != str(receipts_dir):
         raise ValueError("exact reviewed original receipts_dir required")
+    if "runtime_identity" not in plan or (
+        plan["runtime_identity"]["config_path"] != str(_adoption_runtime(cfg)["config_path"])
+    ):
+        raise ValueError("Hosted runtime identity missing or changed after review")
     require_adoption_history(plan["history"], plan["sequences"])
     with (
         operator_session(control_cfg, isolation_level="REPEATABLE READ") as control,

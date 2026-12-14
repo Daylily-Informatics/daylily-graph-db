@@ -2440,6 +2440,9 @@ def _create_default_admin(env: Environment, insecure_dev_defaults: bool) -> bool
 
 @data_app.command("seed")
 def db_seed(
+    hosted_config_identity: Annotated[
+        str | None, typer.Option("--hosted-config-identity", help="Exact path used by the separate hosted runtime")
+    ] = None,
     config_path: Optional[Path] = typer.Option(
         None, "--config", "-c", help="Path to config directory"
     ),
@@ -2608,8 +2611,14 @@ def db_seed(
                     domain_registry_path=str(cfg["domain_registry_path"]),
                     prefix_registry_path=str(cfg["prefix_ownership_registry_path"]),
                     governance_authorization=cfg.get("governance_authorization"),
+                    configured_schema=cfg["schema_name"],
                 )
-                grant_proven_runtime_sequences(session, cfg)
+                runtime = cfg
+                if hosted_config_identity is not None:
+                    from daylily_tapdb.integrity_lifecycle import _adoption_runtime
+
+                    runtime = _adoption_runtime(dict(cfg, hosted_config_identity=hosted_config_identity))
+                grant_proven_runtime_sequences(session, runtime)
     except Exception as exc:
         ccyo_out.error(f"Template seed failed: {exc}")
         raise SystemExit(1) from exc

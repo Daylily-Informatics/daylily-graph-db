@@ -1332,12 +1332,14 @@ def _require_prefix_sequence(
         )
 
 
-def ensure_instance_prefix_sequence(session: Any, prefix: str) -> None:
+def ensure_instance_prefix_sequence(
+    session: Any, prefix: str, *, configured_schema: str | None = None
+) -> None:
     """Provision/annotate an owned prefix generator, or verify an exact no-op.
 
     The caller supplies an already configured operator REPEATABLE READ session.
     Its actual current schema must prove the managed TapDB relation contract;
-    public/implicit namespaces are refused. Every physical EUID-column relation
+    Implicit public namespaces are refused. Every physical EUID-column relation
     is locked and inspected. Existing allocators are never repaired here.
     """
     normalized = _normalize_instance_prefix(prefix)
@@ -1345,12 +1347,29 @@ def ensure_instance_prefix_sequence(session: Any, prefix: str) -> None:
     schema_name = connection.execute(text("SELECT current_schema()")).scalar_one()
     if (
         not isinstance(schema_name, str)
-        or schema_name in {"public", "information_schema"}
+        or schema_name == "information_schema"
+        or (configured_schema is not None and schema_name != configured_schema)
+        or (schema_name == "public" and configured_schema != "public")
         or schema_name.startswith("pg_")
     ):
         raise SequenceProtectionError(
             "Prefix provisioning requires an explicitly configured TapDB schema"
         )
+    if schema_name == "public":
+        # A default search path is not an operator-selected scope. Public
+        # must be explicitly scoped, privately writable and owner-controlled.
+        explicit = connection.execute(
+            text(
+                "SELECT current_setting('session.current_schema_name',true)='public' "
+                "AND current_setting('search_path')='public' "
+                "AND pg_catalog.pg_get_userbyid(n.nspowner)=session_user "
+                "AND NOT EXISTS (SELECT 1 FROM pg_catalog.aclexplode(n.nspacl) a "
+                "WHERE a.grantee=0 AND a.privilege_type='CREATE') "
+                "FROM pg_catalog.pg_namespace n WHERE n.nspname='public'"
+            )
+        ).scalar_one()
+        if explicit is not True:
+            raise SequenceProtectionError("Explicit operator-owned public schema required")
     qualified_schema = quote_identifier(schema_name)
     seq_name = f"{normalized.lower()}_instance_seq"
     qualified = f"{qualified_schema}.{quote_identifier(seq_name)}"

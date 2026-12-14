@@ -116,6 +116,7 @@ def object_reference_access(
 
 @runtime_principal_app.command("bind")
 def bind(
+    hosted_config_identity: str | None = typer.Option(None, "--hosted-config-identity"),
     receipt: Path = typer.Option(
         ...,
         "--receipt",
@@ -133,8 +134,13 @@ def bind(
     terminate existing sessions or apply/reset/seed the schema.
     """
     try:
+        cfg = get_db_config()
+        if hosted_config_identity is not None:
+            from daylily_tapdb.integrity_lifecycle import _adoption_runtime
+
+            cfg = _adoption_runtime(dict(cfg, hosted_config_identity=hosted_config_identity))
         result = bind_runtime_principal(
-            get_db_config(),
+            cfg,
             apply=_apply(apply),
             receipt_path=receipt,
             preview_only=_preview_requested(),

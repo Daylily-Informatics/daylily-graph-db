@@ -13,6 +13,22 @@ from daylily_tapdb import runtime_catalog_contract as rc
 from daylily_tapdb import runtime_principal as rp
 
 
+def test_provider_member_classification_excludes_custom_routines_and_privileges():
+    target = {"engine_type": "aurora", "schema_name": "public"}
+    member = {
+        "extension_member": "vector@0.8.1", "owner": "rdsadmin", "acl": None,
+        "security_definer": False, "public_execute": True,
+    }
+    assert rp._provider_public_routine(target, member)
+    for changes in (
+        {"extension_member": None}, {"extension_member": "vector@0.8.0"},
+        {"owner": "app"}, {"security_definer": True}, {"acl": "explicit"},
+        {"public_execute": False},
+    ):
+        assert not rp._provider_public_routine(target, {**member, **changes})
+    assert not rp._provider_public_routine({**target, "engine_type": "local"}, member)
+
+
 def _catalog():
     contract = rc.canonical_security_contract("canonical", "canonical")
     tables = rp._WRITABLE | rp._READABLE | rp._PRIVATE

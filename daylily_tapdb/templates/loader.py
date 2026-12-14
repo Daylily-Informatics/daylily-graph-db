@@ -85,11 +85,11 @@ def _apply_seed_session_scope(
     if dialect_name != "postgresql":
         return
     session.execute(
-        text("SET LOCAL session.current_domain_code = :code"),
+        text("SELECT pg_catalog.set_config('session.current_domain_code', :code, true)"),
         {"code": domain_code},
     )
     session.execute(
-        text("SET LOCAL session.current_owner_repo_name = :owner"),
+        text("SELECT pg_catalog.set_config('session.current_owner_repo_name', :owner, true)"),
         {"owner": owner_repo_name},
     )
 
@@ -1067,6 +1067,7 @@ def seed_templates(
     | Mapping[str, object]
     | None = None,
     create_governance_objects: bool = True,
+    configured_schema: str | None = None,
     governance: GovernanceContext | None = None,
 ) -> SeedSummary:
     """Seed validated template definitions into a TapDB session."""
@@ -1124,7 +1125,10 @@ def seed_templates(
             owner_repo_name=resolved_owner,
         )
         for prefix in prefixes:
-            ensure_instance_prefix_sequence(session, prefix)
+            if configured_schema is None:
+                ensure_instance_prefix_sequence(session, prefix)
+            else:
+                ensure_instance_prefix_sequence(session, prefix, configured_schema=configured_schema)
 
         for index, template in enumerate(prepared_templates):
             outcome, _ = _upsert_template(

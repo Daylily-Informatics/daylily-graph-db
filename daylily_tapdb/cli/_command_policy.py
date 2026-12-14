@@ -9,6 +9,7 @@ from typing import Any
 from cli_core_yo.spec import CommandPolicy
 
 JSON_COMMANDS: set[tuple[str | None, str]] = {
+    ("integrity-adopt", "provision-prefixes"),
     ("aurora", "extensions"),
     ("aurora", "version"),
     ("db/migration-run", "prepare"),
@@ -79,6 +80,7 @@ JSON_COMMANDS: set[tuple[str | None, str]] = {
 }
 
 MUTATING_COMMANDS = {
+    ("integrity-adopt", "provision-prefixes"),
     ("db/archive", "restore-plan"),
     ("db/migration-run", "prepare"),
     ("integrity-adopt", "plan"),

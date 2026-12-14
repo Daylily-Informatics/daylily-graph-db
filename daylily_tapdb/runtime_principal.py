@@ -870,6 +870,14 @@ def _build_runtime_principal_binding_plan(
           p.proparallel::text AS parallel, p.proleakproof AS leakproof, p.proretset AS returns_set,
           p.prosupport::oid::bigint AS support, p.procost::float AS cost, p.prorows::float AS rows,
           p.proacl::text AS acl,
+          (SELECT e.extname || '@' || e.extversion
+             FROM pg_catalog.pg_depend d
+             JOIN pg_catalog.pg_extension e ON d.refobjid = e.oid
+            WHERE d.classid = 'pg_catalog.pg_proc'::regclass AND d.objid = p.oid
+              AND d.refclassid = 'pg_catalog.pg_extension'::regclass AND d.deptype = 'e'
+              AND d.objsubid = 0 AND d.refobjsubid = 0
+              AND e.extnamespace = p.pronamespace AND e.extowner = p.proowner
+          ) AS extension_member,
           EXISTS (SELECT 1 FROM pg_catalog.aclexplode(
               COALESCE(p.proacl, pg_catalog.acldefault('f', p.proowner))) privilege
               WHERE privilege.grantee = 0 AND privilege.privilege_type = 'EXECUTE') AS public_execute,
@@ -1098,6 +1106,24 @@ def _write_receipt(path: Path, payload: dict[str, Any]) -> None:
     path.chmod(0o600)
 
 
+def _provider_public_routine(target: Mapping[str, Any], routine: Mapping[str, Any]) -> bool:
+    """Recognize provider-supplied, default invoker functions, never service routines.
+
+    On Aurora these shared types and operators are owned by the internal
+    provider administrator. Never grant, revoke or take ownership of them.
+    Non-default ACLs, user-owned wrappers and definer code are excluded.
+    """
+    return (
+        target.get("engine_type") == "aurora"
+        and target.get("schema_name") == "public"
+        and routine.get("owner") == "rdsadmin"
+        and routine.get("extension_member") in {"vector@0.8.1", "pgcrypto@1.3"}
+        and routine.get("public_execute") is True
+        and routine.get("security_definer") is False
+        and "acl" in routine and routine["acl"] is None
+    )
+
+
 def _verify_bound_permissions(
     connection: Any,
     target: Mapping[str, Any],
@@ -1188,7 +1214,8 @@ def _verify_bound_permissions(
         managed = (routine["name"], routine["arguments"]) in allowed_routines
         if unmanaged_only and managed:
             continue
-        permission = "EXECUTE WITH GRANT OPTION" if managed else "EXECUTE"
+        provider_public = _provider_public_routine(target, routine)
+        permission = "EXECUTE WITH GRANT OPTION" if managed or provider_public else "EXECUTE"
         if connection.execute(
             text(
                 "/* tapdb_principal:effective_permissions */ SELECT "

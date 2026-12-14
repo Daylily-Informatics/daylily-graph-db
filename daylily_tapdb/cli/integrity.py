@@ -84,9 +84,56 @@ adoption_app = typer.Typer(
 )
 
 
+@adoption_app.command("provision-prefixes")
+def adoption_prefixes(
+    receipts_dir: Path = typer.Option(..., "--receipts-dir", exists=True, file_okay=False),
+    recovery_family: Path = typer.Option(..., "--recovery-family", exists=True, dir_okay=False),
+    receipt: Path = typer.Option(..., "--receipt"),
+    apply: bool = typer.Option(False, "--apply"),
+):
+    """Plan or create absent generators for the exact two bundled adoption templates."""
+    from daylily_tapdb.cli.db_config import get_db_config
+    from daylily_tapdb.integrity_lifecycle import provision_adoption_prefixes
+    from daylily_tapdb.migration_identity import write_json_receipt
+    from daylily_tapdb.runtime_principal import operator_connection
+
+    if receipt.exists() or not all(p.is_absolute() for p in (receipt, receipts_dir, recovery_family)):
+        raise typer.BadParameter("Use absolute evidence paths and a new receipt")
+    cfg = get_db_config()
+    change = apply and not dry_run_requested()
+    with operator_connection(cfg, isolation_level="REPEATABLE READ", read_only=not change) as conn:
+        result = provision_adoption_prefixes(
+            conn, cfg, receipts_dir=receipts_dir, apply=change,
+            recovery_family=json.loads(recovery_family.read_text()),
+        )
+    write_json_receipt(receipt, result)
+    emit_document({"receipt": str(receipt), "prefixes": result["prefixes"], "status": result["status"]})
+
+
+def _adoption_config(hosted_config_identity: str | None, seed_config: Path | None):
+    from daylily_tapdb.cli.db_config import get_db_config
+
+    cfg = get_db_config()
+    if hosted_config_identity is not None:
+        cfg = dict(cfg, hosted_config_identity=hosted_config_identity)
+    if seed_config is not None:
+        if not seed_config.is_absolute():
+            raise typer.BadParameter("Use an absolute target registry config")
+        seed = get_db_config(config_path=str(seed_config))
+        for key in ("client_id", "database_name", "database", "host", "port", "schema_name",
+                    "engine_type", "domain_code", "owner_repo_name", "user", "issuance_profile"):
+            if cfg[key] != seed[key]:
+                raise typer.BadParameter("Seed configuration differs from the preserved target: " + key)
+        for key in ("domain_registry_path", "prefix_ownership_registry_path"):
+            cfg[key] = seed[key]
+    return cfg
+
+
 @adoption_app.command("plan")
 def adoption_plan(
     output: Path = typer.Option(..., "--output"),
+    hosted_config_identity: str | None = typer.Option(None, "--hosted-config-identity"),
+    seed_config: Path | None = typer.Option(None, "--seed-config", exists=True, dir_okay=False),
     receipts_dir: Path = typer.Option(
         ..., "--receipts-dir", exists=True, file_okay=False
     ),
@@ -94,13 +141,12 @@ def adoption_plan(
         None, "--recovery-family", exists=True, dir_okay=False
     ),
 ):
-    from daylily_tapdb.cli.db_config import get_db_config
     from daylily_tapdb.integrity_lifecycle import plan_adoption
     from daylily_tapdb.runtime_principal import operator_session
 
     if not output.is_absolute() or output.exists():
         raise typer.BadParameter("--output must be a new absolute receipt path")
-    cfg = get_db_config()
+    cfg = _adoption_config(hosted_config_identity, seed_config)
     with operator_session(cfg, isolation_level="REPEATABLE READ") as conn, conn.begin():
         plan = plan_adoption(
             conn,
@@ -118,6 +164,8 @@ def adoption_plan(
 @adoption_app.command("apply")
 def adoption_apply(
     plan: Path = typer.Option(..., "--plan", exists=True),
+    hosted_config_identity: str | None = typer.Option(None, "--hosted-config-identity"),
+    seed_config: Path | None = typer.Option(None, "--seed-config", exists=True, dir_okay=False),
     control_config: Path = typer.Option(..., "--control-config", exists=True),
     receipts_dir: Path = typer.Option(..., "--receipts-dir"),
     receipt: Path = typer.Option(..., "--receipt"),
@@ -138,7 +186,7 @@ def adoption_apply(
         raise typer.BadParameter(
             "--receipt must be a new absolute path; --receipts-dir must be absolute"
         )
-    cfg = get_db_config()
+    cfg = _adoption_config(hosted_config_identity, seed_config)
     control = get_db_config(config_path=str(control_config))
     result = adopt_integrity(
         cfg,

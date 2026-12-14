@@ -589,6 +589,7 @@ def test_adoption_commits_once_before_outcome_and_never_releases_failure(
             "schema_version": "tapdb.integrity-adoption/v2",
             "history": {"receipts_dir": str(tmp_path), "recovery_family": None},
             "sequences": inventory(),
+            "runtime_identity": {"config_path": "/tmp/fixture-runtime.json"},
         }
     )
 
@@ -640,7 +641,7 @@ def test_adoption_commits_once_before_outcome_and_never_releases_failure(
 
     def invoke():
         return integrity_lifecycle.adopt_integrity(
-            {"database": "fixture", "operator_user": "operator"},
+            {"database": "fixture", "operator_user": "operator", "config_path": "/tmp/fixture-runtime.json"},
             {"database": "control"},
             plan=plan,
             receipts_dir=tmp_path,
