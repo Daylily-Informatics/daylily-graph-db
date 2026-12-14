@@ -2329,7 +2329,10 @@ def _tapdb_connection_for_env(
     app_username: str,
     connection_role: str = "runtime",
     attribution=None,
+    global_template_seed: bool = False,
 ) -> TAPDBConnection:
+    if global_template_seed and connection_role != "operator":
+        raise ValueError("Global template seeding requires the operator")
     cfg = _get_db_config(env)
     engine_type = str(cfg["engine_type"]).strip().lower()
     auth = _auth_for_connection_role(cfg, connection_role)
@@ -2350,9 +2353,13 @@ def _tapdb_connection_for_env(
         owner_repo_name=str(cfg["owner_repo_name"]),
         issuance_profile=cfg["issuance_profile"],
         schema_name=str(cfg["schema_name"]),
-        tenant_id=str(cfg.get("tenant_id") or "") or None,
-        additional_tenant_ids=tuple(cfg.get("additional_tenant_ids", ())),
-        allow_global_rows=bool(cfg.get("allow_global_claims")),
+        # Core templates are global. The audit writer applies the operator's
+        # transaction scope, even when the runtime login is tenant-bound.
+        tenant_id=None if global_template_seed else str(cfg.get("tenant_id") or "") or None,
+        additional_tenant_ids=(
+            () if global_template_seed else tuple(cfg.get("additional_tenant_ids", ()))
+        ),
+        allow_global_rows=False if global_template_seed else bool(cfg.get("allow_global_claims")),
         config_identity=str(cfg["config_path"]),
         echo_sql=False,
         connection_role=connection_role,
@@ -2572,6 +2579,7 @@ def db_seed(
             env,
             app_username="tapdb_template_seed",
             connection_role="operator",
+            global_template_seed=True,
             attribution=Attribution(
                 "service",
                 "daylily-tapdb",

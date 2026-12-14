@@ -469,6 +469,25 @@ def test_tapdb_connection_for_env_passes_schema(
     assert seen["echo_sql"] is False
 
 
+def test_template_seed_scope_is_only_for_the_operator(monkeypatch):
+    monkeypatch.setattr(db_mod, "TAPDBConnection", lambda **kwargs: kwargs)
+    cfg = db_mod._tapdb_connection_for_env(
+        db_mod.Environment.target,
+        app_username="tapdb_template_seed",
+        connection_role="operator",
+        global_template_seed=True,
+    )
+    assert cfg["tenant_id"] is None
+    assert cfg["additional_tenant_ids"] == ()
+    assert not cfg["allow_global_rows"]
+    with pytest.raises(ValueError, match="requires the operator"):
+        db_mod._tapdb_connection_for_env(
+            db_mod.Environment.target,
+            app_username="tapdb_template_seed",
+            global_template_seed=True,
+        )
+
+
 def test_operator_connection_uses_distinct_credentials_and_privilege_mode(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
