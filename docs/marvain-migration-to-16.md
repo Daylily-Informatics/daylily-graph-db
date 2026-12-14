@@ -63,6 +63,30 @@ role to CloudFormation. The administrator manages role policies, the
 permissions boundary and the assignment. The image builder needs no
 database passwords.
 
+#### If CloudFormation rejects the SAM transform
+
+During Marvain’s first deployment, the personal deployer staged the
+release successfully. Change set creation then failed with the *execution
+role* as the denied principal. The deployer already had permission to use
+the transform. The role assumed by CloudFormation also needs it.
+
+For a SAM deployment in Ohio, include this statement in the execution
+role's application update policy. Keep the separate stack permission
+on the deployer scoped to the stack and execution role. Select the
+transform ARN for your deployment region.
+
+```json
+{
+  "Effect": "Allow",
+  "Action": "cloudformation:CreateChangeSet",
+  "Resource": "arn:aws:cloudformation:us-east-2:aws:transform/Serverless-2016-10-31"
+}
+```
+
+This failure happens before the stack update. After the administrator
+corrects the policy, retry the same tagged deployment. The existing
+database conversion, backup and image artifacts remain valid.
+
 ### 2. Bootstrap the two login identities
 
 Create each missing secret once. Marvain takes the password from Secrets
