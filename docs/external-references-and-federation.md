@@ -1,11 +1,11 @@
 # External References, Discoverability, and Federation
 
-TapDB 11: [attribution, revisions, independent registration, annotations, and
-adoption contract](tapdb-11-integrity.md). Existing write signatures require
-explicit revision preconditions; the new contract supersedes older examples.
+TapDB 15 retains the [attribution, revision and adoption requirements](tapdb-11-integrity.md).
+The [upgrade guide](upgrading-to-15.md) covers exact historical and current
+identifier declarations. Writes require explicit revision preconditions.
 
-This guide is the TapDB 10.0 contract for linking a local object to something
-owned elsewhere and for composing discoverable graphs across a known fleet.
+This guide describes how to link a local object to something
+owned elsewhere and compose discoverable graphs across a known fleet.
 It is written for application developers, visualizer authors, and database
 operators.
 
@@ -45,6 +45,7 @@ lineage, ownership, or authorization.
 |---|---|
 | `target_service_id` | Exact registered DAG-v2 service ID |
 | `target_object_euid` | Meridian EUID actually persisted by the owning service |
+| `target_euid_spec_version` | Required declaration from the owning service, `1.0.1` or `2.0.0` |
 | `target_tenant_id` | Optional remote tenant UUID descriptor |
 | `target_object_kind` | Optional exact application-owned kind descriptor |
 
@@ -79,7 +80,8 @@ natural-identity winner is selected.
 
 Both target types use the reserved `XRF` prefix and exact core templates:
 
-- `reference/external_identifier/tapdb_object/2.0/`
+- `reference/external_identifier/tapdb_object/2.0/` for historical 1.0.1 targets
+- `reference/external_identifier/tapdb_object/3.0/` for declared 2.0.0 targets
 - `reference/external_identifier/opaque/1.0/`
 
 The direction is always local source to XRF:
@@ -97,7 +99,7 @@ The source-to-XRF lineage stores exactly:
 - `deactivated_at`
 - `deactivation_provenance`
 
-Do not create or mutate either XRF template through `InstanceFactory`, generic
+Do not create or mutate an XRF template through `InstanceFactory`, generic
 object HTTP endpoints, or raw SQL. `ExternalReferenceService` is the only
 supported lifecycle writer.
 
@@ -114,7 +116,7 @@ null or a canonical UUID. An optional object kind must contain 1 to 128
 characters without surrounding whitespace or control characters.
 The schema operator then runs
 `tapdb --config CONFIG db runtime-principal object-reference-access --grant
---reason REASON --receipt ABSOLUTE_PATH`, then applies that receipt with
+--template-version VERSION --reason REASON --receipt ABSOLUTE_PATH`, then applies that receipt with
 `--apply`. Use `--revoke` for a subsequent withdrawal. Source lineages stay in
 the source tenant. This enrollment permits insertion of an object reference and
 its native audit record. The runtime's general global-claim setting remains
@@ -143,6 +145,7 @@ from daylily_tapdb.external_references import (
 target = TapDBObjectTarget(
     target_service_id="atlas",
     target_object_euid=remote_object_euid,
+    target_euid_spec_version=remote_spec_version,
     target_object_kind="analysis",
 )
 spec = ExternalLinkSpec(
@@ -159,7 +162,8 @@ with connection.session_scope(commit=True) as session:
         source, spec, expected_source_revision=source.record_revision,
         expected_lineage_revision=None,
     )
-    assert result.status in {"created", "existing", "reactivated"}
+    # This call declares there is no prior edge.
+    assert result.status == "created"
 ~~~
 
 `attach` locks the source, atomically claims or reuses the XRF, and creates,
@@ -193,17 +197,31 @@ tenant_identifier = ExternalIdentifierTarget(
 The source tenant must match a tenant-scoped target. Public-global identifiers
 have no tenant.
 
+### Revisions and batches
+
+Supply the observed `expected_source_revision`. For a replay or reactivation,
+also pass the persisted edge's `expected_lineage_revision`. An explicit
+`None` declares that no edge exists, including inactive edges.
+
+For multiple writes in one caller-owned transaction, use `attach_many`
+with a sequence of `ExternalLinkWrite(source, spec, expected_source_revision,
+expected_lineage_revision)` values. All revisions refer to the state before
+the batch. Results follow input order. Matching duplicates share one lineage.
+A revision, provenance or ownership conflict rolls back the batch to its
+savepoint. The caller decides whether to commit other work.
+
 ### Detach
 
 `detach(source, target, ...)` soft-deletes only the exact lineage owned by the
-specified assertion authority. It records the deactivation time and
+specified assertion authority. Supply both observed revisions. It records the deactivation time and
 provenance, never deletes the shared XRF, and returns `deactivated` or
 `already_inactive`. There is no automatic XRF garbage collection.
 
 ### Reconcile
 
 `reconcile(source, assertion_authority, desired, ...)` applies one authority's
-exact desired set. It locks the source, accepts at most 500 link specs, rejects
+exact desired set. Pass the observed source revision and a map of active owned
+lineage keys to revisions as `expected_lineage_revisions`. It locks the source, accepts at most 500 link specs, rejects
 duplicates, and leaves every other authority's links untouched. A conflicting
 authority for the same source, target, and relationship fails instead of
 silently taking ownership.
@@ -283,6 +301,7 @@ curl -fsS -G "https://service.example/api/dag/v2/search" \
   -H "Authorization: Bearer <service-token>" \
   --data-urlencode "record_type=instance" \
   --data-urlencode "external_service_id=atlas" \
+  --data-urlencode "external_euid_spec_version=<declared-spec-version>" \
   --data-urlencode "external_object_euid=<persisted-euid>" \
   --data-urlencode "limit=100"
 ~~~
@@ -482,7 +501,7 @@ Use a verified backup and the audit output as preconditions.
 
 ## Removed concepts
 
-TapDB 10 has no:
+These features remain outside the TapDB 15 contract.
 
 - `tapdb.dag_v1` router or manifest;
 - outbound graph proxy;

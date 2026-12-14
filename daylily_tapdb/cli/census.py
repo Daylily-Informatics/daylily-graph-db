@@ -7,6 +7,7 @@ import typer
 from cli_core_yo import ccyo_out
 
 from daylily_tapdb.cli.db_config import get_db_config
+from daylily_tapdb.cli.output import emit_document
 from daylily_tapdb.migration_identity import write_json_receipt
 from daylily_tapdb.principal_census import (
     PrincipalCensusError,
@@ -55,4 +56,4 @@ def census(
         )
         ccyo_out.emit_error_json("principal_census_error", message)
         raise SystemExit(2) from None
-    ccyo_out.emit_json(result)
+    emit_document(result)

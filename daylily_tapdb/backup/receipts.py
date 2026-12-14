@@ -14,9 +14,11 @@ back. The chain is what detects it.
 
 from __future__ import annotations
 
+import fcntl
 import json
 import os
 import tempfile
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -222,6 +224,18 @@ def _receipt_paths(directory: Path) -> list[Path]:
     return sorted(base.glob("*.json"), key=_sequence_from_name)
 
 
+def _parse_receipts(paths: list[Path]) -> tuple[list[Receipt], list[str]]:
+    receipts, unreadable = [], []
+    for path in paths:
+        receipt = _try_parse(path)
+        if receipt is None:
+            unreadable.append(path.name)
+        else:
+            receipts.append(receipt)
+    receipts.sort(key=lambda item: item.sequence)
+    return receipts, unreadable
+
+
 def read_receipts(directory: Path) -> list[Receipt]:
     """Read every receipt in order. Unparseable files are skipped.
 
@@ -229,27 +243,30 @@ def read_receipts(directory: Path) -> list[Receipt]:
     listing genuinely need. The write path deliberately does not use it -- see
     ``last_receipt``.
     """
-    receipts = [
-        receipt
-        for receipt in (_try_parse(path) for path in _receipt_paths(directory))
-        if receipt is not None
-    ]
-    receipts.sort(key=lambda item: item.sequence)
-    return receipts
+    return _parse_receipts(_receipt_paths(directory))[0]
 
 
-def _next_sequence(directory: Path) -> int:
-    """Return the next unclaimed sequence number, from filenames alone.
+@dataclass(frozen=True)
+class JournalSnapshot:
+    """One publication state, including any unreadable receipt files."""
 
-    Unparseable files still occupy their number, so this looks at names rather
-    than content -- a damaged receipt costs one skipped sequence instead of
-    wedging the write path.
-    """
-    highest = max(
-        (_sequence_from_name(path) for path in _receipt_paths(directory)),
-        default=0,
-    )
-    return max(highest, 0) + 1
+    receipts: list[Receipt]
+    head: dict[str, Any] | None
+    unreadable: list[str]
+    numbered_files: int
+
+
+def read_journal(directory: Path) -> JournalSnapshot:
+    """Read numbered entries and their head together under the writer lock."""
+    with journal_publication(directory):
+        paths = _receipt_paths(directory)
+        receipts, unreadable = _parse_receipts(paths)
+        return JournalSnapshot(
+            receipts=receipts,
+            head=read_head(directory),
+            unreadable=unreadable,
+            numbered_files=sum(path.name[0] in "0123456789" for path in paths),
+        )
 
 
 def last_receipt(directory: Path) -> Optional[Receipt]:
@@ -260,11 +277,64 @@ def last_receipt(directory: Path) -> Optional[Receipt]:
     keeps appending a receipt O(1) in parses rather than O(n), so a long-lived
     receipt directory does not make every backup progressively slower.
     """
-    for path in reversed(_receipt_paths(directory)):
+    return _last_receipt(_receipt_paths(directory))
+
+
+def _last_receipt(paths: list[Path]) -> Optional[Receipt]:
+    for path in reversed(paths):
         receipt = _try_parse(path)
         if receipt is not None:
             return receipt
     return None
+
+
+_PENDING_RECEIPT = ".receipt-pending"
+
+
+@contextmanager
+def journal_publication(directory: Path):
+    """Serialize one directory's numbered files, recovery reads and head."""
+    base = Path(directory)
+    if not base.is_dir():
+        yield
+        return
+    # Lock the directory inode. Read-only inspection of a retained journal
+    # must neither create sidecar files nor require write access to it.
+    lock = os.open(base, os.O_RDONLY)
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        pending = base / _PENDING_RECEIPT
+        if pending.exists():
+            # A previous process stopped after staging a complete receipt.
+            # Only the staged inode can finish its outstanding publication.
+            receipt = _try_parse(pending)
+            if receipt is None:
+                raise BackupVerificationError("Interrupted receipt is unreadable")
+            target = base / f"{receipt.sequence:06d}.json"
+            head = read_head(base)
+            if head and int(head["sequence"]) > receipt.sequence:
+                raise BackupVerificationError("Interrupted receipt is behind the head")
+            if not target.exists():
+                if head and head["sequence"] == receipt.sequence:
+                    raise BackupVerificationError("Anchored receipt is missing")
+                os.link(pending, target)
+            elif not pending.samefile(target):
+                raise BackupVerificationError("Interrupted receipt number is occupied")
+            if not _write_head(base, receipt):
+                raise BackupVerificationError("Cannot resume receipt head publication")
+            pending.unlink()
+            _sync_directory(base)
+        yield
+    finally:
+        os.close(lock)
+
+
+def _sync_directory(base: Path) -> None:
+    descriptor = os.open(base, os.O_RDONLY)
+    try:
+        os.fsync(descriptor)
+    finally:
+        os.close(descriptor)
 
 
 def write_receipt(
@@ -280,27 +350,39 @@ def write_receipt(
     receipt_mirror: Optional[dict[str, Any]] = None,
     now: Optional[datetime] = None,
 ) -> Receipt:
-    """Append one immutable receipt, chained to its predecessor.
-
-    Concurrency is handled by the filesystem rather than a lock. The filename
-    is the zero-padded sequence number and nothing else, so the sequence *is*
-    the exclusive resource: ``os.link`` publishes the receipt atomically and
-    fails with ``FileExistsError`` if another writer already claimed that
-    number, in which case this writer re-reads the tail and retries. That makes
-    duplicate sequences impossible rather than merely detectable.
-
-    ``os.link`` -- not ``os.replace`` -- is the primitive that makes this work.
-    ``os.replace`` overwrites unconditionally and so cannot detect the race.
-    (``os.link`` is reliable on local filesystems; the receipts directory lives
-    under the local config directory. It is historically unreliable on NFS.)
-
-    ``receipt_mirror`` is *recorded* in the receipt, never acted on -- shipping
-    receipts to a remote mirror is standing-infrastructure work owned by the
-    dayhoff CDK companion issue. Nothing here imports an AWS SDK.
-    """
+    """Append immutable evidence and its anchor in one serialized publication."""
     base = Path(directory)
     base.mkdir(parents=True, exist_ok=True)
+    with journal_publication(base):
+        return _append_receipt(
+            base,
+            operation=operation,
+            status=status,
+            actor=actor,
+            backup_id=backup_id,
+            backup_class=backup_class,
+            target_label=target_label,
+            detail=detail,
+            receipt_mirror=receipt_mirror,
+            now=now,
+        )
 
+
+def _append_receipt(
+    directory: Path,
+    *,
+    operation: str,
+    status: str,
+    actor: Actor,
+    backup_id: Optional[str] = None,
+    backup_class: Optional[str] = None,
+    target_label: Optional[str] = None,
+    detail: Optional[dict[str, Any]] = None,
+    receipt_mirror: Optional[dict[str, Any]] = None,
+    now: Optional[datetime] = None,
+) -> Receipt:
+    base = Path(directory)
+    pending = base / _PENDING_RECEIPT
     moment = now or _utcnow()
     stamp = _stamp(moment)
 
@@ -311,8 +393,11 @@ def write_receipt(
         # forever while os.link kept refusing the occupied name. Skipping the
         # number instead leaves the damage visible to verify_receipt_chain
         # rather than silently blocking backups.
-        sequence = _next_sequence(base)
-        previous = last_receipt(base)
+        anchor = read_head(base)
+        paths = _receipt_paths(base)
+        highest = _sequence_from_name(paths[-1]) if paths else 0
+        sequence = max(0, highest, int(anchor["sequence"]) if anchor else 0) + 1
+        previous = _last_receipt(paths)
         prev_hash = previous.checksum() if previous else None
 
         receipt = Receipt(
@@ -342,27 +427,20 @@ def write_receipt(
                 stream.write(canonical_bytes(receipt.to_payload()))
                 stream.flush()
                 os.fsync(stream.fileno())
+            os.chmod(tmp, 0o400)
+            os.replace(tmp, pending)
             try:
-                # Atomic publish that fails rather than clobbers.
-                os.link(tmp, target)
+                os.link(pending, target)
             except FileExistsError:
+                pending.unlink()
                 continue
         finally:
             tmp.unlink(missing_ok=True)
 
-        # Read-only once published: the content is final at this point.
-        os.chmod(target, 0o400)
         receipt.path = target
-        _write_head(base, receipt)
-        directory_fd = os.open(base, os.O_RDONLY)
-        try:
-            os.fsync(directory_fd)
-        finally:
-            os.close(directory_fd)
-        # After the local anchor, not before: at the chmod above the local head
-        # still records sequence N-1, so mirroring there would publish a stale
-        # anchor -- or, computed from `receipt` directly, one running ahead of
-        # local, since `_write_head` swallows its own failures.
+        if _write_head(base, receipt):
+            pending.unlink()
+        _sync_directory(base)
         mirror_receipt(receipt, receipt_mirror or {})
         return receipt
 
@@ -496,7 +574,7 @@ class ChainVerification:
 HEAD_FILENAME = ".head"
 
 
-def _write_head(directory: Path, receipt: Receipt) -> None:
+def _write_head(directory: Path, receipt: Receipt) -> bool:
     """Record the newest receipt, atomically and best-effort.
 
     Never raises: a receipt that was published successfully must not be
@@ -524,8 +602,11 @@ def _write_head(directory: Path, receipt: Receipt) -> None:
             os.replace(tmp, directory / HEAD_FILENAME)
         finally:
             tmp.unlink(missing_ok=True)
-    except Exception:  # pragma: no cover - anchor is advisory, never fatal
-        pass
+    except OSError:
+        # The numbered receipt was published. Leave its exact staged inode
+        # available to resume the head update without repeating the command.
+        return False
+    return True
 
 
 def read_head(directory: Path) -> Optional[dict[str, Any]]:

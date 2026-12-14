@@ -19,7 +19,12 @@ from uuid import UUID
 
 from sqlalchemy import select, text
 
-from daylily_tapdb.euid import validate_euid
+from daylily_tapdb.euid import (
+    EUIDConfig,
+    binding_spec_version,
+    exact_euid_key,
+    parse_euid,
+)
 from daylily_tapdb.external_references import ExternalReferenceService
 from daylily_tapdb.factory.instance import (
     IdentityClaimOutcome,
@@ -39,8 +44,8 @@ TEMPLATE = "evidence/repair/scope_assignment/1.0/"
 SETTING = "tapdb.reviewed_scope_correction"
 MAX_SOURCES = 96
 MAX_EDGES = 1024
-_HASH = "encode(sha256(convert_to((to_jsonb(r) - ARRAY['tenant_id','modified_dt'])::text, 'UTF8')), 'hex')"
-_COMMON = "r.uid, r.euid, r.tenant_id, r.domain_code, r.issuer_app_code, r.is_deleted, r.category, r.type, r.subtype, r.version, r.euid_prefix"
+_HASH = "encode(sha256(convert_to((to_jsonb(r) - ARRAY['tenant_id','modified_dt','record_revision'])::text, 'UTF8')), 'hex')"
+_COMMON = "r.uid, r.euid, r.euid_spec_version, r.record_revision, r.tenant_id, r.domain_code, r.issuer_app_code, r.is_deleted, r.category, r.type, r.subtype, r.version, r.euid_prefix"
 
 
 def _canonical(value: Any) -> str:
@@ -112,8 +117,8 @@ def validate_request(request: Mapping[str, Any]) -> dict[str, Any]:
             or len(set(items)) != len(items)
         ):
             raise ValueError(f"{key} must be a unique bounded list")
-        if any(not isinstance(item, str) or not validate_euid(item) for item in items):
-            raise ValueError(f"{key} must contain owner-issued canonical EUIDs")
+        for item in items:
+            exact_euid_key(item)
         value[key] = sorted(items)
     if not value["source_euids"]:
         raise ValueError("source cohort must not be empty")
@@ -145,14 +150,18 @@ def _authority(session: Any, request: dict[str, Any]) -> dict[str, Any]:
         tapdb_current_domain_code() AS domain_code,
         tapdb_current_owner_repo_name() AS owner_repo_name,
         current_setting('session.current_config_identity') AS config_path,
-        tapdb_current_actor() AS actor""")
+        tapdb_current_actor() AS actor, tapdb_current_tenant_id()::text AS tenant_id""")
         )
         .mappings()
         .one()
     )
-    if observed != {**target, "actor": request["actor"]}:
+    if observed != {
+        **target,
+        "actor": request["actor"],
+        "tenant_id": request["tenant_id"],
+    }:
         raise PermissionError(
-            "scope correction target/actor differs from authenticated context"
+            "scope correction target/actor/tenant differs from authenticated context"
         )
     return observed
 
@@ -218,6 +227,10 @@ def _rows(
     )
     if len(result) > limit:
         raise ValueError("scope correction inventory exceeds its bounded cohort")
+    for row in result:
+        parse_euid(
+            row["euid"], spec_version=binding_spec_version(row["euid_spec_version"])
+        )
     return json.loads(_canonical([dict(row) for row in result]))
 
 
@@ -264,8 +277,9 @@ def _inventory(session: Any, request: dict[str, Any]) -> dict[str, Any]:
         receipt_template is None
         or receipt_template.is_deleted
         or receipt_template.tenant_id is not None
-        or receipt_template.instance_prefix
-        != profile_for_session(session).declared_core_prefix("governance_instance")
+        or not profile_for_session(session).accepts_stored_core_prefix(
+            receipt_template, EUIDConfig().CORE_PREFIXES["governance_instance"]
+        )
         or receipt_template.instance_polymorphic_identity != "generic_instance"
     ):
         raise RuntimeError(
@@ -309,7 +323,12 @@ def _validate_inventory(request: dict[str, Any], inventory: dict[str, Any]) -> N
             or template["tenant_id"] is not None
         ):
             raise ValueError("source requires its exact active global native template")
-        if template["instance_prefix"] != source["euid_prefix"]:
+        # Historical instances used the original declared prefix. New
+        # allocations bind the selected application role independently.
+        if (
+            source["euid_spec_version"] is None
+            and template["instance_prefix"] != source["euid_prefix"]
+        ):
             raise ValueError(
                 "source/template prefix differs; no identity repair is permitted"
             )
@@ -546,6 +565,7 @@ def scope_correction_transaction(
                 "uid": row["uid"],
                 "euid": row["euid"],
                 "protected_sha256": row["protected_sha256"],
+                "record_revision": row["record_revision"],
                 "parent_euid": endpoint[row["parent_instance_uid"]]["euid"],
                 "child_euid": endpoint[row["child_instance_uid"]]["euid"],
                 "parent_tenant": request["tenant_id"]
@@ -600,6 +620,7 @@ def scope_correction_transaction(
                     group == "lineages" and not before["is_deleted"]
                 ):
                     expected["tenant_id"] = request["tenant_id"]
+                    expected["record_revision"] += 1
                 if expected != after:
                     raise RuntimeError(
                         "scope correction modified protected historical state"
@@ -614,7 +635,12 @@ def scope_correction_transaction(
         # A second, exact transition permits only planned old-assertion retirement.
         retire = set(request["retire_lineage_euids"])
         remaining["transitions"] = [
-            {**item, "old_tenant": request["tenant_id"], "retire": True}
+            {
+                **item,
+                "old_tenant": request["tenant_id"],
+                "retire": True,
+                "record_revision": item["record_revision"] + 1,
+            }
             for item in transitions
             if item["euid"] in retire
         ]
@@ -644,7 +670,9 @@ def scope_correction_transaction(
                 if not current["is_deleted"]:
                     raise RuntimeError("legacy assertion is still active")
                 row.update(
-                    is_deleted=True, protected_sha256=current["protected_sha256"]
+                    is_deleted=True,
+                    protected_sha256=current["protected_sha256"],
+                    record_revision=row["record_revision"] + 1,
                 )
         _verify_after(session, plan, expected_after)
         session.execute(text("SELECT set_config(:name, '', true)"), {"name": SETTING})

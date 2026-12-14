@@ -12,6 +12,7 @@ import admin.auth as auth
 def _request(*, path: str = "/protected", root_path: str = "") -> SimpleNamespace:
     return SimpleNamespace(
         session={},
+        cookies={},
         scope={"path": path, "root_path": root_path},
         state=SimpleNamespace(),
     )
@@ -34,6 +35,7 @@ async def test_get_current_user_returns_disabled_auth_user(
 async def test_get_current_user_prefers_shared_auth(monkeypatch: pytest.MonkeyPatch):
     expected = {"uid": 22, "username": "shared@example.com", "role": "user"}
     monkeypatch.setattr(auth, "_auth_disabled", lambda: False)
+    monkeypatch.setattr(auth, "_shared_auth_enabled", lambda: True)
     monkeypatch.setattr(auth, "_resolve_shared_auth_user", lambda _request: expected)
 
     user = await auth.get_current_user(_request())
@@ -42,19 +44,27 @@ async def test_get_current_user_prefers_shared_auth(monkeypatch: pytest.MonkeyPa
 
 
 @pytest.mark.anyio
-async def test_get_current_user_marks_password_change_requirement(
+async def test_get_current_user_takes_password_change_requirement_from_live_actor(
     monkeypatch: pytest.MonkeyPatch,
 ):
     monkeypatch.setattr(auth, "_auth_disabled", lambda: False)
-    monkeypatch.setattr(auth, "_resolve_shared_auth_user", lambda _request: None)
+    monkeypatch.setattr(auth, "_shared_auth_enabled", lambda: False)
     monkeypatch.setattr(
         auth,
         "get_user_by_uid",
-        lambda user_uid: {"uid": int(user_uid), "username": "user@example.com"},
+        lambda user_uid: {
+            "uid": int(user_uid),
+            "username": "user@example.com",
+            "is_active": True,
+            "require_password_change": True,
+        },
     )
     request = _request()
-    request.session["user_uid"] = 44
-    request.session["cognito_challenge"] = "NEW_PASSWORD_REQUIRED"
+    monkeypatch.setattr(auth, "native_session_target", lambda: "local")
+    monkeypatch.setattr(auth, "_admin_settings", lambda: {"session_secret": "a" * 32})
+    request.cookies[auth.SESSION_COOKIE_NAME] = auth.native_browser(
+        request
+    ).sessions.create(auth.Subject("local", "44"))
 
     user = await auth.get_current_user(request)
 

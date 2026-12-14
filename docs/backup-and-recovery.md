@@ -3,10 +3,12 @@
 Operator runbook for the TapDB backup lifecycle: what is captured, how to
 recover, and how to prove a backup would actually work before you need it.
 
-> **Candidate status:** the expanded identity, allocator, recovery-family, and
-> principal-binding contract documented here is part of unreleased TapDB
-> 10.1.0 candidate work. Independent qualification and publication are pending.
-> See [Service Readiness](service-readiness.md) before using it for a consumer.
+Review [Service Readiness](service-readiness.md) and the
+[TapDB 15 upgrade procedure](upgrading-to-15.md). Preserve the receipt journal,
+allocator evidence and recovery family when changing the issuing policy.
+New stored lineage projections increase the size of the full inventory.
+The configured limits apply to the entire inventory, including audit and
+lineage rows. A count of business objects alone cannot predict a safe size.
 
 Every operation is available from three adapters — the `tapdb backup` CLI, the
 canonical GUI's management API, and its HTML views — and all three call the
@@ -464,8 +466,7 @@ backup and the restore are rolled back with everything else, so `max(euid_seq)`
 drops and the archive's sequence positions come back with it. The archive
 cannot help here: it predates those identifiers by construction.
 
-The 10.1.0 candidate closes that gap through one shared allocator and durable
-evidence chain:
+TapDB uses the shared allocator and retained recovery evidence to prevent reuse.
 
 1. Catalog-complete inventories retain every UID and prefix generator's full
    definition, `last_value`, `is_called`, dependencies, stored assignments, and
@@ -678,7 +679,7 @@ If an installation already retains its recovery history outside the default
 receipt location, configure that existing directory through the native CLI:
 
 ```bash
-tapdb --config /absolute/retained/operator.yaml config update \
+tapdb --config /absolute/retained/operator.yaml db-config update \
   --backup-receipts-directory /absolute/retained/journal
 ```
 

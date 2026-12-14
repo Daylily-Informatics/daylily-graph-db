@@ -18,7 +18,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from sqlalchemy import create_engine, text
+from sqlalchemy import create_engine, event, text
 from sqlalchemy.engine import URL, Connection, Engine
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import Session
@@ -280,7 +280,7 @@ def _operator_engine(
     url = URL.create(
         "postgresql+psycopg2",
         username=target["operator_user"],
-        password=_credential(cfg, operator=True),
+        password=None,
         host=target["host"],
         port=target["port"],
         database=target["database"],
@@ -290,6 +290,14 @@ def _operator_engine(
     if isolation_level is not None:
         options["isolation_level"] = isolation_level
     engine = create_engine(url, **options)
+    # The engine may be retained across physical connections. Resolve the
+    # operator credential for this frozen target at each physical connect.
+    credentials = dict(cfg)
+
+    @event.listens_for(engine, "do_connect")
+    def _supply_credential(_dialect, _record, _args, params):
+        params["password"] = _credential(credentials, operator=True)
+
     install_engine_profile(
         engine, profile_from_config(cfg), owner_repo_name=str(cfg["owner_repo_name"])
     )
@@ -613,12 +621,28 @@ def runtime_schema_grants_sql(
     implicit runtime authority. Sequence privileges require the shared catalog
     classifier in ``grant_proven_runtime_sequences`` after explicit provisioning.
     """
+    return ";\n".join(
+        runtime_schema_permission_phases(
+            schema_name, runtime_user, operator_user=operator_user
+        )
+    )
+
+
+def runtime_schema_permission_phases(
+    schema_name: str, runtime_user: str, *, operator_user: str
+) -> tuple[str, str]:
+    """Return default privileges for before DDL, then explicit grants for after binding."""
     schema, runtime = _ident(schema_name), _ident(runtime_user)
     _ident(operator_user)
     if runtime_user == operator_user:
         raise RuntimePrincipalError("Operator/runtime role collision")
+    defaults = ";\n".join(
+        (
+            _default_acl_guard_sql(schema_name, runtime_user, operator_user),
+            _default_acl_sql(schema_name, runtime_user, operator_user),
+        )
+    )
     statements = [
-        _default_acl_guard_sql(schema_name, runtime_user, operator_user),
         f"GRANT USAGE ON SCHEMA {schema} TO {runtime}",
         f"GRANT EXECUTE ON FUNCTION {schema}.tapdb_can_register_object_reference(jsonb) TO {runtime}",
     ]
@@ -634,8 +658,7 @@ def runtime_schema_grants_sql(
         f"GRANT SELECT ON TABLE {schema}.{_ident(name)} TO {runtime}"
         for name in sorted(_READABLE)
     )
-    statements.append(_default_acl_sql(schema_name, runtime_user, operator_user))
-    return ";\n".join(statements)
+    return defaults, ";\n".join(statements)
 
 
 def _managed_sequence_bindings(
@@ -683,21 +706,26 @@ def _managed_sequence_bindings(
                 }
                 for evidence in mapping["evidence"]
             ) or (
-                target["issuance_profile"]["mode"] == "canonical"
+                target["issuance_profile"]["version"] == 1
+                and target["issuance_profile"]["mode"] == "canonical"
                 and mapping["prefix"] in {"WX", "WSX", "XX", "AY", "MSG"}
                 and any(
                     evidence["source"] == "catalog_annotation"
                     for evidence in mapping["evidence"]
                 )
             )
-            if target["issuance_profile"]["mode"] != "canonical":
+            if (
+                target["issuance_profile"]["version"] == 2
+                or target["issuance_profile"]["mode"] != "canonical"
+            ):
                 profile = profile_from_config(target)
                 issued = set(profile.identity_prefixes().values())
                 if profile.role_prefixes is not None:
                     issued.update(profile.role_prefixes.prefixes())
                     # Existing template-authoring contracts can still require
                     # the declared allocator's sequence on this same issuer.
-                    issued.add(profile.prefix)
+                    if profile.prefix is not None:
+                        issued.add(profile.prefix)
                 allowed = allowed and mapping["prefix"] in issued
         else:
             allowed = False
@@ -921,16 +949,44 @@ def _build_runtime_principal_binding_plan(
         )
     except RuntimeCatalogContractError as exc:
         raise RuntimePrincipalError(str(exc)) from exc
-    existing = (
+    # A restored or previously configured issuer can use the same APP
+    # sequences with a different SITE, registry revision or routing policy.
+    # Read the actual issuer in the same snapshot as the login's scope.
+    namespace = _ident(target["schema_name"])
+    binding = (
         connection.execute(
-            text(
-                f"SELECT config_identity, schema_name::text, domain_code, issuer_app_code, tenant_id::text, allow_global_rows, additional_tenant_ids::text[] FROM {_ident(target['schema_name'])}.{_SCOPE} WHERE role_name = :role"
-            ),
-            {"role": target["user"]},
+            text(f"""/* tapdb_principal:binding */
+                SELECT pg_catalog.to_jsonb(p) AS installed_profile,
+                    CASE WHEN s.config_identity IS NOT NULL THEN pg_catalog.to_jsonb(s) END
+                        AS existing_scope
+                FROM {namespace}.tapdb_issuance_profile p
+                LEFT JOIN (
+                    SELECT config_identity, schema_name, domain_code, issuer_app_code,
+                        tenant_id, allow_global_rows, additional_tenant_ids
+                    FROM {namespace}.{_SCOPE} WHERE role_name = :role
+                ) s ON TRUE
+                WHERE p.domain_code = :domain AND p.issuer_app_code = :owner
+            """),
+            {
+                "role": target["user"],
+                "domain": target["domain_code"],
+                "owner": target["owner_repo_name"],
+            },
         )
         .mappings()
         .one_or_none()
     )
+    expected_profile = profile_from_config(target).native_fields()
+    installed = binding["installed_profile"] if binding is not None else {}
+    if any(
+        key not in installed or installed[key] != value
+        for key, value in expected_profile.items()
+    ):
+        raise RuntimePrincipalError(
+            "The installed issuance profile for this domain and owner must match the "
+            "explicit configuration before runtime binding"
+        )
+    existing = binding["existing_scope"]
     scope = {
         "config_identity": target["config_path"],
         "schema_name": target["schema_name"],
@@ -1146,7 +1202,11 @@ def _verify_bound_permissions(
 
 
 def bind_runtime_principal(
-    cfg: Mapping[str, Any], *, apply: bool = False, receipt_path: Path
+    cfg: Mapping[str, Any],
+    *,
+    apply: bool = False,
+    receipt_path: Path,
+    preview_only: bool = False,
 ) -> dict[str, Any]:
     """Receipt-bind CONNECT/schema grants, TEMP denial and immutable scope.
 
@@ -1155,6 +1215,8 @@ def bind_runtime_principal(
     TEMP does not close old runtime sessions or remove their temporary objects;
     service adoption must close and recreate those sessions separately.
     """
+    if apply and preview_only:
+        raise RuntimePrincipalError("A preview cannot apply an access change")
     target = _target(cfg)
     receipt_path = Path(receipt_path)
     if not receipt_path.is_absolute():
@@ -1177,7 +1239,7 @@ def bind_runtime_principal(
             raise RuntimePrincipalError(
                 "Binding result already exists; inspect it before any new operation"
             )
-    elif receipt_path.exists():
+    elif not preview_only and receipt_path.exists():
         raise RuntimePrincipalError(
             "Binding receipt already exists; select an unused explicit path"
         )
@@ -1186,7 +1248,8 @@ def bind_runtime_principal(
     ) as connection:
         plan = build_runtime_principal_binding_plan(connection, cfg)
         if not apply:
-            _write_receipt(receipt_path, plan)
+            if not preview_only:
+                _write_receipt(receipt_path, plan)
             return plan
         if reviewed != plan:
             raise RuntimePrincipalError(
@@ -1363,7 +1426,9 @@ def set_runtime_identity_access(
             FROM {schema}.generic_instance actor
             JOIN {schema}.generic_template template ON template.uid = actor.template_uid
             WHERE actor.uid = :uid AND actor.euid = :euid
-              AND actor.domain_code = :domain AND actor.issuer_app_code = :actor_owner
+              -- Only the canonical global issuer participates in the resolver's
+              -- cross-issuer grant. An allocation-policy change cannot move it.
+              AND actor.domain_code = :domain AND actor.issuer_app_code = 'daylily-tapdb'
               AND actor.tenant_id IS NULL
               AND actor.polymorphic_discriminator = 'actor_instance'
               AND actor.category = 'actor' AND actor.type = 'user' AND actor.subtype = 'system'
@@ -1381,9 +1446,6 @@ def set_runtime_identity_access(
                     "uid": user_uid,
                     "euid": user_euid,
                     "domain": target["domain_code"],
-                    "actor_owner": profile_from_config(cfg).core_prefix_owner(
-                        target["owner_repo_name"]
-                    ),
                 },
             )
             .mappings()
@@ -1486,11 +1548,14 @@ def set_object_reference_access(
     cfg: Mapping[str, Any],
     *,
     enabled: bool,
+    template_version: str,
     reason: str,
     receipt_path: Path,
     apply: bool = False,
 ) -> dict[str, Any]:
     """Enroll the configured tenant login for canonical object-reference registration."""
+    if template_version not in ("2.0", "3.0"):
+        raise RuntimePrincipalError("Select reference template version 2.0 or 3.0")
     target = _target(cfg)
     if not target["tenant_id"] or target["allow_global_claims"]:
         raise RuntimePrincipalError(
@@ -1520,10 +1585,14 @@ def set_object_reference_access(
                 text(f"""
             SELECT uid, euid FROM {schema}.generic_template
             WHERE domain_code = :domain AND issuer_app_code = :owner AND tenant_id IS NULL
-              AND (category, type, subtype, version) = ('reference','external_identifier','tapdb_object','2.0')
+              AND (category, type, subtype, version) = ('reference','external_identifier','tapdb_object',:version)
               AND polymorphic_discriminator = 'generic_template' AND NOT is_deleted AND bstatus = 'active'
         """),
-                {"domain": target["domain_code"], "owner": target["owner_repo_name"]},
+                {
+                    "domain": target["domain_code"],
+                    "owner": target["owner_repo_name"],
+                    "version": template_version,
+                },
             )
             .mappings()
             .one_or_none()
@@ -1548,18 +1617,23 @@ def set_object_reference_access(
             .mappings()
             .one_or_none()
         )
-        if current is not None and current["template_uid"] != template["uid"]:
+        if (
+            current is not None
+            and current["template_uid"] != template["uid"]
+            and (current["enabled"] or not enabled)
+        ):
             raise RuntimePrincipalError(
-                "The enrolled canonical reference template has changed"
+                "Revoke the enrolled template version before selecting another version"
             )
         request = {
             "format": _FORMAT,
             "operation": "object-reference-access",
             "target": target,
-            "template": dict(template),
+            "template": {**template, "version": template_version},
             "enabled": enabled,
             "reason": reason,
         }
+        has_result = apply and result_path.exists()
         if (
             apply
             and isinstance(reviewed, dict)
@@ -1589,19 +1663,26 @@ def set_object_reference_access(
                 raise RuntimePrincipalError(
                     "Object-reference access receipt is stale or names a different request"
                 )
+            if has_result:
+                # A result is replayable only when this exact plan is already
+                # present in the operator-owned enrollment row above.
+                raise RuntimePrincipalError(
+                    "An object-reference result already exists for an unapplied plan"
+                )
             connection.execute(
                 text(f"""
                 INSERT INTO {schema}.{_REFERENCE_ACCESS}
                     (role_name, template_uid, enabled, approved_by, reason, plan_sha256)
                 VALUES (:role, :uid, :enabled, session_user, :reason, :digest)
                 ON CONFLICT (role_name) DO UPDATE SET enabled = EXCLUDED.enabled,
+                    template_uid = EXCLUDED.template_uid,
                     approved_by = session_user, approved_at = clock_timestamp(),
                     reason = EXCLUDED.reason, plan_sha256 = EXCLUDED.plan_sha256
             """),
                 {**params, "digest": plan["sha256"]},
             )
     result = _seal({**request, "status": "applied", "plan_sha256": plan["sha256"]})
-    if result_path.exists():
+    if has_result:
         if json.loads(result_path.read_text()) != result:
             raise RuntimePrincipalError(
                 "The existing object-reference result names a different request"

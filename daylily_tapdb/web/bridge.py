@@ -88,7 +88,7 @@ def normalize_host_user(payload: Mapping[str, Any] | None) -> dict[str, Any] | N
         "email": email or username,
         "display_name": display_name,
         "role": role,
-        "is_active": bool(payload.get("is_active", True)),
+        "is_active": payload.get("is_active", True) is True,
         "require_password_change": bool(payload.get("require_password_change", False)),
     }
 
@@ -203,6 +203,11 @@ class TapdbHostBridgeMount:
 
             login_url = resolve_bridge_url(self.bridge.login_url, request) or "/login"
             await RedirectResponse(login_url, status_code=302)(scope, receive, send)
+            return
+        if not user["is_active"]:
+            await JSONResponse(
+                status_code=403, content={"detail": "tapdb_gui_inactive_user"}
+            )(scope, receive, send)
             return
 
         scoped = dict(scope)

@@ -8,6 +8,7 @@ on:
 
 env:
   PYTHON_VERSION: '3.12'
+  TAPDB_TEST_PORT: '5432'
 
 jobs:
   quality:
@@ -41,7 +42,7 @@ jobs:
           scripts/verify_wheel_assets.py
 
       - name: Mypy release surfaces
-        # pyproject.toml lists every new 10.1 module explicitly. The older dynamic
+        # pyproject.toml lists every strictly typed module explicitly. The older dynamic
         # ORM/Typer surfaces remain outside this strict gate until modernized.
         run: mypy
 
@@ -79,9 +80,6 @@ jobs:
           - postgres_label: '16.13'
             postgres_image: postgres:16.13
             postgres_major: '16'
-            postgres_source: '16.13'
-          # PG17 qualification is deferred for 10.1.0 by explicit release scope.
-          # Follow-up: https://github.com/Daylily-Informatics/daylily-tapdb/issues/107
 
     services:
       postgres:
@@ -134,12 +132,12 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install -e ".[dev,cli,aurora,gui]"
 
-      - name: Build exact PostgreSQL ${{ matrix.postgres_source }} for ephemeral-fixture acceptance
+      - name: Build exact PostgreSQL ${{ matrix.postgres_label }} for ephemeral-fixture acceptance
         run: |
-          bash scripts/build_qualification_postgres.sh "${{ matrix.postgres_source }}" \
-            "$RUNNER_TEMP/tapdb-postgres-${{ matrix.postgres_source }}" \
-            "$RUNNER_TEMP/tapdb-postgres-${{ matrix.postgres_source }}-source"
-          echo "$RUNNER_TEMP/tapdb-postgres-${{ matrix.postgres_source }}/bin" >> "$GITHUB_PATH"
+          bash scripts/build_qualification_postgres.sh "${{ matrix.postgres_label }}" \
+            "$RUNNER_TEMP/tapdb-postgres-${{ matrix.postgres_label }}" \
+            "$RUNNER_TEMP/tapdb-postgres-${{ matrix.postgres_label }}-source"
+          echo "$RUNNER_TEMP/tapdb-postgres-${{ matrix.postgres_label }}/bin" >> "$GITHUB_PATH"
 
       - name: Install Chromium for GUI acceptance
         run: python -m playwright install --with-deps chromium
@@ -174,9 +172,7 @@ jobs:
           --cov-report=json:coverage.json
           --cov-fail-under=90
 
-      # Only backup/recovery.py and backup/service.py have user-approved
-      # numeric exceptions for 10.1.0; aggregate coverage remains >=90%.
-      - name: Check changed-module coverage with approved 10.1.0 exceptions
+      - name: Check changed-module coverage
         run: >-
           python scripts/verify_changed_coverage.py
           --base origin/main
@@ -197,17 +193,15 @@ jobs:
           python-version: ${{ env.PYTHON_VERSION }}
 
       - name: Build distributions
-        env:
-          SETUPTOOLS_SCM_PRETEND_VERSION: '10.1.0'
         run: |
-          python -m pip install --upgrade pip build twine
+          python -m pip install --upgrade pip build twine setuptools_scm
           python -m build
 
       - name: Validate distribution metadata
         run: python -m twine check dist/*
 
       - name: Verify wheel schema and migration assets
-        run: python scripts/verify_wheel_assets.py --expected-version 10.1.0
+        run: python scripts/verify_wheel_assets.py --expected-version "$(python -m setuptools_scm)"
 
       - name: Smoke-test the core-only installed wheel outside the checkout
         run: |

@@ -73,6 +73,9 @@ def test_original_10_0_assets_match_their_released_digests():
 
 @pytest.fixture(params=["9.0.9", "9.0.10", "10.0.0"])
 def released_source(pg_instance, tmp_path, request):
+    from tests.postgres_fences import disposable_postgres_target
+
+    pg_instance = disposable_postgres_target(pg_instance, tmp_path)
     release = request.param
     assets = RELEASE_100_ASSETS if release == "10.0.0" else SOURCE_ASSETS
     set_cli_context(config_path=pg_instance["config_path"])
@@ -256,6 +259,11 @@ def test_released_restore_and_separate_migration_preserve_all_original_rows(
                 target=service.inventory_target(restored_cfg),
                 receipts_dir=receipts,
             )
+        assert preflight["integrity_adoption_required"] is True
+        assert all(
+            item["filename"] <= "20260926_220000_reviewed_scope_correction.sql"
+            for item in preflight["pending_migrations"]
+        )
         fence = acquire_database_writer_fence(
             connection,
             control_connection=control,
@@ -283,6 +291,8 @@ def test_released_restore_and_separate_migration_preserve_all_original_rows(
             control_connection=control,
         )
     after = result.receipt["postflight"]["identity_inventory"]["tables"]
+    assert "tapdb_history_epoch" not in after
+    assert "tapdb_issuance_profile" not in after
     for name, table in tables.items():
         if name != "_tapdb_migrations":
             assert set(after[name]["rows"]) == set(table["rows"])

@@ -19,9 +19,42 @@
   <a href="docs/backup-and-recovery.md">Recover</a>
 </p>
 
-## TapDB 12 identity and authoring contract
+## TapDB 15.0.0
 
-TapDB 12 requires an explicit issuance profile for every configured connection.
+Read [Upgrading to TapDB 15](docs/upgrading-to-15.md) before changing a dependency.
+This breaking release separates Meridian issuance policy from database ownership
+and tenant access. Read exact stored keys under their original declarations.
+TapDB pins `meridian-euid==2.0.2` with wire specification `2.0.0`.
+Existing allocation profiles remain explicit. Installing the package never
+activates a new issuer or migrates a database.
+
+The CLI uses `cli-core-yo==3.0.3`. The base install includes database,
+object and backup commands. Use `daylily-tapdb[cli]` to add [Cognito
+administration](docs/daycog.md) without installing the GUI. The `gui` extra
+pins `daylily-auth-cognito[web,cli]==4.0.0`.
+
+Choose [native Cognito sign-in](docs/cognito-native-admin.md) for a
+standalone console or [host sessions](docs/integration-and-embedding.md)
+when the embedding service already authenticates users. See the
+[15.0.0 release notes](docs/tapdb-15-release-notes.md) for upgrade order,
+session changes and compatibility limits.
+
+```mermaid
+flowchart LR
+  A[Python service] --> T[Typed TapDB operations]
+  B[Operator CLI] --> T
+  C[Native Cognito] --> G[TapDB GUI]
+  D[Host session] --> G
+  G --> T
+  T --> S[Scoped PostgreSQL transaction]
+  S --> O[Templates and objects]
+  S --> L[Lineage and references]
+  S --> H[Audit and outbox]
+```
+
+## Identity and authoring
+
+TapDB requires an explicit issuance profile for every configured connection.
 `canonical` retains the established per-kind prefixes; `single_prefix` issues
 templates, instances, lineage, audit and core records through one governed
 prefix. Existing EUIDs do not change. Object meaning comes from its native
@@ -33,7 +66,7 @@ runtime account and preprovisioned allocation rights; it does not acquire an
 operator account. Typed saved queries and independent DAG views use native
 properties, lineage, permissions and revision history.
 
-Read the [breaking release contract](docs/tapdb-12-release-notes.md),
+Read the [upgrade guide](docs/upgrading-to-15.md),
 [issuance configuration](docs/identity-and-scoping.md),
 [runtime authoring API](docs/runtime_template_authoring.md),
 [prefix discovery](docs/identity-prefix-discovery.md) and
@@ -41,16 +74,16 @@ Read the [breaking release contract](docs/tapdb-12-release-notes.md),
 Publication, deployment and live workflow acceptance are distinct outcomes;
 source changes alone do not establish a successful service rollout.
 
-## Retained TapDB 11 write and adoption contract
+## Writes and adoption
 
-TapDB 11 requires explicit human/service attribution for every domain write,
+TapDB requires explicit human or service attribution for every domain write,
 expected revisions for guarded mutations, and reviewed adoption of existing
 databases. Audit history is append-only for constrained runtime roles. It does
 not protect against database owners or superusers.
 
-Read the [TapDB 11 contract and consumer handoff](docs/tapdb-11-integrity.md)
+Read the [integrity and consumer handoff](docs/tapdb-11-integrity.md)
 before changing a service dependency. A package upgrade alone does not adopt
-its database or authenticated writer paths. EUID issuance is unchanged.
+its database or authenticated writer paths.
 
 ## Why TapDB
 
@@ -66,38 +99,13 @@ but never becomes the relationship authority.
 
 ## Install
 
-TapDB 14.1.0 adds optional issuer-specific allocation for canonical external
-references. Set `meta.issuance_profile.external_reference_prefix` in canonical
-mode. The TapDB-object 2.0 and opaque-identifier 1.0 definitions retain their
-declared XRF prefix. Only new instance allocation uses the assigned prefix.
-Reusing a reference by its natural identity returns its original EUID.
-
-For an existing database, keep the current profile in the native operator
-configuration. Obtain the domain holder's assignment first. Operators of an
-explicitly selected writable Meridian holder registry can record that assignment
-with `db issuance-profile claim-external-reference-prefix --prefix PREFIX`.
-Use root `--config` and `--attribution` for the claim and transition. Run
-`db issuance-profile transition` with `--expected-profile-json`,
-`--new-profile-json` and an absolute `--receipt`. Review the plan and apply
-the same command with `--apply`. Update the selected operator and runtime
-configurations with `db-config update --issuance-profile-json` after it succeeds.
-
-TapDB **13.2.0** reconciles canonical template-prefix overrides and split
-template/instance issuance, retaining runtime GUI/API template authoring,
-typed lookup, external references, saved queries, revisions and history.
-Use the same numeric version from [PyPI](https://pypi.org/project/daylily-tapdb/13.2.0/)
-and [GitHub](https://github.com/Daylily-Informatics/daylily-tapdb/releases/tag/13.2.0).
-See the [13.2 adoption contract](docs/tapdb-13.2-release-notes.md) before
-upgrading a database. The [TapDB 11 integrity contract](docs/tapdb-11-integrity.md)
-still governs attribution, audit, revisions and external references.
-
-Python 3.12 or newer is required. TapDB 11's focused qualification used isolated
-community PostgreSQL 16.13; it is not an Aurora cutover or production acceptance.
-The earlier [10.1.0 handoff](docs/plans/20260910_tapdb_service_readiness_handoff.md)
-retains that release's separate historical evidence. PostgreSQL 17 qualification is deferred to
-[GitHub issue #107](https://github.com/Daylily-Informatics/daylily-tapdb/issues/107)
-and has not passed; this is not a declaration that PostgreSQL 17 is
-unsupported.
+Python 3.12 or newer is required. Choose the same release on
+[PyPI](https://pypi.org/project/daylily-tapdb/) and
+[GitHub](https://github.com/Daylily-Informatics/daylily-tapdb/tags).
+Use an explicit configuration file and the approved issuance profile for
+the selected target. The [operator guide](docs/operator-migrations.md)
+covers migrations and recovery. See [the identity contract](docs/identity-and-scoping.md)
+for role allocations and historical profiles.
 
 The receipt-bound runtime-principal bind revokes database `TEMP`
 from `PUBLIC` and the configured runtime principal. When the reviewed plan shows
@@ -110,25 +118,8 @@ claim that existing temporary objects were removed. The qualified
 managed-allocator resolution remains required defense in depth.
 
 ```bash
-python -m pip install "daylily-tapdb[aurora,gui]==14.0.0"
+python -m pip install "daylily-tapdb[aurora,gui]==15.0.0"
 ```
-
-TapDB pins `meridian-euid==1.0.0`. Consumers must not replace that pin with an
-unverified range or synthesize strings that resemble Meridian EUIDs.
-
-## 14.0.0: Meridian and native migration operations
-
-New EUIDs use `DOMAIN-PREFIX-BODY-CHECKSUM`. Existing two-hyphen IDs retain
-their exact strings and original checksum. The packaged SQL migration updates
-native issuance and parsing without rewriting objects, lineage, or counters.
-Upgrade consumers before enabling new-format issuance.
-
-The release adds an explicit migration-stage runner, native progress events,
-an archived-and-retained disposition, and a pinned PostgreSQL 16 operator image.
-See [the operator and migration guide](docs/operator-migrations.md) for preparation,
-resume, selected stop boundaries, archival, and recovery across generations.
-Package publication does not migrate or activate a service. No tests were run
-for this release.
 
 ## Quick start
 
@@ -157,17 +148,12 @@ Runnable examples live in the repository:
   an object through the public Python API and prints the EUID that TapDB
   actually persisted.
 
-The public Meridian registry is maintained by
-[`lsmc-bio/meridian-registry`](https://github.com/lsmc-bio/meridian-registry).
-For example, validate domain `Q` with:
+Meridian 2.0.2 references the public
+[registry release 0.3.0](https://github.com/lsmc-bio/meridian-registry/releases/tag/0.3.0).
+It describes allocation policy. A public site entry alone cannot authorize an
+application. Use the approved local snapshots and holder-granted assignments
+documented in the [upgrade guide](docs/upgrading-to-15.md).
 
-```bash
-meridian-euid domain-check Q \
-  --registry-index /abs/path/to/meridian-registry/registry/generated/domains.json
-```
-
-Domain registration does not grant a prefix claim. The explicit TapDB prefix
-ownership registry remains authoritative for prefixes.
 
 ## Object model
 
@@ -191,7 +177,7 @@ create schema objects, including through `CREATE TABLE IF NOT EXISTS`.
 
 ### Bundled templates
 
-The core pack contains exactly ten substrate templates:
+The core pack includes these substrate types. Federated references have separate template versions for the two supported target contracts.
 
 | Category / type / subtype | Purpose |
 |---|---|
@@ -218,8 +204,11 @@ seeding.
 
 ## Python API
 
-Use the factory inside a caller-owned transaction. Natural identity claims are
-atomic and distinguish a new object from an idempotent replay:
+Create one engine per configured target and credential policy. Supply the
+approved issuance profile and the authenticated invocation's attribution.
+Keep the current tenant and any additional tenant grants explicit. The caller
+owns the transaction. Natural identity claims are atomic and distinguish a
+new object from an idempotent replay.
 
 ```python
 from daylily_tapdb import (
@@ -229,6 +218,15 @@ from daylily_tapdb import (
     TemplateManager,
 )
 
+connection = TAPDBConnection(
+    db_url=runtime_url, engine_type=cfg["engine_type"],
+    app_username=actor.actor_subject, attribution=actor,
+    domain_code=cfg["domain_code"], owner_repo_name=cfg["owner_repo_name"],
+    config_identity=cfg["config_path"], schema_name=cfg["schema_name"],
+    issuance_profile=cfg["issuance_profile"], tenant_id=cfg["tenant_id"],
+    allow_global_rows=cfg["allow_global_claims"],
+)
+domain_code = cfg["domain_code"]
 manager = TemplateManager()
 factory = InstanceFactory(manager, domain_code=domain_code)
 
@@ -271,6 +269,7 @@ from daylily_tapdb.external_references import (
 target = TapDBObjectTarget(
     target_service_id="atlas",
     target_object_euid=remote_object_euid,
+    target_euid_spec_version=remote_spec_version,
     target_object_kind="analysis",
 )
 spec = ExternalLinkSpec(
@@ -282,6 +281,7 @@ spec = ExternalLinkSpec(
 )
 
 with connection.session_scope(commit=True) as session:
+    source = load_source_in_this_session(session)
     outcome = ExternalReferenceService(session).attach(
         source, spec, expected_source_revision=source.record_revision,
         expected_lineage_revision=None,  # Expects no existing association.
@@ -392,14 +392,15 @@ tapdb_gui = create_tapdb_gui_app(
 app.mount("/tapdb", tapdb_gui)
 ```
 
-The former `admin.main` ASGI app, DAG v1 router, outbound proxy, legacy graph
-payload adapter, URL-bearing external graph merge, and embedded external-link
-writer do not exist in 10.0. There is no compatibility alias or fallback.
+Implement `resolve_host_user` using your authenticated session. Include the
+stable `actor_issuer` and `actor_subject`, the authorized tenant and the
+user's role. The [host example](docs/integration-and-embedding.md) shows
+the complete mapping. An email address alone cannot authorize writes.
 
 ## Development and release checks
 
 ```bash
-python -m pytest tests/ -q
+python -m pytest tests/ -q --tapdb-config "${TAPDB_TEST_CONFIG:?select an isolated test configuration}"
 ruff check daylily_tapdb admin tests
 ruff format --check daylily_tapdb admin tests
 mypy
@@ -407,31 +408,23 @@ bandit -c pyproject.toml -r daylily_tapdb admin
 python -m build
 ```
 
-The checked-in release CI is configured to run the same complete suite
-independently against exact community PostgreSQL 16.13, including local-doc
-examples and branch coverage, with separate isolated Aurora PostgreSQL 16.13
-acceptance. The shared release gates also run Ruff, mypy, Bandit,
-detect-secrets, wheel build, schema/migration asset verification, and
-installed-wheel smoke checks. CI does not hide integration tests with
-deselects. These configured gates are not a success claim until one frozen,
-reviewed candidate passes them. PostgreSQL 17 results remain evidence for the
-deferred qualification, not 10.1.0 acceptance. The mypy file list in
-`pyproject.toml` covers the new 10.1 implementation modules; older dynamically
-mapped ORM and Typer modules are not yet globally strict-clean.
+[Release CI](.github/workflows/ci.yml) runs the complete suite on
+**PostgreSQL 16.13** with local documentation examples and branch coverage.
+The server image and the temporary fixture clusters use that same version.
+TapDB also defaults new Aurora clusters to 16.13. Existing databases are
+unchanged. TapDB 15.0.0 has no live Aurora PostgreSQL 16.13 qualification.
+Isolated acceptance for that backend is deferred to TapDB 16.0.0.
 
-For 10.1.0 only, the user approved the measured changed-module coverage
-exceptions `daylily_tapdb/backup/recovery.py` at 86.72% and
-`daylily_tapdb/backup/service.py` at 89.57%. Their numeric reports remain
-required. Aggregate branch coverage and every other changed production module
-must remain at or above 90%; the exceptions do not waive functional tests,
-PostgreSQL/Aurora acceptance, or review.
+Release checks include Ruff, mypy, Bandit, detect-secrets, package metadata,
+schema and migration assets, and installed core and GUI wheels.
+Every retained test must pass.
+Both aggregate branch coverage and every changed production module must
+reach at least 90%. The scoped mypy targets are listed in `pyproject.toml`.
 
-The frozen-candidate PostgreSQL/Aurora acceptance must also verify the reviewed
+Database acceptance covers the reviewed
 database ACL, `PUBLIC` and runtime `TEMP` revocations, any explicit operator
 `TEMP` preservation grant, and effective `TEMP=false` from a newly created
-runtime session. The isolated author checks passed; independent acceptance is
-user-attested. The10.1.0 release's CI/formal-review gate was separately waived
-by explicit owner authorization; this does not change normal future CI gates.
+runtime session.
 
 ## Documentation
 
@@ -446,4 +439,4 @@ by explicit owner authorization; this does not change normal future CI gates.
 - [`docs/consumer-discoverability-guide.md`](docs/consumer-discoverability-guide.md): DAG v2 federation contract
 - [`docs/external-references-and-federation.md`](docs/external-references-and-federation.md): canonical XRF lifecycle, federated search/graph composition, and tagged-consumer migration map
 - [`docs/backup-and-recovery.md`](docs/backup-and-recovery.md): backup and staged recovery
-- [`docs/plans/`](docs/plans/): specifications and execution records
+- [Cognito administration](docs/daycog.md) and [native GUI login](docs/cognito-native-admin.md)

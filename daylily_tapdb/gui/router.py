@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import secrets
 from collections.abc import Mapping
 from contextlib import asynccontextmanager
 from dataclasses import asdict
@@ -21,13 +20,13 @@ from fastapi.responses import (
     Response,
 )
 from jinja2 import ChoiceLoader, Environment, FileSystemLoader, select_autoescape
+from meridian_euid import CodecError
 from pydantic import ValidationError
 from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
-from starlette.middleware.sessions import SessionMiddleware
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from admin.auth import SESSION_COOKIE_NAME
+from admin.auth import native_session_key
 from admin.db_metrics import (
     build_metrics_page_context,
     request_method_var,
@@ -42,10 +41,11 @@ from admin.domain_access import (
     validate_allowed_origins,
 )
 from daylily_tapdb import InstanceFactory, TemplateManager, __version__
-from daylily_tapdb.cli.context import set_cli_context
+from daylily_tapdb.cli.context import request_config_path
 from daylily_tapdb.cli.db_config import get_admin_settings, get_db_config
-from daylily_tapdb.euid import validate_euid
+from daylily_tapdb.euid import parse_euid
 from daylily_tapdb.external_references import (
+    _BASE23_TEMPLATE_CODE,
     OPAQUE_IDENTIFIER_TEMPLATE_CODE,
     TAPDB_OBJECT_TEMPLATE_CODE,
     _canonical_xrf_filter,
@@ -237,13 +237,14 @@ async def require_tapdb_gui_user(request: Request) -> dict[str, Any]:
     """Require a host-injected or TapDB-authenticated GUI user."""
 
     host_user = request.scope.get("tapdb_host_user")
-    if isinstance(host_user, dict) and host_user.get("username"):
-        request.state.user = host_user
-        return host_user
+    if host_user is not None:
+        if not isinstance(host_user, dict) or not host_user.get("username"):
+            raise HTTPException(status_code=401, detail="host_session_required")
+        user = host_user
+    else:
+        from admin.auth import get_current_user
 
-    from admin.auth import get_current_user
-
-    user = await get_current_user(request)
+        user = await get_current_user(request)
     if not user:
         path = str(request.scope.get("path") or "")
         if path == "/api" or path.startswith("/api/"):
@@ -254,6 +255,14 @@ async def require_tapdb_gui_user(request: Request) -> dict[str, Any]:
             next_path += f"?{query_string.decode('utf-8')}"
         location = gui_url_with_query(request, "/login", next=next_path or "/")
         raise HTTPException(status_code=302, headers={"Location": location})
+    if user.get("is_active", True) is not True:
+        raise HTTPException(status_code=403, detail="tapdb_gui_inactive_user")
+    tenant = user.get("tenant_id")
+    if tenant is not None:
+        cfg = get_db_config()
+        allowed = (cfg.get("tenant_id"), *cfg.get("additional_tenant_ids", ()))
+        if not isinstance(tenant, str) or not tenant or tenant not in allowed:
+            raise HTTPException(status_code=403, detail="tapdb_gui_tenant_denied")
     if user.get("require_password_change"):
         path = str(request.scope.get("path") or "")
         if path == "/api" or path.startswith("/api/"):
@@ -340,11 +349,7 @@ def _new_lineage(
 
 
 def _resolve_instance(session: Any, euid: str, *, label: str) -> generic_instance:
-    obj = (
-        session.query(generic_instance)
-        .filter_by(euid=str(euid or "").strip(), is_deleted=False)
-        .first()
-    )
+    obj = session.query(generic_instance).filter_by(euid=euid, is_deleted=False).first()
     if obj is None:
         raise HTTPException(status_code=404, detail=f"{label} not found: {euid}")
     return obj
@@ -453,17 +458,14 @@ def _parse_json_object(raw: str, *, label: str) -> dict[str, Any]:
 
 
 def _parse_evidence_refs(raw: str) -> list[dict[str, Any]]:
-    text = str(raw or "").strip()
+    text = raw
     if not text:
         return []
     try:
         parsed = json.loads(text)
     except json.JSONDecodeError:
         parsed = [
-            item.strip()
-            for line in text.splitlines()
-            for item in line.split(",")
-            if item.strip()
+            item for line in text.splitlines() for item in line.split(",") if item
         ]
     if isinstance(parsed, list):
         refs: list[dict[str, Any]] = []
@@ -471,7 +473,7 @@ def _parse_evidence_refs(raw: str) -> list[dict[str, Any]]:
             if isinstance(item, dict):
                 refs.append(item)
             else:
-                refs.append({"euid": str(item).strip()})
+                refs.append({"euid": item})
         return refs
     raise HTTPException(
         status_code=400,
@@ -965,6 +967,7 @@ def _meridian_validation_payload(
     config_path: str,
     euid: str,
     prefix: str,
+    spec_version: str,
 ) -> dict[str, Any]:
     cfg = get_db_config(config_path=config_path)
     governance = GovernanceContext.load(
@@ -973,10 +976,17 @@ def _meridian_validation_payload(
         domain_registry_path=str(cfg["domain_registry_path"]),
         prefix_ownership_registry_path=str(cfg["prefix_ownership_registry_path"]),
         governance_authorization=cfg.get("governance_authorization"),
+        issuance_profile=cfg["issuance_profile"],
     )
     euid_valid = None
+    euid_error = None
     if euid:
-        euid_valid = validate_euid(euid, allowed_domain_codes=[governance.domain_code])
+        try:
+            parse_euid(euid, spec_version=spec_version)
+            euid_valid = True
+        except CodecError as exc:
+            euid_valid = False
+            euid_error = exc.code
     prefix_owner = None
     prefix_error = None
     if prefix:
@@ -985,23 +995,25 @@ def _meridian_validation_payload(
         except ValueError as exc:
             prefix_error = str(exc)
     return {
-        "config": cfg,
         "governance": governance,
         "domain_code": governance.domain_code,
         "euid": euid,
         "euid_valid": euid_valid,
+        "euid_error": euid_error,
+        "spec_version": spec_version,
         "prefix": prefix,
         "prefix_owner": prefix_owner,
         "prefix_error": prefix_error,
         "public_domain_registry": {
             "repository": governance.public_domain_registry_repository,
             "version": governance.public_domain_registry_version,
+            "revision": governance.registry_revision,
             "index_url": governance.public_domain_registry_index_url,
         },
     }
 
 
-def _readiness_payload(*, config_path: str) -> dict[str, Any]:
+def _readiness_payload(*, config_path: str, username: str) -> dict[str, Any]:
     cfg = get_db_config(config_path=config_path)
     checks: list[dict[str, Any]] = [
         {
@@ -1016,6 +1028,7 @@ def _readiness_payload(*, config_path: str) -> dict[str, Any]:
         domain_registry_path=str(cfg["domain_registry_path"]),
         prefix_ownership_registry_path=str(cfg["prefix_ownership_registry_path"]),
         governance_authorization=cfg.get("governance_authorization"),
+        issuance_profile=cfg["issuance_profile"],
     )
     checks.append(
         {
@@ -1029,6 +1042,7 @@ def _readiness_payload(*, config_path: str) -> dict[str, Any]:
         }
     )
     with get_db(config_path) as conn:
+        conn.app_username = username
         with conn.session_scope() as session:
             external_templates = (
                 session.query(generic_template)
@@ -1046,6 +1060,7 @@ def _readiness_payload(*, config_path: str) -> dict[str, Any]:
             external_templates_ready = external_template_codes == [
                 OPAQUE_IDENTIFIER_TEMPLATE_CODE,
                 TAPDB_OBJECT_TEMPLATE_CODE,
+                _BASE23_TEMPLATE_CODE,
             ]
             template_count = len(
                 session.query(generic_template)
@@ -1077,6 +1092,7 @@ def _readiness_payload(*, config_path: str) -> dict[str, Any]:
         "public_domain_registry": {
             "repository": governance.public_domain_registry_repository,
             "version": governance.public_domain_registry_version,
+            "revision": governance.registry_revision,
             "index_url": governance.public_domain_registry_index_url,
         },
         "checks": checks,
@@ -1239,14 +1255,14 @@ def _audit_payload(
                 changed_by=(effective_actor or None) if is_admin else None,
                 actor_issuer=initiator.actor_issuer if initiator else None,
                 actor_subject=initiator.actor_subject if initiator else None,
-                euid=str(euid or "").strip() or None,
+                euid=euid or None,
                 operation_type=normalized_operation or None,
                 limit=limit,
             )
     return {
         "items": [asdict(entry) for entry in entries],
         "filters": {
-            "euid": str(euid or "").strip(),
+            "euid": euid,
             "changed_by": effective_actor,
             "operation_type": normalized_operation or "ALL",
             "limit": limit,
@@ -1268,7 +1284,14 @@ def create_tapdb_gui_router(
     if not resolved_config_path:
         raise ValueError("config_path is required for TapDB GUI")
     templates = _build_templates(host_bridge)
-    router = APIRouter()
+    target = Path(resolved_config_path).expanduser().resolve()
+
+    async def select_target():
+        # Direct router inclusion has no enclosing TapDB app middleware.
+        with request_config_path(target):
+            yield
+
+    router = APIRouter(dependencies=[Depends(select_target)])
 
     @router.get("/static/tapdb-gui.css")
     async def gui_css():
@@ -1598,7 +1621,7 @@ def create_tapdb_gui_router(
                         session,
                         domain_code=str(cfg["domain_code"]),
                         issuer_app_code=str(cfg["owner_repo_name"]),
-                        template_euid=euid.strip() or None,
+                        template_euid=euid or None,
                     )
                 except LookupError as exc:
                     raise HTTPException(status_code=404, detail=str(exc)) from exc
@@ -1633,6 +1656,7 @@ def create_tapdb_gui_router(
                         issuer_app_code=str(cfg["owner_repo_name"]),
                         prefix_registry_path=str(cfg["prefix_ownership_registry_path"]),
                         actor=str(user.get("username") or ""),
+                        issuance_profile=profile_from_config(cfg),
                         template_euid=str(payload.get("euid") or "") or None,
                     )
                 except FileExistsError as exc:
@@ -1687,14 +1711,14 @@ def create_tapdb_gui_router(
             instance_prefix=profile_from_config(cfg).prefix or ""
         )
         seed_template = None
-        if str(seed_euid or "").strip():
+        if seed_euid:
             with get_db(resolved_config_path) as conn:
                 conn.app_username = user.get("username")
                 with conn.session_scope() as session:
                     template = (
                         session.query(generic_template)
                         .filter_by(
-                            euid=str(seed_euid).strip(),
+                            euid=seed_euid,
                             is_deleted=False,
                         )
                         .first()
@@ -1794,14 +1818,15 @@ def create_tapdb_gui_router(
         payload: RuntimeTemplatePack,
         user: dict[str, Any] = Depends(require_tapdb_gui_admin),
     ):
-        cfg = get_db_config(config_path=resolved_config_path)
         try:
+            cfg = get_db_config(config_path=resolved_config_path)
             governance = GovernanceContext.load(
                 domain_code=str(cfg["domain_code"]),
                 owner_repo_name=str(cfg["owner_repo_name"]),
                 domain_registry_path=cfg["domain_registry_path"],
                 prefix_ownership_registry_path=cfg["prefix_ownership_registry_path"],
                 governance_authorization=cfg.get("governance_authorization"),
+                issuance_profile=cfg["issuance_profile"],
             )
             profile = profile_from_config(cfg)
             with get_db(resolved_config_path) as conn:
@@ -1917,7 +1942,7 @@ def create_tapdb_gui_router(
         max_edges: int,
         tenant_scope: frozenset[str | None] | None,
     ) -> dict[str, Any]:
-        exact_start = str(start_euid or "").strip()
+        exact_start = start_euid
         if exact_start:
             obj, record_type = find_object_by_euid(session, exact_start)
             if obj is None or record_type is None:
@@ -1967,7 +1992,7 @@ def create_tapdb_gui_router(
         )
 
     @router.get("/graph", response_class=HTMLResponse)
-    async def graph_page(
+    def graph_page(
         request: Request,
         start_euid: str = "",
         depth: int = Query(4, ge=0, le=10),
@@ -1978,7 +2003,9 @@ def create_tapdb_gui_router(
         cfg = get_db_config(config_path=resolved_config_path)
         with get_db(resolved_config_path) as conn:
             conn.app_username = user.get("username")
-            with conn.session_scope() as session:
+            with conn.session_scope(
+                isolation_level="REPEATABLE READ", read_only=True
+            ) as session:
                 graph = _graph_payload(
                     session,
                     service_id=str(cfg.get("client_id") or "tapdb"),
@@ -1993,7 +2020,7 @@ def create_tapdb_gui_router(
             request,
             "graph.html",
             user=user,
-            euid=str(start_euid or "").strip(),
+            euid=start_euid,
             depth=depth,
             max_nodes=max_nodes,
             max_edges=max_edges,
@@ -2001,7 +2028,7 @@ def create_tapdb_gui_router(
         )
 
     @router.get("/api/graph")
-    async def graph_api(
+    def graph_api(
         start_euid: str = "",
         depth: int = Query(4, ge=0, le=10),
         max_nodes: int = Query(200, ge=1, le=1_000),
@@ -2011,7 +2038,9 @@ def create_tapdb_gui_router(
         cfg = get_db_config(config_path=resolved_config_path)
         with get_db(resolved_config_path) as conn:
             conn.app_username = user.get("username")
-            with conn.session_scope() as session:
+            with conn.session_scope(
+                isolation_level="REPEATABLE READ", read_only=True
+            ) as session:
                 return _graph_payload(
                     session,
                     service_id=str(cfg.get("client_id") or "tapdb"),
@@ -2023,7 +2052,7 @@ def create_tapdb_gui_router(
                 )
 
     @router.get("/object/{euid}/graph", response_class=HTMLResponse)
-    async def object_graph_page(
+    def object_graph_page(
         request: Request,
         euid: str,
         depth: int = Query(4, ge=0, le=10),
@@ -2032,7 +2061,9 @@ def create_tapdb_gui_router(
         cfg = get_db_config(config_path=resolved_config_path)
         with get_db(resolved_config_path) as conn:
             conn.app_username = user.get("username")
-            with conn.session_scope() as session:
+            with conn.session_scope(
+                isolation_level="REPEATABLE READ", read_only=True
+            ) as session:
                 obj, record_type = find_object_by_euid(session, euid)
                 if obj is None or record_type is None:
                     raise HTTPException(
@@ -2061,7 +2092,7 @@ def create_tapdb_gui_router(
         )
 
     @router.get("/api/object/{euid}/graph")
-    async def object_graph_api(
+    def object_graph_api(
         euid: str,
         depth: int = Query(4, ge=0, le=10),
         user: dict[str, Any] = Depends(require_tapdb_gui_user),
@@ -2069,7 +2100,9 @@ def create_tapdb_gui_router(
         cfg = get_db_config(config_path=resolved_config_path)
         with get_db(resolved_config_path) as conn:
             conn.app_username = user.get("username")
-            with conn.session_scope() as session:
+            with conn.session_scope(
+                isolation_level="REPEATABLE READ", read_only=True
+            ) as session:
                 obj, record_type = find_object_by_euid(session, euid)
                 if obj is None or record_type is None:
                     raise HTTPException(
@@ -2482,15 +2515,20 @@ def create_tapdb_gui_router(
             request,
             "readiness.html",
             user=user,
-            readiness=_readiness_payload(config_path=resolved_config_path),
+            readiness=_readiness_payload(
+                config_path=resolved_config_path, username=user["username"]
+            ),
         )
 
     @router.get("/api/admin/readiness")
     async def readiness_api(
         user: dict[str, Any] = Depends(require_tapdb_gui_admin),
     ):
-        del user
-        return jsonable_encoder(_readiness_payload(config_path=resolved_config_path))
+        return jsonable_encoder(
+            _readiness_payload(
+                config_path=resolved_config_path, username=user["username"]
+            )
+        )
 
     @router.get("/admin/inventory", response_class=HTMLResponse)
     async def inventory_page(
@@ -2532,22 +2570,25 @@ def create_tapdb_gui_router(
         request: Request,
         euid: str = "",
         prefix: str = "",
+        spec_version: str = "",
         user: dict[str, Any] = Depends(require_tapdb_gui_admin),
     ):
         validation = _meridian_validation_payload(
             config_path=resolved_config_path,
             euid=euid,
             prefix=prefix,
+            spec_version=spec_version,
         )
         return _render(
             templates,
             request,
             "meridian.html",
             user=user,
-            cfg=validation["config"],
             governance=validation["governance"],
             euid=validation["euid"],
             euid_valid=validation["euid_valid"],
+            euid_error=validation["euid_error"],
+            spec_version=validation["spec_version"],
             prefix=validation["prefix"],
             prefix_owner=validation["prefix_owner"],
             prefix_error=validation["prefix_error"],
@@ -2557,6 +2598,7 @@ def create_tapdb_gui_router(
     async def meridian_validate_api(
         euid: str = "",
         prefix: str = "",
+        spec_version: str = "",
         user: dict[str, Any] = Depends(require_tapdb_gui_admin),
     ):
         del user
@@ -2564,12 +2606,24 @@ def create_tapdb_gui_router(
             config_path=resolved_config_path,
             euid=euid,
             prefix=prefix,
+            spec_version=spec_version,
         )
         return jsonable_encoder(
             {
                 key: value
                 for key, value in validation.items()
-                if key not in {"governance"}
+                if key
+                in {
+                    "domain_code",
+                    "spec_version",
+                    "euid",
+                    "euid_valid",
+                    "euid_error",
+                    "prefix",
+                    "prefix_owner",
+                    "prefix_error",
+                    "public_domain_registry",
+                }
             }
         )
 
@@ -2991,8 +3045,8 @@ def create_tapdb_gui_app(
 ):
     """Build TapDB's single standalone and embeddable ASGI application."""
 
-    resolved_config_path = str(Path(config_path).expanduser().resolve())
-    set_cli_context(config_path=resolved_config_path)
+    target = Path(config_path).expanduser().resolve()
+    resolved_config_path = str(target)
     settings = get_admin_settings(config_path=resolved_config_path)
     target_name = str(settings.get("target_name") or "target").strip().lower()
     production_like = (
@@ -3051,20 +3105,12 @@ def create_tapdb_gui_app(
         token_path = request_path_var.set(request.url.path)
         token_method = request_method_var.set(request.method)
         try:
-            return await call_next(request)
+            with request_config_path(target):
+                return await call_next(request)
         finally:
             request_path_var.reset(token_path)
             request_method_var.reset(token_method)
 
-    session_secret = str(settings.get("session_secret") or "").strip()
-    app.add_middleware(
-        SessionMiddleware,
-        secret_key=session_secret or secrets.token_hex(32),
-        session_cookie=SESSION_COOKIE_NAME,
-        max_age=86400,
-        same_site="lax",
-        https_only=production_like,
-    )
     allow_local = not production_like
     allowed_origins = validate_allowed_origins(
         [str(item) for item in settings.get("allowed_origins") or []],
@@ -3097,7 +3143,12 @@ def create_tapdb_gui_app(
     templates = _build_templates(host_bridge)
     from daylily_tapdb.gui.auth_routes import create_tapdb_gui_auth_router
 
-    app.include_router(create_tapdb_gui_auth_router(templates=templates))
+    if auth_mode == "tapdb" and not (
+        host_bridge is not None and host_bridge.auth_mode == "host_session"
+    ):
+        if production_like:
+            native_session_key(settings)
+        app.include_router(create_tapdb_gui_auth_router(templates=templates))
     app.include_router(
         create_tapdb_gui_router(
             config_path=resolved_config_path,

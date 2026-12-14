@@ -50,6 +50,9 @@ class tapdb_core(Base):
     euid = Column(Text, nullable=False, server_default=FetchedValue())
     euid_prefix = Column(Text, nullable=False, server_default=FetchedValue())
     euid_seq = Column(BIGINT, nullable=False, server_default=FetchedValue())
+    euid_spec_version = Column(Text, nullable=True, server_default=FetchedValue())
+    euid_site = Column(Text, nullable=True, server_default=FetchedValue())
+    euid_registry_revision = Column(Text, nullable=True, server_default=FetchedValue())
 
     # Tenant scoping (nullable — some operations may not have a tenanted user)
     tenant_id = Column(UUID(as_uuid=True), nullable=True)

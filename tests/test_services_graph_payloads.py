@@ -35,6 +35,7 @@ def test_only_dag_v2_payload_builders_are_exported() -> None:
 
 def test_v2_object_payload_has_both_canonical_discovery_collections() -> None:
     obj = SimpleNamespace(
+        euid_spec_version=None,
         uid=1,
         euid="persisted-object",
         name="Persisted object",
@@ -63,6 +64,7 @@ def test_v2_object_payload_has_both_canonical_discovery_collections() -> None:
 
 def test_visible_graph_v2_is_lineage_only_bounded_and_deterministic() -> None:
     parent = SimpleNamespace(
+        euid_spec_version=None,
         uid=2,
         euid="persisted-parent",
         name="Parent",
@@ -89,6 +91,7 @@ def test_visible_graph_v2_is_lineage_only_bounded_and_deterministic() -> None:
         }
     )
     lineage = SimpleNamespace(
+        euid_spec_version=None,
         uid=3,
         euid="persisted-lineage",
         parent_instance=parent,
@@ -115,6 +118,10 @@ def test_visible_graph_v2_is_lineage_only_bounded_and_deterministic() -> None:
         "contract": "dag:v2",
         "service_id": "catalog",
         "query_mode": "visible_scope",
+        "blocked_relationships": 0,
+        "node_errors": 0,
+        "partial": False,
+        "unsupported_external_references": 0,
         "graph_revision": payload["meta"]["graph_revision"],
         "snapshot_at": "2026-09-04T00:00:00+00:00",
         "truncated": False,
@@ -142,6 +149,7 @@ def test_visible_graph_v2_is_lineage_only_bounded_and_deterministic() -> None:
 def test_visible_graph_v2_reports_bounds() -> None:
     rows = [
         SimpleNamespace(
+            euid_spec_version=None,
             uid=index,
             euid=f"persisted-{index}",
             name=f"Object {index}",
@@ -174,6 +182,7 @@ def test_visible_graph_v2_reports_bounds() -> None:
 
 def test_rooted_graph_omits_deleted_endpoints_without_mutating_history() -> None:
     root = SimpleNamespace(
+        euid_spec_version=None,
         uid=1,
         euid="persisted-root",
         name="Root",
@@ -201,6 +210,7 @@ def test_rooted_graph_omits_deleted_endpoints_without_mutating_history() -> None
         }
     )
     lineage = SimpleNamespace(
+        euid_spec_version=None,
         euid="persisted-edge",
         parent_instance=root,
         child_instance=deleted,
@@ -249,3 +259,17 @@ def test_service_allowlist_preserves_shared_lineage_without_widening_single_tena
     child.tenant_id, child.issuer_app_code = tenant_b, "other-owner"
     with pytest.raises(graph_payloads.DagV2GraphContractError, match="Cross-domain"):
         graph_payloads._validate_lineage_scope(root, lineage, child, scope)
+
+
+def test_deep_visible_chain_does_not_depend_on_python_recursion_limit():
+    import sys
+
+    count = sys.getrecursionlimit() + 1
+    nodes = [{"data": {"id": str(i)}} for i in range(count)]
+    edges = [
+        {"data": {"source": str(i), "target": str(i + 1)}} for i in range(count - 1)
+    ]
+    graph_payloads._assert_acyclic(nodes, edges)
+    edges.append({"data": {"source": str(count - 1), "target": "0"}})
+    with pytest.raises(graph_payloads.DagV2GraphContractError, match="Cycle"):
+        graph_payloads._assert_acyclic(nodes, edges)

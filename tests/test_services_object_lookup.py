@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
+import pytest
+
 from daylily_tapdb.models.instance import generic_instance
 from daylily_tapdb.models.lineage import generic_instance_lineage
 from daylily_tapdb.models.template import generic_template
@@ -20,7 +22,7 @@ class _FakeQuery:
         ]
         return _FakeQuery(rows)
 
-    def first(self):
+    def one_or_none(self):
         return self._items[0] if self._items else None
 
 
@@ -32,7 +34,7 @@ class _FakeSession:
         return _FakeQuery(self.mapping.get(model, []))
 
 
-def test_find_object_by_euid_prefers_template_then_instance_then_lineage() -> None:
+def test_find_object_by_euid_rejects_ambiguous_visible_bindings() -> None:
     template = SimpleNamespace(euid="GX1", is_deleted=False)
     instance = SimpleNamespace(euid="GX1", is_deleted=False)
     lineage = SimpleNamespace(euid="GX1", is_deleted=False)
@@ -44,10 +46,10 @@ def test_find_object_by_euid_prefers_template_then_instance_then_lineage() -> No
         }
     )
 
-    obj, record_type = find_object_by_euid(session, "GX1")
-
-    assert obj is template
-    assert record_type == "template"
+    with pytest.raises(RuntimeError, match="ambiguous"):
+        find_object_by_euid(session, "GX1")
+    with pytest.raises(ValueError, match="CHARACTER"):
+        find_object_by_euid(session, " padded ")
 
 
 def test_find_object_by_euid_returns_none_for_missing_or_blank_euid() -> None:

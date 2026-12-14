@@ -13,7 +13,7 @@ import json
 import re
 import unicodedata
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from functools import lru_cache
 from importlib.resources import files
@@ -24,7 +24,12 @@ from urllib.parse import urlsplit
 from sqlalchemy import tuple_
 from sqlalchemy.orm import aliased
 
-from daylily_tapdb.euid import validate_euid
+from daylily_tapdb.euid import (
+    HISTORICAL_SPEC_VERSION,
+    SPEC_VERSION,
+    binding_spec_version,
+    parse_euid,
+)
 from daylily_tapdb.factory import IdentityClaimOutcome, IdentityScope, InstanceFactory
 from daylily_tapdb.factory.instance import _external_reference_writer_token
 from daylily_tapdb.models.instance import generic_instance
@@ -55,13 +60,17 @@ def _packaged_reference_coordinates(filename: str, subtype: str) -> tuple[str, .
 _TAPDB_COORDS = _packaged_reference_coordinates(
     "external_reference.json", "tapdb_object"
 )
+_BASE23_COORDS = _packaged_reference_coordinates(
+    "external_reference_base23.json", "tapdb_object"
+)
+_BASE23_TEMPLATE_CODE = "/".join(_BASE23_COORDS) + "/"
 _OPAQUE_COORDS = _packaged_reference_coordinates("external_identifier.json", "opaque")
 TAPDB_OBJECT_TEMPLATE_CODE = "/".join(_TAPDB_COORDS) + "/"
 OPAQUE_IDENTIFIER_TEMPLATE_CODE = "/".join(_OPAQUE_COORDS) + "/"
 TAPDB_OBJECT_IDENTITY_NAMESPACE = "tapdb.external-reference/v1"
 OPAQUE_IDENTITY_NAMESPACE = "tapdb.external-identifier/v1"
 
-_XRF_COORDS = {_TAPDB_COORDS, _OPAQUE_COORDS}
+_XRF_COORDS = {_TAPDB_COORDS, _BASE23_COORDS, _OPAQUE_COORDS}
 _SERVICE_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 _LOWER_TOKEN_RE = re.compile(r"^[a-z][a-z0-9._-]*$")
 _URI_SCHEME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*$")
@@ -84,12 +93,13 @@ class TapDBObjectTarget:
 
     target_service_id: str
     target_object_euid: str
+    target_euid_spec_version: str = field(kw_only=True)
     target_tenant_id: uuid.UUID | None = None
     target_object_kind: str | None = None
 
     def __post_init__(self) -> None:
         _require_service_id(self.target_service_id)
-        _require_persisted_euid(self.target_object_euid, "target_object_euid")
+        parse_euid(self.target_object_euid, spec_version=self.target_euid_spec_version)
         if self.target_tenant_id is not None and not isinstance(
             self.target_tenant_id, uuid.UUID
         ):
@@ -228,11 +238,14 @@ def _require_service_id(value: Any) -> str:
     return text
 
 
-def _require_persisted_euid(value: Any, field: str) -> str:
-    text = _require_exact_text(value, field, max_length=255)
-    if any(character.isspace() for character in text) or not validate_euid(text):
-        raise ValueError(f"{field} must be a canonical persisted Meridian EUID")
-    return text
+def _native_euid(row: Any, field: str) -> str:
+    if row is None or not getattr(row, "euid", None):
+        raise ValueError(f"{field} requires a persisted binding")
+    return str(
+        parse_euid(
+            row.euid, spec_version=binding_spec_version(row.euid_spec_version)
+        ).canonical
+    )
 
 
 def _require_identifier_value(value: Any) -> str:
@@ -275,11 +288,15 @@ def _parse_timestamp(value: Any, field: str) -> str:
     return _require_timezone_aware(parsed, field).isoformat()
 
 
-def _json_properties(obj: Any) -> dict[str, Any]:
+def _json_payload(obj: Any) -> dict[str, Any]:
     payload = getattr(obj, "json_addl", None)
     if not isinstance(payload, dict):
         raise ExternalReferenceContractError("json_addl must be an object")
-    properties = payload.get("properties")
+    return payload
+
+
+def _json_properties(obj: Any) -> dict[str, Any]:
+    properties = _json_payload(obj).get("properties")
     if not isinstance(properties, dict):
         raise ExternalReferenceContractError("json_addl.properties must be an object")
     return dict(properties)
@@ -304,8 +321,8 @@ def _canonical_xrf_filter(model: Any) -> Any:
     )
 
 
-@lru_cache(maxsize=2)
-def _canonical_template_definition(subtype: str) -> dict[str, Any]:
+@lru_cache(maxsize=3)
+def _canonical_template_definition(subtype: str, version: str) -> dict[str, Any]:
     from daylily_tapdb.templates.loader import (
         find_tapdb_core_config_dir,
         load_template_configs,
@@ -322,7 +339,7 @@ def _canonical_template_definition(subtype: str) -> dict[str, Any]:
             "reference",
             "external_identifier",
             subtype,
-            _TAPDB_COORDS[3] if subtype == "tapdb_object" else _OPAQUE_COORDS[3],
+            version,
             "XRF",
         ):
             return {**template, "version": str(template["version"])}
@@ -335,21 +352,24 @@ def _is_exact_xrf_template(template: Any, subtype: str) -> bool:
     from daylily_tapdb.issuance import profile_for_session
 
     profile = profile_for_session(object_session(template))
-    canonical = profile.project_core_template(_canonical_template_definition(subtype))
-    for field in (
+    if _coordinates(template) not in _XRF_COORDS:
+        return False
+    canonical = _canonical_template_definition(subtype, str(template.version))
+    if not profile.accepts_stored_core_prefix(template, canonical["instance_prefix"]):
+        return False
+    for attribute in (
         "name",
         "polymorphic_discriminator",
         "category",
         "type",
         "subtype",
         "version",
-        "instance_prefix",
         "is_singleton",
         "bstatus",
         "json_addl",
         "json_addl_schema",
     ):
-        if getattr(template, field, None) != canonical.get(field):
+        if getattr(template, attribute, None) != canonical.get(attribute):
             return False
     return True
 
@@ -360,7 +380,11 @@ def _reference_kind(reference: Any) -> Literal["tapdb_object", "opaque"]:
         raise ExternalReferenceContractError("lineage target is not a core XRF")
     subtype = str(coords[2])
     template = getattr(reference, "parent_template", None)
-    if template is None or not _is_exact_xrf_template(template, subtype):
+    if (
+        template is None
+        or _coordinates(template) != coords
+        or not _is_exact_xrf_template(template, subtype)
+    ):
         raise ExternalReferenceContractError(
             f"{subtype} XRF is not backed by the exact seeded core template"
         )
@@ -370,7 +394,7 @@ def _reference_kind(reference: Any) -> Literal["tapdb_object", "opaque"]:
         template, "issuer_app_code", None
     ):
         raise ExternalReferenceContractError("XRF and template ownership do not match")
-    _require_persisted_euid(getattr(reference, "euid", None), "XRF euid")
+    _native_euid(reference, "XRF euid")
     return subtype  # type: ignore[return-value]
 
 
@@ -379,6 +403,11 @@ def _target_properties(target: ExternalTarget) -> dict[str, Any]:
         return {
             "target_service_id": target.target_service_id,
             "target_object_euid": target.target_object_euid,
+            **(
+                {"target_euid_spec_version": SPEC_VERSION}
+                if target.target_euid_spec_version == SPEC_VERSION
+                else {}
+            ),
             "target_tenant_id": (
                 str(target.target_tenant_id)
                 if target.target_tenant_id is not None
@@ -404,17 +433,15 @@ def _identity_scope(
 
 
 def _target_template_code(target: ExternalTarget) -> str:
-    return (
-        TAPDB_OBJECT_TEMPLATE_CODE
-        if isinstance(target, TapDBObjectTarget)
-        else OPAQUE_IDENTIFIER_TEMPLATE_CODE
-    )
+    if not isinstance(target, TapDBObjectTarget):
+        return OPAQUE_IDENTIFIER_TEMPLATE_CODE
+    if target.target_euid_spec_version == HISTORICAL_SPEC_VERSION:
+        return TAPDB_OBJECT_TEMPLATE_CODE
+    return _BASE23_TEMPLATE_CODE
 
 
 def _target_template_version(target: ExternalTarget) -> str:
-    return (
-        _TAPDB_COORDS[3] if isinstance(target, TapDBObjectTarget) else _OPAQUE_COORDS[3]
-    )
+    return _target_template_code(target).rstrip("/").split("/")[-1]
 
 
 def _target_name(target: ExternalTarget) -> str:
@@ -423,31 +450,51 @@ def _target_name(target: ExternalTarget) -> str:
     return f"External identifier: {target.namespace}/{target.kind}"
 
 
+def _tenant_uuid_from_json(value: Any, field_name: str) -> uuid.UUID | None:
+    """Match the native object reference policy's exact JSON UUID or null."""
+    if value is None:
+        return None
+    message = f"{field_name} must be a canonical UUID or null"
+    if not isinstance(value, str):
+        raise ExternalReferenceContractError(message)
+    try:
+        tenant_id = uuid.UUID(value)
+    except ValueError as exc:
+        raise ExternalReferenceContractError(message) from exc
+    if str(tenant_id) != value:
+        raise ExternalReferenceContractError(message)
+    return tenant_id
+
+
 def _target_from_reference(reference: generic_instance) -> ExternalTarget:
     kind = _reference_kind(reference)
     properties = _json_properties(reference)
     target: ExternalTarget
     if kind == "tapdb_object":
-        if set(properties) != {
+        # Template 2.0 binds historical targets. Template 3.0 explicitly
+        # carries the new contract independent of the local XRF key.
+        expected_fields = {
             "target_service_id",
             "target_object_euid",
             "target_tenant_id",
             "target_object_kind",
-        }:
+        }
+        if _coordinates(reference) == _BASE23_COORDS:
+            expected_fields.add("target_euid_spec_version")
+            if properties.get("target_euid_spec_version") != SPEC_VERSION:
+                raise ExternalReferenceContractError("VERSION: invalid XRF contract")
+            declaration = SPEC_VERSION
+        else:
+            declaration = HISTORICAL_SPEC_VERSION
+        if set(properties) != expected_fields:
             raise ExternalReferenceContractError(
                 "TapDB-object XRF properties must contain only canonical fields"
             )
-        target_tenant = properties.get("target_tenant_id")
-        try:
-            target_tenant_id = uuid.UUID(target_tenant) if target_tenant else None
-        except (TypeError, ValueError) as exc:
-            raise ExternalReferenceContractError(
-                "target_tenant_id must be a canonical UUID"
-            ) from exc
-        service_id = _require_service_id(properties.get("target_service_id"))
-        object_euid = _require_persisted_euid(
-            properties.get("target_object_euid"), "target_object_euid"
+        target_tenant_id = _tenant_uuid_from_json(
+            properties["target_tenant_id"], "target_tenant_id"
         )
+        service_id = _require_service_id(properties.get("target_service_id"))
+        object_euid = properties["target_object_euid"]
         object_kind_value = properties.get("target_object_kind")
         object_kind = (
             None
@@ -459,6 +506,7 @@ def _target_from_reference(reference: generic_instance) -> ExternalTarget:
         target = TapDBObjectTarget(
             target_service_id=service_id,
             target_object_euid=object_euid,
+            target_euid_spec_version=declaration,
             target_tenant_id=target_tenant_id,
             target_object_kind=object_kind,
         )
@@ -540,17 +588,26 @@ def _lineage_assertion(lineage: generic_instance_lineage) -> dict[str, Any]:
 
 
 def _reject_metadata_pseudo_edges(obj: Any) -> None:
-    if _is_xrf_coordinates(obj):
-        return
-    properties = _json_properties(obj)
-    external_payload = properties.get("external_payload")
-    violations = {
-        key
-        for key in properties
-        if key in {"object_euid", "target_object_euid"} or key.endswith("_object_euid")
-    }
-    if isinstance(external_payload, dict) and external_payload.get("tapdb_graph"):
-        violations.add("external_payload.tapdb_graph")
+    # Ordinary objects may store flat metadata. Never promote it to public
+    # properties, and check both locations when a properties map is present.
+    payload = _json_payload(obj)
+    layers = [(payload, False)]
+    if "properties" in payload:
+        # Only these two templates declare a nested target_object_euid.
+        # The instance target and its assertion are validated separately.
+        declares_target = _coordinates(obj) in (_TAPDB_COORDS, _BASE23_COORDS)
+        layers.append((_json_properties(obj), declares_target))
+    violations: set[str] = set()
+    for metadata, allows_target in layers:
+        violations.update(
+            key
+            for key in metadata
+            if (key == "object_euid" or key.endswith("_object_euid"))
+            and not (allows_target and key == "target_object_euid")
+        )
+        external_payload = metadata.get("external_payload")
+        if isinstance(external_payload, dict) and "tapdb_graph" in external_payload:
+            violations.add("external_payload.tapdb_graph")
     if violations:
         raise ExternalReferenceContractError(
             "DAG v2 accepts relationships only from canonical XRF lineage; "
@@ -562,6 +619,7 @@ def _projection(
     lineage: generic_instance_lineage, reference: generic_instance
 ) -> tuple[Literal["tapdb_object", "opaque"], dict[str, Any]]:
     target = _target_from_reference(reference)
+    _reject_metadata_pseudo_edges(reference)
     assertion = _lineage_assertion(lineage)
     relationship = _require_exact_text(
         getattr(lineage, "relationship_type", None),
@@ -573,16 +631,19 @@ def _projection(
         "assertion_authority": assertion["assertion_authority"],
         "asserted_at": assertion["asserted_at"],
         "assertion_provenance": assertion["assertion_provenance"],
-        "external_reference_euid": _require_persisted_euid(
-            reference.euid, "external_reference_euid"
+        "external_reference_euid": reference.euid,
+        "external_reference_euid_spec_version": binding_spec_version(
+            reference.euid_spec_version
         ),
-        "lineage_euid": _require_persisted_euid(lineage.euid, "lineage_euid"),
+        "lineage_euid": _native_euid(lineage, "lineage_euid"),
+        "lineage_euid_spec_version": binding_spec_version(lineage.euid_spec_version),
     }
     if isinstance(target, TapDBObjectTarget):
         item = {
             **common,
             "target_service_id": target.target_service_id,
             "target_object_euid": target.target_object_euid,
+            "target_euid_spec_version": target.target_euid_spec_version,
         }
         if target.target_tenant_id is not None:
             item["target_tenant_id"] = str(target.target_tenant_id)
@@ -677,20 +738,7 @@ class ExternalReferenceService:
             raise ValueError("source must be a TapDB instance")
         if source.uid is None or not source.euid or source.is_deleted:
             raise ValueError("source must be a persisted active TapDB instance")
-        _require_persisted_euid(source.euid, "source.euid")
-
-    def _lock_source(self, source: generic_instance) -> generic_instance:
-        self._require_source(source)
-        locked = (
-            self.session.query(generic_instance)
-            .filter_by(uid=source.uid, is_deleted=False)
-            .with_for_update()
-            .populate_existing()
-            .one_or_none()
-        )
-        if locked is None or locked.euid != source.euid:
-            raise LookupError("source is not visible in the caller's transaction")
-        return locked
+        _native_euid(source, "source.euid")
 
     def _claim_reference(
         self,
@@ -906,7 +954,7 @@ class ExternalReferenceService:
         self.session.add(lineage)
         if flush:
             self.session.flush()
-            _require_persisted_euid(lineage.euid, "lineage.euid")
+            _native_euid(lineage, "lineage.euid")
         return ExternalLinkOutcome("created", reference, lineage)
 
     def attach(
@@ -929,6 +977,8 @@ class ExternalReferenceService:
             require_revision,
         )
 
+        if not isinstance(spec, ExternalLinkSpec):
+            raise ValueError("spec must be an ExternalLinkSpec")
         self._require_source(source)
         reference = self._claim_reference(source, spec.target, prepare_only=True)
         lock_records(self.session, [source, reference])
@@ -1073,8 +1123,7 @@ class ExternalReferenceService:
         self.session.flush()
         for outcome in outcomes:
             if outcome.status == "created":
-                lineage_euid = None if outcome.lineage is None else outcome.lineage.euid
-                _require_persisted_euid(lineage_euid, "lineage.euid")
+                _native_euid(outcome.lineage, "lineage.euid")
         return tuple(outcomes)
 
     def _find_reference(self, target: ExternalTarget) -> generic_instance | None:
@@ -1285,6 +1334,18 @@ class ExternalReferenceService:
             raise ValueError("desired must be a sequence of ExternalLinkSpec values")
         if len(desired) > 500:
             raise ValueError("desired may contain at most 500 links")
+        desired_keys: set[tuple[str, str]] = set()
+        for spec in desired:
+            if not isinstance(spec, ExternalLinkSpec):
+                raise ValueError("desired must contain only ExternalLinkSpec values")
+            if spec.assertion_authority != assertion_authority:
+                raise ValueError(
+                    "every desired link must match reconcile assertion_authority"
+                )
+            key = (spec.target.identity_key, spec.relationship_type)
+            if key in desired_keys:
+                raise ValueError("desired contains a duplicate target/relationship")
+            desired_keys.add(key)
         from daylily_tapdb.revisions import (
             RevisionConflict,
             lock_records,
@@ -1319,19 +1380,8 @@ class ExternalReferenceService:
         }
         if current != expected_lineage_revisions:
             raise RevisionConflict("authority-owned association set changed")
-        desired_keys: set[tuple[str, str]] = set()
         outcomes: list[ExternalLinkOutcome] = []
         for spec in desired:
-            if not isinstance(spec, ExternalLinkSpec):
-                raise ValueError("desired must contain only ExternalLinkSpec values")
-            if spec.assertion_authority != assertion_authority:
-                raise ValueError(
-                    "every desired link must match reconcile assertion_authority"
-                )
-            key = (spec.target.identity_key, spec.relationship_type)
-            if key in desired_keys:
-                raise ValueError("desired contains a duplicate target/relationship")
-            desired_keys.add(key)
             outcomes.append(self._attach_locked(locked, spec))
 
         active_lineages = (
@@ -1516,7 +1566,7 @@ class ExternalReferenceService:
             items.append(
                 {
                     "source": {
-                        "euid": _require_persisted_euid(source.euid, "source.euid"),
+                        "euid": _native_euid(source, "source.euid"),
                         "name": source.name,
                         "category": source.category,
                         "type": source.type,

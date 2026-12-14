@@ -8,7 +8,7 @@ from dataclasses import dataclass, field
 from types import MappingProxyType
 from typing import Dict, Mapping, Optional
 
-from meridian_euid import EUIDError, encode, parse
+from meridian_euid import base23
 
 from daylily_tapdb.governance import normalize_owner_repo_name
 
@@ -24,7 +24,11 @@ EXTERNAL_REFERENCE_PREFIX = "XRF"
 GOVERNANCE_INSTANCE_PREFIX = "GVR"
 GENERIC_SET_PREFIX = "GSE"
 
-_TOKEN_RE = re.compile(r"^[0-9A-HJ-KMNP-TV-Z]{1,4}$")
+HISTORICAL_SPEC_VERSION = "1.0.1"
+SPEC_VERSION = base23.SPEC_VERSION
+_BASE32 = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
+_TOKEN_RE = re.compile(r"[0-9A-HJ-KMNP-TV-Z]{1,4}")
+_PREFIX_RE = re.compile(r"[0-9A-HJ-NP-TV-Z]{1,4}")
 
 
 def _normalize_token(value: str | None, *, field_name: str) -> str | None:
@@ -33,7 +37,8 @@ def _normalize_token(value: str | None, *, field_name: str) -> str | None:
     normalized = str(value).strip().upper()
     if not normalized:
         return None
-    if not _TOKEN_RE.fullmatch(normalized):
+    alphabet = _PREFIX_RE if field_name == "prefix" else _TOKEN_RE
+    if not alphabet.fullmatch(normalized):
         raise ValueError(f"Invalid Meridian {field_name}: {value!r}")
     return normalized
 
@@ -84,55 +89,112 @@ def resolve_runtime_owner_repo_name(
     return normalize_owner_repo_name(normalized)
 
 
-def resolve_runtime_validation_context(
-    environ: Mapping[str, str] | None = None,
-) -> dict[str, object]:
-    """Return the canonical TapDB EUID validation context."""
-    domain_code = resolve_runtime_domain_code(environ)
-    return {
-        "environment": "canonical",
-        "allowed_domain_codes": [domain_code],
-    }
+@dataclass(frozen=True, slots=True)
+class HistoricalParts:
+    """Fields of a key explicitly bound to the Meridian 1.0.1 contract."""
+
+    canonical: str
+    domain_code: str
+    prefix: str
+    body: str
+    check: str
+    x: int
+    format_version: int
 
 
-def format_euid(
-    prefix: str,
-    seq_val: int,
-    *,
-    domain_code: str | None = None,
-) -> str:
-    """Format a native allocation as a three-hyphen Meridian v3 EUID."""
-    normalized_domain_code = normalize_domain_code(domain_code)
-    if normalized_domain_code is None:
-        raise ValueError("domain_code is required for canonical Meridian EUIDs")
-    normalized_prefix = normalize_prefix(prefix)
-    if normalized_prefix is None:
-        raise ValueError("prefix is required for canonical Meridian EUIDs")
-    return encode(seq_val, normalized_prefix, domain_code=normalized_domain_code)
+def _parse_historical(text: str) -> HistoricalParts:
+    """Read the original v2 and v3 checksums defined by Meridian 1.0.1 §6."""
+    if not isinstance(text, str) or any(c not in _BASE32 + "-" for c in text):
+        raise base23.CodecError("CHARACTER", "expected historical Base32")
+    # Only after the caller supplied a historical declaration does the
+    # distinction between an attached and separate check have meaning.
+    fields = text.split("-")
+    if len(fields) not in (3, 4) or not all(fields):
+        raise base23.CodecError("STRUCTURE", "invalid historical fields")
+    domain, prefix = fields[:2]
+    if len(domain) > 4 or len(prefix) > 4:
+        raise base23.CodecError("STRUCTURE", "invalid historical prefix length")
+    if len(fields) == 3:
+        body, check = fields[2][:-1], fields[2][-1]
+        payload, version = domain + prefix + body, 2
+    else:
+        body, check = fields[2:]
+        payload, version = text[:-1], 3
+    if not body or len(check) != 1:
+        raise base23.CodecError("STRUCTURE", "invalid historical body or check")
+    if body[0] == "0":
+        raise base23.CodecError("NONCANONICAL", "historical body starts with zero")
+    x = 0
+    for character in body:
+        x = 32 * x + _BASE32.index(character)
+        if x > base23.BIGINT_MAX:
+            raise base23.CodecError("RANGE", "historical body exceeds BIGINT")
+    total = 0
+    for index, character in enumerate(reversed(payload)):
+        digit = 0 if character == "-" else _BASE32.index(character)
+        product = digit * (2 - index % 2)
+        total += product // 32 + product % 32
+    if _BASE32[-total % 32] != check:
+        raise base23.CodecError("CHECK", "historical checksum mismatch")
+    return HistoricalParts(text, domain, prefix, body, check, x, version)
+
+
+def exact_euid_key(value: str) -> str:
+    """Frame an opaque lookup, deferring format to the scoped binding."""
+    if (
+        not isinstance(value, str)
+        or not value
+        or not value.isascii()
+        or any(c.isspace() or not c.isprintable() for c in value)
+    ):
+        raise base23.CodecError("CHARACTER", "expected an exact unpadded lookup key")
+    return value
+
+
+def binding_spec_version(stored_version: str | None) -> str:
+    """Decode the TapDB native row contract, only after scoped lookup.
+
+    The nullable column on native tables reserves SQL NULL for the original
+    1.x binding. A missing declaration on a wire payload has no such meaning.
+    """
+    if stored_version is None:
+        return HISTORICAL_SPEC_VERSION
+    return base23.require_version(stored_version)
+
+
+def parse_euid(euid: str, *, spec_version: str) -> base23.Parts | HistoricalParts:
+    """Parse an exact key once under a caller-supplied external contract."""
+    if spec_version == HISTORICAL_SPEC_VERSION:
+        return _parse_historical(euid)
+    base23.require_version(spec_version)
+    return base23.parse(euid)
+
+
+def format_euid(*, site: str, app: str, x: int, spec_version: str) -> str:
+    """Render an allocated positive BIGINT. This does not create a binding."""
+    base23.require_version(spec_version)
+    return base23.format(site, app, x)
 
 
 def validate_euid(
     euid: str,
     *,
-    environment: str = "canonical",
+    spec_version: str,
     allowed_domain_codes: list[str] | None = None,
+    domain_code: str | None = None,
 ) -> bool:
-    """Return True when *euid* is a valid canonical Meridian EUID."""
-    if environment not in {"canonical", "production", "domain"}:
-        raise ValueError(f"Unsupported EUID validation environment: {environment!r}")
+    """Validate the declaration and, if requested, the authenticated scope.
+
+    The operating domain comes from the authority, never from EUID bytes.
+    Use parse_euid when the specific codec failure is needed.
+    """
     try:
-        parsed = parse(euid)
-    except EUIDError:
+        parse_euid(euid, spec_version=spec_version)
+    except base23.CodecError:
         return False
-    domain_code = parsed["domain_code"]
-    if allowed_domain_codes:
-        allowed = {
-            normalized
-            for code in allowed_domain_codes
-            if (normalized := normalize_domain_code(str(code).strip())) is not None
-        }
-        return domain_code in allowed
-    return True
+    if allowed_domain_codes is None:
+        return True
+    return bool(domain_code) and domain_code in allowed_domain_codes
 
 
 _CANONICAL_CORE_PREFIXES = MappingProxyType(

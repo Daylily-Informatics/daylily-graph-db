@@ -3,13 +3,30 @@
 from __future__ import annotations
 
 import re
-from copy import deepcopy
+from collections.abc import Mapping
 from dataclasses import dataclass
+from types import MappingProxyType
 from typing import Any
 
 from daylily_tapdb.euid import normalize_prefix
 
 _NAME = re.compile(r"[A-Za-z0-9_-]+")
+
+
+def _plain(value: Mapping[str, Any]) -> dict[str, Any]:
+    return {
+        key: _plain(item) if isinstance(item, Mapping) else item
+        for key, item in value.items()
+    }
+
+
+def _frozen(value: Mapping[str, Any]) -> Mapping[str, Any]:
+    return MappingProxyType(
+        {
+            key: _frozen(item) if isinstance(item, Mapping) else item
+            for key, item in value.items()
+        }
+    )
 
 
 def _prefix(value: Any) -> str:
@@ -23,7 +40,7 @@ class RolePrefixes:
     generic: str
     template: str
     lineage: str
-    instances: dict[str, Any]
+    instances: Mapping[str, Any]
 
     @classmethod
     def from_mapping(cls, value: Any) -> RolePrefixes:
@@ -36,14 +53,17 @@ class RolePrefixes:
             raise ValueError(
                 "role_prefixes requires generic, template, lineage and instances"
             )
+        return cls(**value)
+
+    def __post_init__(self) -> None:
         generic, template, lineage = (
-            _prefix(value[k]) for k in ("generic", "template", "lineage")
+            _prefix(token) for token in (self.generic, self.template, self.lineage)
         )
         if len({generic, template, lineage}) != 3:
             raise ValueError(
                 "The generic, template and lineage allocations must be distinct"
             )
-        rules = value["instances"]
+        rules = self.instances
         if not isinstance(rules, dict):
             raise ValueError(
                 "Instance allocations must be keyed by native template coordinates"
@@ -81,14 +101,14 @@ class RolePrefixes:
                 raise ValueError(
                     "Instance allocations cannot use a template or lineage prefix"
                 )
-        return cls(generic, template, lineage, deepcopy(rules))
+        object.__setattr__(self, "instances", _frozen(rules))
 
     def to_dict(self) -> dict[str, Any]:
         return {
             "generic": self.generic,
             "template": self.template,
             "lineage": self.lineage,
-            "instances": deepcopy(self.instances),
+            "instances": _plain(self.instances),
         }
 
     def prefixes(self) -> set[str]:
@@ -99,6 +119,33 @@ class RolePrefixes:
             else:
                 tokens.update(rule["values"].values())
         return tokens
+
+    def instance_prefixes(self, coordinate: tuple[str, str, str]) -> set[str]:
+        """Generic plus the most specific applicable route for this declaration."""
+        for count in (3, 2, 1):
+            rule = self.instances.get("/".join(coordinate[:count]))
+            if rule is not None:
+                if isinstance(rule, str):
+                    return {self.generic, rule}
+                return {self.generic, *rule["values"].values()}
+        return {self.generic}
+
+    def effective_policy(self) -> dict[str, Any]:
+        """Describe the same resolution order used by the database allocator."""
+        return {
+            "template": self.template,
+            "lineage": self.lineage,
+            "generic": self.generic,
+            "instance_precedence": [
+                "category/type/subtype",
+                "category/type",
+                "category",
+                "generic",
+            ],
+            "instances": _plain(self.instances),
+            "unmapped_property": "reject",
+            "external_references": "use the same template rule, otherwise generic",
+        }
 
     def identity_prefix(self, entity: str) -> str:
         if entity == "generic_template":

@@ -1,7 +1,6 @@
 """CLI entry point for daylily-tapdb."""
 
 import importlib.util
-import inspect
 import json
 import os
 import secrets
@@ -12,13 +11,21 @@ import subprocess
 import sys
 import time
 import uuid
+from functools import cache, partial, wraps
 from pathlib import Path
 from typing import Annotated, Optional
 
 from cli_core_yo import ccyo_out
 from cli_core_yo.app import create_app
+from cli_core_yo.registry import Plan
+from cli_core_yo.runtime import get_context
+from cli_core_yo.spec import CommandPolicy
 
-from daylily_tapdb.cli._registry_v2 import help_text, policy_for_command
+from daylily_tapdb.cli._command_policy import (
+    DRY_RUN_COMMANDS,
+    help_text,
+    policy_for_command,
+)
 from daylily_tapdb.cli.context import (
     TapdbContext,
     active_context_overrides,
@@ -27,7 +34,12 @@ from daylily_tapdb.cli.context import (
     set_cli_context,
 )
 from daylily_tapdb.cli.db_config import validate_postgres_identifier_component
-from daylily_tapdb.cli.output import print_renderable
+from daylily_tapdb.cli.output import (
+    emit_document,
+    json_requested,
+    print_renderable,
+    public_result,
+)
 from daylily_tapdb.cli.spec import spec
 from daylily_tapdb.governance import GovernanceAuthorization, normalize_owner_repo_name
 from daylily_tapdb.issuance import IssuanceProfile
@@ -321,12 +333,14 @@ def build_app():
         """Prepare explicit invocation context for tests and embedding."""
         if ctx.resilient_parsing:
             return
-        try:
-            from cli_core_yo.runtime import _reset
+        prior_context = active_context_overrides()
 
-            _reset()
-        except Exception:
-            pass
+        def restore_context() -> None:
+            set_cli_context(**prior_context)
+
+        # Embedded invocations share a process with their caller. Scope the
+        # explicit target to this command, including failures during parsing.
+        ctx.call_on_close(restore_context)
         from daylily_tapdb.security_context import (
             Attribution,
             reset_invocation_attribution,
@@ -338,7 +352,6 @@ def build_app():
         )
         attribution_token = set_invocation_attribution(envelope)
         ctx.call_on_close(lambda: reset_invocation_attribution(attribution_token))
-        prior_context = active_context_overrides()
         set_cli_context(
             client_id=(
                 client_id if client_id is not None else prior_context.get("client_id")
@@ -850,7 +863,6 @@ def build_app():
             region=region,
             cluster_identifier=cluster,
             instance_class="db.r6g.large",
-            engine_version="16.6",
             vpc_id=vpc_id,
             cidr=resolved_cidr,
             iam_auth=True,
@@ -987,11 +999,7 @@ def build_app():
         if not config_path:
             raise RuntimeError(
                 "TapDB config commands require --config. "
-                "Example: tapdb --config ~/.config/tapdb/atlas/app/tapdb-config.yaml "
-                "config init --client-id atlas --database-name app "
-                "--owner-repo-name lsmc-atlas --domain-code Z "
-                "--engine-type local --host localhost --port 5533 --ui-port 8911 "
-                "--database tapdb_atlas --schema-name tapdb_atlas"
+                "See `tapdb --config CONFIG db-config init --help` for required options."
             )
         return Path(config_path)
 
@@ -1094,12 +1102,6 @@ def build_app():
         force: bool,
         aurora_fields: dict[str, object],
     ) -> tuple[Path, dict]:
-        current = active_context_overrides()
-        set_cli_context(
-            client_id=client_id,
-            database_name=database_name,
-            config_path=current["config_path"],
-        )
         config_path = _require_explicit_config_flag()
 
         normalized_owner_repo_name = normalize_owner_repo_name(owner_repo_name)
@@ -1279,7 +1281,7 @@ def build_app():
             return config_path
         raise RuntimeError(
             "Aurora bootstrap requires an explicit TapDB v4 config with a target "
-            "section. Run `tapdb --config <path> config init ...` first."
+            "section. See `tapdb --config CONFIG db-config init --help`."
         )
 
     @config_root_app.command("init")
@@ -1296,7 +1298,11 @@ def build_app():
         issuance_profile_json: str = typer.Option(
             ...,
             "--issuance-profile-json",
-            help="Required version 1 JSON profile: canonical, single_prefix with prefix, or template_split with prefix and template_prefix",
+            help=(
+                "Explicit issuance profile JSON. Version 1 supports canonical, "
+                "single_prefix or template_split. Version 2 requires canonical, "
+                "spec_version, site, registry_revision and role_prefixes."
+            ),
         ),
         domain_code: str = typer.Option(
             ...,
@@ -1848,14 +1854,14 @@ def build_app():
         if not root:
             raise RuntimeError(
                 f"No TAPDB config found at {config_path}. "
-                "Run: tapdb config init --client-id <id> --database-name <name>"
+                "See `tapdb --config CONFIG db-config init --help`."
             )
 
         meta = root.get("meta") if isinstance(root, dict) else None
         if not isinstance(meta, dict):
             raise RuntimeError(
                 "Config metadata is required. "
-                f"Run: tapdb config init --client-id {ctx.client_id} --database-name {ctx.database_name}"
+                "See `tapdb --config CONFIG db-config init --help`."
             )
 
         def _required_mapping(
@@ -2257,17 +2263,8 @@ def build_app():
         from daylily_tapdb.runtime_info import build_runtime_info
 
         payload = build_runtime_info()
-        framework_json = False
-        try:
-            from cli_core_yo.runtime import get_context
-
-            framework_json = bool(get_context().json_mode)
-        except Exception:
-            # The legacy Typer app remains an intentional direct embedding
-            # surface and has no cli-core runtime context.
-            pass
-        if as_json or framework_json:
-            sys.stdout.write(json.dumps(payload, indent=2, sort_keys=True) + "\n")
+        if as_json or json_requested():
+            emit_document(payload)
             return
         table = Table(title="TAPDB Runtime Info", show_header=True)
         table.add_column("Section", style="cyan")
@@ -2292,108 +2289,98 @@ def build_app():
     return app
 
 
-# Expose a module-level Typer app for tests and embedding.
-#
-# Keep this guarded so imports don't explode in partially-provisioned
-# environments (e.g., importing the package without console scripts).
-try:
-    if (
-        importlib.util.find_spec("typer") is not None
-        and importlib.util.find_spec("rich") is not None
-    ):
-        app = build_app()
-    else:
-        app = None
-except Exception:
-    app = None
+# Importing a configuration helper must not initialize every CLI surface.
+# Build after the importing module is ready and propagate any real failure.
+@cache
+def _embedded_app():
+    return build_app()
+
+
+@cache
+def _framework_app():
+    return create_app(spec)
+
+
+def __getattr__(name: str):
+    if name == "app":
+        return _embedded_app()
+    if name in {"framework_app", "cli"}:
+        return _framework_app()
+    raise AttributeError(name)
+
+
+def _planner(callback):
+    """Bind the selected arguments once. Only the writer runs a live operation.
+
+    On --dry-run, use the command's native read-only projection. The command
+    returns its public fields and CLI Core renders those fields exactly once.
+    """
+
+    @wraps(callback)
+    def plan(*args, **kwargs):
+        operation = partial(callback, *args, **kwargs)
+        if get_context().dry_run:
+            preview = operation()
+            if not isinstance(preview, dict):
+                raise TypeError("TapDB dry-run commands must return a preview object")
+            return Plan(None, public_result(preview))
+        return Plan(operation, {})
+
+    return plan
+
+
+def _apply_operation(operation):
+    return operation()
 
 
 def _registry_add_command(
     *, registry, group_path, name, callback, help_text: str
 ) -> None:
-    kwargs = {
-        "group_path": group_path,
-        "name": name,
-        "callback": callback,
-        "help_text": help_text,
-    }
-    try:
-        add_command_params = inspect.signature(registry.add_command).parameters
-    except (TypeError, ValueError):
-        add_command_params = {}
-    if "policy" in add_command_params:
-        kwargs["policy"] = policy_for_command(group_path, name)
-    registry.add_command(**kwargs)
-
-
-def _register_typer_group(registry, group, *, parent_path: str | None = None) -> None:
-    group_name = group.name or group.typer_instance.info.name
-    if parent_path is None and group_name == "config":
-        group_name = "db-config"
-    group_help = group.help or group.typer_instance.info.help or ""
-    group_path = group_name if parent_path is None else f"{parent_path}/{group_name}"
-
-    if parent_path is None and hasattr(registry, "add_group"):
-        registry.add_group(group_name, help_text=group_help)
-
-    for cmd in getattr(group.typer_instance, "registered_commands", []):
-        cmd_name = cmd.name or cmd.callback.__name__.replace("_", "-")
-        _registry_add_command(
-            registry=registry,
-            group_path=group_path,
-            name=cmd_name,
-            callback=cmd.callback,
-            help_text=cmd.help or "",
-        )
-
-    for nested_group in getattr(group.typer_instance, "registered_groups", []):
-        _register_typer_group(registry, nested_group, parent_path=group_path)
-
-
-def _replace_framework_info(registry, *, callback, help_text: str) -> None:
-    """Replace cli-core's built-in info command with TapDB runtime info.
-
-    cli-core-yo 2.1.1 reserves ``info`` before loading plugins and exposes no
-    public replacement method.  The dependency is exactly pinned, so validate
-    its registry shape and fail loudly if that contract changes.
-    """
-    existing = registry.get_command(("info",))
-    roots = getattr(registry, "_roots", None)
-    commands = getattr(registry, "_commands", None)
-    if (
-        existing is None
-        or not isinstance(roots, dict)
-        or not isinstance(commands, dict)
-        or "info" not in roots
-        or ("info",) not in commands
-    ):
-        raise RuntimeError(
-            "cli-core-yo registry does not expose the pinned root info command"
-        )
-
-    del roots["info"]
-    del commands[("info",)]
+    previewable = (group_path, name) in DRY_RUN_COMMANDS
     registry.add_command(
-        group_path=None,
-        name="info",
-        callback=callback,
+        group_path=group_path,
+        name=name,
+        callback=_planner(callback) if previewable else callback,
+        apply=_apply_operation if previewable else None,
         help_text=help_text,
-        policy=existing.policy,
-        order=existing.order,
+        policy=policy_for_command(group_path, name),
     )
 
 
+def _register_typer_group(registry, group, *, parent_path: str | None = None) -> None:
+    """Use the same command declarations for embedding and the console."""
+    group_name = group.name or group.typer_instance.info.name
+    if parent_path is None and group_name == "config":
+        group_name = "db-config"
+    group_path = group_name if parent_path is None else f"{parent_path}/{group_name}"
+    group_help = group.help or group.typer_instance.info.help or ""
+    registry.add_group(group_path, help_text=group_help)
+    for cmd in group.typer_instance.registered_commands:
+        _registry_add_command(
+            registry=registry,
+            group_path=group_path,
+            name=cmd.name or cmd.callback.__name__.replace("_", "-"),
+            callback=cmd.callback,
+            help_text=cmd.help or help_text(cmd.callback),
+        )
+    for nested in group.typer_instance.registered_groups:
+        _register_typer_group(registry, nested, parent_path=group_path)
+
+
 def register(registry, spec) -> None:
-    cli_app = app or build_app()
-    for cmd in getattr(cli_app, "registered_commands", []):
+    cli_app = _embedded_app()
+    for cmd in cli_app.registered_commands:
         cmd_name = cmd.name or cmd.callback.__name__.replace("_", "-")
         if cmd_name in ("version", "config"):
             continue
         if cmd_name == "info":
-            _replace_framework_info(
-                registry,
-                callback=cmd.callback,
+            registry.replace_builtin(
+                "info",
+                cmd.callback,
                 help_text=help_text(cmd.callback),
+                policy=CommandPolicy(
+                    mutates_state=False, supports_json=True, runtime_guard="exempt"
+                ),
             )
             continue
         _registry_add_command(
@@ -2403,26 +2390,17 @@ def register(registry, spec) -> None:
             callback=cmd.callback,
             help_text=help_text(cmd.callback),
         )
-    for group in getattr(cli_app, "registered_groups", []):
+    for group in cli_app.registered_groups:
         _register_typer_group(registry, group)
 
 
-def main():
-    """Main CLI entry point."""
-    import sys
+def main() -> int:
+    """Return the CLI Core status to the console entry point."""
 
     from cli_core_yo.app import run
 
     clear_cli_context()
-    sys.exit(run(spec, sys.argv[1:]))
-
-
-try:
-    framework_app = create_app(spec)
-except Exception:
-    framework_app = None
-
-cli = framework_app
+    return run(spec)
 
 
 if __name__ == "__main__":

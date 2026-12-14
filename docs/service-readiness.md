@@ -3,21 +3,12 @@
 This is the operator contract for preparing an existing TapDB-backed service
 for inventory, recovery, schema migration, and service acceptance.
 
-The branch-only `10.1.1rc1` prerelease adds configurable complete inventory
-budgets, a read-only historical principal census, and corrected drift-check
-JSON/exit codes. See its [Dewey handoff](plans/20260911_tapdb_dewey_prerelease_handoff.md)
-for exact commands and the intentionally bounded qualification scope.
-
-> **Release status:** TapDB10.1.0 is published and fresh public installation
-> is verified. This release's
-> qualification scope is exact community PostgreSQL 16.13 and isolated Aurora
-> PostgreSQL 16.13. PostgreSQL 17 qualification is deferred to
-> [GitHub issue #107](https://github.com/Daylily-Informatics/daylily-tapdb/issues/107)
-> and has not passed; that deferral is not a claim that the runtime is
-> unsupported. Independent acceptance is user-attested; CI and formal GitHub
-> review were waived by explicit owner authorization, not passed. The
-> [release handoff](plans/20260910_tapdb_service_readiness_handoff.md) contains
-> exact tag/commit/artifact provenance and qualification limitations.
+Read [Upgrading to TapDB 15](upgrading-to-15.md) before changing a service
+pin. TapDB 15 uses one server version, PostgreSQL 16.13. Community PostgreSQL
+16.13 runs the full release suite. Live Aurora PostgreSQL 16.13 acceptance
+is deferred to TapDB 16.0.0. TapDB 15.0.0 provides no live Aurora result for
+IAM authentication, TLS, managed database privileges or writer fencing. Each
+service still owns acceptance of its database and runtime configuration.
 
 TapDB supplies substrate evidence and guarded lifecycle operations. The service
 still owns its data conversion, dependency pin, deployment, policy, runtime

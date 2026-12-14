@@ -93,10 +93,27 @@ def _digest(connection, schema):
     for table in (*_DOMAIN, "audit_log"):
         digest = hashlib.sha256()
         count = 0
+        # Stored endpoint projections contain only values derived from
+        # json_addl. Digest that authoritative JSON before and after adoption.
+        projected = ["record_revision"]
+        if table == "audit_log":
+            projected.extend(("lineage_parent_uid", "lineage_child_uid"))
         for value in connection.execute(
             text(
-                f"SELECT (to_jsonb(t) - 'record_revision')::text FROM {_q(schema)}.{table} t ORDER BY uid"
-            )
+                # Before adoption these three nullable version declarations
+                # do not exist. SQL NULL on a migrated row means the original
+                # historical contract. Retain every actual populated value.
+                f"""SELECT (CASE
+                    WHEN row_data->>'euid_spec_version' IS NULL
+                     AND row_data->>'euid_site' IS NULL
+                     AND row_data->>'euid_registry_revision' IS NULL
+                    THEN row_data - ARRAY['euid_spec_version','euid_site','euid_registry_revision']
+                    ELSE row_data END)::text
+                    FROM (SELECT uid,to_jsonb(t) - CAST(:projected AS text[]) AS row_data
+                          FROM {_q(schema)}.{table} t) AS original
+                    ORDER BY uid"""
+            ),
+            {"projected": projected},
         ).scalars():
             digest.update(value.encode() + b"\n")
             count += 1

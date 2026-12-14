@@ -1,9 +1,7 @@
 """Integration tests against a real ephemeral PostgreSQL instance.
 
-These tests use the ``pg_instance`` session fixture from conftest.py which
-spins up a temporary PostgreSQL cluster on port 15438.  They exercise
-real CLI code paths (schema apply, data seed, pg status) that mock-based
-tests cannot reach.
+The module owns one database on the session's isolated PostgreSQL cluster.
+Native bootstrap makes each command independent of pytest collection order.
 """
 
 from __future__ import annotations
@@ -31,6 +29,28 @@ def _conn_kwargs(**overrides):
     }
     values.update(overrides)
     return values
+
+
+@pytest.fixture(scope="module")
+def pg_instance(pg_instance, tmp_path_factory):
+    from tests.postgres_fences import disposable_postgres_target
+
+    target = disposable_postgres_target(
+        pg_instance, tmp_path_factory.mktemp("integration")
+    )
+    clear_cli_context()
+    set_cli_context(
+        client_id="testclient",
+        database_name="testdb",
+        config_path=target["config_path"],
+    )
+    try:
+        for args in (["db", "schema", "apply"], ["db", "data", "seed"]):
+            result = runner.invoke(app, args)
+            assert result.exit_code == 0, result.output
+    finally:
+        clear_cli_context()
+    return target
 
 
 @pytest.fixture(autouse=True)
@@ -65,7 +85,9 @@ class TestPgConnectivity:
 
     def test_pg_status(self, pg_instance):
         result = runner.invoke(app, ["pg", "status"])
-        assert result.exit_code in (0, 1)
+        assert result.exit_code == 0, result.output
+        assert "Local PostgreSQL is running" in result.output
+        assert str(pg_instance["port"]) in result.output
 
 
 # ────────────────────────────────────────────────────────────────────
@@ -75,11 +97,9 @@ class TestPgConnectivity:
 
 class TestSchemaApply:
     def test_db_schema_apply(self, pg_instance):
-        """Apply the full tapdb schema to the ephemeral database."""
+        """Reapply the current schema to an already seeded installation."""
         result = runner.invoke(app, ["db", "schema", "apply"])
-        output = result.output
-        # Should succeed or at least exercise the code path
-        assert result.exit_code in (0, 1), f"exit={result.exit_code}\n{output}"
+        assert result.exit_code == 0, result.output
 
     def test_tables_created(self, pg_instance, request):
         """Verify core tables exist after schema apply."""
@@ -98,10 +118,55 @@ class TestSchemaApply:
                 .scalars()
                 .all()
             )
-        # After schema apply, we expect at least these core tables
-        if tables:  # only assert if schema was applied
-            assert "generic_template" in tables
-            assert "generic_instance" in tables
+        assert "generic_template" in tables
+        assert "generic_instance" in tables
+
+    def test_failed_binding_rolls_back_fresh_ddl_and_retry_records_baseline(
+        self, pg_instance, tmp_path, monkeypatch, request
+    ):
+        from daylily_tapdb import runtime_principal
+        from daylily_tapdb.cli import db
+        from tests.postgres_fences import disposable_postgres_target
+
+        target = disposable_postgres_target(pg_instance, tmp_path)
+        set_cli_context(
+            client_id="testclient",
+            database_name="testdb",
+            config_path=target["config_path"],
+        )
+        engine = create_engine(target["operator_dsn"])
+        request.addfinalizer(engine.dispose)
+        schema = target["schema_name"]
+
+        def fail_grant(connection, cfg):
+            assert (
+                connection.execute(
+                    text("SELECT count(*) FROM _tapdb_migrations")
+                ).scalar_one()
+                > 0
+            )
+            raise RuntimeError("runtime sequence grant refused")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(
+                runtime_principal, "grant_proven_runtime_sequences", fail_grant
+            )
+            result = runner.invoke(app, ["db", "schema", "apply"])
+            assert result.exit_code == 1, result.output
+            assert "runtime sequence grant refused" in result.output
+        with engine.connect() as connection:
+            for table in ("generic_template", "_tapdb_migrations"):
+                assert (
+                    connection.execute(
+                        text("SELECT to_regclass(:table)"),
+                        {"table": f"{schema}.{table}"},
+                    ).scalar_one()
+                    is None
+                )
+
+        retry = runner.invoke(app, ["db", "schema", "apply"])
+        assert retry.exit_code == 0, retry.output
+        db.run_migrations(env=db.Environment.target, dry_run=False)
 
 
 # ────────────────────────────────────────────────────────────────────
@@ -112,7 +177,8 @@ class TestSchemaApply:
 class TestSchemaStatus:
     def test_db_schema_status(self, pg_instance):
         result = runner.invoke(app, ["db", "schema", "status"])
-        assert result.exit_code in (0, 1)
+        assert result.exit_code == 0, result.output
+        assert "Schema objects: installed" in result.output
 
 
 # ────────────────────────────────────────────────────────────────────
@@ -124,11 +190,12 @@ class TestDbLifecycle:
     def test_db_create_already_exists(self, pg_instance):
         """db create should handle 'already exists' gracefully."""
         result = runner.invoke(app, ["db", "create"])
-        assert result.exit_code in (0, 1)
+        assert result.exit_code == 0, result.output
+        assert "already exists" in result.output
 
     def test_db_config_validate(self, pg_instance):
         result = runner.invoke(app, ["db", "config", "validate"])
-        assert result.exit_code in (0, 1)
+        assert result.exit_code == 0, result.output
 
 
 # ────────────────────────────────────────────────────────────────────
@@ -138,9 +205,9 @@ class TestDbLifecycle:
 
 class TestDataSeed:
     def test_db_data_seed(self, pg_instance):
-        """Attempt to seed template data. May fail if schema not applied."""
-        result = runner.invoke(app, ["db", "data", "seed"])
-        assert result.exit_code in (0, 1)
+        """Re-seeding a populated database must honor the explicit skip option."""
+        result = runner.invoke(app, ["db", "data", "seed", "--skip-existing"])
+        assert result.exit_code == 0, result.output
 
 
 # ────────────────────────────────────────────────────────────────────
@@ -257,7 +324,7 @@ class TestSchemaMigrate:
                 str(receipt),
             ],
         )
-        assert result.exit_code in (0, 1)
+        assert result.exit_code == 0, result.output
 
 
 # ────────────────────────────────────────────────────────────────────
@@ -328,9 +395,9 @@ class TestORMOperations:
             rows = conn.execute(
                 text("SELECT uid, category, type FROM generic_template LIMIT 5")
             ).fetchall()
-            if rows:
-                assert rows[0][0] is not None  # uid
-                assert rows[0][1] is not None  # category
+            assert rows
+            assert rows[0][0] is not None  # uid
+            assert rows[0][1] is not None  # category
 
     def test_query_instances(self, pg_instance, request):
         """Verify generic_instance table is accessible."""
@@ -383,4 +450,4 @@ class TestORMOperations:
                 .scalars()
                 .all()
             )
-            assert isinstance(seqs, list)
+            assert "generic_instance_uid_seq" in seqs

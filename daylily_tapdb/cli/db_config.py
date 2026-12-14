@@ -201,8 +201,8 @@ def _validate_meta_for_context(root: dict[str, Any], ctx: TapdbContext) -> None:
     meta = root.get("meta")
     if not isinstance(meta, dict):
         raise RuntimeError(
-            "Config metadata is required. Run: tapdb config init "
-            f"--client-id {ctx.client_id} --database-name {ctx.database_name}"
+            "Config metadata is required. "
+            "See `tapdb --config CONFIG db-config init --help`."
         )
 
     cfg_version = meta.get("config_version")
@@ -253,7 +253,7 @@ def _resolve_common_config(
     if not config_exists:
         raise RuntimeError(
             f"No TAPDB config found at {resolved_config_path}. "
-            "Run: tapdb config init --client-id <id> --database-name <name>"
+            "See `tapdb --config CONFIG db-config init --help`."
         )
     return ctx, root, resolved_config_path
 
@@ -583,7 +583,10 @@ def _build_db_config_from_section(
         domain_registry_path=domain_registry_path,
         prefix_ownership_registry_path=prefix_ownership_registry_path,
         governance_authorization=authorization,
+        issuance_profile=issuance_profile,
     )
+    if issuance_profile.version == 2:
+        governance.require_profile(issuance_profile)
     cfg["domain_code"] = governance.domain_code
     cfg["governance_authorization"] = (
         authorization.to_dict() if authorization is not None else None
@@ -609,7 +612,7 @@ def get_db_config(
     if not isinstance(file_cfg, dict) or not file_cfg:
         raise RuntimeError(
             f"TapDB target is not configured in {resolved_config_path}. "
-            "Run: tapdb config init --client-id <id> --database-name <name>."
+            "See `tapdb --config CONFIG db-config init --help`."
         )
     return _build_db_config_from_section(
         ctx=ctx,

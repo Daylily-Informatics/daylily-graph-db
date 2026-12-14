@@ -5,7 +5,6 @@ from pathlib import Path
 import pytest
 
 from daylily_tapdb.aurora import connection as aurora_connection
-from daylily_tapdb.gui import auth_routes
 from daylily_tapdb.gui.router import _build_templates
 
 
@@ -14,18 +13,6 @@ def test_admin_templates_enable_html_autoescape():
     assert callable(autoescape)
     assert autoescape("index.html") is True
     assert autoescape("index.txt") is False
-
-
-@pytest.mark.parametrize(
-    ("url", "label"),
-    [
-        ("http://example.com/oauth2/token", "Cognito token endpoint"),
-        ("file:///tmp/local", "Cognito userInfo endpoint"),
-    ],
-)
-def test_admin_https_helper_rejects_non_https_urls(url: str, label: str):
-    with pytest.raises(RuntimeError, match="https URL"):
-        auth_routes._require_https_url(url, label=label)
 
 
 def test_aurora_https_helper_rejects_non_https_urls():

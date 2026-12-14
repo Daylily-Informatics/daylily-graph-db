@@ -3,13 +3,14 @@
 Phase 2 policy:
 - DB templates are the runtime source-of-truth
 - Core library methods accept an explicit SQLAlchemy Session
-- Do not cache ORM objects across sessions (cache IDs instead)
+- Reuse only the current SQLAlchemy session's identity map
 """
 
 import logging
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import List, Optional
 
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from daylily_tapdb.models.template import generic_template
@@ -27,13 +28,10 @@ def _normalize_domain_code(domain_code: str | None) -> str:
 
 
 class TemplateManager:
-    """
-    Manages template loading and caching.
+    """Resolve templates under the active transaction's authenticated owner.
 
-    Provides methods to:
-    - Load templates from JSON configuration files
-    - Cache templates for efficient lookup
-    - Resolve template codes to template objects
+    A UID is local to a target. A shared manager holds no row identifiers and
+    never bypasses scope, typed coordinates, visibility or deletion predicates.
     """
 
     def __init__(self, config_path: Optional[Path] = None):
@@ -45,9 +43,19 @@ class TemplateManager:
                 (used by seeding tooling; DB remains the runtime source-of-truth).
         """
         self.config_path = config_path
-        # Cache IDs only to avoid detached ORM objects.
-        self._template_uid_cache: Dict[str, Any] = {}
-        self._template_euid_cache: Dict[str, Any] = {}
+
+    @staticmethod
+    def _scoped_query(session: Session, domain_code: str | None):
+        domain = _normalize_domain_code(domain_code)
+        return (
+            session.query(generic_template)
+            .filter(
+                generic_template.domain_code == domain,
+                generic_template.issuer_app_code
+                == func.tapdb_current_owner_repo_name(),
+            )
+            .populate_existing()
+        )
 
     def get_template(
         self,
@@ -69,14 +77,6 @@ class TemplateManager:
         Returns:
             The template object, or None if not found.
         """
-        normalized_domain = _normalize_domain_code(domain_code)
-        cache_key = f"{normalized_domain}:{template_code}"
-        cached_uid = self._template_uid_cache.get(cache_key)
-        if cached_uid is not None:
-            tmpl = session.get(generic_template, cached_uid)
-            if tmpl is not None and tmpl.is_deleted is False:
-                return tmpl
-
         # Parse template code
         parts = template_code.strip("/").split("/")
         if len(parts) != 4:
@@ -85,8 +85,7 @@ class TemplateManager:
 
         category, type_, subtype, version = parts
 
-        query = session.query(generic_template).filter(
-            generic_template.domain_code == normalized_domain,
+        query = self._scoped_query(session, domain_code).filter(
             generic_template.category == category,
             generic_template.type == type_,
             generic_template.subtype == subtype,
@@ -94,15 +93,7 @@ class TemplateManager:
             generic_template.is_deleted.is_(False),
         )
 
-        template = query.first()
-
-        if template:
-            self._template_uid_cache[cache_key] = template.uid
-            self._template_euid_cache[f"{normalized_domain}:{template.euid}"] = (
-                template.uid
-            )
-
-        return template
+        return query.one_or_none()
 
     def get_template_by_euid(
         self,
@@ -115,39 +106,19 @@ class TemplateManager:
         Get a template by its EUID.
 
         Args:
-            euid: Template EUID (e.g., GT123).
+            euid: Exact persisted template EUID.
 
         Returns:
             The template object, or None if not found.
         """
-        normalized_domain = _normalize_domain_code(domain_code)
-        cache_key = f"{normalized_domain}:{euid}"
-        cached_uuid = self._template_euid_cache.get(cache_key)
-        if cached_uuid is not None:
-            tmpl = session.get(generic_template, cached_uuid)
-            if tmpl is not None and tmpl.is_deleted is False:
-                return tmpl
-
-        tmpl = (
-            session.query(generic_template)
+        return (
+            self._scoped_query(session, domain_code)
             .filter(
-                generic_template.domain_code == normalized_domain,
                 generic_template.euid == euid,
                 generic_template.is_deleted.is_(False),
             )
-            .first()
+            .one_or_none()
         )
-        if tmpl is not None:
-            self._template_euid_cache[cache_key] = tmpl.uid
-            self._template_uid_cache[
-                f"{normalized_domain}:{tmpl.category}/{tmpl.type}/{tmpl.subtype}/{tmpl.version}/"
-            ] = tmpl.uid
-        return tmpl
-
-    def clear_cache(self):
-        """Clear the template cache."""
-        self._template_uid_cache.clear()
-        self._template_euid_cache.clear()
 
     def list_templates(
         self,
@@ -169,12 +140,10 @@ class TemplateManager:
         Returns:
             List of matching templates.
         """
-        normalized_domain = _normalize_domain_code(domain_code)
-        query = session.query(generic_template)
+        query = self._scoped_query(session, domain_code)
 
         if not include_deleted:
             query = query.filter(generic_template.is_deleted.is_(False))
-        query = query.filter(generic_template.domain_code == normalized_domain)
         if category:
             query = query.filter(generic_template.category == category)
         if type_:

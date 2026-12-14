@@ -5,6 +5,10 @@ from pathlib import Path
 
 import pytest
 
+from daylily_tapdb.issuance import IssuanceProfile
+
+CANONICAL = IssuanceProfile(1, "canonical")
+
 
 def _write_json(path: Path, payload: dict) -> None:
     path.write_text(json.dumps(payload, indent=2, sort_keys=True), encoding="utf-8")
@@ -29,6 +33,12 @@ def test_core_bundle_only_seeds_operational_templates():
 
     assert codes == {
         "actor/user/system/1.0",
+        "evidence/repair/scope_assignment/1.0",
+        "governance/correction_receipt/generic/1.0",
+        "query/saved/generic/1.0",
+        "reference/annotation/generic/1.0",
+        "reference/external_identifier/tapdb_object/3.0",
+        "view/dag/generic/1.0",
         "evidence/repair/record/1.0",
         "governance/position/scheme/1.0",
         "governance/relationship/constraint/1.0",
@@ -133,6 +143,7 @@ def test_prepare_seed_templates_materializes_default_validator_ref(tmp_path: Pat
                 "instance_prefix": "PAT",
             }
         ],
+        issuance_profile=CANONICAL,
         core_config_dir=tmp_path / "core",
     )
 
@@ -156,6 +167,7 @@ def test_prepare_seed_templates_rejects_gx_placeholder():
                     "instance_prefix": "GX",
                 }
             ],
+            issuance_profile=CANONICAL,
             core_config_dir=Path("/tmp/core"),
         )
 
@@ -202,6 +214,7 @@ def test_validate_seed_ownership_requires_registered_domain_and_claim(tmp_path):
             templates,
             domain_code="T",
             owner_repo_name="daylily-tapdb",
+            issuance_profile=CANONICAL,
             core_config_dir=tmp_path / "core",
             domain_registry_path=domain_registry,
             prefix_registry_path=prefix_registry,
@@ -231,6 +244,7 @@ def test_validate_seed_ownership_requires_registered_domain_and_claim(tmp_path):
             templates,
             domain_code="T",
             owner_repo_name="daylily-tapdb",
+            issuance_profile=CANONICAL,
             core_config_dir=tmp_path / "core",
             domain_registry_path=domain_registry,
             prefix_registry_path=prefix_registry,
@@ -242,6 +256,7 @@ def test_validate_seed_ownership_requires_registered_domain_and_claim(tmp_path):
             "version": "0.4.0",
             "ownership": {
                 "T": {
+                    "TPX": {"issuer_app_code": "daylily-tapdb"},
                     "SYS": {"issuer_app_code": "other-repo"},
                 }
             },
@@ -253,6 +268,7 @@ def test_validate_seed_ownership_requires_registered_domain_and_claim(tmp_path):
             templates,
             domain_code="T",
             owner_repo_name="daylily-tapdb",
+            issuance_profile=CANONICAL,
             core_config_dir=tmp_path / "core",
             domain_registry_path=domain_registry,
             prefix_registry_path=prefix_registry,
@@ -274,6 +290,7 @@ def test_validate_seed_ownership_accepts_packaged_combined_registry():
         templates,
         domain_code="Z",
         owner_repo_name="daylily-tapdb",
+        issuance_profile=CANONICAL,
         core_config_dir=(
             Path(__file__).resolve().parents[1] / "daylily_tapdb" / "core_config"
         ),

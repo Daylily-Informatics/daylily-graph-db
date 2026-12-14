@@ -28,6 +28,7 @@ from daylily_tapdb.cli.db_config import get_config_path, get_db_config
 from daylily_tapdb.cli.identity import identity_app
 from daylily_tapdb.cli.issuance import issuance_app
 from daylily_tapdb.cli.migration_run import archive_app, migration_run_app
+from daylily_tapdb.cli.output import dry_run_requested, emit_document, json_requested
 from daylily_tapdb.cli.runtime_principal import runtime_principal_app
 from daylily_tapdb.cli.sequences import sequences_app
 from daylily_tapdb.governance import GovernanceContext
@@ -43,7 +44,7 @@ from daylily_tapdb.migration_identity import (
 from daylily_tapdb.runtime_principal import (
     operator_connection,
     operator_session,
-    runtime_schema_grants_sql,
+    runtime_schema_permission_phases,
 )
 from daylily_tapdb.schema_inventory import (
     diff_schema_inventory,
@@ -86,7 +87,7 @@ from daylily_tapdb.timezone_utils import utc_now
 
 console = Console()
 
-_MERIDIAN_PREFIX_RE = re.compile(r"^[0-9A-HJ-KMNP-TV-Z]{1,4}$")
+_MERIDIAN_PREFIX_RE = re.compile(r"^[0-9A-HJ-NP-TV-Z]{1,4}$")
 _RESERVED_PREFIXES = {"GX", "TGX", "WX", "WSX", "XX", "AY"}
 _TAPDB_CORE_OWNER = "daylily-tapdb"
 
@@ -104,7 +105,7 @@ def _normalize_instance_prefix(prefix: str) -> str:
         raise ValueError("instance_prefix cannot be empty")
     if not _MERIDIAN_PREFIX_RE.fullmatch(normalized):
         raise ValueError(
-            f"instance_prefix must match ^[0-9A-HJ-KMNP-TV-Z]{{1,4}}$, got: {prefix!r}"
+            f"instance_prefix must match ^[0-9A-HJ-NP-TV-Z]{{1,4}}$, got: {prefix!r}"
         )
     return normalized
 
@@ -118,7 +119,7 @@ def _normalize_meridian_prefix(prefix: str, field_name: str) -> str:
         raise ValueError(f"{field_name} cannot be empty")
     if not _MERIDIAN_PREFIX_RE.match(normalized):
         raise ValueError(
-            f"{field_name} must match ^[0-9A-HJ-KMNP-TV-Z]{{1,4}}$, got: {prefix!r}"
+            f"{field_name} must match ^[0-9A-HJ-NP-TV-Z]{{1,4}}$, got: {prefix!r}"
         )
     if normalized in _RESERVED_PREFIXES:
         raise ValueError(
@@ -138,34 +139,21 @@ def _required_identity_prefixes(env: "Environment") -> dict[str, str]:
     return profile_from_config(_get_db_config(env)).identity_prefixes()
 
 
-def _sync_identity_prefix_config(env: "Environment") -> None:
-    """Persist required identity prefix config and ensure backing sequences."""
+def _sync_identity_prefix_config(
+    cfg: Mapping[str, Any], *, schema_ddl: str = ""
+) -> None:
+    """Commit schema, fresh baseline, issuer and grants in one operator transaction."""
     from daylily_tapdb.issuance import issuance_profile_binding_sql, profile_from_config
     from daylily_tapdb.runtime_principal import grant_proven_runtime_sequences
 
-    cfg = _get_db_config(env)
     profile = profile_from_config(cfg)
-    prefixes = _required_identity_prefixes(env)
-    owner = str(cfg["owner_repo_name"])
-    claims = [
-        (prefix, profile.identity_prefix_owner(entity, owner))
-        for entity, prefix in prefixes.items()
-    ]
-    if profile.role_prefixes is not None:
-        claims.extend(
-            (prefix, owner) for prefix in sorted(profile.role_prefixes.prefixes())
-        )
-    elif profile.external_reference_prefix:
-        claims.append((profile.external_reference_prefix, owner))
-    for prefix, claim_owner in claims:
-        governance = GovernanceContext.load(
-            domain_code=str(cfg["domain_code"]),
-            owner_repo_name=claim_owner,
-            domain_registry_path=str(cfg["domain_registry_path"]),
-            prefix_ownership_registry_path=str(cfg["prefix_ownership_registry_path"]),
-            governance_authorization=cfg.get("governance_authorization"),
-        )
-        governance.require_prefix(prefix)
+    prefixes = profile.identity_prefixes()
+    governance = GovernanceContext.for_config(cfg, profile)
+    if profile.version == 1:
+        governance.require_profile(profile)
+    issuance_sql = issuance_profile_binding_sql(cfg, governance=governance)
+    schema_name = str(cfg["schema_name"])
+    runtime_user = str(cfg["user"])
     domain_code = str(cfg["domain_code"])
     owner_repo_name = str(cfg["owner_repo_name"]).strip()
     if not owner_repo_name:
@@ -207,12 +195,20 @@ def _sync_identity_prefix_config(env: "Environment") -> None:
     {sequences_sql}
 
     """
+    defaults, grants = runtime_schema_permission_phases(
+        schema_name, runtime_user, operator_user=str(cfg["operator_user"])
+    )
     try:
         with operator_connection(cfg, isolation_level="REPEATABLE READ") as connection:
-            connection.execute(
-                text(_set_operator_context_sql(str(cfg["schema_name"]), cfg))
-            )
-            connection.execute(text(issuance_profile_binding_sql(cfg)))
+            connection.execute(text(_set_operator_context_sql(schema_name, cfg)))
+            # Defaults are applied when each object is created. A later REVOKE
+            # of the defaults cannot remove access already inherited by objects.
+            connection.execute(text(defaults))
+            if schema_ddl:
+                connection.exec_driver_sql(
+                    schema_ddl, execution_options={"no_parameters": True}
+                )
+            connection.execute(text(issuance_sql))
             connection.execute(text(sql))
             if profile.role_prefixes is not None:
                 from daylily_tapdb.sequences import ensure_instance_prefix_sequence
@@ -227,6 +223,17 @@ def _sync_identity_prefix_config(env: "Environment") -> None:
                 ensure_instance_prefix_sequence(
                     connection, profile.external_reference_prefix
                 )
+            # A failed replay must not install a new login or leave table
+            # access behind for a conflicting or incomplete native issuer.
+            connection.execute(
+                text(
+                    _runtime_scope_binding_sql(schema_name, cfg)
+                    + ";\n"
+                    + f"GRANT CONNECT ON DATABASE {_quoted_sql_ident(str(cfg['database']))} "
+                    + f"TO {_quoted_sql_ident(runtime_user)};\n"
+                    + grants
+                )
+            )
             grant_proven_runtime_sequences(connection, cfg)
     except DBAPIError as exc:
         primary = getattr(getattr(exc.orig, "diag", None), "message_primary", None)
@@ -236,12 +243,15 @@ def _sync_identity_prefix_config(env: "Environment") -> None:
         profile_conflict = (
             "Existing native issuance profile conflicts with explicit configuration"
         )
-        message = (
-            primary
-            if primary in {conflict, profile_conflict}
-            else "Database transaction failed"
-        )
-        raise RuntimeError(f"Failed to sync identity prefix config: {message}") from exc
+        public_errors = {
+            conflict,
+            profile_conflict,
+            "Global or PUBLIC default privileges conflict with constrained runtime binding",
+            "TapDB 11 requires reviewed integrity-adopt; schema apply cannot adopt existing history",
+        }
+        message = primary if primary in public_errors else "Database transaction failed"
+        action = "provision schema" if schema_ddl else "sync identity prefix config"
+        raise RuntimeError(f"Failed to {action}: {message}") from exc
 
 
 def _ensure_instance_prefix_sequence(env: "Environment", prefix: str) -> None:
@@ -259,44 +269,15 @@ def _ensure_instance_prefix_sequence(env: "Environment", prefix: str) -> None:
         grant_proven_runtime_sequences(connection, cfg)
 
 
-def _write_migration_baseline(env: "Environment") -> None:
-    """Write a migration baseline so fresh installs never re-apply prior migrations."""
-    try:
-        schema_root = _find_schema_root(required_subpath=Path("migrations"))
-    except FileNotFoundError:
-        return
-    migrations_dir = schema_root / "migrations"
-
-    migration_files = sorted(migrations_dir.glob("*.sql"))
-    if not migration_files:
-        return
-
-    # Ensure tracking table exists (also created by base schema on fresh installs)
-    ok, out = _run_psql(
-        env,
-        sql="""
-        CREATE TABLE IF NOT EXISTS _tapdb_migrations (
-            filename TEXT PRIMARY KEY,
-            applied_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP
-        );
-        """,
-        connection_role="operator",
-    )
-    if not ok:
-        raise RuntimeError(out)
-
-    for mf in migration_files:
-        filename = mf.name.replace("'", "''")
-        ok, out = _run_psql(
-            env,
-            sql=(
-                "INSERT INTO _tapdb_migrations (filename) "
-                f"VALUES ('{filename}') ON CONFLICT (filename) DO NOTHING"
-            ),
-            connection_role="operator",
+def _migration_baseline_sql(schema_root: Path) -> str:
+    """Record only the migrations packaged with the schema being created."""
+    migrations = sorted((schema_root / "migrations").glob("*.sql"))
+    if not migrations:
+        raise FileNotFoundError(
+            f"No packaged SQL migrations in {schema_root / 'migrations'}"
         )
-        if not ok:
-            raise RuntimeError(out)
+    values = ", ".join(f"({_quoted_sql_literal(path.name)})" for path in migrations)
+    return f"INSERT INTO _tapdb_migrations (filename) VALUES {values};"
 
 
 def _find_config_dir() -> Path:
@@ -1305,29 +1286,21 @@ def db_schema_apply(
     schema_name = _get_schema_name(env)
     runtime_user = str(cfg["user"])
     operator_user = str(_auth_for_connection_role(cfg, "operator")["user"])
-    operator_context = "\n".join(
-        [
-            f"SET LOCAL search_path TO {_quoted_sql_ident(schema_name)};",
-            "SELECT set_config('session.current_config_identity', "
-            f"{_quoted_sql_literal(str(cfg['config_path']))}, true);",
-            "SELECT set_config('session.current_schema_name', "
-            f"{_quoted_sql_literal(schema_name)}, true);",
-            "SELECT set_config('session.current_domain_code', "
-            f"{_quoted_sql_literal(str(cfg['domain_code']))}, true);",
-            "SELECT set_config('session.current_owner_repo_name', "
-            f"{_quoted_sql_literal(str(cfg['owner_repo_name']))}, true);",
-            "SELECT set_config('session.current_tenant_id', '', true);",
-            "SELECT set_config('session.current_username', "
-            "'migration:schema-apply', true);",
-            "SELECT set_config('session.allow_global_rows', 'true', true);",
-        ]
-    )
     from daylily_tapdb.audit_storage import audit_writer_install_sql
 
+    try:
+        baseline = (
+            "" if schema_preexisted else _migration_baseline_sql(schema_file.parent)
+        )
+    except FileNotFoundError as exc:
+        ccyo_out.error(str(exc))
+        raise SystemExit(1) from exc
     schema_bundle = (
-        "BEGIN;\n"
-        + operator_context
-        + "\nDO $v11_adoption_guard$ BEGIN IF to_regclass('generic_instance') IS NOT NULL AND to_regclass('tapdb_history_epoch') IS NULL THEN RAISE EXCEPTION 'TapDB 11 requires reviewed integrity-adopt; schema apply cannot adopt existing history'; END IF; END $v11_adoption_guard$;\n"
+        "SELECT set_config('session.current_username', 'migration:schema-apply', true);\n"
+        "DO $v11_adoption_guard$ BEGIN IF to_regclass('generic_instance') IS NOT NULL "
+        "AND to_regclass('tapdb_history_epoch') IS NULL THEN RAISE EXCEPTION "
+        "'TapDB 11 requires reviewed integrity-adopt; schema apply cannot adopt existing history'; "
+        "END IF; END $v11_adoption_guard$;\n"
         + schema_file.read_text(encoding="utf-8")
         + "\n"
         + rls_file.read_text(encoding="utf-8")
@@ -1338,41 +1311,21 @@ def db_schema_apply(
         + "\n"
         + audit_writer_install_sql(str(cfg["database"]), schema_name, operator_user)
         + "\n"
-        + _runtime_scope_binding_sql(schema_name, cfg)
-        + ";\n"
-        + f"GRANT CONNECT ON DATABASE {_quoted_sql_ident(str(cfg['database']))} "
-        + f"TO {_quoted_sql_ident(runtime_user)};\n"
-        + runtime_schema_grants_sql(
-            schema_name, runtime_user, operator_user=operator_user
-        )
-        + ";\n"
         + _runtime_schema_create_guard_sql(schema_name, runtime_user)
         + ";\n"
-        + "\nCOMMIT;\n"
+        + baseline
     )
-    success, psql_out = _apply_operator_bundle(env, schema_bundle)
-    if not success:
-        ccyo_out.error(f"Schema apply failed:\n{psql_out}")
-        _log_operation(env.value, "SCHEMA_APPLY_FAILED", psql_out[:200])
-        raise SystemExit(1)
+    try:
+        _sync_identity_prefix_config(cfg, schema_ddl=schema_bundle)
+    except (ValueError, RuntimeError) as exc:
+        _log_operation(
+            env.value, "SCHEMA_APPLY_FAILED", "Schema or runtime binding failed"
+        )
+        ccyo_out.error(f"Schema apply failed: {exc}")
+        raise SystemExit(1) from exc
 
     _log_operation(env.value, "SCHEMA_APPLY", f"Schema applied from {schema_file}")
-    ccyo_out.success("Schema applied successfully")
-    ccyo_out.warning("► Syncing required identity prefixes...")
-    try:
-        _sync_identity_prefix_config(env)
-        ccyo_out.success("Identity prefixes synced")
-    except (ValueError, RuntimeError) as e:
-        ccyo_out.error(f"{e}")
-        raise SystemExit(1)
-
-    if not schema_preexisted:
-        try:
-            _write_migration_baseline(env)
-        except Exception as e:
-            ccyo_out.error(f"Failed to write migration baseline: {e}")
-            raise SystemExit(1)
-
+    ccyo_out.success("Schema, identity prefixes and runtime grants applied")
     ccyo_out.heading("Tables available:")
     for table in [
         "generic_template",
@@ -1455,15 +1408,14 @@ def db_schema_drift_check(
     ),
 ):
     """Detect TAPDB schema drift against canonical TAPDB schema assets."""
-    from cli_core_yo.runtime import get_context
 
-    json_output = bool(json_output or get_context().json_mode)
+    json_output = bool(json_output or json_requested())
     env = Environment.target
     cfg = _get_db_config(env)
 
     def emit_failure(message: str) -> None:
         if json_output:
-            ccyo_out.emit_json(
+            emit_document(
                 {
                     "status": "error",
                     "target": "explicit",
@@ -1487,7 +1439,7 @@ def db_schema_drift_check(
         raise SystemExit(2) from exc
 
     if json_output:
-        ccyo_out.emit_json(payload)
+        emit_document(payload)
         raise SystemExit(1 if has_drift else 0)
 
     schema_name = payload.get("schema_name") or "(not found)"
@@ -1653,6 +1605,12 @@ def db_nuke(
     DROP FUNCTION IF EXISTS set_generic_instance_euid();
     DROP FUNCTION IF EXISTS set_generic_instance_lineage_euid();
     DROP FUNCTION IF EXISTS set_audit_log_euid();
+    DROP FUNCTION IF EXISTS tapdb_immutable_issuance();
+    DROP FUNCTION IF EXISTS tapdb_policy_identity_prefix(TEXT, JSONB);
+    DROP FUNCTION IF EXISTS tapdb_profile_prefix(TEXT, JSONB);
+    DROP FUNCTION IF EXISTS tapdb_issuance_policy();
+    DROP FUNCTION IF EXISTS meridian_generate_base23(TEXT, TEXT, BIGINT);
+    DROP FUNCTION IF EXISTS meridian_decode_base23(TEXT);
     DROP FUNCTION IF EXISTS tapdb_get_identity_prefix(TEXT);
     DROP FUNCTION IF EXISTS tapdb_role_instance_prefix(TEXT, TEXT, TEXT, JSONB, JSONB);
     DROP FUNCTION IF EXISTS tapdb_validate_meridian_prefix(TEXT);
@@ -1792,9 +1750,8 @@ def db_migrate(
     if dry_run and apply:
         ccyo_out.error("Choose exactly one of --dry-run or --apply")
         raise SystemExit(2)
-    from cli_core_yo.runtime import get_context
 
-    effective_apply = bool(apply) and not bool(get_context().dry_run)
+    effective_apply = bool(apply) and not dry_run_requested()
     if receipt is None or not receipt.is_absolute():
         ccyo_out.error("--receipt must be an absolute, new JSON file path")
         raise SystemExit(2)
@@ -2256,10 +2213,12 @@ def _find_duplicate_template_keys(
 
 
 def _validate_template_configs(
-    config_dirs: Path | list[Path], *, strict: bool
+    config_dirs: Path | list[Path], *, strict: bool, issuance_profile=None
 ) -> tuple[list[dict], list[_ConfigIssue]]:
     """Load and validate template config JSON files."""
-    return _loader_validate_template_configs(config_dirs, strict=strict)
+    return _loader_validate_template_configs(
+        config_dirs, strict=strict, issuance_profile=issuance_profile
+    )
 
 
 @config_app.command("validate")
@@ -2537,7 +2496,11 @@ def db_seed(
         raise SystemExit(1)
 
     ccyo_out.warning("► Loading template configurations...")
-    templates, issues = _validate_template_configs(seed_config_dirs, strict=True)
+    from daylily_tapdb.issuance import profile_from_config
+
+    templates, issues = _validate_template_configs(
+        seed_config_dirs, strict=True, issuance_profile=profile_from_config(cfg)
+    )
     errors = [issue for issue in issues if issue.level == "error"]
     warnings = [issue for issue in issues if issue.level == "warning"]
     if warnings:
@@ -2628,14 +2591,10 @@ def db_seed(
                     issuance_profile=conn.issuance_profile,
                     overwrite=overwrite,
                     core_config_dir=_loader_find_tapdb_core_config_dir(),
-                    domain_code=str(_get_db_config(env)["domain_code"]),
-                    owner_repo_name=str(_get_db_config(env)["owner_repo_name"]),
-                    domain_registry_path=str(
-                        _get_db_config(env)["domain_registry_path"]
-                    ),
-                    prefix_registry_path=str(
-                        _get_db_config(env)["prefix_ownership_registry_path"]
-                    ),
+                    domain_code=str(cfg["domain_code"]),
+                    owner_repo_name=str(cfg["owner_repo_name"]),
+                    domain_registry_path=str(cfg["domain_registry_path"]),
+                    prefix_registry_path=str(cfg["prefix_ownership_registry_path"]),
                     governance_authorization=cfg.get("governance_authorization"),
                 )
                 grant_proven_runtime_sequences(session, cfg)

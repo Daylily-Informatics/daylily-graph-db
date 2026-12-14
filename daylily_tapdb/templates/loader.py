@@ -13,7 +13,11 @@ from sqlalchemy import select, text
 from sqlalchemy.orm import Session
 
 from daylily_tapdb.euid import EUIDConfig, normalize_domain_code
-from daylily_tapdb.governance import GovernanceAuthorization, assert_registered_domain
+from daylily_tapdb.governance import (
+    GovernanceAuthorization,
+    GovernanceContext,
+    assert_registered_domain,
+)
 from daylily_tapdb.issuance import IssuanceProfile
 from daylily_tapdb.models.template import generic_template
 from daylily_tapdb.sequences import (
@@ -154,12 +158,7 @@ def _assert_prefix_claimed(
             f"Prefix {prefix!r} is not registered for domain {domain_code!r} in {source}"
         )
 
-    registered_owner = str(
-        claim.get("issuer_app_code")
-        or claim.get("owner_repo_name")
-        or claim.get("repo_name")
-        or ""
-    ).strip()
+    registered_owner = str(claim.get("issuer_app_code") or "")
     if not registered_owner:
         raise ValueError(
             f"Prefix {prefix!r} registered for domain {domain_code!r} in {source} "
@@ -446,7 +445,10 @@ def find_duplicate_template_keys(
 
 
 def validate_template_configs(
-    config_dirs: Path | list[Path], *, strict: bool
+    config_dirs: Path | list[Path],
+    *,
+    strict: bool,
+    issuance_profile: IssuanceProfile | None = None,
 ) -> tuple[list[dict[str, Any]], list[ConfigIssue]]:
     """Load and validate template config JSON files."""
     issues: list[ConfigIssue] = []
@@ -734,6 +736,7 @@ def validate_template_configs(
                     )
                 if (
                     not is_core_template
+                    and (issuance_profile is None or issuance_profile.version == 1)
                     and normalized_instance_prefix in _CORE_TEMPLATE_PREFIXES
                 ):
                     issues.append(
@@ -804,6 +807,7 @@ def _upsert_template(
     domain_code: str,
     owner_repo_name: str,
     overwrite: bool,
+    bundled_projection: tuple[IssuanceProfile, str] | None = None,
 ) -> tuple[str, generic_template]:
     owner = str(owner_repo_name or "").strip()
     if not owner:
@@ -872,6 +876,12 @@ def _upsert_template(
         "json_addl_schema": template.get("json_addl_schema"),
         "is_singleton": bool(template.get("is_singleton", False)),
     }
+    if bundled_projection is not None:
+        profile, declared_prefix = bundled_projection
+        if profile.accepts_stored_core_prefix(existing, declared_prefix):
+            # Changing allocator policy cannot rename a historical template.
+            # Compare all remaining fields to the authenticated core definition.
+            target_values["instance_prefix"] = existing.instance_prefix
     changed_fields = [
         key
         for key, value in target_values.items()
@@ -894,6 +904,14 @@ def _prepare_seed_templates(
     issuance_profile: IssuanceProfile,
 ) -> list[dict[str, Any]]:
     prepared: list[dict[str, Any]] = []
+    reserved_coordinates = (
+        {
+            _template_key(core)
+            for core in load_template_configs(find_tapdb_core_config_dir())
+        }
+        if issuance_profile.version == 2
+        else set()
+    )
 
     for template in templates:
         source_file = str(template.get("_source_file") or "") or None
@@ -926,6 +944,7 @@ def _prepare_seed_templates(
 
         if (
             not is_core_template
+            and issuance_profile.version == 1
             and normalized_instance_prefix in _CORE_TEMPLATE_PREFIXES
         ):
             raise ValueError(
@@ -933,12 +952,21 @@ def _prepare_seed_templates(
                 f"TapDB operational prefix {normalized_instance_prefix!r}."
             )
 
+        if (
+            issuance_profile.version == 2
+            and not is_core_template
+            and _template_key(item) in reserved_coordinates
+        ):
+            raise ValueError("Core coordinates require the exact bundled definition")
         if not is_core_template and not issuance_profile.accepts_template_prefix(
-            normalized_instance_prefix
+            item["instance_prefix"]
+            if issuance_profile.version == 2
+            else normalized_instance_prefix,
+            coordinate=_template_key(item)[:3],
         ):
             raise ValueError(
                 f"Client template {_template_code(item)!r} must explicitly declare "
-                f"the configured issuance prefix {issuance_profile.prefix!r}."
+                "a prefix assigned to its configured role."
             )
 
         prepared.append(item)
@@ -958,7 +986,31 @@ def _validate_seed_ownership(
     governance_authorization: GovernanceAuthorization
     | Mapping[str, object]
     | None = None,
+    governance: GovernanceContext | None = None,
 ) -> None:
+    if issuance_profile.version == 2:
+        if governance is None:
+            governance = GovernanceContext.load(
+                domain_code=domain_code,
+                owner_repo_name=owner_repo_name,
+                domain_registry_path=domain_registry_path,
+                prefix_ownership_registry_path=prefix_registry_path,
+                governance_authorization=governance_authorization,
+                issuance_profile=issuance_profile,
+            )
+        if (
+            governance.domain_code != domain_code
+            or governance.owner_repo_name != owner_repo_name
+        ):
+            raise ValueError(
+                "Template governance context differs from the requested owner"
+            )
+        governance.require_profile(issuance_profile)
+        for template in templates:
+            if not _is_exact_bundled_core_template(template, core_config_dir):
+                governance.require_prefix(template["instance_prefix"])
+        return
+
     domain_registry = _load_domain_registry(domain_registry_path)
     prefix_registry = _load_prefix_ownership_registry(prefix_registry_path)
 
@@ -1015,6 +1067,7 @@ def seed_templates(
     | Mapping[str, object]
     | None = None,
     create_governance_objects: bool = True,
+    governance: GovernanceContext | None = None,
 ) -> SeedSummary:
     """Seed validated template definitions into a TapDB session."""
     if not isinstance(issuance_profile, IssuanceProfile):
@@ -1042,15 +1095,16 @@ def seed_templates(
         prefix_registry_path=prefix_registry,
         issuance_profile=issuance_profile,
         governance_authorization=governance_authorization,
+        governance=governance,
     )
     # Authenticate bundled source and prefix ownership before projection. A
     # shared prefix never grants an application definition native core status.
-    prepared_templates = [
-        issuance_profile.project_core_template(template)
-        if _is_exact_bundled_core_template(template, core_config_dir)
-        else template
-        for template in prepared_templates
-    ]
+    projections = {}
+    for index, template in enumerate(prepared_templates):
+        if _is_exact_bundled_core_template(template, core_config_dir):
+            if issuance_profile.version == 2:
+                projections[index] = (issuance_profile, template["instance_prefix"])
+            prepared_templates[index] = issuance_profile.project_core_template(template)
     prefixes = sorted(
         {issuance_profile.identity_prefix("generic_template")}
         | {
@@ -1061,7 +1115,6 @@ def seed_templates(
     )
 
     inserted = 0
-    updated = 0
     skipped = 0
 
     with allow_template_mutations():
@@ -1073,24 +1126,27 @@ def seed_templates(
         for prefix in prefixes:
             ensure_instance_prefix_sequence(session, prefix)
 
-        for template in prepared_templates:
+        for index, template in enumerate(prepared_templates):
             outcome, _ = _upsert_template(
                 session,
                 template,
                 domain_code=resolved_domain,
                 owner_repo_name=resolved_owner,
                 overwrite=overwrite,
+                bundled_projection=projections.get(index),
             )
             if outcome == "inserted":
                 inserted += 1
-            elif outcome == "updated":
-                updated += 1
             else:
                 skipped += 1
 
     if (
         create_governance_objects
-        and (resolved_owner == "daylily-tapdb" or issuance_profile.mode != "canonical")
+        and (
+            resolved_owner == "daylily-tapdb"
+            or issuance_profile.mode != "canonical"
+            or issuance_profile.version == 2
+        )
         and any(
             str(template.get("category") or "") == "governance"
             for template in prepared_templates
@@ -1106,7 +1162,7 @@ def seed_templates(
     return SeedSummary(
         templates_loaded=len(prepared_templates),
         inserted=inserted,
-        updated=updated,
+        updated=0,
         skipped=skipped,
         prefixes_ensured=len(prefixes),
     )

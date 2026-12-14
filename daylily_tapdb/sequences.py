@@ -52,7 +52,11 @@ from daylily_tapdb.sequence_fence import (
     validate_writer_quarantine as validate_writer_quarantine,
 )
 
-_INSTANCE_PREFIX_RE = re.compile(r"[0-9A-HJ-KMNP-TV-Z]{1,4}")
+# The same native sequence may span historical formats. Accept a complete
+# Crockford token or a complete Base23 token, never a hybrid such as L + digit.
+_INSTANCE_PREFIX_RE = re.compile(
+    r"(?:[0-9A-HJ-KMNP-TV-Z]{1,4}|[ABCDEFGHJKLMNPQRSTVWXYZ]{1,4})"
+)
 
 INVENTORY_VERSION = "tapdb-sequence-inventory/v1"
 PLAN_VERSION = "tapdb-sequence-advance/v1"
@@ -117,7 +121,8 @@ def sequence_next_value(state: Mapping[str, Any]) -> int:
     return result
 
 
-def _prefix(value: Any) -> str:
+def validate_allocator_prefix(value: Any) -> str:
+    """An exact stored token under one of TapDB's supported wire contracts."""
     if not isinstance(value, str) or not _INSTANCE_PREFIX_RE.fullmatch(value):
         raise SequenceProtectionError("Stored/configured allocator prefix is malformed")
     return value
@@ -130,7 +135,7 @@ def _catalog_prefix_binding(annotation: Any, *, sequence_name: str) -> str | Non
     marker = "tapdb-prefix-binding/v1:"
     if not isinstance(annotation, str) or not annotation.startswith(marker):
         raise SequenceProtectionError("Malformed catalog allocator prefix binding")
-    prefix = _prefix(annotation[len(marker) :])
+    prefix = validate_allocator_prefix(annotation[len(marker) :])
     if sequence_name != f"{prefix.lower()}_instance_seq":
         raise SequenceProtectionError(
             "Catalog allocator binding conflicts with generator"
@@ -208,7 +213,7 @@ def _capture_sequence_inventory(
                 ),
                 parameters,
             ):
-                prefix = _prefix(row[0])
+                prefix = validate_allocator_prefix(row[0])
                 value = _integer(row[1], "assigned_floor")
                 bindings.setdefault(prefix, []).append(
                     {"source": "stored_rows", "table": name, **scope}
@@ -225,7 +230,7 @@ def _capture_sequence_inventory(
                 ),
                 parameters,
             ):
-                bindings.setdefault(_prefix(value), []).append(
+                bindings.setdefault(validate_allocator_prefix(value), []).append(
                     {"source": "template_binding", "table": name, **scope}
                 )
         if name == "tapdb_identity_prefix_config" and "prefix" in columns:
@@ -235,7 +240,7 @@ def _capture_sequence_inventory(
                 ),
                 parameters,
             ):
-                bindings.setdefault(_prefix(value), []).append(
+                bindings.setdefault(validate_allocator_prefix(value), []).append(
                     {"source": "identity_binding", "table": name, **scope}
                 )
 
@@ -249,7 +254,7 @@ def _capture_sequence_inventory(
                 parameters,
             )
             for (value,) in values:
-                bindings.setdefault(_prefix(value), []).append(
+                bindings.setdefault(validate_allocator_prefix(value), []).append(
                     {"source": "external_reference_binding", "table": name, **scope}
                 )
         if name == "tapdb_issuance_profile" and "role_prefixes" in columns:
@@ -333,7 +338,7 @@ def _capture_sequence_inventory(
                 raise SequenceProtectionError(
                     "Explicit prefix mappings require kind, prefix, and evidence"
                 )
-            prefix = _prefix(declaration["prefix"])
+            prefix = validate_allocator_prefix(declaration["prefix"])
             if name != f"{prefix.lower()}_instance_seq":
                 raise SequenceProtectionError(
                     "Declared generator does not match the configured prefix protocol"

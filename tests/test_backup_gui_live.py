@@ -13,7 +13,6 @@ enough to prove the contexts and templates agree.
 
 from __future__ import annotations
 
-import json
 import re
 import shutil
 from pathlib import Path
@@ -48,7 +47,6 @@ def _stage_rehearsal(client, created):
     assert review["ok"], review
     form = {
         **evidence,
-        "recovery_source": json.dumps(evidence["recovery_source"]),
         "plan_fingerprint": review["plan_fingerprint"],
     }
     return review, form
@@ -123,6 +121,8 @@ def live(pg_instance, _schema_applied, tmp_path, monkeypatch):
             "username": "admin@example.com",
             "email": "admin@example.com",
             "role": "admin",
+            "actor_issuer": "pytest-host",
+            "actor_subject": "admin",
         },
     )
     client = TestClient(
@@ -198,16 +198,15 @@ def test_backups_page_renders_against_real_inventory(live):
 def test_restore_review_renders_against_real_plan(live):
     """The real plan context satisfies every field restore_review.html reads."""
     client, created, cfg, _settings = live
-    _review, form = _stage_rehearsal(client, created)
-    response = client.post(
-        f"/admin/backups/{created.backup_id}/restore/stage", data=form
+    review, form = _stage_rehearsal(client, created)
+    page = client.get(f"/admin/backups/{created.backup_id}/restore")
+    assert page.status_code == 200, page.text
+    assert f"/api/admin/backups/{created.backup_id}/restore/stage" in page.text
+    assert f"/api/admin/backups/{created.backup_id}/restore/apply" in page.text
+    assert (
+        review["plan_fingerprint"]
+        and form["plan_fingerprint"] == review["plan_fingerprint"]
     )
-    assert response.status_code == 200, response.text
-    assert created.backup_id in response.text
-    # The fingerprint the form will post back has to be on the page; without it
-    # the apply step can only ever fail as stale.
-    assert 'name="plan_fingerprint"' in response.text
-    assert 'value=""' not in response.text.split('name="plan_fingerprint"')[1][:40]
 
 
 def test_in_place_review_renders_the_destructive_warning(live):
@@ -224,63 +223,22 @@ def test_in_place_review_renders_the_destructive_warning(live):
     )
     assert response.status_code == 200, response.text
     assert "replaces live data" in response.text
-    assert "Live data is not touched" not in response.text
+    assert 'value="in-place" selected' in response.text
 
 
-def test_apply_with_real_fingerprint_and_label_restores(live):
-    """The full GUI path: review, then post that review back, and it applies."""
-    client, created, cfg, settings = live
-
-    payload, form = _stage_rehearsal(client, created)
-
-    response = client.post(
-        f"/admin/backups/{created.backup_id}/restore",
-        data={
-            **form,
-            "plan_fingerprint": payload["plan_fingerprint"],
-            "confirm_target": payload["required_confirm_target"],
-            "mode": payload["mode"],
-        },
-        follow_redirects=False,
-    )
-    assert response.status_code == 303, response.text[:2000]
-    # Lands on the operation's evidence page rather than a bare notice, so the
-    # post-restore checks are shown instead of discarded.
-    assert "/admin/backups/receipts/" in response.headers["location"]
-
-    # A restore that ran leaves a receipt; a restore that silently no-opped
-    # would not.
-    status = client.get("/api/admin/backups/status").json()
-    operations = [r["operation"] for r in status["recent_receipts"]]
-    assert "backup_restore" in operations, operations
-
-
-def test_isolated_review_does_not_ask_for_a_label_it_will_not_check(live):
-    """The page must not assert a control the service does not enforce.
-
-    ``confirmation_required`` is false for an isolated restore, because
-    ``restore_backup`` only checks the typed label in-place. Rendering the
-    input anyway told the operator their typing authorised the restore when
-    the server would have accepted any value.
-    """
+def test_isolated_review_applies_without_in_place_confirmation(live):
     client, created, _cfg, _settings = live
-
-    review, form = _stage_rehearsal(client, created)
+    review, payload = _stage_rehearsal(client, created)
     assert review["mode"] == "isolated"
     assert review["confirmation_required"] is False
-
-    page = client.post(f"/admin/backups/{created.backup_id}/restore/stage", data=form)
-    assert 'name="confirm_target"' not in page.text
-    assert "no typed confirmation is" in page.text
-
-    # And the apply genuinely works without one -- the field is not merely
-    # hidden while remaining mandatory underneath.
-    applied = client.post(
-        f"/admin/backups/{created.backup_id}/restore",
-        data=form,
-        follow_redirects=False,
+    assert "confirm_target" not in payload
+    response = client.post(
+        f"/api/admin/backups/{created.backup_id}/restore/apply", json=payload
     )
-    assert applied.status_code == 303, applied.text[:2000]
+    assert response.status_code == 200, response.text
+    assert response.json()["receipt_id"]
+    status = client.get("/api/admin/backups/status").json()
+    assert "backup_restore" in [item["operation"] for item in status["recent_receipts"]]
 
 
 def test_in_place_review_accepts_a_complete_operator_archive(live):
@@ -298,23 +256,20 @@ def test_in_place_review_accepts_a_complete_operator_archive(live):
     page = client.get(
         f"/admin/backups/{created.backup_id}/restore", params={"mode": "in-place"}
     )
-    assert 'name="confirm_target"' not in page.text
+    assert 'id="apply-form" hidden' in page.text
     assert "Stage explicit recovery evidence" in page.text
 
     response = client.post(
-        f"/admin/backups/{created.backup_id}/restore",
-        data={
+        f"/api/admin/backups/{created.backup_id}/restore/apply",
+        json={
             "plan_fingerprint": review["plan_fingerprint"],
             "confirm_target": "not-the-label",
             "mode": "in_place",
         },
         follow_redirects=False,
     )
-    # The server, not only the browser, rejects an incorrect typed target.
-    assert response.status_code == 200, response.status_code
-    assert "Typed confirmation does not match" in response.text
-    assert 'id="apply-form"' not in response.text
-    assert "confirmation does not match" in response.text
+    assert response.status_code == 409, response.text
+    assert "confirmation" in response.text.lower()
 
 
 def test_in_place_is_reachable_without_hand_editing_the_url(live):
@@ -383,13 +338,13 @@ def test_applying_a_restore_shows_the_post_restore_checks(live):
 
     _review, form = _stage_rehearsal(client, created)
     applied = client.post(
-        f"/admin/backups/{created.backup_id}/restore",
-        data=form,
+        f"/api/admin/backups/{created.backup_id}/restore/apply",
+        json=form,
         follow_redirects=False,
     )
 
-    assert applied.status_code == 303
-    location = applied.headers["location"]
+    assert applied.status_code == 200, applied.text
+    location = "/admin/backups/receipts/" + applied.json()["receipt_id"]
     assert "/admin/backups/receipts/" in location, (
         f"restore did not land on an evidence page: {location}"
     )
@@ -409,9 +364,9 @@ def test_verifying_shows_the_integrity_checks(live):
     client, created, _cfg, _settings = live
 
     response = client.post(
-        f"/admin/backups/{created.backup_id}/verify", follow_redirects=False
+        f"/api/admin/backups/{created.backup_id}/verify", follow_redirects=False
     )
-    page = client.get(response.headers["location"])
+    page = client.get("/admin/backups/receipts/" + response.json()["receipt_id"])
 
     assert "manifest.checksum" in page.text
     assert "archive.deep_read" in page.text
@@ -427,11 +382,11 @@ def test_the_checks_are_durable_not_just_rendered_once(live):
 
     _review, form = _stage_rehearsal(client, created)
     applied = client.post(
-        f"/admin/backups/{created.backup_id}/restore",
-        data=form,
+        f"/api/admin/backups/{created.backup_id}/restore/apply",
+        json=form,
         follow_redirects=False,
     )
-    location = applied.headers["location"]
+    location = "/admin/backups/receipts/" + applied.json()["receipt_id"]
 
     first = client.get(location).text
     second = client.get(location).text
@@ -443,7 +398,9 @@ def test_the_checks_are_durable_not_just_rendered_once(live):
 def test_past_operations_are_reachable_from_the_backups_page(live):
     """Evidence for *every* operation, not only the one just performed."""
     client, created, _cfg, _settings = live
-    client.post(f"/admin/backups/{created.backup_id}/verify", follow_redirects=False)
+    client.post(
+        f"/api/admin/backups/{created.backup_id}/verify", follow_redirects=False
+    )
 
     page = client.get("/admin/backups")
 
@@ -467,7 +424,9 @@ def test_the_evidence_link_is_a_column_not_hidden_on_the_operation_name(live):
     it leads to.
     """
     client, created, _cfg, _settings = live
-    client.post(f"/admin/backups/{created.backup_id}/verify", follow_redirects=False)
+    client.post(
+        f"/api/admin/backups/{created.backup_id}/verify", follow_redirects=False
+    )
 
     page = client.get("/admin/backups").text
 
@@ -555,11 +514,11 @@ def test_the_gui_can_capture_a_drifted_schema(live):
         )
 
         refused = client.post(
-            "/admin/backups/create",
-            data={"backup_class": "full"},
+            "/api/admin/backups",
+            json={"backup_class": "full"},
             follow_redirects=False,
         )
-        assert "error=" in refused.headers["location"], refused.headers["location"]
+        assert refused.status_code == 422, refused.text
 
         from daylily_tapdb.backup import introspect
         from daylily_tapdb.backup.source_contract import capture_source_contract
@@ -576,23 +535,22 @@ def test_the_gui_can_capture_a_drifted_schema(live):
                 )
 
         still_refused = client.post(
-            "/admin/backups/create",
-            data={"backup_class": "full", "allow_drift": "1"},
+            "/api/admin/backups",
+            json={"backup_class": "full", "allow_drift": True},
             follow_redirects=False,
         )
-        assert "error=" in still_refused.headers["location"]
+        assert still_refused.status_code == 422, still_refused.text
         allowed = client.post(
-            "/admin/backups/create",
-            data={
+            "/api/admin/backups",
+            json={
                 "backup_class": "full",
-                "allow_drift": "1",
-                "source_contract": json.dumps(contract),
+                "allow_drift": True,
+                "source_contract": contract,
             },
             follow_redirects=False,
         )
-        assert "/admin/backups/receipts/" in allowed.headers["location"], (
-            allowed.headers["location"]
-        )
+        assert allowed.status_code == 201, allowed.text
+        assert allowed.json()["receipt_id"]
     finally:
         with service.open_session(
             cfg, app_username="pytest", connection_role="operator"

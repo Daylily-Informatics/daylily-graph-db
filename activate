@@ -79,35 +79,31 @@ raise SystemExit(0 if editable_path == repo_root else 1)
 PY
 }
 
-_tapdb_distribution_is_published() {
-    python - "$1" "$2" >/dev/null 2>&1 <<'PY'
-import subprocess
+_tapdb_pinned_dependencies_installed() {
+    python - "$1" <<'PYDEPS'
+import json
 import sys
+import tomllib
+from importlib.metadata import PackageNotFoundError, distribution
+from pathlib import Path
 
-dist_name = sys.argv[1]
-expected_version = sys.argv[2]
-proc = subprocess.run(
-    [sys.executable, "-m", "pip", "show", dist_name],
-    check=False,
-    capture_output=True,
-    text=True,
-)
-if proc.returncode != 0:
-    raise SystemExit(1)
-
-version = ""
-editable_location = ""
-for line in proc.stdout.splitlines():
-    if line.startswith("Version:"):
-        version = line.split(":", 1)[1].strip()
-    elif line.startswith("Editable project location:"):
-        editable_location = line.split(":", 1)[1].strip()
-
-if version != expected_version or editable_location:
-    raise SystemExit(1)
-
-raise SystemExit(0)
-PY
+with (Path(sys.argv[1]) / "pyproject.toml").open("rb") as config:
+    project = tomllib.load(config)["project"]
+# Read the published pins from the same extras that activation installs.
+for requirement in [*project["dependencies"], *project["optional-dependencies"]["gui"]]:
+    name, exact, version = requirement.partition("==")
+    if not exact:
+        continue
+    try:
+        package = distribution(name.partition("[")[0])
+    except PackageNotFoundError:
+        raise SystemExit(1)
+    origin = package.read_text("direct_url.json")
+    if package.version != version or (
+        origin and json.loads(origin).get("dir_info", {}).get("editable")
+    ):
+        raise SystemExit(1)
+PYDEPS
 }
 
 printf "${_tapdb_bold}${_tapdb_cyan}━━━ TAPDB Activation ━━━${_tapdb_reset}\n"
@@ -187,43 +183,15 @@ fi
 _tapdb_bin_dir="${VIRTUAL_ENV:-${_tapdb_venv_dir}}/bin"
 _tapdb_tapdb="${_tapdb_bin_dir}/tapdb"
 
-# Check if tapdb CLI is installed from *this* repo in *this* venv.
-if [ ! -x "${_tapdb_tapdb}" ] || ! _tapdb_distribution_is_editable_from_repo "${_tapdb_repo_root}"; then
+# Install the CLI, auth extras and Meridian together. Updating CLI Core on
+# its own can leave the older daycog entry point with an incompatible API.
+if [ ! -x "${_tapdb_tapdb}" ] || ! _tapdb_distribution_is_editable_from_repo "${_tapdb_repo_root}" || ! _tapdb_pinned_dependencies_installed "${_tapdb_repo_root}"; then
     if [ "${_tapdb_smoke}" = "1" ]; then
-        printf "${_tapdb_yellow}⚠${_tapdb_reset} tapdb CLI not installed from this repo (smoke mode: skipping install).\n"
-        printf "  Install with: ${_tapdb_cyan}(cd %s && python -m pip install -e \".[cli,gui,aurora,dev]\")${_tapdb_reset}\n" "${_tapdb_repo_root}"
-    else
-        printf "${_tapdb_yellow}⚠${_tapdb_reset} tapdb CLI not installed from this repo. Installing...\n"
-        (cd "${_tapdb_repo_root}" && python -m pip install -e ".[cli,gui,aurora,dev]" -q)
-        if [ $? -ne 0 ]; then
-            printf "${_tapdb_red}✗${_tapdb_reset} Failed to install tapdb.\n"
-            return 1 2>/dev/null || exit 1
-        fi
-        if ! _tapdb_distribution_is_editable_from_repo "${_tapdb_repo_root}"; then
-            printf "${_tapdb_red}✗${_tapdb_reset} tapdb is not installed editable from ${_tapdb_repo_root}\n"
-            return 1 2>/dev/null || exit 1
-        fi
-        printf "${_tapdb_green}✓${_tapdb_reset} tapdb installed.\n"
-    fi
-fi
-
-_tapdb_cli_core_yo_version="2.1.1"
-if ! _tapdb_distribution_is_published "cli-core-yo" "${_tapdb_cli_core_yo_version}"; then
-    if [ "${_tapdb_smoke}" = "1" ]; then
-        printf "${_tapdb_yellow}⚠${_tapdb_reset} cli-core-yo must be installed as published %s.\n" "${_tapdb_cli_core_yo_version}"
-        printf "  Install with: ${_tapdb_cyan}(cd %s && python -m pip install cli-core-yo==%s)${_tapdb_reset}\n" "${_tapdb_repo_root}" "${_tapdb_cli_core_yo_version}"
-    else
-        printf "${_tapdb_yellow}⚠${_tapdb_reset} cli-core-yo is not installed as published %s. Installing...\n" "${_tapdb_cli_core_yo_version}"
-        (cd "${_tapdb_repo_root}" && python -m pip install "cli-core-yo==${_tapdb_cli_core_yo_version}" -q)
-        if [ $? -ne 0 ]; then
-            printf "${_tapdb_red}✗${_tapdb_reset} Failed to install published cli-core-yo ${_tapdb_cli_core_yo_version}.\n"
-            return 1 2>/dev/null || exit 1
-        fi
-        if ! _tapdb_distribution_is_published "cli-core-yo" "${_tapdb_cli_core_yo_version}"; then
-            printf "${_tapdb_red}✗${_tapdb_reset} cli-core-yo is not installed as published %s.\n" "${_tapdb_cli_core_yo_version}"
-            return 1 2>/dev/null || exit 1
-        fi
-        printf "${_tapdb_green}✓${_tapdb_reset} Published cli-core-yo %s installed.\n" "${_tapdb_cli_core_yo_version}"
+        printf "TapDB or the pinned dependencies need installation. Smoke mode skips the install.\n"
+        printf '  (cd "%s" && python -m pip install -e ".[cli,gui,aurora,dev]")\n' "${_tapdb_repo_root}"
+    elif ! (cd "${_tapdb_repo_root}" && python -m pip install -e ".[cli,gui,aurora,dev]" -q); then
+        printf "Failed to install TapDB and its pinned dependencies.\n"
+        return 1 2>/dev/null || exit 1
     fi
 fi
 
@@ -311,6 +279,6 @@ unset _tapdb_repo_root _tapdb_venv_dir _tapdb_python _tapdb_shell _tapdb_ui_stat
 unset _tapdb_candidate
 unset _tapdb_bin_dir _tapdb_tapdb
 unset _tapdb_arg _tapdb_smoke _tapdb_is_interactive
-unset _tapdb_distribution_is_editable_from_repo
+unset -f _tapdb_distribution_is_editable_from_repo _tapdb_pinned_dependencies_installed
 unset _tapdb_script_path
 unset _tapdb_red _tapdb_green _tapdb_cyan _tapdb_yellow _tapdb_bold _tapdb_reset

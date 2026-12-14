@@ -47,6 +47,17 @@ class _Query:
     def limit(self, value):
         return _Query(self._rows[: int(value)])
 
+    def options(self, *args):
+        return self
+
+    def yield_per(self, size):
+        return iter(self.all())
+
+    def one_or_none(self):
+        if len(self._rows) > 1:
+            raise RuntimeError("ambiguous in-memory lookup")
+        return self.first()
+
     def first(self):
         return self._rows[0] if self._rows else None
 
@@ -67,6 +78,16 @@ class _Session:
         }.get(model, [])
         return _Query(rows)
 
+    def execute(self, statement):
+        model = statement.column_descriptions[0]["entity"]
+        label = next(iter(statement.compile().params.values()))
+        row = self.query(model).filter_by(euid=label).one_or_none()
+        return SimpleNamespace(scalar_one_or_none=lambda: row)
+
+    def refresh(self, row, *, with_for_update=False):
+        if not with_for_update:
+            row.record_revision += 1
+
     def add(self, obj):
         if isinstance(obj, generic_instance_lineage):
             self.state.lineages.append(obj)
@@ -79,6 +100,7 @@ class _Conn:
     def __init__(self, state):
         self.state = state
         self.app_username = None
+        self._bundle = SimpleNamespace(cfg={"client_id": "browser"})
 
     def __enter__(self):
         return self
@@ -87,7 +109,7 @@ class _Conn:
         return False
 
     @contextmanager
-    def session_scope(self, commit=False):
+    def session_scope(self, commit=False, *, isolation_level=None, read_only=False):
         del commit
         yield _Session(self.state)
 
@@ -99,7 +121,7 @@ class _GuiState:
         self.lineage_counter = 1
         self.templates = [
             self.template(
-                "Z-ACT-T1",
+                "actor-template-row",
                 "Actor Template",
                 "actor",
                 "person",
@@ -107,7 +129,7 @@ class _GuiState:
                 "ACT",
             ),
             self.template(
-                "Z-PAT-T1",
+                "plate-template-row",
                 "Plate Template",
                 "container",
                 "plate",
@@ -130,7 +152,7 @@ class _GuiState:
                 },
             ),
             self.template(
-                "Z-WEN-T1",
+                "well-template-row",
                 "Well Template",
                 "container",
                 "well",
@@ -139,8 +161,8 @@ class _GuiState:
             ),
         ]
         self.instances = [
-            self.instance("Z-SMP-1Q", "Sample 1", "SMP", "sample", "tube"),
-            self.instance("Z-SMP-2Q", "Sample 2", "SMP", "sample", "tube"),
+            self.instance("sample-one-row", "Sample 1", "SMP", "sample", "tube"),
+            self.instance("sample-two-row", "Sample 2", "SMP", "sample", "tube"),
         ]
         self.lineages = []
         self.audit_rows = [
@@ -165,6 +187,10 @@ class _GuiState:
         json_addl=None,
     ):
         return SimpleNamespace(
+            euid_spec_version=None,
+            record_revision=1,
+            tenant_id=None,
+            issuer_app_code="daylily-tapdb",
             uid=len(self.templates) + 1 if hasattr(self, "templates") else 1,
             euid=euid,
             name=name,
@@ -187,6 +213,12 @@ class _GuiState:
 
     def instance(self, euid, name, category, type_name, subtype, *, json_addl=None):
         return SimpleNamespace(
+            euid_spec_version=None,
+            record_revision=1,
+            tenant_id=None,
+            issuer_app_code="daylily-tapdb",
+            __table__=generic_instance.__table__,
+            domain_code="Z",
             uid=len(self.instances) + 10 if hasattr(self, "instances") else 10,
             euid=euid,
             name=name,
@@ -206,8 +238,13 @@ class _GuiState:
     def lineage(self, parent_euid, child_euid, relationship_type):
         self.lineage_counter += 1
         row = SimpleNamespace(
+            euid_spec_version=None,
+            record_revision=1,
+            tenant_id=None,
+            issuer_app_code="daylily-tapdb",
             uid=100 + self.lineage_counter,
-            euid=f"Z-EDG-{self.lineage_counter}",
+            euid=f"edge-row-{self.lineage_counter}",
+            name=relationship_type,
             parent_euid=parent_euid,
             child_euid=child_euid,
             parent_instance_uid=0,
@@ -240,12 +277,13 @@ class _GuiState:
 
     def next_instance_euid(self, prefix):
         self.instance_counter += 1
-        return f"Z-{prefix}-{self.instance_counter}Q"
+        return f"instance-row-{prefix}-{self.instance_counter}"
 
 
 def _record_to_item(obj, record_type):
     return {
         "id": obj.euid,
+        "record_revision": obj.record_revision,
         "euid": obj.euid,
         "record_type": record_type,
         "name": obj.name,
@@ -306,6 +344,7 @@ def _object_context(state, euid):
         "external_refs": [],
         "external_identifiers": [],
         "manual_create_allowed": True,
+        "dedicated_definition": False,
         "editor": {
             "validator_ref": "UNIVERSAL_PASS@1",
             "assessment": {
@@ -340,6 +379,7 @@ def gui_server(monkeypatch):
     state = _GuiState()
     cfg = {
         "client_id": "browser",
+        "issuance_profile": {"version": 1, "mode": "canonical"},
         "domain_code": "Z",
         "owner_repo_name": "daylily-tapdb",
         "domain_registry_path": "daylily_tapdb/etc/domain_code_registry.json",
@@ -398,7 +438,7 @@ def gui_server(monkeypatch):
     monkeypatch.setattr(
         router_mod,
         "build_graph_v2_payload",
-        lambda obj, *, record_type, service_id, depth, max_nodes, max_edges=None: {
+        lambda obj, *, record_type, service_id, depth, max_nodes, max_edges=None, lineage_reader=None, tenant_scope=None: {
             "elements": {
                 "nodes": [
                     {"data": _record_to_item(item, "instance")}
@@ -427,14 +467,15 @@ def gui_server(monkeypatch):
         },
     )
 
-    def seed_templates(session, templates, **kwargs):
+    def author_templates(session, pack, **kwargs):
+        templates = pack["templates"]
         del session, kwargs
         inserted = 0
         for item in templates:
             state.template_counter += 1
             state.templates.append(
                 state.template(
-                    f"Z-TPX-{state.template_counter}Q",
+                    f"template-row-{state.template_counter}",
                     item["name"],
                     item["category"],
                     item["type"],
@@ -444,7 +485,13 @@ def gui_server(monkeypatch):
                 )
             )
             inserted += 1
-        return SimpleNamespace(inserted=inserted, skipped=0)
+        return {
+            "inserted": inserted,
+            "templates": [
+                {"name": row.name, "euid": row.euid}
+                for row in state.templates[-inserted:]
+            ],
+        }
 
     def create_instance(session, cfg, template_euid, name, properties, create_children):
         del session, cfg
@@ -477,100 +524,60 @@ def gui_server(monkeypatch):
             "template_euid": template_euid,
             "template_code": f"{template.category}/{template.type}/{template.subtype}/{template.version}/",
             "instance_euid": instance.euid,
+            "record_revision": instance.record_revision,
             "create_children": create_children,
         }
 
-    def create_repair(session, *, cfg, euid, actor, reason, repair_payload):
-        del session, cfg, actor, reason
-        repair = state.instance(
-            state.next_instance_euid("GVR"),
-            f"Repair record for {euid}",
-            "evidence",
-            "repair",
-            "record",
-            json_addl={
-                "properties": {
-                    "subject_euid": euid,
-                    "repair_payload": repair_payload,
-                    "subject_mutated": False,
-                }
-            },
-        )
-        state.instances.append(repair)
-        return {
-            "repair_euid": repair.euid,
-            "subject_euid": euid,
-            "subject_mutated": False,
-            "template_code": "evidence/repair/record/1.0/",
-            "properties": repair.json_addl["properties"],
-        }
+    def read_fixture_label(label, *, spec_version):
+        assert spec_version == "1.0.1"
+        assert state.lookup(label)[0] is not None
 
-    def update_name(session, *, euid, name, actor):
-        del session, actor
-        obj, record_type = state.lookup(euid)
-        obj.name = name
-        return _record_to_item(obj, record_type)
-
-    def update_status(session, *, euid, bstatus, actor):
-        del session, actor
-        obj, record_type = state.lookup(euid)
-        obj.bstatus = bstatus
-        return _record_to_item(obj, record_type)
+    monkeypatch.setattr(
+        "daylily_tapdb.services.object_operations.parse_euid", read_fixture_label
+    )
 
     def add_lineage(
         session,
         *,
         euid,
         related_euid,
+        expected_revision,
+        related_expected_revision,
         direction,
         relationship_type,
         v0_edge=None,
     ):
         del v0_edge
         del session
+        assert state.lookup(euid)[0].record_revision == expected_revision
+        assert (
+            state.lookup(related_euid)[0].record_revision == related_expected_revision
+        )
         if direction == "child":
             row = state.lineage(euid, related_euid, relationship_type)
         else:
             row = state.lineage(related_euid, euid, relationship_type)
-        return {"lineage_euid": row.euid, "relationship_type": relationship_type}
+        return {
+            "lineage_euid": row.euid,
+            "relationship_type": relationship_type,
+            "record_revision": row.record_revision,
+        }
 
-    monkeypatch.setattr(router_mod, "seed_templates", seed_templates)
+    monkeypatch.setattr(router_mod, "author_templates", author_templates)
     monkeypatch.setattr(router_mod, "_create_instance_from_template", create_instance)
-    monkeypatch.setattr(router_mod, "_create_object_repair", create_repair)
-    monkeypatch.setattr(router_mod, "_update_object_name", update_name)
-    monkeypatch.setattr(router_mod, "_update_object_status", update_status)
     monkeypatch.setattr(router_mod, "_add_object_lineage", add_lineage)
     monkeypatch.setattr(
         router_mod,
         "_readiness_payload",
-        lambda config_path: {
-            "ready": True,
+        lambda *, config_path, username: {
+            "ready": username == "browser@example.com",
             "config_path": config_path,
             "client_id": "browser",
+            "issuance_profile": {"version": 1, "mode": "canonical"},
             "domain_code": "Z",
             "owner_repo_name": "daylily-tapdb",
             "public_domain_registry": {"repository": "local", "version": "test"},
             "checks": [{"name": "external_template", "ok": True, "detail": "seeded"}],
-        },
-    )
-    monkeypatch.setattr(
-        router_mod,
-        "_meridian_validation_payload",
-        lambda config_path, euid="", prefix="": {
-            "config": cfg,
-            "governance": SimpleNamespace(
-                domain_code="Z",
-                owner_repo_name="daylily-tapdb",
-                domain_registry_path="domain.json",
-                prefix_ownership_registry_path="prefix.json",
-                public_domain_registry_repository="local",
-                public_domain_registry_version="test",
-            ),
-            "euid": euid,
-            "euid_valid": bool(euid.startswith("Z-")) if euid else None,
-            "prefix": prefix,
-            "prefix_owner": "daylily-tapdb" if prefix == "ACT" else "",
-            "prefix_error": "" if not prefix or prefix == "ACT" else "unknown prefix",
         },
     )
     monkeypatch.setattr(
@@ -604,6 +611,8 @@ def gui_server(monkeypatch):
         ),
         resolve_user=lambda request: {
             "username": "browser@example.com",
+            "actor_issuer": "browser_fixture",
+            "actor_subject": "browser_user",
             "email": "browser@example.com",
             "role": request.cookies.get("tapdb_role", "admin"),
             "display_name": "Browser Tester",
@@ -684,7 +693,7 @@ def test_playwright_template_editor_keeps_focus_and_saves(browser, gui_server):
     page.get_by_role("button", name="Validate").click()
     sync_api.expect(page.get_by_role("heading", name="Template Pack")).to_be_visible()
     page.get_by_role("button", name="Save").click()
-    sync_api.expect(page.get_by_text("Saved 1 template(s); skipped 0.")).to_be_visible()
+    sync_api.expect(page.get_by_text("Saved 1 template(s).")).to_be_visible()
     page.close()
 
 
@@ -693,7 +702,7 @@ def test_playwright_create_detail_graph_and_object_mutations(browser, gui_server
     page.goto(f"{gui_server.base_url}/search", wait_until="networkidle")
     page.get_by_placeholder("EUID, name, type, status").fill("Sample 1")
     page.get_by_role("button", name="Search").click()
-    sync_api.expect(page.get_by_text("Z-SMP-1Q")).to_be_visible()
+    sync_api.expect(page.get_by_text("sample-one-row")).to_be_visible()
 
     page.goto(f"{gui_server.base_url}/templates", wait_until="networkidle")
     page.get_by_role("link", name="Create").nth(1).click()
@@ -701,7 +710,6 @@ def test_playwright_create_detail_graph_and_object_mutations(browser, gui_server
     page.get_by_label("Name").fill("Browser Plate")
     _set_json_editor(page, "textarea[name='properties_json']", {"plate_type": "2-well"})
     page.get_by_role("button", name="Create").click()
-    sync_api.expect(page.get_by_text("Instance created.")).to_be_visible()
     sync_api.expect(page.get_by_text("Browser Plate_well_1")).to_be_visible()
     plate_url = page.url
 
@@ -716,29 +724,33 @@ def test_playwright_create_detail_graph_and_object_mutations(browser, gui_server
     page.locator("form[action$='/name'] input[name='name']").fill(
         "Browser Plate Renamed"
     )
-    page.get_by_role("button", name="Set Name").click()
-    sync_api.expect(page.get_by_text("Name updated.")).to_be_visible()
+    page.get_by_role("button", name="Save name").click()
     sync_api.expect(page.get_by_text("Browser Plate Renamed")).to_be_visible()
 
     page.locator("form[action$='/status'] input[name='bstatus']").fill("reviewed")
-    page.get_by_role("button", name="Set Status").click()
-    sync_api.expect(page.get_by_text("Status updated.")).to_be_visible()
+    page.get_by_role("button", name="Save status").click()
+    sync_api.expect(page.get_by_role("cell", name="reviewed")).to_be_visible()
 
     _set_json_editor(
         page,
-        "textarea[name='repair_payload']",
+        "textarea[name='json_addl']",
         {"properties": {"edited": True, "plate_type": "2-well"}},
     )
-    page.locator("form[action$='/repairs'] input[name='reason']").fill("browser edit")
-    page.get_by_role("button", name="Create repair").click()
-    sync_api.expect(page.get_by_text("Repair evidence created.")).to_be_visible()
+    page.locator("form[action$='/edit-json'] input[name='reason']").fill("browser edit")
+    page.get_by_role("button", name="Save JSON").click()
+    sync_api.expect(
+        page.locator("form[data-api-kind='json'] input[name='expected_revision']")
+    ).to_have_value("4")
+    assert '"edited": true' in page.locator("textarea[name='json_addl']").input_value()
+    page.get_by_label("Related object revision").fill("1")
 
-    page.locator("form[action$='/lineage'] input[name='related_euid']").fill("Z-SMP-1Q")
+    page.locator("form[action$='/lineage'] input[name='related_euid']").fill(
+        "sample-one-row"
+    )
     page.locator("form[action$='/lineage'] input[name='relationship_type']").fill(
         "derived_from"
     )
-    page.get_by_role("button", name="Add Lineage").click()
-    sync_api.expect(page.get_by_text("Lineage added.")).to_be_visible()
+    page.get_by_role("button", name="Add lineage").click()
     sync_api.expect(page.get_by_text("derived_from")).to_be_visible()
 
     # External references have one canonical library lifecycle. The duplicate
@@ -752,9 +764,13 @@ def test_playwright_admin_pages_and_admin_gates(browser, gui_server):
     page.goto(f"{gui_server.base_url}/admin/readiness", wait_until="networkidle")
     sync_api.expect(page.get_by_text("TapDB GUI ready: True")).to_be_visible()
 
-    page.goto(f"{gui_server.base_url}/admin/meridian?euid=Z-SMP-1Q&prefix=ACT")
+    page.goto(
+        f"{gui_server.base_url}/admin/meridian?spec_version=2.0.0&euid=invalid&prefix=ACT"
+    )
     sync_api.expect(page.get_by_text("Prefix owner: daylily-tapdb")).to_be_visible()
-    sync_api.expect(page.get_by_text("EUID valid for Z: True")).to_be_visible()
+    sync_api.expect(
+        page.get_by_text("This does not establish ownership.")
+    ).to_be_visible()
 
     page.goto(f"{gui_server.base_url}/admin/metrics", wait_until="networkidle")
     sync_api.expect(page.get_by_text("DB Metrics")).to_be_visible()

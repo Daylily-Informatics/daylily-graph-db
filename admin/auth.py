@@ -10,13 +10,19 @@ from functools import wraps
 from typing import Any, Callable, Optional
 
 import itsdangerous
+from daylily_auth_cognito.errors import AccessDenied, InvalidCredentials, Unavailable
+from daylily_auth_cognito.runtime import VerifiedLogin
+from daylily_auth_cognito.sessions import Session, SignedCookieSessions, Subject
+from daylily_auth_cognito.web import Browser
 from fastapi import HTTPException, Request
 from fastapi.responses import RedirectResponse
 from itsdangerous import BadSignature
+from starlette.concurrency import run_in_threadpool
 
 from admin.cognito import get_cognito_admin_client
 from admin.db_pool import get_db_connection
 from daylily_tapdb.cli.db_config import get_admin_settings
+from daylily_tapdb.target_identity import target_identity
 from daylily_tapdb.user_store import (
     create_or_get,
     get_by_login_or_email,
@@ -28,8 +34,70 @@ from daylily_tapdb.user_store import (
 from daylily_tapdb.web.bridge import normalize_host_user
 
 # Session cookie settings
-SESSION_COOKIE_NAME = "tapdb_session"
+SESSION_COOKIE_NAME = "__Host-tapdb-native-v4"
 SESSION_MAX_AGE = 86400  # 24 hours
+
+
+def native_session_target() -> str:
+    """Opaque audience for a signed native session, excluding credentials."""
+    from daylily_tapdb.cli.db_config import get_db_config
+
+    cfg = get_db_config()
+    return target_identity(cfg)
+
+
+def _discard_native_session(request: Request) -> None:
+    """Remove stale TapDB fields only when the host supplies session middleware."""
+    if isinstance(request, Request) and "session" not in request.scope:
+        return
+    for key in (
+        "tapdb_target",
+        "user_uid",
+        "cognito_username",
+        "cognito_access_token",
+        "cognito_challenge",
+        "cognito_challenge_session",
+        "cognito_challenge_display_name",
+        "oauth_state",
+        "oauth_next",
+    ):
+        request.session.pop(key, None)
+
+
+def native_session_key(settings: dict[str, Any]) -> bytes:
+    key = str(settings.get("session_secret") or "").strip().encode()
+    if len(key) < 32:
+        raise Unavailable(
+            "Set admin.session.secret to a dedicated key of at least 32 random bytes"
+        )
+    return key
+
+
+def native_browser(request: Request) -> Browser:
+    """Bind the signed cookie to one target and refresh the actor on every request."""
+    target = native_session_target()
+
+    def authorize(session: Session) -> bool:
+        identity = session.identity
+        if identity.issuer != target or not identity.subject.isdecimal():
+            return False
+        uid = int(identity.subject)
+        user = get_user_by_uid(uid)
+        if not user or user.get("uid") != uid or user.get("is_active") is not True:
+            return False
+        request.state.tapdb_native_user = user
+        return True
+
+    return Browser(
+        cookie=SESSION_COOKIE_NAME,
+        sessions=SignedCookieSessions(
+            signing_key=native_session_key(_admin_settings()),
+            scope=target,
+            lifetime=SESSION_MAX_AGE,
+            absolute_lifetime=SESSION_MAX_AGE,
+            authorize=authorize,
+        ),
+    )
 
 
 def _admin_settings() -> dict[str, Any]:
@@ -95,7 +163,10 @@ def _extract_bloom_user(request: Request) -> Optional[dict]:
     if not raw_cookie:
         return None
 
-    signer = itsdangerous.TimestampSigner(_bloom_session_secret())
+    secret = _bloom_session_secret()
+    if not secret:
+        return None
+    signer = itsdangerous.TimestampSigner(secret)
     try:
         payload = signer.unsign(
             raw_cookie.encode("utf-8"), max_age=_bloom_session_max_age()
@@ -106,12 +177,14 @@ def _extract_bloom_user(request: Request) -> Optional[dict]:
     except Exception:
         return None
 
+    if not isinstance(data, dict):
+        return None
     user_data = data.get("user_data")
-    if not isinstance(user_data, dict):
+    if not isinstance(user_data, dict) or user_data.get("is_active", True) is not True:
         return None
 
-    email = str(user_data.get("email") or "").strip().lower()
-    if not email:
+    email = user_data.get("email")
+    if not isinstance(email, str) or not email.strip():
         return None
 
     role = str(user_data.get("role") or "user").strip().lower()
@@ -119,28 +192,36 @@ def _extract_bloom_user(request: Request) -> Optional[dict]:
         role = "user"
 
     return {
-        "email": email,
+        "email": email.strip().lower(),
         "role": role,
         "actor_issuer": user_data.get("actor_issuer"),
         "actor_subject": user_data.get("actor_subject"),
+        "tenant_id": user_data.get("tenant_id"),
+        "require_password_change": bool(user_data.get("require_password_change")),
     }
 
 
 def _resolve_shared_auth_user(request: Request) -> Optional[dict]:
-    """Resolve TAPDB user from Bloom session when shared auth is enabled."""
-    if not _shared_auth_enabled():
-        return None
+    """Project the signed shared identity for this request only."""
+    from daylily_tapdb.cli.db_config import get_db_config
 
+    _discard_native_session(request)
     bloom_user = _extract_bloom_user(request)
     if not bloom_user:
         return None
+
+    tenant = bloom_user.get("tenant_id")
+    if tenant is not None:
+        cfg = get_db_config()
+        allowed = (cfg.get("tenant_id"), *cfg.get("additional_tenant_ids", ()))
+        if not isinstance(tenant, str) or not tenant or tenant not in allowed:
+            raise HTTPException(403, "tapdb_gui_tenant_denied")
 
     email = bloom_user["email"]
     user = get_user_by_username(email)
     if not user:
         from uuid import uuid4
 
-        from daylily_tapdb.cli.db_config import get_db_config
         from daylily_tapdb.security_context import Attribution
 
         if not bloom_user.get("actor_issuer") or not bloom_user.get("actor_subject"):
@@ -161,11 +242,25 @@ def _resolve_shared_auth_user(request: Request) -> Optional[dict]:
             ),
         )
 
-    request.session["user_uid"] = user["uid"]
-    request.session["cognito_username"] = email
-    request.session.pop("cognito_challenge", None)
-    request.session.pop("cognito_challenge_session", None)
-    return user
+    # A local account can restrict the signed role, never promote it. Keep
+    # host attribution explicit even when the local account has a native UID.
+    if (
+        user.get("is_active", True) is not True
+        or (user.get("email") or "").lower() != email
+    ):
+        return None
+    return {
+        **user,
+        "authentication_source": "host",
+        "actor_issuer": bloom_user.get("actor_issuer"),
+        "actor_subject": bloom_user.get("actor_subject"),
+        "tenant_id": tenant,
+        "role": "admin" if user["role"] == bloom_user["role"] == "admin" else "user",
+        "require_password_change": bool(
+            user.get("require_password_change")
+            or bloom_user.get("require_password_change")
+        ),
+    }
 
 
 def _tapdb_base_path(request: Request) -> str:
@@ -189,13 +284,17 @@ def get_db():
     return get_db_connection()
 
 
-def get_user_by_username(username: str) -> Optional[dict]:
+def get_user_by_username(
+    username: str, *, include_inactive: bool = False
+) -> Optional[dict]:
     """Fetch user from database by username or email."""
     with get_db() as conn:
         # Best-effort attribution for audit triggers.
         conn.app_username = username
         with conn.session_scope() as session:
-            user = get_by_login_or_email(session, username, include_inactive=False)
+            user = get_by_login_or_email(
+                session, username, include_inactive=include_inactive
+            )
         if user:
             return user.to_session_user()
     return None
@@ -250,80 +349,106 @@ def get_user_by_uid(user_uid: int | str) -> Optional[dict]:
     return None
 
 
-def authenticate_with_cognito(username_or_email: str, password: str) -> dict:
-    """Authenticate against Cognito using daylily-auth-cognito."""
-    from daylily_auth_cognito.admin.passwords import authenticate
+def verified_email(evidence: VerifiedLogin, expected: str | None = None) -> str:
+    """A local login or display alias is never an assertion of mailbox ownership."""
+    if evidence.access is None:
+        raise AccessDenied("Cognito access evidence is required")
+    identity = evidence.identity
+    email = identity.claims.get("email")
+    if identity.claims.get("email_verified") is not True or not isinstance(email, str):
+        raise AccessDenied("A verified email address is required")
+    email = email.strip().lower()
+    if not email or "@" not in email or (expected is not None and email != expected):
+        raise AccessDenied("Verified account does not match login")
+    return email
 
-    return authenticate(
-        get_cognito_admin_client(), email=username_or_email, password=password
-    )
+
+def _signup_parameters(auth, email: str) -> dict[str, str]:
+    normalized = email.strip().lower()
+    if not normalized:
+        raise ValueError("Email is required")
+    auth.validate_email_domain(normalized)
+    params = {"Username": normalized, "ClientId": auth.require_app_client_id()}
+    if auth.app_client_secret:
+        params["SecretHash"] = auth.compute_secret_hash(normalized)
+    return params
 
 
 def create_cognito_user_account(
-    email: str,
-    password: str,
-    *,
-    display_name: Optional[str] = None,
-) -> None:
-    """Create a Cognito user with a permanent password."""
-    normalized = (email or "").strip().lower()
-    if not normalized:
-        raise ValueError("Email is required")
-
-    from daylily_auth_cognito.admin.passwords import set_user_password
-    from daylily_auth_cognito.admin.users import create_user
-
+    email: str, password: str, *, display_name: Optional[str] = None
+) -> bool:
+    """Self-signup follows pool verification policy. It grants no TapDB access."""
     auth = get_cognito_admin_client()
-    attrs = []
+    params = _signup_parameters(auth, email)
+    attrs = [{"Name": "email", "Value": params["Username"]}]
     if display_name:
         attrs.append({"Name": "name", "Value": display_name.strip()})
-
-    try:
-        create_user(
-            auth,
-            email=normalized,
-            temporary_password=password,
-            email_verified=True,
-            suppress_message=True,
-            extra_attributes=attrs,
-        )
-        set_user_password(auth, email=normalized, password=password, permanent=True)
-    except auth.cognito.exceptions.UsernameExistsException:
-        raise ValueError("Account already exists")
-    except auth.cognito.exceptions.InvalidPasswordException:
-        raise ValueError("Password does not meet Cognito policy requirements")
-    except Exception as e:
-        raise RuntimeError(f"Failed to create Cognito account: {e}") from e
+    result = auth.cognito.sign_up(**params, Password=password, UserAttributes=attrs)
+    return result["UserConfirmed"] is True
 
 
-def respond_to_new_password_challenge(
-    username_or_email: str, new_password: str, challenge_session: str
-) -> dict:
-    """Complete Cognito NEW_PASSWORD_REQUIRED challenge."""
-    from daylily_auth_cognito.admin.passwords import (
-        respond_to_new_password_challenge as respond,
-    )
-
-    return respond(
-        get_cognito_admin_client(),
-        email=username_or_email,
-        new_password=new_password,
-        session=challenge_session,
+def confirm_cognito_user_account(email: str, confirmation_code: str) -> None:
+    auth = get_cognito_admin_client()
+    auth.cognito.confirm_sign_up(
+        **_signup_parameters(auth, email), ConfirmationCode=confirmation_code
     )
 
 
 def change_cognito_password(
-    access_token: str, current_password: str, new_password: str
+    user: dict[str, Any], current_password: str, new_password: str
 ) -> None:
-    """Change password for an authenticated Cognito user."""
-    from daylily_auth_cognito.admin.passwords import change_password
-
-    change_password(
-        get_cognito_admin_client(),
-        access_token=access_token,
-        old_password=current_password,
-        new_password=new_password,
+    """Reauthenticate the signed-in actor. Consume the grant within this call."""
+    from daylily_auth_cognito.admin.passwords import PasswordFlow, change_password
+    from daylily_auth_cognito.browser import (
+        AcceptedIdentity,
+        AccessCredentials,
+        CredentialHandler,
     )
+
+    email = str(user.get("email") or "").strip().lower()
+    if not email:
+        raise AccessDenied("No password account")
+    admin = get_cognito_admin_client()
+    grants: dict[str, str] = {}
+
+    def resolve(evidence: VerifiedLogin) -> Subject:
+        verified_email(evidence, expected=email)
+        return Subject(native_session_target(), str(user["uid"]))
+
+    def remember(
+        reference: str,
+        evidence: VerifiedLogin,
+        subject: Subject,
+        credentials: AccessCredentials,
+    ) -> None:
+        grants[reference] = credentials.access_token
+
+    def discard(reference: str) -> None:
+        grants.pop(reference, None)
+
+    def apply_change(reference: str | None) -> None:
+        if reference is None:
+            raise InvalidCredentials("A verified access grant is required")
+        change_password(
+            admin,
+            access_token=grants.pop(reference),
+            old_password=current_password,
+            new_password=new_password,
+        )
+
+    # No provider credential enters the signed session. The writer consumes
+    # the access-only grant immediately, including when the provider rejects it.
+    flow = PasswordFlow(
+        admin=admin,
+        resolve=resolve,
+        credential_handler=CredentialHandler(
+            mode="access", save=remember, discard=discard
+        ),
+    )
+    result = flow.authenticate(email=email, password=current_password)
+    if not isinstance(result, AcceptedIdentity):
+        raise InvalidCredentials("Complete password authentication first")
+    result.issue(apply_change)
 
 
 def update_last_login(user_uid: int | str) -> None:
@@ -342,28 +467,25 @@ def update_last_login(user_uid: int | str) -> None:
 
 async def get_current_user(request: Request) -> Optional[dict]:
     """Get current user from session."""
-    host_user = normalize_host_user(request.scope.get("tapdb_host_user"))
-    if host_user:
-        return host_user
+    if request.scope.get("tapdb_host_user") is not None:
+        host_user = normalize_host_user(request.scope["tapdb_host_user"])
+        return host_user if host_user and host_user["is_active"] else None
 
     if _auth_disabled():
         return _disabled_auth_user()
 
-    shared_user = _resolve_shared_auth_user(request)
-    if shared_user:
-        return shared_user
+    if _shared_auth_enabled():
+        return _resolve_shared_auth_user(request)
 
-    user_uid = request.session.get("user_uid")
-    if not user_uid:
+    if not request.cookies.get(SESSION_COOKIE_NAME):
         return None
-    user = get_user_by_uid(user_uid)
-    if not user:
+    try:
+        await run_in_threadpool(native_browser(request).current, request)
+    except (InvalidCredentials, AccessDenied):
         return None
-
-    # Challenge state is tracked in session for Cognito login flows.
-    if request.session.get("cognito_challenge") == "NEW_PASSWORD_REQUIRED":
-        user["require_password_change"] = True
-    return user
+    except Unavailable:
+        raise HTTPException(503, "Session authorization unavailable") from None
+    return request.state.tapdb_native_user
 
 
 def require_auth(func: Callable) -> Callable:

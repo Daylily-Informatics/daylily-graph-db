@@ -9,6 +9,7 @@ from __future__ import annotations
 import os
 import stat
 import subprocess
+import sys
 from pathlib import Path
 from typing import Optional
 from urllib.parse import urlparse
@@ -16,14 +17,13 @@ from urllib.parse import urlparse
 import typer
 import yaml
 from cli_core_yo import ccyo_out
-from rich.console import Console
 
 from daylily_tapdb import TAPDBConnection
 from daylily_tapdb.cli.db import Environment
 from daylily_tapdb.cli.db_config import get_config_path, get_db_config
+from daylily_tapdb.security_context import Attribution, invocation_attribution
 from daylily_tapdb.user_store import create_or_get
 
-console = Console()
 cognito_app = typer.Typer(help="Cognito auth integration commands (via daycog)")
 config_app = typer.Typer(help="Explicit daycog flat auth-config utilities")
 cognito_app.add_typer(config_app, name="config")
@@ -64,9 +64,9 @@ def _validate_required_client_name(
 def _resolve_expected_ui_port() -> tuple[int, str]:
     cfg = get_db_config()
     raw = str(cfg.get("ui_port") or "").strip()
-    if not raw.isdigit():
+    if not raw.isascii() or not raw.isdigit() or not 1 <= int(raw) <= 65535:
         raise RuntimeError(
-            "target.ui_port is required for Cognito callback configuration"
+            "target.ui_port is required for Cognito callbacks and must be 1 to 65535"
         )
     return int(raw), "config target.ui_port"
 
@@ -81,11 +81,20 @@ def _validate_bound_cognito_uris(
         uri = str(values.get(key) or "").strip()
         if not uri:
             continue
-        parsed = urlparse(uri)
-        if parsed.scheme != "https" or not parsed.netloc:
-            errors.append(f"{key}: must be an absolute HTTPS URI: {uri}")
+        try:
+            parsed = urlparse(uri)
+            port = parsed.port if parsed.port is not None else 443
+        except ValueError:
+            errors.append(f"{key}: invalid host or port in HTTPS URI")
             continue
-        port = parsed.port if parsed.port is not None else 443
+        if (
+            parsed.scheme != "https"
+            or not parsed.hostname
+            or parsed.username is not None
+            or not port
+        ):
+            errors.append(f"{key}: must be an absolute HTTPS URI without credentials")
+            continue
         if (
             parsed.hostname in {"localhost", "127.0.0.1", "::1"}
             and port != expected_port
@@ -127,19 +136,62 @@ def _write_auth_binding_to_tapdb_config(values: dict[str, str]) -> Path:
     return config_path
 
 
-def _run_daycog(args: list[str], env: Optional[dict[str, str]] = None) -> str:
-    cmd = ["daycog", "--config", str(_daycog_config_path()), *args]
-    result = subprocess.run(cmd, capture_output=True, text=True, env=env)
-    if result.returncode != 0:
-        msg = (result.stdout + "\n" + result.stderr).strip()
-        raise RuntimeError(msg or f"daycog failed ({result.returncode})")
+def _run_daycog(args: list[str]) -> str:
+    """Run the installed CLI in TapDB's interpreter against the selected file."""
+    cmd = [
+        sys.executable,
+        "-m",
+        "daylily_auth_cognito.cli.main",
+        "--config",
+        str(_daycog_config_path()),
+        *args,
+    ]
+    # Only the native remove prompt must own the terminal while it is running.
+    interactive = args[0] == "remove-app" and "--force" not in args
+    result = subprocess.run(
+        cmd,
+        stdout=None if interactive else subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    if result.returncode:
+        # Provider diagnostics and command arguments can contain credentials.
+        operation = " ".join(args[:2]) if args[0] == "auth-config" else args[0]
+        ccyo_out.error(f"daycog {operation} failed (exit {result.returncode}).")
+        raise typer.Exit(result.returncode)
     return (result.stdout or "").strip()
 
 
-def _run_daycog_printing(args: list[str], env: Optional[dict[str, str]] = None) -> None:
-    out = _run_daycog(args, env=env)
+def _run_daycog_printing(args: list[str]) -> None:
+    out = _run_daycog(args)
     if out:
         ccyo_out.print_text(out)
+
+
+def _credential_path(path: Path, flag: str) -> str:
+    """Do not resolve credential paths against the caller's working directory."""
+    if not path.is_absolute():
+        raise typer.BadParameter(f"{flag} requires an absolute path")
+    return str(path)
+
+
+def _app_selector(app_name: Optional[str], client_id: Optional[str]) -> list[str]:
+    if bool(app_name) == bool(client_id) or not (app_name or client_id or "").strip():
+        raise typer.BadParameter("Select exactly one of --app-name or --client-id")
+    if app_name:
+        return ["--app-name", app_name]
+    return ["--client-id", client_id]
+
+
+def _google_options(google_client_json: Path, attribute_map: str) -> list[str]:
+    if not attribute_map.strip():
+        raise typer.BadParameter("--attribute-map requires Cognito=Google pairs")
+    return [
+        "--google-client-json",
+        _credential_path(google_client_json, "--google-client-json"),
+        "--attribute-map",
+        attribute_map,
+    ]
 
 
 def _build_daycog_setup_args(
@@ -149,43 +201,50 @@ def _build_daycog_setup_args(
     region: str,
     domain_prefix: Optional[str],
     attach_domain: bool,
-    port: int,
-    callback_path: str,
     oauth_flows: str,
     scopes: str,
     idps: str,
     password_min_length: int,
     mfa: str,
-    profile: Optional[str],
-    client_name: Optional[str],
-    callback_url: Optional[str],
+    profile: str,
+    client_name: str,
+    callback_url: str,
     logout_url: Optional[str],
     autoprovision: bool,
-    generate_secret: bool,
+    secret_file: Optional[Path],
     require_uppercase: bool,
     require_lowercase: bool,
     require_numbers: bool,
     require_symbols: bool,
     tags: Optional[str],
 ) -> list[str]:
-    path = callback_path if callback_path.startswith("/") else f"/{callback_path}"
-    resolved_callback_url = callback_url or f"https://localhost:{port}{path}"
-    resolved_logout_url = logout_url or f"https://localhost:{port}/"
-
+    if not region.strip() or not profile.strip():
+        raise typer.BadParameter(
+            "--region and --profile are required for Cognito setup"
+        )
+    if client_name != REQUIRED_COGNITO_CLIENT_NAME:
+        raise typer.BadParameter("TapDB requires --client-name tapdb")
+    if attach_domain and not (domain_prefix and domain_prefix.strip()):
+        raise typer.BadParameter("Supply --domain-prefix or choose --no-attach-domain")
+    if not callback_url.strip():
+        raise typer.BadParameter("Supply a registered --callback-url")
+    _, _, errors, _ = _validate_bound_cognito_uris(
+        {"COGNITO_CALLBACK_URL": callback_url, "COGNITO_LOGOUT_URL": logout_url or ""}
+    )
+    if errors:
+        raise typer.BadParameter(" ".join(errors))
     args = [
         command,
         "--name",
         selected_pool_name,
+        "--client-name",
+        client_name,
+        "--profile",
+        profile,
         "--region",
         region,
-        "--port",
-        str(port),
-        "--callback-path",
-        path,
         "--callback-url",
-        resolved_callback_url,
-        "--logout-url",
-        resolved_logout_url,
+        callback_url,
         "--oauth-flows",
         oauth_flows,
         "--scopes",
@@ -196,37 +255,23 @@ def _build_daycog_setup_args(
         str(password_min_length),
         "--mfa",
         mfa,
+        "--attach-domain" if attach_domain else "--no-attach-domain",
     ]
     if domain_prefix:
         args.extend(["--domain-prefix", domain_prefix])
-    if attach_domain:
-        args.append("--attach-domain")
-    else:
-        args.append("--no-attach-domain")
-    if profile:
-        args.extend(["--profile", profile])
-    if client_name:
-        args.extend(["--client-name", client_name])
+    if logout_url is not None:
+        args.extend(["--logout-url", logout_url])
     if autoprovision:
         args.append("--autoprovision")
-    if generate_secret:
-        args.append("--generate-secret")
-    if require_uppercase:
-        args.append("--require-uppercase")
-    else:
-        args.append("--no-require-uppercase")
-    if require_lowercase:
-        args.append("--require-lowercase")
-    else:
-        args.append("--no-require-lowercase")
-    if require_numbers:
-        args.append("--require-numbers")
-    else:
-        args.append("--no-require-numbers")
-    if require_symbols:
-        args.append("--require-symbols")
-    else:
-        args.append("--no-require-symbols")
+    if secret_file is not None:
+        args.extend(["--secret-file", _credential_path(secret_file, "--secret-file")])
+    for rule, required in (
+        ("uppercase", require_uppercase),
+        ("lowercase", require_lowercase),
+        ("numbers", require_numbers),
+        ("symbols", require_symbols),
+    ):
+        args.append(f"--require-{rule}" if required else f"--no-require-{rule}")
     if tags:
         args.extend(["--tags", tags])
     return args
@@ -247,7 +292,7 @@ def _finalize_setup_binding(*, selected_client_name: str, region: str) -> None:
 
 def _resolve_bound_daycog_config(
     env: Environment,
-) -> tuple[str, Path, dict[str, str], dict[str, str]]:
+) -> tuple[str, Path, dict[str, str]]:
     _ = env
     cfg = get_db_config()
     values = _load_daycog_config()
@@ -267,7 +312,6 @@ def _resolve_bound_daycog_config(
         values["COGNITO_USER_POOL_ID"],
         _daycog_config_path(),
         values,
-        os.environ.copy(),
     )
 
 
@@ -277,25 +321,26 @@ def _resolve_pool_command_context(
     pool_name: Optional[str] = None,
     region: Optional[str] = None,
     profile: Optional[str] = None,
-) -> tuple[str, Optional[dict[str, str]], str, str]:
+) -> tuple[str, str, str]:
     _ = env
     values = _load_daycog_config() if region is None or profile is None else {}
     selected_region = region if region is not None else values.get("COGNITO_REGION")
     selected_profile = profile if profile is not None else values.get("AWS_PROFILE")
-    if not selected_region:
+    if not selected_region or not selected_region.strip():
         raise RuntimeError(
             "Explicit --region or selected auth-config COGNITO_REGION is required"
         )
-    if not selected_profile:
+    if not selected_profile or not selected_profile.strip():
         raise RuntimeError(
             "Explicit --profile or selected auth-config AWS_PROFILE is required"
         )
-    return pool_name or "", None, selected_region, selected_profile
+    return pool_name or "", selected_region, selected_profile
 
 
 def _ensure_actor_user_row(
     env: Environment,
     *,
+    attribution: Attribution,
     email: str,
     role: str = "user",
     display_name: Optional[str] = None,
@@ -327,7 +372,8 @@ def _ensure_actor_user_row(
         engine_type=engine_type,
         region=region,
         iam_auth=iam_auth,
-        app_username=normalized_email,
+        app_username=attribution.actor_subject,
+        attribution=attribution,
         domain_code=str(cfg["domain_code"]),
         owner_repo_name=str(cfg["owner_repo_name"]),
         issuance_profile=cfg["issuance_profile"],
@@ -341,7 +387,7 @@ def _ensure_actor_user_row(
         server_port=int(cfg["server_port"]) if cfg.get("server_port") else None,
     ) as conn:
         with conn.session_scope(commit=True) as session:
-            user, _ = create_or_get(
+            user, created = create_or_get(
                 session,
                 login_identifier=normalized_email,
                 email=normalized_email,
@@ -354,6 +400,11 @@ def _ensure_actor_user_row(
             )
     if not user.is_active:
         raise RuntimeError(f"TAPDB user {normalized_email} is inactive")
+    if not created and user.role != role:
+        raise RuntimeError(
+            f"Existing TAPDB user {normalized_email} has role {user.role!r}, "
+            f"requested {role!r}. Existing permissions were preserved."
+        )
 
 
 @cognito_app.command("setup")
@@ -361,40 +412,23 @@ def cognito_setup(
     pool_name: str = typer.Option(
         ..., "--pool-name", "-n", help="Explicit Cognito pool name"
     ),
-    client_name: Optional[str] = typer.Option(
-        None,
-        "--client-name",
-        help="App client name (must be 'tapdb'; default: tapdb)",
+    client_name: str = typer.Option(
+        REQUIRED_COGNITO_CLIENT_NAME, "--client-name", help="TapDB app client name"
     ),
-    profile: Optional[str] = typer.Option(
-        None,
-        "--profile",
-        help="AWS profile (required unless present in the selected native auth config)",
-    ),
-    region: Optional[str] = typer.Option(None, "--region", "-r", help="AWS region"),
+    profile: str = typer.Option(..., "--profile", help="Explicit AWS profile"),
+    region: str = typer.Option(..., "--region", "-r", help="Explicit AWS region"),
     domain_prefix: Optional[str] = typer.Option(
         None,
         "--domain-prefix",
-        help="Hosted UI domain prefix (default: pool name)",
+        help="Explicit prefix when attaching a hosted domain",
     ),
     attach_domain: bool = typer.Option(
         True,
         "--attach-domain/--no-attach-domain",
         help="Attach/ensure Cognito Hosted UI domain",
     ),
-    port: Optional[int] = typer.Option(
-        None,
-        "--port",
-        "-p",
-        help="Callback port for daycog (defaults to target.ui_port)",
-    ),
-    callback_path: str = typer.Option(
-        "/auth/callback",
-        "--callback-path",
-        help="Callback path used with --port when --callback-url is not set",
-    ),
-    callback_url: Optional[str] = typer.Option(
-        None, "--callback-url", help="Full callback URL override"
+    callback_url: str = typer.Option(
+        ..., "--callback-url", help="Full registered HTTPS callback URL"
     ),
     logout_url: Optional[str] = typer.Option(
         None, "--logout-url", help="Optional logout URL for app client"
@@ -404,10 +438,8 @@ def cognito_setup(
         "--autoprovision/--no-autoprovision",
         help="Reuse existing app client by --client-name (default: enabled)",
     ),
-    generate_secret: bool = typer.Option(
-        False,
-        "--generate-secret",
-        help="Create app client with a generated secret",
+    secret_file: Optional[Path] = typer.Option(
+        None, "--secret-file", help="New absolute file for a confidential client secret"
     ),
     oauth_flows: str = typer.Option(
         "code", "--oauth-flows", help="Comma-separated OAuth flows"
@@ -447,54 +479,23 @@ def cognito_setup(
     ),
 ) -> None:
     """Create/reuse Cognito pool via daycog and bind pool ID into tapdb config."""
-    get_db_config()
-    if not region or not profile:
-        raise RuntimeError(
-            "--region and --profile are required for TAPDB Cognito setup"
-        )
-    configured_port, _ = _resolve_expected_ui_port()
-    if port is None:
-        selected_port = configured_port
-    elif port != configured_port:
-        ccyo_out.error(
-            "--port does not match configured TAPDB UI port for explicit target: "
-            f"{configured_port}"
-        )
-        raise typer.Exit(1)
-    else:
-        selected_port = port
-
-    selected_pool_name = pool_name
-    selected_client_name = client_name or REQUIRED_COGNITO_CLIENT_NAME
-    if selected_client_name != REQUIRED_COGNITO_CLIENT_NAME:
-        ccyo_out.error(
-            f"TAPDB requires Cognito app client name '{REQUIRED_COGNITO_CLIENT_NAME}'."
-        )
-        raise typer.Exit(1)
-    ccyo_out.print_text(
-        f"[cyan]Setting up Cognito pool[/cyan] [bold]{selected_pool_name}[/bold] "
-        "for explicit TapDB target"
-    )
-
     args = _build_daycog_setup_args(
         command="setup",
-        selected_pool_name=selected_pool_name,
+        selected_pool_name=pool_name,
         region=region,
         domain_prefix=domain_prefix,
         attach_domain=attach_domain,
-        port=selected_port,
-        callback_path=callback_path,
         oauth_flows=oauth_flows,
         scopes=scopes,
         idps=idps,
         password_min_length=password_min_length,
         mfa=mfa,
         profile=profile,
-        client_name=selected_client_name,
+        client_name=client_name,
         callback_url=callback_url,
         logout_url=logout_url,
         autoprovision=autoprovision,
-        generate_secret=generate_secret,
+        secret_file=secret_file,
         require_uppercase=require_uppercase,
         require_lowercase=require_lowercase,
         require_numbers=require_numbers,
@@ -504,7 +505,7 @@ def cognito_setup(
 
     _run_daycog(args)
     _finalize_setup_binding(
-        selected_client_name=selected_client_name,
+        selected_client_name=client_name,
         region=region,
     )
 
@@ -514,40 +515,23 @@ def cognito_setup_with_google(
     pool_name: str = typer.Option(
         ..., "--pool-name", "-n", help="Explicit Cognito pool name"
     ),
-    client_name: Optional[str] = typer.Option(
-        None,
-        "--client-name",
-        help="App client name (must be 'tapdb'; default: tapdb)",
+    client_name: str = typer.Option(
+        REQUIRED_COGNITO_CLIENT_NAME, "--client-name", help="TapDB app client name"
     ),
-    profile: Optional[str] = typer.Option(
-        None,
-        "--profile",
-        help="AWS profile (required unless present in the selected native auth config)",
-    ),
-    region: Optional[str] = typer.Option(None, "--region", "-r", help="AWS region"),
+    profile: str = typer.Option(..., "--profile", help="Explicit AWS profile"),
+    region: str = typer.Option(..., "--region", "-r", help="Explicit AWS region"),
     domain_prefix: Optional[str] = typer.Option(
         None,
         "--domain-prefix",
-        help="Hosted UI domain prefix (default: pool name)",
+        help="Explicit prefix when attaching a hosted domain",
     ),
     attach_domain: bool = typer.Option(
         True,
         "--attach-domain/--no-attach-domain",
         help="Attach/ensure Cognito Hosted UI domain",
     ),
-    port: Optional[int] = typer.Option(
-        None,
-        "--port",
-        "-p",
-        help="Callback port for daycog (defaults to target.ui_port)",
-    ),
-    callback_path: str = typer.Option(
-        "/auth/callback",
-        "--callback-path",
-        help="Callback path used with --port when --callback-url is not set",
-    ),
-    callback_url: Optional[str] = typer.Option(
-        None, "--callback-url", help="Full callback URL override"
+    callback_url: str = typer.Option(
+        ..., "--callback-url", help="Full registered HTTPS callback URL"
     ),
     logout_url: Optional[str] = typer.Option(
         None, "--logout-url", help="Optional logout URL for app client"
@@ -557,10 +541,8 @@ def cognito_setup_with_google(
         "--autoprovision/--no-autoprovision",
         help="Reuse existing app client by --client-name (default: enabled)",
     ),
-    generate_secret: bool = typer.Option(
-        False,
-        "--generate-secret",
-        help="Create app client with a generated secret",
+    secret_file: Optional[Path] = typer.Option(
+        None, "--secret-file", help="New absolute file for a confidential client secret"
     ),
     oauth_flows: str = typer.Option(
         "code", "--oauth-flows", help="Comma-separated OAuth flows"
@@ -598,86 +580,49 @@ def cognito_setup_with_google(
     tags: Optional[str] = typer.Option(
         None, "--tags", help="Comma-separated tags in key=value format"
     ),
-    google_client_id: Optional[str] = typer.Option(
-        None, "--google-client-id", help="Google OAuth client ID"
+    google_client_json: Path = typer.Option(
+        ...,
+        "--google-client-json",
+        help="Absolute path to private Google web client JSON",
     ),
-    google_client_secret: Optional[str] = typer.Option(
-        None, "--google-client-secret", help="Google OAuth client secret"
-    ),
-    google_client_json: Optional[str] = typer.Option(
-        None, "--google-client-json", help="Path to Google OAuth client JSON"
+    attribute_map: str = typer.Option(
+        ..., "--attribute-map", help="Comma-separated Cognito=Google claim pairs"
     ),
     google_scopes: str = typer.Option(
         "openid email profile", "--google-scopes", help="Google authorize scopes"
     ),
 ) -> None:
     """Create/reuse Cognito pool+app and configure Google IdP; bind pool ID."""
-    get_db_config()
-    if not region or not profile:
-        raise RuntimeError(
-            "--region and --profile are required for TAPDB Cognito setup"
-        )
-    configured_port, _ = _resolve_expected_ui_port()
-    if port is None:
-        selected_port = configured_port
-    elif port != configured_port:
-        ccyo_out.error(
-            "--port does not match configured TAPDB UI port for explicit target: "
-            f"{configured_port}"
-        )
-        raise typer.Exit(1)
-    else:
-        selected_port = port
-
-    selected_pool_name = pool_name
-    selected_client_name = client_name or REQUIRED_COGNITO_CLIENT_NAME
-    if selected_client_name != REQUIRED_COGNITO_CLIENT_NAME:
-        ccyo_out.error(
-            f"TAPDB requires Cognito app client name '{REQUIRED_COGNITO_CLIENT_NAME}'."
-        )
-        raise typer.Exit(1)
-    ccyo_out.print_text(
-        f"[cyan]Setting up Cognito (Google)[/cyan] [bold]{selected_pool_name}[/bold] "
-        "for explicit TapDB target"
-    )
-
     args = _build_daycog_setup_args(
         command="setup-with-google",
-        selected_pool_name=selected_pool_name,
+        selected_pool_name=pool_name,
         region=region,
         domain_prefix=domain_prefix,
         attach_domain=attach_domain,
-        port=selected_port,
-        callback_path=callback_path,
         oauth_flows=oauth_flows,
         scopes=scopes,
         idps=idps,
         password_min_length=password_min_length,
         mfa=mfa,
         profile=profile,
-        client_name=selected_client_name,
+        client_name=client_name,
         callback_url=callback_url,
         logout_url=logout_url,
         autoprovision=autoprovision,
-        generate_secret=generate_secret,
+        secret_file=secret_file,
         require_uppercase=require_uppercase,
         require_lowercase=require_lowercase,
         require_numbers=require_numbers,
         require_symbols=require_symbols,
         tags=tags,
     )
-    if google_client_id:
-        args.extend(["--google-client-id", google_client_id])
-    if google_client_secret:
-        args.extend(["--google-client-secret", google_client_secret])
-    if google_client_json:
-        args.extend(["--google-client-json", google_client_json])
+    args.extend(_google_options(google_client_json, attribute_map))
     if google_scopes:
         args.extend(["--google-scopes", google_scopes])
 
     _run_daycog(args)
     _finalize_setup_binding(
-        selected_client_name=selected_client_name,
+        selected_client_name=client_name,
         region=region,
     )
 
@@ -704,7 +649,10 @@ def cognito_bind(
 @cognito_app.command("status")
 def cognito_status() -> None:
     """Show the exact target and its selected native flat auth config."""
-    pool_id, path, values, _ = _resolve_bound_daycog_config(Environment.target)
+    pool_id, path, values = _resolve_bound_daycog_config(Environment.target)
+    expected_port, source, errors, _ = _validate_bound_cognito_uris(values)
+    if errors:
+        raise RuntimeError("; ".join(errors))
     for label, value in (
         ("Pool ID", pool_id),
         ("Auth config", str(path)),
@@ -717,9 +665,6 @@ def cognito_status() -> None:
         ("AWS profile", values.get("AWS_PROFILE", "(not set)")),
     ):
         ccyo_out.print_text(f"{label}: {value}")
-    expected_port, source, errors, _ = _validate_bound_cognito_uris(values)
-    if errors:
-        raise RuntimeError("; ".join(errors))
     ccyo_out.print_text(f"TapDB UI port: {expected_port} ({source})")
 
 
@@ -739,15 +684,14 @@ def cognito_list_pools(
 ) -> None:
     """List Cognito pools in the selected region via daycog."""
     env = Environment.target
-    _, proc_env, selected_region, selected_profile = _resolve_pool_command_context(
+    _, selected_region, selected_profile = _resolve_pool_command_context(
         env,
         region=region,
         profile=profile,
     )
     args = ["list-pools", "--region", selected_region]
-    if selected_profile:
-        args.extend(["--profile", selected_profile])
-    _run_daycog_printing(args, env=proc_env)
+    args.extend(["--profile", selected_profile])
+    _run_daycog_printing(args)
 
 
 @cognito_app.command("list-apps")
@@ -769,18 +713,12 @@ def cognito_list_apps(
 ) -> None:
     """List app clients for a Cognito pool via daycog."""
     env = Environment.target
-    selected_pool, proc_env, selected_region, selected_profile = (
-        _resolve_pool_command_context(
-            env,
-            pool_name=pool_name,
-            region=region,
-            profile=profile,
-        )
+    selected_pool, selected_region, selected_profile = _resolve_pool_command_context(
+        env, pool_name=pool_name, region=region, profile=profile
     )
     args = ["list-apps", "--pool-name", selected_pool, "--region", selected_region]
-    if selected_profile:
-        args.extend(["--profile", selected_profile])
-    _run_daycog_printing(args, env=proc_env)
+    args.extend(["--profile", selected_profile])
+    _run_daycog_printing(args)
 
 
 @cognito_app.command("add-app")
@@ -804,8 +742,8 @@ def cognito_add_app(
     logout_url: Optional[str] = typer.Option(
         None, "--logout-url", help="Optional logout URL"
     ),
-    generate_secret: bool = typer.Option(
-        False, "--generate-secret", help="Create app client with secret"
+    secret_file: Optional[Path] = typer.Option(
+        None, "--secret-file", help="New absolute file for a confidential client secret"
     ),
     oauth_flows: str = typer.Option("code", "--oauth-flows", help="OAuth flows CSV"),
     scopes: str = typer.Option(
@@ -817,6 +755,9 @@ def cognito_add_app(
         "--read-attributes",
         help="Explicit readable Cognito attributes CSV for the selected pool",
     ),
+    explicit_auth_flows: Optional[str] = typer.Option(
+        None, "--explicit-auth-flows", help="Explicit authentication flows CSV"
+    ),
     set_default: bool = typer.Option(
         False,
         "--set-default",
@@ -825,13 +766,8 @@ def cognito_add_app(
 ) -> None:
     """Create a new app client in the pool via daycog."""
     env = Environment.target
-    selected_pool, proc_env, selected_region, selected_profile = (
-        _resolve_pool_command_context(
-            env,
-            pool_name=pool_name,
-            region=region,
-            profile=profile,
-        )
+    selected_pool, selected_region, selected_profile = _resolve_pool_command_context(
+        env, pool_name=pool_name, region=region, profile=profile
     )
     args = [
         "add-app",
@@ -850,17 +786,18 @@ def cognito_add_app(
         "--region",
         selected_region,
     ]
-    if selected_profile:
-        args.extend(["--profile", selected_profile])
-    if read_attributes is not None:
-        args.extend(["--read-attributes", read_attributes])
+    args.extend(["--profile", selected_profile])
     if logout_url:
         args.extend(["--logout-url", logout_url])
-    if generate_secret:
-        args.append("--generate-secret")
+    if secret_file is not None:
+        args.extend(["--secret-file", _credential_path(secret_file, "--secret-file")])
+    if read_attributes is not None:
+        args.extend(["--read-attributes", read_attributes])
+    if explicit_auth_flows is not None:
+        args.extend(["--explicit-auth-flows", explicit_auth_flows])
     if set_default:
         args.append("--set-default")
-    _run_daycog_printing(args, env=proc_env)
+    _run_daycog_printing(args)
 
 
 @cognito_app.command("edit-app")
@@ -885,6 +822,14 @@ def cognito_edit_app(
     ),
     scopes: Optional[str] = typer.Option(None, "--scopes", help="OAuth scopes CSV"),
     idps: Optional[str] = typer.Option(None, "--idp", help="Identity providers CSV"),
+    read_attributes: Optional[str] = typer.Option(
+        None,
+        "--read-attributes",
+        help="Readable Cognito attributes CSV for the selected pool",
+    ),
+    explicit_auth_flows: Optional[str] = typer.Option(
+        None, "--explicit-auth-flows", help="Explicit authentication flows CSV"
+    ),
     set_default: bool = typer.Option(
         False,
         "--set-default",
@@ -907,25 +852,14 @@ def cognito_edit_app(
 ) -> None:
     """Edit an existing app client in the pool via daycog."""
     env = Environment.target
-    if not app_name and not client_id:
-        ccyo_out.error("Provide one of --app-name or --client-id")
-        raise typer.Exit(1)
+    selector = _app_selector(app_name, client_id)
 
-    selected_pool, proc_env, selected_region, selected_profile = (
-        _resolve_pool_command_context(
-            env,
-            pool_name=pool_name,
-            region=region,
-            profile=profile,
-        )
+    selected_pool, selected_region, selected_profile = _resolve_pool_command_context(
+        env, pool_name=pool_name, region=region, profile=profile
     )
     args = ["edit-app", "--pool-name", selected_pool, "--region", selected_region]
-    if selected_profile:
-        args.extend(["--profile", selected_profile])
-    if app_name:
-        args.extend(["--app-name", app_name])
-    if client_id:
-        args.extend(["--client-id", client_id])
+    args.extend(["--profile", selected_profile])
+    args.extend(selector)
     if new_app_name:
         args.extend(["--new-app-name", new_app_name])
     if callback_url:
@@ -938,9 +872,13 @@ def cognito_edit_app(
         args.extend(["--scopes", scopes])
     if idps:
         args.extend(["--idp", idps])
+    if read_attributes is not None:
+        args.extend(["--read-attributes", read_attributes])
+    if explicit_auth_flows is not None:
+        args.extend(["--explicit-auth-flows", explicit_auth_flows])
     if set_default:
         args.append("--set-default")
-    _run_daycog_printing(args, env=proc_env)
+    _run_daycog_printing(args)
 
 
 @cognito_app.command("remove-app")
@@ -962,38 +900,20 @@ def cognito_remove_app(
         help="AWS region (required unless present in the selected native auth config)",
     ),
     force: bool = typer.Option(False, "--force", "-f", help="Skip confirmation"),
-    delete_config: bool = typer.Option(
-        True,
-        "--delete-config/--keep-config",
-        help="Native daycog compatibility flag; no config deletion in 2.1.5",
-    ),
 ) -> None:
     """Remove an app client from the pool via daycog."""
     env = Environment.target
-    if not app_name and not client_id:
-        ccyo_out.error("Provide one of --app-name or --client-id")
-        raise typer.Exit(1)
+    selector = _app_selector(app_name, client_id)
 
-    selected_pool, proc_env, selected_region, selected_profile = (
-        _resolve_pool_command_context(
-            env,
-            pool_name=pool_name,
-            region=region,
-            profile=profile,
-        )
+    selected_pool, selected_region, selected_profile = _resolve_pool_command_context(
+        env, pool_name=pool_name, region=region, profile=profile
     )
     args = ["remove-app", "--pool-name", selected_pool, "--region", selected_region]
-    if selected_profile:
-        args.extend(["--profile", selected_profile])
-    if app_name:
-        args.extend(["--app-name", app_name])
-    if client_id:
-        args.extend(["--client-id", client_id])
+    args.extend(["--profile", selected_profile])
+    args.extend(selector)
     if force:
         args.append("--force")
-    if not delete_config:
-        args.append("--keep-config")
-    _run_daycog_printing(args, env=proc_env)
+    _run_daycog_printing(args)
 
 
 @cognito_app.command("add-google-idp")
@@ -1014,14 +934,13 @@ def cognito_add_google_idp(
         "-r",
         help="AWS region (required unless present in the selected native auth config)",
     ),
-    google_client_id: Optional[str] = typer.Option(
-        None, "--google-client-id", help="Google OAuth client ID"
+    google_client_json: Path = typer.Option(
+        ...,
+        "--google-client-json",
+        help="Absolute path to private Google web client JSON",
     ),
-    google_client_secret: Optional[str] = typer.Option(
-        None, "--google-client-secret", help="Google OAuth client secret"
-    ),
-    google_client_json: Optional[str] = typer.Option(
-        None, "--google-client-json", help="Path to Google OAuth client JSON"
+    attribute_map: str = typer.Option(
+        ..., "--attribute-map", help="Comma-separated Cognito=Google claim pairs"
     ),
     scopes: str = typer.Option(
         "openid email profile", "--scopes", help="Google authorize scopes"
@@ -1029,17 +948,10 @@ def cognito_add_google_idp(
 ) -> None:
     """Configure Google IdP for a pool/app via daycog."""
     env = Environment.target
-    if not app_name and not client_id:
-        ccyo_out.error("Provide one of --app-name or --client-id")
-        raise typer.Exit(1)
+    selector = _app_selector(app_name, client_id)
 
-    selected_pool, proc_env, selected_region, selected_profile = (
-        _resolve_pool_command_context(
-            env,
-            pool_name=pool_name,
-            region=region,
-            profile=profile,
-        )
+    selected_pool, selected_region, selected_profile = _resolve_pool_command_context(
+        env, pool_name=pool_name, region=region, profile=profile
     )
     args = [
         "add-google-idp",
@@ -1050,19 +962,10 @@ def cognito_add_google_idp(
         "--scopes",
         scopes,
     ]
-    if selected_profile:
-        args.extend(["--profile", selected_profile])
-    if app_name:
-        args.extend(["--app-name", app_name])
-    if client_id:
-        args.extend(["--client-id", client_id])
-    if google_client_id:
-        args.extend(["--google-client-id", google_client_id])
-    if google_client_secret:
-        args.extend(["--google-client-secret", google_client_secret])
-    if google_client_json:
-        args.extend(["--google-client-json", google_client_json])
-    _run_daycog_printing(args, env=proc_env)
+    args.extend(["--profile", selected_profile])
+    args.extend(selector)
+    args.extend(_google_options(google_client_json, attribute_map))
+    _run_daycog_printing(args)
 
 
 @cognito_app.command("fix-auth-flows")
@@ -1070,11 +973,11 @@ def cognito_fix_auth_flows() -> None:
     """Enable required auth flows on the active daycog app client."""
     env = Environment.target
     try:
-        _, _, _, proc_env = _resolve_bound_daycog_config(env)
+        _resolve_bound_daycog_config(env)
     except RuntimeError as e:
         ccyo_out.error(f"{e}")
         raise typer.Exit(1)
-    _run_daycog_printing(["fix-auth-flows"], env=proc_env)
+    _run_daycog_printing(["fix-auth-flows"])
 
 
 @config_app.command("print")
@@ -1093,10 +996,15 @@ def _auth_config_command(
     profile: str,
     region: str,
 ) -> None:
-    if bool(pool_name) == bool(pool_id):
+    if bool(pool_name) == bool(pool_id) or not (pool_name or pool_id or "").strip():
         raise RuntimeError("Select exactly one explicit --pool-name or --pool-id")
-    if bool(client_name) == bool(client_id):
+    if (
+        bool(client_name) == bool(client_id)
+        or not (client_name or client_id or "").strip()
+    ):
         raise RuntimeError("Select exactly one explicit --client-name or --client-id")
+    if not profile.strip() or not region.strip():
+        raise RuntimeError("Explicit --profile and --region are required")
     args = ["auth-config", operation, "--profile", profile, "--region", region]
     for flag, value in (
         ("--pool-name", pool_name),
@@ -1170,7 +1078,11 @@ def cognito_config_update(
 @cognito_app.command("add-user")
 def cognito_add_user(
     email: str = typer.Argument(..., help="User email"),
-    password: str = typer.Option(..., "--password", "-p", help="Initial password"),
+    password_file: Path = typer.Option(
+        ...,
+        "--password-file",
+        help="New absolute file for the generated temporary password",
+    ),
     role: str = typer.Option("user", "--role", "-r", help="tapdb role: admin|user"),
     display_name: Optional[str] = typer.Option(
         None,
@@ -1178,41 +1090,56 @@ def cognito_add_user(
         "-n",
         help="Optional display name for TAPDB actor user",
     ),
-    no_verify: bool = typer.Option(
-        True,
-        "--no-verify/--verify-email",
-        help="Set permanent password and mark email verified",
+    email_verified: bool = typer.Option(
+        ...,
+        "--email-verified/--email-unverified",
+        help="Explicit email verification state",
     ),
 ) -> None:
     """Create a Cognito user in the TAPDB-bound pool via daycog."""
     env = Environment.target
+    email = email.strip().lower()
+    if not email:
+        raise typer.BadParameter("Email is required for Cognito and TAPDB")
     if role not in ("admin", "user"):
         ccyo_out.error(f"Invalid role: {role}. Must be admin or user")
         raise typer.Exit(1)
 
+    # The authenticated operator, never the newly created account, is the
+    # initiator. Require it before asking Cognito to create a remote user.
+    actor = invocation_attribution()
+    if actor is None:
+        raise typer.BadParameter("Explicit root --attribution is required for add-user")
+
     try:
-        pool_id, auth_config_path, _, proc_env = _resolve_bound_daycog_config(env)
+        pool_id, auth_config_path, _ = _resolve_bound_daycog_config(env)
     except RuntimeError as e:
         ccyo_out.error(f"{e}")
         raise typer.Exit(1)
 
-    args = ["add-user", email, "--password", password]
-    if no_verify:
-        args.append("--no-verify")
-    _run_daycog(args, env=proc_env)
+    args = [
+        "add-user",
+        email,
+        "--email-verified" if email_verified else "--email-unverified",
+        "--password-file",
+        _credential_path(password_file, "--password-file"),
+    ]
+    _run_daycog(args)
 
     try:
         _ensure_actor_user_row(
             env,
+            attribution=actor,
             email=email,
             role=role,
             display_name=display_name,
         )
-    except Exception as e:
+    except Exception as exc:
         ccyo_out.error(
-            f"Cognito user created, but failed to provision TAPDB actor user: {e}"
+            "Cognito user created, but TapDB actor provisioning failed "
+            f"({type(exc).__name__}). Resolve the local actor without recreating the account."
         )
-        raise typer.Exit(1)
+        raise typer.Exit(1) from None
 
     ccyo_out.success(f"Created Cognito user: {email}")
     ccyo_out.print_text(f"  Pool: [dim]{pool_id}[/dim]")

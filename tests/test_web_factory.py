@@ -65,6 +65,11 @@ def test_host_bridge_mount_injects_user_into_scope() -> None:
     assert response.json() == {
         "user": {
             "uid": "operator@example.com",
+            "authentication_source": "host",
+            "actor_kind": "human",
+            "actor_issuer": None,
+            "actor_subject": None,
+            "tenant_id": None,
             "username": "operator@example.com",
             "email": "operator@example.com",
             "display_name": "operator@example.com",

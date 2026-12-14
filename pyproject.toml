@@ -31,15 +31,15 @@ dependencies = [
     "rich",
     "pyyaml",
     "uuid6>=2024.1.12",
-    "cli-core-yo==2.1.1",
-    "meridian-euid==1.0.1",
+    "cli-core-yo==3.0.3",
+    "meridian-euid==2.0.2",
 ]
 
 [project.optional-dependencies]
 dev = [
-    "cli-core-yo==2.1.1",
+    "cli-core-yo==3.0.3",
     "pytest>=7.0",
-    "pytest-cov>=4.0",
+    "pytest-cov>=7.0",
     "playwright>=1.45",
     "black>=23.0",
     "ruff>=0.1",
@@ -52,11 +52,9 @@ dev = [
     "setuptools_scm>=8.0",
 ]
 
-# Optional CLI add-ons.
-#
-# Note: The CLI itself (Typer + Rich + PyYAML) is intentionally part of core deps so
-# `tapdb --help` works after `pip install -e .` per REFACTOR_TAPDB.md Phase 0.
+# The base CLI is part of core. Add Cognito operations without a web server.
 cli = [
+    "daylily-auth-cognito[cli]==4.0.0",
 ]
 
 # Optional Aurora (AWS RDS Aurora) support.
@@ -77,7 +75,7 @@ gui = [
     "uvicorn",
     "python-multipart",
     "itsdangerous",
-    "daylily-auth-cognito==2.1.9",
+    "daylily-auth-cognito[web,cli]==4.0.0",
     # passlib 1.7.x is not compatible with bcrypt>=4 (bcrypt enforces 72-byte
     # password max and passlib's backend self-test uses a longer sentinel).
     # Pin to bcrypt<4 to keep admin auth usable.
@@ -110,6 +108,7 @@ daylily_tapdb = [
 [tool.setuptools.data-files]
 "schema" = ["schema/tapdb_schema.sql", "schema/rls.sql", "schema/allocator_functions.sql", "schema/runtime_identity_authorization.sql", "schema/object_reference_access.sql"]
 "schema/migrations" = ["schema/migrations/*.sql"]
+"schema/pre_adoption_10_1_11" = ["schema/pre_adoption_10_1_11/*.sql"]
 "docs" = ["docs/*.md"]
 
 [tool.setuptools_scm]
@@ -123,6 +122,9 @@ testpaths = ["tests"]
 addopts = "-v --tb=short"
 
 [tool.coverage.run]
+# CLI and recovery tests exercise the installed entry point in child Python
+# processes. Include their lines and branches in the same suite measurement.
+patch = ["subprocess"]
 source = ["daylily_tapdb", "admin"]
 branch = true
 
@@ -180,6 +182,7 @@ files = [
     "daylily_tapdb/services/object_search.py",
     "daylily_tapdb/templates/repository.py",
     "daylily_tapdb/web/dag_v2.py",
+    "daylily_tapdb/cli/output.py",
     "daylily_tapdb/cli/objects.py",
     "daylily_tapdb/cli/templates.py",
     "daylily_tapdb/cli/identity.py",

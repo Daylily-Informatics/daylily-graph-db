@@ -266,7 +266,14 @@ def test_client_runtime_uses_operator_seeded_core_for_xrf_and_user(
             ),
             {"owner": client_owner},
         ).all()
-    assert len(client_templates) == 11
+    from daylily_tapdb.templates.loader import (
+        find_tapdb_core_config_dir,
+        load_template_configs,
+    )
+
+    core = load_template_configs(find_tapdb_core_config_dir())
+    assert len(client_templates) == len(core) + 1
+    assert ("content", "specimen", "sample", "SMP") in client_templates
     assert ("reference", "external_identifier", "tapdb_object", "XRF") in (
         client_templates
     )
@@ -352,12 +359,14 @@ def test_client_runtime_uses_operator_seeded_core_for_xrf_and_user(
                     target=TapDBObjectTarget(
                         target_service_id="owning-service",
                         target_object_euid=str(target_euid),
+                        target_euid_spec_version="1.0.1",
                     ),
                     relationship_type="references",
                     assertion_authority="client-service",
                     asserted_at=datetime.now(timezone.utc),
                     assertion_provenance="authenticated exact ownership lookup",
                 ),
+                expected_source_revision=source.record_revision,
             )
             session.refresh(source)
             projection = _project_outbound_external_references(source)["external_refs"]

@@ -34,6 +34,9 @@ def _write_config(path: Path, *, safety: str = "confirm_required") -> Path:
             '"EDG":{"issuer_app_code":"daylily-tapdb"},'
             '"ADT":{"issuer_app_code":"daylily-tapdb"},'
             '"SYS":{"issuer_app_code":"daylily-tapdb"},'
+            '"GVR":{"issuer_app_code":"daylily-tapdb"},'
+            '"GSE":{"issuer_app_code":"daylily-tapdb"},'
+            '"XRF":{"issuer_app_code":"daylily-tapdb"},'
             '"MSG":{"issuer_app_code":"daylily-tapdb"}}}}\n'
         ),
         encoding="utf-8",
@@ -115,8 +118,12 @@ def test_identity_prefix_sync_uses_core_authority_in_client_scope(
 
     class FakeGovernance:
         domain_code = "Z"
+        owner_repo_name = "client-service"
+        site = registry_revision = None
+        require_profile = db_mod.GovernanceContext.require_profile
 
-        def require_prefix(self, prefix: str) -> None:
+        def require_prefix(self, prefix: str, *, owner: str) -> None:
+            assert owner == "daylily-tapdb"
             seen.setdefault("prefixes", []).append(prefix)  # type: ignore[union-attr]
 
     def fake_load(**kwargs):
@@ -142,12 +149,21 @@ def test_identity_prefix_sync_uses_core_authority_in_client_scope(
         lambda connection, config: seen.update(grants_after_sql="sql" in seen),
     )
 
-    db_mod._sync_identity_prefix_config(db_mod.Environment.target)
+    db_mod._sync_identity_prefix_config(cfg)
 
     governance = seen["governance"]
     assert isinstance(governance, dict)
-    assert governance["owner_repo_name"] == "daylily-tapdb"
-    assert seen["prefixes"] == ["TPX", "EDG", "ADT"]
+    assert governance["owner_repo_name"] == "client-service"
+    assert set(seen["prefixes"]) == {
+        "TPX",
+        "EDG",
+        "ADT",
+        "XRF",
+        "GVR",
+        "GSE",
+        "MSG",
+        "SYS",
+    }
     assert "'client-service'" in str(seen["sql"])
     assert "'daylily-tapdb'" not in str(seen["sql"])
     assert seen["grants_after_sql"] is True
@@ -168,6 +184,11 @@ def test_seed_provisions_and_grants_in_one_repeatable_read_transaction(
     seed_session = object()
 
     class Connection:
+        from daylily_tapdb.issuance import IssuanceProfile
+
+        issuance_profile = IssuanceProfile.from_mapping(
+            {"version": 1, "mode": "canonical"}
+        )
         engine = SimpleNamespace(
             update_execution_options=lambda **kwargs: events.append(
                 ("isolation", kwargs)
@@ -331,44 +352,61 @@ def test_db_schema_apply_uses_explicit_target(
     (tmp_path / "rls.sql").write_text("SELECT 2;\n", encoding="utf-8")
 
     monkeypatch.setattr(db_mod, "_ensure_dirs", lambda: None)
-    monkeypatch.setattr(db_mod, "_check_db_exists", lambda env, db: True)
+    for asset in ("runtime_identity_authorization.sql", "object_reference_access.sql"):
+        (tmp_path / asset).write_text("SELECT 3;", encoding="utf-8")
     monkeypatch.setattr(db_mod, "_find_schema_file", lambda: schema_file)
     monkeypatch.setattr(
         db_mod, "_ensure_schema_exists", lambda env: calls.append(("ensure", env))
     )
-    monkeypatch.setattr(db_mod, "_schema_exists", lambda env: False)
-    psql_calls: list[dict[str, object]] = []
-
-    def _run_psql(env, **kwargs):
-        psql_calls.append(kwargs)
-        return True, ""
-
-    monkeypatch.setattr(db_mod, "_run_psql", _run_psql)
+    monkeypatch.setattr(db_mod, "_seed_operator_schema_exists", lambda env: False)
+    (tmp_path / "migrations").mkdir()
+    (tmp_path / "migrations" / "boot.sql").write_text("SELECT 4;")
     monkeypatch.setattr(db_mod, "_log_operation", lambda *args, **kwargs: None)
-    monkeypatch.setattr(
-        db_mod, "_sync_identity_prefix_config", lambda env: calls.append(("sync", env))
-    )
-    monkeypatch.setattr(
-        db_mod, "_write_migration_baseline", lambda env: calls.append(("baseline", env))
-    )
+    statements = []
 
+    class Operator:
+        def execute(self, statement):
+            statements.append(str(statement))
+
+        def exec_driver_sql(self, statement, *, execution_options):
+            assert execution_options == {"no_parameters": True}
+            statements.append(statement)
+
+    @contextmanager
+    def transaction(cfg, *, isolation_level):
+        assert isolation_level == "REPEATABLE READ"
+        calls.append(("sync", cfg["config_path"]))
+        yield Operator()
+
+    monkeypatch.setattr(db_mod, "operator_connection", transaction)
+    monkeypatch.setattr(
+        "daylily_tapdb.runtime_principal.grant_proven_runtime_sequences",
+        lambda connection, cfg: statements.append("grant_sequences"),
+    )
     db_mod.db_schema_apply(reinitialize=False)
 
     assert calls == [
         ("ensure", db_mod.Environment.target),
-        ("sync", db_mod.Environment.target),
-        ("baseline", db_mod.Environment.target),
+        ("sync", str(_explicit_target)),
     ]
-    schema_sql = str(psql_calls[0]["sql"])
-    assert str(_explicit_target) in schema_sql
-    assert 'GRANT CONNECT ON DATABASE "tapdb_shared" TO "tapdb"' in schema_sql
-    scope_binding_position = schema_sql.index(
-        "INSERT INTO tapdb_runtime_principal_scope"
+    context, defaults, schema_sql = statements[:3]
+    assert str(_explicit_target) in context
+    assert "Global or PUBLIC default privileges conflict" in defaults
+    assert "REVOKE ALL ON TABLES" in defaults
+    assert "REVOKE ALL ON SEQUENCES" in defaults
+    assert "INSERT INTO _tapdb_migrations (filename) VALUES ('boot.sql')" in schema_sql
+    assert "COMMIT;" not in schema_sql
+    scope_sql = "INSERT INTO tapdb_runtime_principal_scope"
+    connect_sql = 'GRANT CONNECT ON DATABASE "tapdb_shared" TO "tapdb"'
+    assert scope_sql not in schema_sql and connect_sql not in schema_sql
+    assert 'REVOKE CREATE ON SCHEMA "tapdb_testdb" FROM PUBLIC' in schema_sql
+    binding = "\n".join(statements)
+    assert (
+        binding.index("Existing native issuance profile conflicts")
+        < binding.index(scope_sql)
+        < binding.index(connect_sql)
+        < binding.index("grant_sequences")
     )
-    hardening_position = schema_sql.index(
-        'REVOKE CREATE ON SCHEMA "tapdb_testdb" FROM PUBLIC'
-    )
-    assert scope_binding_position < hardening_position
     assert 'REVOKE CREATE ON SCHEMA "tapdb_testdb" FROM "tapdb"' in schema_sql
     assert "pg_catalog.has_schema_privilege" in schema_sql
     assert "REVOKE CREATE ON DATABASE" not in schema_sql
@@ -561,6 +599,11 @@ def test_seed_loader_failure_propagates_as_process_failure(
     }
 
     class FakeConnection:
+        from daylily_tapdb.issuance import IssuanceProfile
+
+        issuance_profile = IssuanceProfile.from_mapping(
+            {"version": 1, "mode": "canonical"}
+        )
         engine = SimpleNamespace(update_execution_options=lambda **kwargs: None)
 
         def __enter__(self):
@@ -581,7 +624,7 @@ def test_seed_loader_failure_propagates_as_process_failure(
     monkeypatch.setattr(
         db_mod,
         "_validate_template_configs",
-        lambda directories, strict: ([template], []),
+        lambda directories, strict, issuance_profile: ([template], []),
     )
     monkeypatch.setattr(db_mod, "_find_duplicate_template_keys", lambda rows: {})
     monkeypatch.setattr(

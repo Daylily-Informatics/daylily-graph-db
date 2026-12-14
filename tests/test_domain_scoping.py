@@ -63,6 +63,7 @@ class TestFailFastConnection:
         with pytest.raises(ValueError, match="owner_repo_name is required"):
             m.TAPDBConnection(
                 db_url="postgresql://x",
+                issuance_profile={"version": 1, "mode": "canonical"},
                 db_user="tapdb",
                 app_username="pytest",
                 domain_code="T",
@@ -108,13 +109,30 @@ class TestDomainCodeValidation:
 
 
 class TestEuidDomainEnvironment:
-    """validate_euid must reject cross-environment EUIDs."""
+    """An authenticated scope and syntactic validity are separate facts."""
 
-    def test_domain_mismatch_is_rejected(self):
-        assert validate_euid("Z-AGX-1Q", allowed_domain_codes=["T"]) is False
-
-    def test_domain_match_is_accepted(self):
-        assert validate_euid("Z-AGX-1Q", allowed_domain_codes=["Z"]) is True
+    @pytest.mark.parametrize(
+        "allowed, domain, accepted",
+        [
+            ([], "Z", False),
+            (["T"], "Z", False),
+            (["Z"], None, False),
+            (["Z"], "Z", True),
+            (None, None, True),
+        ],
+    )
+    def test_domain_authority_is_explicit(self, allowed, domain, accepted):
+        with mock.patch("daylily_tapdb.euid.parse_euid") as parse:
+            assert (
+                validate_euid(
+                    "<persisted-key>",
+                    spec_version="2.0.0",
+                    allowed_domain_codes=allowed,
+                    domain_code=domain,
+                )
+                is accepted
+            )
+            parse.assert_called_once_with("<persisted-key>", spec_version="2.0.0")
 
 
 # ---------------------------------------------------------------------------
@@ -133,9 +151,8 @@ class TestTemplateCacheIsolation:
         # Template code must be 4-part: category/type/subtype/version
         code = "actor/user/system/1.0"
 
-        # session.query(...).filter(...).first() returns None (no hit)
-        mock_session.query.return_value.filter.return_value.filter.return_value.first.return_value = None
-        mock_session.query.return_value.filter.return_value.first.return_value = None
+        scoped = mock_session.query.return_value.filter.return_value.populate_existing.return_value
+        scoped.filter.return_value.one_or_none.return_value = None
 
         result_a = tm.get_template(mock_session, code, domain_code="A")
         result_b = tm.get_template(mock_session, code, domain_code="B")

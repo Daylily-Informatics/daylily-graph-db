@@ -100,7 +100,10 @@ def as_http(exc: Exception) -> HTTPException:
         return http_error(exc)
     return HTTPException(
         status_code=500,
-        detail={"error": "backup_error", "message": str(exc)},
+        detail={
+            "error": "backup_error",
+            "message": "Backup operation failed. Reconcile the operation before retrying.",
+        },
     )
 
 

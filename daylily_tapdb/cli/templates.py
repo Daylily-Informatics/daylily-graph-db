@@ -3,14 +3,16 @@
 from __future__ import annotations
 
 import getpass
-import json
 from dataclasses import asdict
 from pathlib import Path
+from typing import Any
 
 import typer
 
 from daylily_tapdb.cli.db import Environment, _tapdb_connection_for_env
 from daylily_tapdb.cli.db_config import get_db_config
+from daylily_tapdb.cli.output import dry_run_requested as _dry_run_requested
+from daylily_tapdb.cli.output import preview_or_emit as _emit
 from daylily_tapdb.issuance import profile_from_config
 from daylily_tapdb.templates.repository import (
     export_repository_pack,
@@ -19,16 +21,6 @@ from daylily_tapdb.templates.repository import (
 )
 
 templates_app = typer.Typer(help="Repository-owned template pack operations")
-
-
-def _emit(payload: dict) -> None:
-    typer.echo(json.dumps(payload, indent=2, sort_keys=True, default=str))
-
-
-def _dry_run_requested() -> bool:
-    from cli_core_yo.runtime import get_context
-
-    return bool(get_context().dry_run)
 
 
 @templates_app.command("export")
@@ -54,7 +46,8 @@ def templates_export(
                 issuer_app_code=cfg["owner_repo_name"],
                 prefix_registry_path=cfg["prefix_ownership_registry_path"],
                 actor=effective_actor,
-                template_euid=euid.strip() or None,
+                issuance_profile=profile_from_config(cfg),
+                template_euid=euid or None,
             )
     _emit(receipt)
 
@@ -70,7 +63,7 @@ def templates_import(
         help="Persist validated missing templates; default is dry-run",
     ),
     actor: str = typer.Option("", "--actor", help="Audit actor"),
-) -> None:
+) -> dict[str, Any] | None:
     """Validate by default; import only when ``--apply`` is explicit."""
 
     effective_apply = apply and not _dry_run_requested()
@@ -92,7 +85,7 @@ def templates_import(
                 governance_authorization=cfg.get("governance_authorization"),
                 dry_run=not effective_apply,
             )
-    _emit(asdict(result))
+    return _emit(asdict(result))
 
 
 @templates_app.command("inventory")

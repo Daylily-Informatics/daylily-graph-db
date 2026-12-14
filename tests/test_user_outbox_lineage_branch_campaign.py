@@ -534,10 +534,26 @@ def test_user_outbox_lineage_campaign_fanout_claim_and_optional_receipts(
 
     receipt_uuid = uuid.uuid4()
     updates = _QuerySession([_Result(), _Result(), _Result(), _Result()])
-    repository.mark_received(updates, 1, receipt_machine_uuid=receipt_uuid)
-    repository.mark_processed(updates, 2, receipt_machine_uuid=receipt_uuid)
-    repository.mark_received(updates, 3)
-    repository.mark_processed(updates, 4)
+    repository.mark_received(
+        updates,
+        1,
+        claim_token=events[0].claim_token,
+        attempt_no=1,
+        receipt_machine_uuid=receipt_uuid,
+    )
+    repository.mark_processed(
+        updates,
+        2,
+        claim_token=events[0].claim_token,
+        attempt_no=1,
+        receipt_machine_uuid=receipt_uuid,
+    )
+    repository.mark_received(
+        updates, 3, claim_token=events[0].claim_token, attempt_no=1
+    )
+    repository.mark_processed(
+        updates, 4, claim_token=events[0].claim_token, attempt_no=1
+    )
     params = [statement.compile().params for statement in updates.statements]
     assert params[0]["receipt_machine_uuid"] == receipt_uuid
     assert params[1]["receipt_machine_uuid"] == receipt_uuid
@@ -608,6 +624,7 @@ class _WorkerSession:
 def _event(identifier: int, *, attempts: int, message=True):
     return SimpleNamespace(
         id=identifier,
+        claim_token=uuid.uuid4(),
         attempt_count=attempts,
         message=SimpleNamespace(uid=identifier) if message else None,
         tenant_id=None,
@@ -625,7 +642,8 @@ def test_user_outbox_lineage_campaign_worker_claim_failure_and_empty(
         "claim_events",
         lambda *_a, **_k: (_ for _ in ()).throw(RuntimeError("claim failed")),
     )
-    assert worker.dispatch_batch(_WorkerSession, lambda _event: None) == 0
+    with pytest.raises(RuntimeError, match="claim failed"):
+        worker.dispatch_batch(_WorkerSession, lambda _event: None)
 
     monkeypatch.setattr(worker, "claim_events", lambda *_a, **_k: [])
     assert worker.dispatch_batch(_WorkerSession, lambda _event: None) == 0
@@ -638,7 +656,7 @@ def test_user_outbox_lineage_campaign_worker_routes_every_delivery_outcome(
         _event(1, attempts=1, message=True),
         _event(2, attempts=1, message=False),
         _event(3, attempts=1),
-        _event(4, attempts=10),
+        _event(4, attempts=1),
         _event(5, attempts=10),
         _event(6, attempts=2),
     ]
@@ -778,7 +796,7 @@ def test_user_outbox_lineage_campaign_lineage_proxy_list_and_query_semantics() -
     assert proxied.marker() == "delegated"
 
 
-def test_user_outbox_lineage_campaign_lineage_graph_deduplicates_nodes_and_keeps_edges() -> (
+def test_user_outbox_lineage_campaign_lineage_graph_deduplicates_nodes_and_edges() -> (
     None
 ):
     rows = [
@@ -827,5 +845,5 @@ def test_user_outbox_lineage_campaign_lineage_graph_deduplicates_nodes_and_keeps
     ]
     graph = lineage.get_lineage_graph(_QuerySession([_Result(rows=rows)]), "node-a")
     assert [node.euid for node in graph.nodes] == ["node-a", "node-b"]
-    assert len(graph.edges) == 2
+    assert len(graph.edges) == 1
     assert graph.edges[0].relationship_type == "contains"

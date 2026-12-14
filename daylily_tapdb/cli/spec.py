@@ -4,7 +4,6 @@ from cli_core_yo.spec import (
     ContextOptionSpec,
     InvocationContextSpec,
     PluginSpec,
-    PolicySpec,
     XdgSpec,
 )
 
@@ -14,13 +13,12 @@ spec = CliSpec(
     dist_name="daylily-tapdb",
     root_help="TapDB management commands",
     xdg=XdgSpec(app_dir_name="tapdb"),
-    policy=PolicySpec(),
     config=ConfigSpec(
         xdg_relative_path="config.yaml",
         template_bytes=b"meta: {}\ntarget: {}\n",
     ),
     context=InvocationContextSpec(
-        options=[
+        options=(
             ContextOptionSpec(
                 name="attribution",
                 option_flags=("--attribution",),
@@ -39,11 +37,7 @@ spec = CliSpec(
                 value_type="str",
                 help="Database namespace key for config init and migration flows.",
             ),
-        ]
+        )
     ),
-    plugins=PluginSpec(
-        explicit=[
-            "daylily_tapdb.cli.register",
-        ]
-    ),
+    plugins=PluginSpec(explicit=("daylily_tapdb.cli.register",)),
 )

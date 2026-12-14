@@ -3,6 +3,7 @@ import time
 import uuid
 from pathlib import Path
 
+import pytest
 from sqlalchemy import select
 
 from daylily_tapdb.models.instance import generic_instance
@@ -22,6 +23,8 @@ from tests.test_integration import (
     _seed_identity_prefixes,
     _seed_templates,
 )
+
+pytestmark = pytest.mark.usefixtures("attributed_write")
 
 # Minimal message template definition for tests
 _MSG_TEMPLATE = {
@@ -332,7 +335,17 @@ def test_postgres_outbox_claim_and_deliver(pytestconfig):
             assert ev.message.json_addl["event_type"] == "trf.transition"
             assert ev.message.json_addl["payload"]["to_state"] == "SUBMITTED"
 
-            mark_received(session, ev.id)
+            token, attempt = ev.claim_token, ev.attempt_count
+            assert not mark_received(
+                session, ev.id, claim_token=uuid.uuid4(), attempt_no=attempt
+            )
+            assert not mark_received(
+                session, ev.id, claim_token=token, attempt_no=attempt + 1
+            )
+            assert mark_received(session, ev.id, claim_token=token, attempt_no=attempt)
+            assert not mark_received(
+                session, ev.id, claim_token=token, attempt_no=attempt
+            )
             received = session.execute(
                 select(outbox_event).where(outbox_event.id == ev.id)
             ).scalar_one()

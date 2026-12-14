@@ -30,7 +30,9 @@ def allocator(pg_instance):
     schema = "allocator_" + uuid4().hex
     database = "allocator_db_" + uuid4().hex
     admin = create_engine(
-        pg_instance["operator_dsn"], poolclass=NullPool, isolation_level="AUTOCOMMIT"
+        make_url(pg_instance["operator_dsn"]).set(database="postgres"),
+        poolclass=NullPool,
+        isolation_level="AUTOCOMMIT",
     )
     with admin.connect() as connection:
         connection.execute(
@@ -399,44 +401,36 @@ def test_strong_gate_lifecycle_retains_session_through_verified_commit(
             inventory=current,
             receipts_dir=tmp_path,
         )
-        try:
-            with connection.begin():
-                assert (
-                    connection.execute(
-                        text(
-                            "SELECT datallowconn FROM pg_database WHERE datname=current_database()"
-                        )
-                    ).scalar_one()
-                    is False
-                )
-                applied = apply_sequence_advance_plan(
-                    connection,
-                    plan,
-                    writer_fence=acquired["fence"],
-                    receipts_dir=tmp_path,
-                )
-            committed = record_sequence_advance_outcome(
-                applied,
-                receipts_dir=tmp_path,
-                outcome="committed",
-                actor="tapdb_operator",
-            )
-            released = release_database_writer_fence(
-                connection,
-                acquired,
-                result=committed,
-                receipts_dir=tmp_path,
-                control_connection=control_connection,
-            )
-            assert released["phase"] == "released"
-            assert released["fence_sha256"] == acquired["sha256"]
-        finally:
-            with connection.begin():
+        with connection.begin():
+            assert (
                 connection.execute(
                     text(
-                        f'ALTER DATABASE "{target["database"]}" ALLOW_CONNECTIONS true'
+                        "SELECT datallowconn FROM pg_database WHERE datname=current_database()"
                     )
-                )
+                ).scalar_one()
+                is False
+            )
+            applied = apply_sequence_advance_plan(
+                connection,
+                plan,
+                writer_fence=acquired["fence"],
+                receipts_dir=tmp_path,
+            )
+        committed = record_sequence_advance_outcome(
+            applied,
+            receipts_dir=tmp_path,
+            outcome="committed",
+            actor="tapdb_operator",
+        )
+        released = release_database_writer_fence(
+            connection,
+            acquired,
+            result=committed,
+            receipts_dir=tmp_path,
+            control_connection=control_connection,
+        )
+        assert released["phase"] == "released"
+        assert released["fence_sha256"] == acquired["sha256"]
     receipts = read_receipts(tmp_path)
     assert verify_receipt_chain(receipts, head=read_head(tmp_path)).ok
     assert [item.detail["phase"] for item in receipts] == [
@@ -480,14 +474,12 @@ def test_strong_gate_failed_acquisition_never_reopens_and_cannot_be_retried_blin
                     is False
                 )
             other.close()
-            # Explicit fixture recovery reopens; it does not erase unresolved evidence.
-            with connection.begin():
-                connection.execute(
-                    text(
-                        f'ALTER DATABASE "{target["database"]}" ALLOW_CONNECTIONS true'
-                    )
-                )
-            with pytest.raises(SequenceProtectionError, match="unresolved"):
+            from daylily_tapdb.sequence_fence import active_epoch
+
+            # The journal and closed gate each retain the failed acquisition.
+            # Retry using the retained connection without reopening the target.
+            assert active_epoch(read_receipts(tmp_path), current["target"]) is not None
+            with pytest.raises(SequenceProtectionError, match="open database"):
                 acquire_database_writer_fence(
                     connection,
                     control_connection=control_connection,
@@ -496,14 +488,46 @@ def test_strong_gate_failed_acquisition_never_reopens_and_cannot_be_retried_blin
                 )
         finally:
             other.close()
-            with connection.begin():
-                connection.execute(
-                    text(
-                        f'ALTER DATABASE "{target["database"]}" ALLOW_CONNECTIONS true'
-                    )
-                )
     receipts = read_receipts(tmp_path)
     assert receipts[-1].detail["phase"] == "acquire_intent"
+
+
+def test_interrupted_acquire_intent_stops_retry_even_before_gate_closes(
+    allocator, control_connection, tmp_path
+):
+    from sqlalchemy import event
+
+    from daylily_tapdb.sequences import acquire_database_writer_fence
+
+    def interrupt_close(conn, cursor, statement, parameters, context, executemany):
+        if (
+            statement.startswith("ALTER DATABASE")
+            and "ALLOW_CONNECTIONS false" in statement
+        ):
+            raise RuntimeError("interrupted before gate closure")
+
+    engine, target = allocator
+    with engine.connect() as connection:
+        with connection.begin():
+            current = capture(connection, target)
+        event.listen(control_connection, "before_cursor_execute", interrupt_close)
+        try:
+            with pytest.raises(RuntimeError, match="interrupted"):
+                acquire_database_writer_fence(
+                    connection,
+                    control_connection=control_connection,
+                    inventory=current,
+                    receipts_dir=tmp_path,
+                )
+        finally:
+            event.remove(control_connection, "before_cursor_execute", interrupt_close)
+        with pytest.raises(SequenceProtectionError, match="unresolved"):
+            acquire_database_writer_fence(
+                connection,
+                control_connection=control_connection,
+                inventory=current,
+                receipts_dir=tmp_path,
+            )
 
 
 def test_strong_gate_rejects_active_transaction_same_control_and_stale_inventory(
@@ -570,23 +594,14 @@ def test_strong_gate_release_rejects_uncommitted_wrong_target_session_and_drift(
             inventory=current,
             receipts_dir=tmp_path,
         )
-        try:
-            with connection.begin():
-                applied = apply_sequence_advance_plan(
-                    connection,
-                    build_sequence_advance_plan(current, floors=[]),
-                    writer_fence=acquired["fence"],
-                    receipts_dir=tmp_path,
-                )
-                with pytest.raises(SequenceProtectionError, match="transaction"):
-                    release_database_writer_fence(
-                        connection,
-                        acquired,
-                        result=applied,
-                        receipts_dir=tmp_path,
-                        control_connection=control_connection,
-                    )
-            with pytest.raises(SequenceProtectionError, match="committed"):
+        with connection.begin():
+            applied = apply_sequence_advance_plan(
+                connection,
+                build_sequence_advance_plan(current, floors=[]),
+                writer_fence=acquired["fence"],
+                receipts_dir=tmp_path,
+            )
+            with pytest.raises(SequenceProtectionError, match="transaction"):
                 release_database_writer_fence(
                     connection,
                     acquired,
@@ -594,65 +609,61 @@ def test_strong_gate_release_rejects_uncommitted_wrong_target_session_and_drift(
                     receipts_dir=tmp_path,
                     control_connection=control_connection,
                 )
-            committed = record_sequence_advance_outcome(
-                applied,
+        with pytest.raises(SequenceProtectionError, match="committed"):
+            release_database_writer_fence(
+                connection,
+                acquired,
+                result=applied,
                 receipts_dir=tmp_path,
-                outcome="committed",
-                actor="tapdb_operator",
+                control_connection=control_connection,
             )
-            wrong_target = seal_receipt(
-                dict(
-                    acquired, target=dict(acquired["target"], database="other_database")
-                )
+        committed = record_sequence_advance_outcome(
+            applied,
+            receipts_dir=tmp_path,
+            outcome="committed",
+            actor="tapdb_operator",
+        )
+        wrong_target = seal_receipt(
+            dict(acquired, target=dict(acquired["target"], database="other_database"))
+        )
+        with pytest.raises(SequenceProtectionError, match="different fenced"):
+            release_database_writer_fence(
+                connection,
+                wrong_target,
+                result=committed,
+                receipts_dir=tmp_path,
+                control_connection=control_connection,
             )
-            with pytest.raises(SequenceProtectionError, match="different fenced"):
-                release_database_writer_fence(
-                    connection,
-                    wrong_target,
-                    result=committed,
-                    receipts_dir=tmp_path,
-                    control_connection=control_connection,
-                )
-            wrong_pid = seal_receipt(dict(acquired, connection_pid=-1))
-            with pytest.raises(SequenceProtectionError, match="retained"):
-                release_database_writer_fence(
-                    connection,
-                    wrong_pid,
-                    result=committed,
-                    receipts_dir=tmp_path,
-                    control_connection=control_connection,
-                )
-            with connection.begin():
+        wrong_pid = seal_receipt(dict(acquired, connection_pid=-1))
+        with pytest.raises(SequenceProtectionError, match="retained"):
+            release_database_writer_fence(
+                connection,
+                wrong_pid,
+                result=committed,
+                receipts_dir=tmp_path,
+                control_connection=control_connection,
+            )
+        with connection.begin():
+            connection.execute(
+                text(f"SELECT nextval('\"{target['schema_name']}\".objects_uid_seq')")
+            )
+        with pytest.raises(SequenceProtectionError, match="not confirmed"):
+            release_database_writer_fence(
+                connection,
+                acquired,
+                result=committed,
+                receipts_dir=tmp_path,
+                control_connection=control_connection,
+            )
+        with connection.begin():
+            assert (
                 connection.execute(
                     text(
-                        f"SELECT nextval('\"{target['schema_name']}\".objects_uid_seq')"
+                        "SELECT datallowconn FROM pg_database WHERE datname=current_database()"
                     )
-                )
-            with pytest.raises(SequenceProtectionError, match="not confirmed"):
-                release_database_writer_fence(
-                    connection,
-                    acquired,
-                    result=committed,
-                    receipts_dir=tmp_path,
-                    control_connection=control_connection,
-                )
-            with connection.begin():
-                assert (
-                    connection.execute(
-                        text(
-                            "SELECT datallowconn FROM pg_database WHERE datname=current_database()"
-                        )
-                    ).scalar_one()
-                    is False
-                )
-        finally:
-            # Explicit isolated-fixture cleanup is not a library release fallback.
-            with connection.begin():
-                connection.execute(
-                    text(
-                        f'ALTER DATABASE "{target["database"]}" ALLOW_CONNECTIONS true'
-                    )
-                )
+                ).scalar_one()
+                is False
+            )
 
 
 def test_strong_gate_release_error_retains_closed_gate_and_failed_receipt(
@@ -723,12 +734,6 @@ def test_strong_gate_release_error_retains_closed_gate_and_failed_receipt(
             ):
                 event.remove(
                     control_connection, "before_cursor_execute", refuse_release
-                )
-            with connection.begin():
-                connection.execute(
-                    text(
-                        f'ALTER DATABASE "{target["database"]}" ALLOW_CONNECTIONS true'
-                    )
                 )
 
 

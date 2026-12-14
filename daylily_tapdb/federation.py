@@ -13,10 +13,11 @@ import hashlib
 import json
 import re
 from dataclasses import asdict, dataclass
+from graphlib import CycleError, TopologicalSorter
 from typing import Any, Mapping, Protocol, Sequence, runtime_checkable
 from urllib.parse import urlsplit
 
-from daylily_tapdb.euid import validate_euid
+from daylily_tapdb.euid import exact_euid_key, parse_euid
 from daylily_tapdb.services.graph_errors import (
     NODE_ERROR_MESSAGES,
     RELATIONSHIP_ERROR_MESSAGES,
@@ -40,6 +41,7 @@ _SEARCH_FILTERS = {
     "relationship_type",
     "external_service_id",
     "external_object_euid",
+    "external_euid_spec_version",
     "external_namespace",
     "external_kind",
     "external_value",
@@ -58,7 +60,9 @@ _OPAQUE_IDENTIFIER_FIELDS = frozenset(
         "asserted_at",
         "assertion_provenance",
         "external_reference_euid",
+        "external_reference_euid_spec_version",
         "lineage_euid",
+        "lineage_euid_spec_version",
     }
 )
 
@@ -82,16 +86,13 @@ def _service_id(value: Any) -> str:
     return value
 
 
-def _persisted_euid(value: Any) -> str:
-    if (
-        not isinstance(value, str)
-        or value != value.strip()
-        or not value
-        or any(character.isspace() for character in value)
-        or not validate_euid(value)
-    ):
-        raise ValueError("euid must be a canonical persisted Meridian EUID")
-    return value
+def _declared_euid(item: Mapping[str, Any], field: str = "euid") -> str:
+    contract = (
+        "target_euid_spec_version"
+        if field == "target_object_euid"
+        else f"{field}_spec_version"
+    )
+    return str(parse_euid(item.get(field), spec_version=item.get(contract)).canonical)
 
 
 @dataclass(frozen=True)
@@ -128,7 +129,7 @@ class FederatedObjectKey:
 
     def __post_init__(self) -> None:
         _service_id(self.service_id)
-        _persisted_euid(self.euid)
+        exact_euid_key(self.euid)
 
     @property
     def global_id(self) -> str:
@@ -218,31 +219,19 @@ def _assert_global_acyclic(
     nodes: Mapping[str, Mapping[str, Any]],
     edges: Mapping[str, Mapping[str, Any]],
 ) -> None:
-    adjacency: dict[str, list[str]] = {node_id: [] for node_id in nodes}
+    graph: TopologicalSorter[str] = TopologicalSorter()
     for edge in edges.values():
         data = edge.get("data")
         if not isinstance(data, Mapping):
             raise FederationContractError("federated edge data is malformed")
         source = str(data.get("source") or "")
         target = str(data.get("target") or "")
-        if source in adjacency and target in adjacency:
-            adjacency[source].append(target)
-    visiting: set[str] = set()
-    visited: set[str] = set()
-
-    def visit(node_id: str) -> None:
-        if node_id in visiting:
-            raise FederationContractError("cycle detected in federated DAG")
-        if node_id in visited:
-            return
-        visiting.add(node_id)
-        for target in sorted(adjacency[node_id]):
-            visit(target)
-        visiting.remove(node_id)
-        visited.add(node_id)
-
-    for node_id in sorted(nodes):
-        visit(node_id)
+        if source in nodes and target in nodes:
+            graph.add(target, source)
+    try:
+        graph.prepare()
+    except CycleError as exc:
+        raise FederationContractError("cycle detected in federated DAG") from exc
 
 
 class DagV2FederationClient:
@@ -315,7 +304,7 @@ class DagV2FederationClient:
             item = dict(raw)
             if item.get("service_id") != service_id:
                 raise FederationContractError("search item service_id mismatch")
-            _persisted_euid(item.get("euid"))
+            _declared_euid(item)
             items.append(item)
         return items
 
@@ -405,10 +394,15 @@ class DagV2FederationClient:
             },
         }
 
-    async def resolve_owner(self, euid: str) -> FederatedObjectKey:
+    async def resolve_owner(
+        self, euid: str, *, service_id: str | None = None
+    ) -> FederatedObjectKey:
         """Resolve one owner by parallel exact lookup; never infer via search."""
 
-        exact_euid = _persisted_euid(euid)
+        exact_euid = exact_euid_key(euid)
+        targets = (
+            self.targets.values() if service_id is None else (self._target(service_id),)
+        )
         semaphore = asyncio.Semaphore(self.limits.concurrency)
 
         async def one(
@@ -431,9 +425,7 @@ class DagV2FederationClient:
 
         try:
             async with asyncio.timeout(self.limits.deadline_seconds):
-                outcomes = await asyncio.gather(
-                    *(one(target) for target in self.targets.values())
-                )
+                outcomes = await asyncio.gather(*(one(target) for target in targets))
         except TimeoutError as exc:
             raise FederationOperationError(
                 "owner-resolution deadline exceeded"
@@ -540,9 +532,9 @@ class DagV2FederationClient:
                     )
                 if field == "external_refs":
                     _service_id(item.get("target_service_id"))
-                    _persisted_euid(item.get("target_object_euid"))
-                    _persisted_euid(item.get("external_reference_euid"))
-                    _persisted_euid(item.get("lineage_euid"))
+                    _declared_euid(item, "target_object_euid")
+                _declared_euid(item, "external_reference_euid")
+                _declared_euid(item, "lineage_euid")
         issues = data.get("graph_issues", [])
         if not isinstance(issues, list):
             raise FederationContractError("graph issues must be a list")
@@ -557,7 +549,7 @@ class DagV2FederationClient:
             ):
                 raise FederationContractError("invalid relationship diagnostic")
             if "lineage_euid" in issue:
-                _persisted_euid(issue["lineage_euid"])
+                exact_euid_key(issue["lineage_euid"])
 
     @staticmethod
     def _validate_object(
@@ -569,6 +561,7 @@ class DagV2FederationClient:
             raise FederationContractError(
                 "exact object identity does not match request"
             )
+        _declared_euid(item)
         if not isinstance(item.get("external_refs", []), list) or not isinstance(
             item.get("external_identifiers", []), list
         ):
@@ -597,7 +590,7 @@ class DagV2FederationClient:
             data = dict(raw["data"])
             if data.get("service_id") != service_id:
                 raise FederationContractError("graph node service_id mismatch")
-            euid = _persisted_euid(data.get("euid"))
+            euid = _declared_euid(data)
             if data.get("id") != euid:
                 raise FederationContractError("graph node id must equal its EUID")
             try:
@@ -640,7 +633,7 @@ class DagV2FederationClient:
                     add_issue(source, relationship_error("unavailable_endpoint"))
                 continue
             try:
-                _persisted_euid(data.get("euid"))
+                _declared_euid(data)
             except ValueError:
                 add_issue(source, relationship_error("invalid_relationship"))
                 continue

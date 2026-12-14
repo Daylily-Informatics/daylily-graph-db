@@ -15,21 +15,21 @@ from __future__ import annotations
 import logging
 import os
 import threading
-from collections.abc import Callable
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Generator, Optional
 
-from sqlalchemy import create_engine, event, text
+from sqlalchemy import create_engine
 from sqlalchemy.engine import URL, Engine
 from sqlalchemy.orm import Session, sessionmaker
 
-from daylily_tapdb.aurora.connection import AuroraConnectionBuilder
+from daylily_tapdb.aurora.connection import _attach_aurora_password_provider
 from daylily_tapdb.cli.db_config import (
     get_admin_settings,
     get_db_config,
 )
+from daylily_tapdb.issuance import install_engine_profile, profile_from_config
 
 logger = logging.getLogger(__name__)
 
@@ -50,22 +50,6 @@ def _parse_bool(value: object, *, default: bool) -> bool:
     return default
 
 
-def _audit_username_for_session(value: Optional[str]) -> str:
-    return (value or "").strip() or "unknown"
-
-
-def _set_audit_username(session: Session, username: Optional[str]) -> None:
-    """Set per-transaction audit username for TAPDB triggers (best-effort)."""
-    try:
-        session.execute(
-            text("SET LOCAL session.current_username = :username"),
-            {"username": _audit_username_for_session(username)},
-        )
-    except Exception as exc:
-        # Don't break requests for audit attribution issues.
-        logger.warning("Could not set session audit username: %s", exc)
-
-
 def _require_schema_name(cfg: dict[str, str], *, env_name: str) -> str:
     schema_name = str(cfg.get("schema_name") or "").strip()
     if not schema_name:
@@ -73,19 +57,6 @@ def _require_schema_name(cfg: dict[str, str], *, env_name: str) -> str:
             "Config for explicit TapDB target is missing required field: schema_name"
         )
     return schema_name
-
-
-def _set_search_path(session: Session, schema_name: str) -> None:
-    """Set per-transaction PostgreSQL search_path for TAPDB queries."""
-    bind = getattr(session, "bind", None)
-    dialect = getattr(bind, "dialect", None)
-    dialect_name = str(getattr(dialect, "name", "") or "").strip().lower()
-    if dialect_name != "postgresql":
-        return
-    session.execute(
-        text("SELECT set_config('search_path', :schema_name, true)"),
-        {"schema_name": schema_name},
-    )
 
 
 @dataclass(frozen=True)
@@ -115,41 +86,40 @@ class AdminDBConnection:
     @contextmanager
     def session_scope(self, commit: bool = False) -> Generator[Session, None, None]:
         from admin.db_metrics import db_username_var
+        from daylily_tapdb.security_context import (
+            TapdbTransactionContext,
+            apply_transaction_context,
+            invocation_attribution,
+        )
 
+        cfg = self._bundle.cfg
+        context = TapdbTransactionContext(
+            config_identity=str(cfg["config_path"]),
+            schema_name=self._bundle.schema_name,
+            domain_code=cfg["domain_code"],
+            owner_repo_name=cfg["owner_repo_name"],
+            tenant_id=cfg.get("tenant_id") or None,
+            actor=self.app_username or "",
+            allow_global_rows=bool(cfg.get("allow_global_claims")),
+            additional_tenant_ids=tuple(cfg.get("additional_tenant_ids", ())),
+            attribution=self.attribution
+            if self.attribution is not None
+            else invocation_attribution(),
+        )
         session = self._bundle.SessionFactory()
-        trans = session.begin()
-        token = db_username_var.set(_audit_username_for_session(self.app_username))
+        trans = None
+        token = db_username_var.set(context.actor)
         try:
-            from daylily_tapdb.security_context import (
-                TapdbTransactionContext,
-                apply_transaction_context,
-                invocation_attribution,
-            )
-
-            cfg = self._bundle.cfg
-            apply_transaction_context(
-                session,
-                TapdbTransactionContext(
-                    config_identity=str(cfg["config_path"]),
-                    schema_name=self._bundle.schema_name,
-                    domain_code=cfg["domain_code"],
-                    owner_repo_name=cfg["owner_repo_name"],
-                    tenant_id=cfg.get("tenant_id") or None,
-                    actor=_audit_username_for_session(self.app_username),
-                    allow_global_rows=bool(cfg.get("allow_global_claims")),
-                    additional_tenant_ids=tuple(cfg.get("additional_tenant_ids", ())),
-                    attribution=self.attribution
-                    if self.attribution is not None
-                    else invocation_attribution(),
-                ),
-            )
+            trans = session.begin()
+            apply_transaction_context(session, context)
             yield session
             if commit:
                 trans.commit()
             else:
                 trans.rollback()
         except Exception:
-            trans.rollback()
+            if trans is not None:
+                trans.rollback()
             raise
         finally:
             db_username_var.reset(token)
@@ -171,10 +141,10 @@ def _create_engine(
     env_name: str,
 ) -> Engine:
     settings = _admin_settings(env_name)
-    pool_size = int(settings.get("db_pool_size") or 5)
-    max_overflow = int(settings.get("db_max_overflow") or 10)
-    pool_timeout = int(settings.get("db_pool_timeout") or 30)
-    pool_recycle = int(settings.get("db_pool_recycle") or 1800)
+    pool_size = int(settings.get("db_pool_size", 5))
+    max_overflow = int(settings.get("db_max_overflow", 10))
+    pool_timeout = int(settings.get("db_pool_timeout", 30))
+    pool_recycle = int(settings.get("db_pool_recycle", 1800))
 
     return create_engine(
         url,
@@ -187,50 +157,9 @@ def _create_engine(
     )
 
 
-def _attach_aurora_password_provider(
-    engine: Engine,
-    *,
-    region: str,
-    host: str,
-    port: int,
-    user: str,
-    aws_profile: Optional[str],
-    iam_auth: bool,
-    secret_arn: Optional[str],
-    password: str,
-) -> Callable:
-    """Ensure each new pool connection gets a fresh Aurora credential."""
-
-    def _on_do_connect(dialect, conn_rec, cargs, cparams):
-        _ = dialect, conn_rec, cargs
-        if iam_auth:
-            cparams["password"] = AuroraConnectionBuilder.get_iam_auth_token(
-                region=region,
-                host=host,
-                port=port,
-                user=user,
-                profile=aws_profile,
-            )
-        else:
-            if secret_arn:
-                cparams["password"] = AuroraConnectionBuilder.get_secret_password(
-                    secret_arn=secret_arn,
-                    region=region,
-                )
-                return
-            if not password:
-                raise ValueError(
-                    "Aurora connection requires a password or secret_arn when iam_auth is disabled"
-                )
-            cparams["password"] = password
-
-    event.listen(engine, "do_connect", _on_do_connect)
-    return _on_do_connect
-
-
 def _build_engine_for_cfg(cfg: dict[str, str], *, env_name: str) -> Engine:
     _require_schema_name(cfg, env_name=env_name)
-    engine_type = (cfg.get("engine_type") or "local").strip().lower()
+    engine_type = cfg["engine_type"].strip().lower()
     echo_sql = _parse_bool(os.environ.get("ECHO_SQL"), default=False)
 
     host = str(cfg["host"]).strip()
@@ -242,13 +171,9 @@ def _build_engine_for_cfg(cfg: dict[str, str], *, env_name: str) -> Engine:
     secret_arn = str(cfg.get("secret_arn") or "").strip() or None
 
     if engine_type == "aurora":
-        region = str(cfg.get("region") or "us-west-2").strip()
-        iam_auth = _parse_bool(cfg.get("iam_auth"), default=True)
-        aws_profile = (
-            str(cfg.get("aws_profile") or "").strip()
-            or (os.environ.get("AWS_PROFILE") or "").strip()
-            or None
-        )
+        region = str(cfg["region"]).strip()
+        iam_auth = _parse_bool(cfg["iam_auth"], default=False)
+        aws_profile = str(cfg.get("aws_profile") or "").strip() or None
         sslrootcert = cfg.get("sslrootcert")
         ca_error = (
             "Aurora admin runtime requires target.sslrootcert to name an "
@@ -281,7 +206,7 @@ def _build_engine_for_cfg(cfg: dict[str, str], *, env_name: str) -> Engine:
             engine,
             region=region,
             host=host,
-            port=port,
+            port=int(cfg["server_port"]) if "server_port" in cfg else port,
             user=user,
             aws_profile=aws_profile,
             iam_auth=iam_auth,
@@ -305,17 +230,19 @@ def get_engine_bundle(env_name: str = "target") -> EngineBundle:
     """Return (and cache) the shared engine bundle for the explicit target."""
     _ = env_name
     env = "target"
+    cfg = get_db_config()
     with _engine_lock:
         cached = _bundles_by_env.get(env)
-        if cached is not None:
+        if cached is not None and cached.cfg == cfg:
             return cached
 
-        cfg = get_db_config()
         schema_name = _require_schema_name(cfg, env_name=env)
+        profile = profile_from_config(cfg)
         engine = _build_engine_for_cfg(cfg, env_name=env)
+        install_engine_profile(engine, profile, owner_repo_name=cfg["owner_repo_name"])
         from admin.db_metrics import maybe_install_engine_metrics
 
-        maybe_install_engine_metrics(engine, env_name=env)
+        maybe_install_engine_metrics(engine, config_path=cfg["config_path"])
         SessionFactory = sessionmaker(bind=engine)
         bundle = EngineBundle(
             env_name=env,
@@ -325,7 +252,9 @@ def get_engine_bundle(env_name: str = "target") -> EngineBundle:
             schema_name=schema_name,
         )
         _bundles_by_env[env] = bundle
-        return bundle
+    if cached is not None:
+        cached.engine.dispose()
+    return bundle
 
 
 def get_db_connection(env_name: str = "target") -> AdminDBConnection:

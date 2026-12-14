@@ -109,6 +109,13 @@ unavailable tenant objects return 404; ownership denial returns 403; malformed
 definitions or unavailable executors return 422. A deleted linked query cannot
 run. Missing or ambiguous query bindings are explicit errors.
 
+Copy the exact key and its `euid_spec_version` from the owning projection when
+authoring a selector. TapDB reads a persisted, original v2 two-field selector
+under its historical 1.0.1 contract without changing it. A new or replacement
+selector needs its explicit declaration, including when creating a variant.
+Responses identify the key specification for a definition and both endpoints
+of each returned relationship. Rendering selectors do not create relationships.
+
 View create/update and view execution require a complete v2 definition. A
 variant without an explicit replacement definition also requires its source to
 be v2. Existing v1 objects remain listable/readable, and their native revisions
@@ -189,10 +196,10 @@ history. The owning projection remains authoritative for those facts.
 | --- | --- |
 | `layout` | Renderer layout identifier; an unsupported layout is explained, not replaced. |
 | `content_mode` | `embedded` or `parallel`. Placement in a content lane does not change material ownership. |
-| `group_offsets` | List of `{group: {service_id, euid}, delta: {x, y}}`. Each native owning-service/EUID pair occurs at most once. Deltas use graph model coordinates. |
-| `node_offsets` | List of `{node: {service_id, euid}, delta: {x, y}}` for independent positioning of material or other individually movable projected nodes. Each native owning-service/EUID pair occurs at most once. Deltas use graph model coordinates and do not move descendants. |
+| `group_offsets` | List of `{group: {service_id, euid, euid_spec_version}, delta: {x, y}}`. Each native owning-service/EUID pair occurs at most once. Deltas use graph model coordinates. |
+| `node_offsets` | List of `{node: {service_id, euid, euid_spec_version}, delta: {x, y}}` for independent positioning of material or other individually movable projected nodes. Each native owning-service/EUID pair occurs at most once. Deltas use graph model coordinates and do not move descendants. |
 | `lanes` | Ordered list of `{lane_id, visible, delta: {x, y}}`, with unique IDs declared by the projection/layout. It orders those lanes and applies their visibility and model-coordinate deltas. Unlisted lanes retain the owning projection's arrangement. An empty list makes no lane overrides. |
-| `visibility` | Explicit historical-placement and empty-position switches, hidden node and edge selectors (`{service_id, euid}`), and hidden native relationship types. This only filters rendering. |
+| `visibility` | Explicit historical-placement and empty-position switches, hidden node and edge selectors (`{service_id, euid, euid_spec_version}`), and hidden native relationship types. This only filters rendering. |
 | `viewport` | Either `{mode: "fit"}` or `{mode: "fixed", pan: {x, y}, zoom: positive_number}`. Pan uses rendered CSS-pixel coordinates; zoom is dimensionless. A fixed viewport has no inferred pan/zoom. |
 | `replay` | `rate` is `0.2`, `0.5`, `1.0`, `2.0` or `5.0`, all forward. `fit_on_step` controls fitting when an operation step changes; it may supersede a fixed initial viewport. It does not change timestamps, operation groups, or native history. |
 | `labels` | Explicit list drawn from `euid`, `name`, `type` and `position`. |

@@ -41,8 +41,8 @@ def main() -> None:
             f"wheel version {version!r} does not match {args.expected_version!r}"
         )
     requirements = metadata.get_all("Requires-Dist") or []
-    if "meridian-euid==0.4.8" not in requirements:
-        raise SystemExit("wheel does not require exact meridian-euid==0.4.8")
+    if "meridian-euid==2.0.2" not in requirements:
+        raise SystemExit("wheel does not require exact meridian-euid==2.0.2")
 
     required = (
         "daylily_tapdb/advisory_locks.py",
@@ -79,6 +79,14 @@ def main() -> None:
         "schema/tapdb_schema.sql",
         "schema/rls.sql",
         "schema/allocator_functions.sql",
+        "schema/runtime_identity_authorization.sql",
+        "schema/object_reference_access.sql",
+        "schema/pre_adoption_10_1_11/allocator_functions.sql",
+        "schema/pre_adoption_10_1_11/rls.sql",
+        "schema/pre_adoption_10_1_11/runtime_identity_authorization.sql",
+        "daylily_tapdb/core_config/system/external_reference_base23.json",
+        "docs/upgrading-to-15.md",
+        "schema/migrations/20261213_150000_versioned_meridian_issuance.sql",
         "schema/migrations/20260902_010000_natural_identity_and_owner_uniqueness.sql",
         "schema/migrations/20260902_010100_legacy_outbox_message_conversion.sql",
         "schema/migrations/20260902_020000_force_rls_and_audit_attribution.sql",
@@ -105,7 +113,7 @@ def main() -> None:
     ]
     if surviving:
         raise SystemExit("wheel retains removed web assets: " + ", ".join(surviving))
-    print(f"verified {wheels[0].name}: version={version}, meridian-euid==0.4.8")
+    print(f"verified {wheels[0].name}: version={version}, meridian-euid==2.0.2")
 
 
 if __name__ == "__main__":

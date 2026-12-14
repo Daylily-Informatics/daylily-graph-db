@@ -312,3 +312,225 @@ def test_unreconciled_source_attempt_cannot_authorize_replacement(tmp_path):
     )
     with pytest.raises(BackupVerificationError, match="unresolved recovery"):
         source_recovery_state(tmp_path, target=TARGET)
+
+
+@pytest.mark.parametrize(
+    ("change", "error"),
+    [
+        ("session", "same-session"),
+        ("database", "same-session"),
+        ("unrecorded", "durable successful receipt"),
+        ("foreign", "pending recovery lineage"),
+        (None, None),
+    ],
+)
+def test_reconciled_observation_keeps_prior_floors_without_claiming_commit(
+    tmp_path, monkeypatch, change, error
+):
+    from daylily_tapdb import identity_inventory, sequence_fence, sequences
+    from daylily_tapdb.backup.recovery import reconcile_recovery_observed
+
+    previous = inventory(last=50)
+    current = inventory(last=22)
+    intent = begin_recovery(
+        tmp_path,
+        target=TARGET,
+        inventories=[previous],
+        evidence={"purpose": "fenced_migration"},
+        actor=ACTOR,
+    )
+    session = {"pid": 112, "backend_start": "2026-12-13T00:00:00"}
+    current_physical = current["physical_target"]
+    quarantine = seal_receipt(
+        {
+            "schema_version": sequence_fence.TAKEOVER_VERSION,
+            "phase": "quarantined",
+            "target": TARGET,
+            "physical_target": current_physical,
+            "sequence_mappings": current["sequence_mappings"],
+        }
+    )
+    if change != "unrecorded":
+        write_receipt(
+            tmp_path,
+            actor=ACTOR,
+            operation="sequence_writer_fence",
+            status="quarantined",
+            detail={"receipt": quarantine},
+        )
+    proof = seal_receipt(
+        {
+            "schema_version": "tapdb-writer-quarantine-verification/v1",
+            "ok": True,
+            "target": TARGET,
+            "physical_target": current_physical,
+            "source_receipts_dir": str(tmp_path),
+            "connection_backend": session,
+            "quarantine_sha256": quarantine["sha256"],
+        }
+    )
+    monkeypatch.setattr(
+        sequence_fence,
+        "backend_identity",
+        lambda conn: dict(session, pid=113) if change == "session" else session,
+    )
+    monkeypatch.setattr(
+        identity_inventory,
+        "physical_target",
+        lambda conn, target: (
+            dict(current_physical, database_oid=124)
+            if change == "database"
+            else current_physical
+        ),
+    )
+    monkeypatch.setattr(
+        sequences, "capture_sequence_inventory", lambda *a, **k: current
+    )
+    options = {
+        "directory": tmp_path,
+        "operation_id": "other" if change == "foreign" else intent["operation_id"],
+        "actor": ACTOR,
+        "quarantine_proof": proof,
+    }
+    if error:
+        with pytest.raises(BackupVerificationError, match=error):
+            reconcile_recovery_observed(object(), **options)
+        assert retained_recovery_state(tmp_path, target=TARGET, require_terminal=False)[
+            "pending"
+        ]
+    else:
+        observed = reconcile_recovery_observed(object(), **options)
+        assert observed.detail["prior_transaction_outcome"] == "unknown"
+        assert observed.detail["phase"] == "reconciled_observed"
+        assert observed.detail["inventories"] == [current]
+        state = retained_recovery_state(tmp_path, target=TARGET)
+        assert state["pending"] == {}
+        assert max(floor["value"] for floor in state["floors"]) == 50
+
+
+def test_reconciliation_never_reopens_a_generator_below_reserved_floor(
+    tmp_path, monkeypatch
+):
+    from daylily_tapdb import sequences
+    from daylily_tapdb.backup.recovery import reconcile_recovery
+
+    options = {"directory": tmp_path, "actor": ACTOR, "writer_fence": {}}
+    with pytest.raises(BackupVerificationError, match="intent was not found"):
+        reconcile_recovery(object(), operation_id="unknown", **options)
+    intent = begin_recovery(
+        tmp_path,
+        target=TARGET,
+        inventories=[inventory(last=50)],
+        evidence={"purpose": "fenced_migration"},
+        actor=ACTOR,
+    )
+    observed = inventory(last=22)
+    monkeypatch.setattr(
+        sequences, "capture_sequence_inventory", lambda *a, **k: observed
+    )
+    seen = []
+    monkeypatch.setattr(
+        sequences,
+        "validate_writer_fence",
+        lambda conn, evidence, fence: seen.append(evidence),
+    )
+    with pytest.raises(BackupVerificationError, match="retained recovery floor"):
+        reconcile_recovery(object(), operation_id=intent["operation_id"], **options)
+    assert seen == [observed]
+    assert retained_recovery_state(tmp_path, target=TARGET, require_terminal=False)[
+        "pending"
+    ]
+
+
+@pytest.mark.parametrize(
+    ("event", "error"),
+    [
+        ({"phase": "reconciled"}, "no matching intent"),
+        ({"phase": "observed"}, "observation has no matching"),
+        ({"phase": "unrecognized"}, "unknown recovery operation phase"),
+        (
+            {"phase": "intent", "schema_version": "unknown"},
+            "unsupported recovery floor",
+        ),
+    ],
+)
+def test_well_formed_chain_cannot_waive_recovery_event_semantics(
+    tmp_path, event, error
+):
+    from daylily_tapdb.backup.recovery import OPERATION_RECOVERY, RECOVERY_VERSION
+
+    write_receipt(
+        tmp_path,
+        actor=ACTOR,
+        operation=OPERATION_RECOVERY,
+        status=event["phase"],
+        detail={
+            "schema_version": RECOVERY_VERSION,
+            "target": TARGET,
+            "operation_id": "unmatched",
+            **event,
+        },
+    )
+    with pytest.raises(BackupVerificationError, match=error):
+        retained_recovery_state(tmp_path, target=TARGET)
+
+
+def test_recovery_needs_explicit_evidence_and_a_terminal_outcome(tmp_path):
+    with pytest.raises(BackupVerificationError, match="complete generator inventories"):
+        begin_recovery(
+            tmp_path,
+            target=TARGET,
+            inventories=[],
+            evidence={"purpose": "fenced_migration"},
+            actor=ACTOR,
+        )
+    intent = begin_recovery(
+        tmp_path,
+        target=TARGET,
+        inventories=[inventory()],
+        evidence={"purpose": "fenced_migration"},
+        actor=ACTOR,
+    )
+    with pytest.raises(BackupVerificationError, match="outcome phase"):
+        finish_recovery(tmp_path, intent, phase="unknown", actor=ACTOR)
+    with pytest.raises(BackupVerificationError, match="requires observed"):
+        finish_recovery(tmp_path, intent, phase="committed", actor=ACTOR)
+    finish_recovery(tmp_path, intent, phase="aborted", actor=ACTOR)
+    with pytest.raises(BackupVerificationError, match="not pending"):
+        finish_recovery(tmp_path, intent, phase="aborted", actor=ACTOR)
+
+
+def test_repeated_intents_keep_distinct_provenance_and_latest_inventory_last(tmp_path):
+    from daylily_tapdb.backup.recovery import inventory_floors
+
+    earlier = inventory(last=22)
+    later = inventory(last=50)
+    held = [
+        {"name": "history_uid_seq", "value": 50, "source": source}
+        for source in ("original reservation", "replacement reservation")
+    ]
+    expected = held + [
+        floor
+        for source in ("capture:0", "aborted")
+        for item in (earlier, later)
+        for floor in inventory_floors(item, source=f"{source}:{item['sha256']}")
+    ]
+    for index, current in enumerate(
+        (earlier, later, earlier, earlier, earlier, earlier)
+    ):
+        intent = begin_recovery(
+            tmp_path,
+            target=TARGET,
+            inventories=[current],
+            floors=held,
+            evidence={"purpose": "fenced_migration"},
+            actor=ACTOR,
+        )
+        if index >= 2:
+            assert intent["inventories"] == [later, earlier]
+            assert len(intent["floors"]) == len(expected)
+            assert all(floor in intent["floors"] for floor in expected)
+        finish_recovery(
+            tmp_path, intent, phase="aborted", actor=ACTOR, inventory=current
+        )
+    assert len(read_receipts(tmp_path)) == 12

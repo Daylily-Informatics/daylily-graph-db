@@ -9,6 +9,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from click import unstyle
 from typer.testing import CliRunner
 
 from daylily_tapdb import runtime_principal as rp
@@ -337,14 +338,14 @@ def test_binding_receipt_cannot_overwrite_existing_evidence(cfg, tmp_path):
 
 
 def test_cli_honors_framework_dry_run_veto(cfg, monkeypatch):
-    import cli_core_yo.runtime
+    from daylily_tapdb.cli import framework_app
 
     monkeypatch.setattr(cli, "get_db_config", lambda: cfg)
-    monkeypatch.setattr(
-        cli_core_yo.runtime, "get_context", lambda: SimpleNamespace(dry_run=True)
-    )
     monkeypatch.setattr(rp, "operator_connection", lambda *_: pytest.fail("connected"))
-    result = CliRunner().invoke(cli.runtime_principal_app, ["bootstrap", "--apply"])
+    result = CliRunner().invoke(
+        framework_app,
+        ["--json", "--dry-run", "db", "runtime-principal", "bootstrap", "--apply"],
+    )
     assert result.exit_code == 0, result.output
     assert json.loads(result.output)["status"] == "planned"
     help_result = CliRunner().invoke(cli.runtime_principal_app, ["bootstrap", "--help"])
@@ -421,11 +422,28 @@ class CatalogConnection(Connection):
                 else ["tapdb_operator_access", row["name"] + "_scope_isolation"]
             )
         ]
+        for (relation, name), check in contract["insert_policies"].items():
+            self.policies.append(
+                {
+                    "relation": relation,
+                    "name": name,
+                    "command": "a",
+                    "permissive": True,
+                    "roles": "{0}",
+                    "using": None,
+                    "with_check": check,
+                }
+            )
         self.functions = [
             {
                 "oid": i + 300,
                 **expected,
-                "owner": cfg["operator_user"],
+                "owner": (
+                    rp.audit_writer_role(cfg["database"], cfg["schema_name"])
+                    if expected["name"] in {"record_insert", "record_update"}
+                    else cfg["operator_user"]
+                ),
+                "public_execute": False,
                 "acl": None,
                 "definition_hash": str(i),
             }
@@ -439,7 +457,8 @@ class CatalogConnection(Connection):
             for expected in contract["triggers"].values()
         ]
         self.scope = None
-        self.leaked_permissions = False
+        self.installed_profile = rp.profile_from_config(cfg).native_fields()
+        self.leaked_permission_kind = None
         self.database_access = {
             "acl": None,
             "runtime_connect": True,
@@ -471,12 +490,27 @@ class CatalogConnection(Connection):
             ("policies", self.policies),
             ("functions", self.functions),
             ("triggers", self.triggers),
-            ("effective_permissions", [self.leaked_permissions]),
+            (
+                "effective_permissions",
+                [
+                    self.leaked_permission_kind
+                    == ("routine" if "has_function_privilege" in sql else "object")
+                ],
+            ),
         ):
             if "tapdb_principal:" + marker + " */" in sql:
                 return Result(rows)
-        if sql.startswith("SELECT config_identity"):
-            return Result([self.scope] if self.scope else [])
+        if "tapdb_principal:binding" in sql:
+            if self.installed_profile is None:
+                return Result()
+            return Result(
+                [
+                    {
+                        "existing_scope": self.scope,
+                        "installed_profile": self.installed_profile,
+                    }
+                ]
+            )
         self.commands.pop()
         return super().execute(statement, params)
 
@@ -677,14 +711,66 @@ def test_existing_identical_scope_can_be_planned(cfg, catalog):
     )
 
 
-def test_public_permission_leak_rejects_binding(cfg, catalog, monkeypatch, tmp_path):
+def test_binding_requires_complete_native_profile_before_any_grant(
+    cfg, catalog, monkeypatch, tmp_path
+):
+    install_connection(monkeypatch, catalog)
+    receipt = tmp_path / "native-profile.json"
+    rp.bind_runtime_principal(cfg, receipt_path=receipt)
+    # An old schema with no version fields must not count as the reviewed
+    # profile's explicit historical NULL binding.
+    catalog.installed_profile.pop("spec_version")
+    with pytest.raises(rp.RuntimePrincipalError, match="installed issuance profile"):
+        rp.bind_runtime_principal(cfg, receipt_path=receipt, apply=True)
+    catalog.installed_profile = None
+    with pytest.raises(rp.RuntimePrincipalError, match="installed issuance profile"):
+        rp.build_runtime_principal_binding_plan(catalog, cfg)
+    assert not any(
+        sql.startswith(("GRANT", "REVOKE", "INSERT")) for sql, _ in catalog.commands
+    )
+
+
+@pytest.mark.parametrize("kind", ["object", "routine"])
+def test_public_permission_leak_rejects_binding(
+    cfg, catalog, monkeypatch, tmp_path, kind
+):
     install_connection(monkeypatch, catalog)
     receipt = tmp_path / "leak.json"
     rp.bind_runtime_principal(cfg, receipt_path=receipt)
-    catalog.leaked_permissions = True
-    with pytest.raises(rp.RuntimePrincipalError, match="forbidden effective object"):
+    catalog.leaked_permission_kind = kind
+    with pytest.raises(rp.RuntimePrincipalError, match=f"forbidden effective {kind}"):
         rp.bind_runtime_principal(cfg, apply=True, receipt_path=receipt)
     assert not receipt.with_name("leak.result.json").exists()
+
+
+def test_registered_binding_preview_leaves_no_receipt(
+    cfg, catalog, monkeypatch, tmp_path
+):
+    from daylily_tapdb.cli import framework_app
+
+    monkeypatch.setattr(cli, "get_db_config", lambda: cfg)
+    install_connection(monkeypatch, catalog)
+    receipt = tmp_path / "preview.json"
+    preview = CliRunner().invoke(
+        framework_app,
+        [
+            "--json",
+            "--dry-run",
+            "db",
+            "runtime-principal",
+            "bind",
+            "--receipt",
+            str(receipt),
+            "--apply",
+        ],
+    )
+    assert preview.exit_code == 0, preview.output
+    assert json.loads(preview.stdout)["operation"] == "bind"
+    assert not receipt.exists()
+    with pytest.raises(rp.RuntimePrincipalError, match="preview"):
+        rp.bind_runtime_principal(
+            cfg, apply=True, receipt_path=receipt, preview_only=True
+        )
 
 
 def test_cli_bind_and_runtime_errors(cfg, catalog, monkeypatch, tmp_path):
@@ -893,6 +979,12 @@ def test_operator_connection_pins_tls_profile_identity_and_isolation(
         return engine
 
     monkeypatch.setattr(rp, "create_engine", build)
+    listeners = {}
+    monkeypatch.setattr(
+        rp.event,
+        "listens_for",
+        lambda engine, name: lambda fn: listeners.setdefault(name, fn),
+    )
     monkeypatch.setattr(
         rp, "_credential", lambda *args, **kwargs: "unit-only-operator-credential"
     )
@@ -900,6 +992,10 @@ def test_operator_connection_pins_tls_profile_identity_and_isolation(
         pass
     url, options = captured[0]
     assert url.username == cfg["operator_user"] and url.database == cfg["database"]
+    assert url.password is None
+    params = {}
+    listeners["do_connect"](None, None, [], params)
+    assert params["password"] == "unit-only-operator-credential"
     assert url.query["sslmode"] == "verify-full"
     assert url.query["sslrootcert"] == str(cert)
     assert url.query["hostaddr"] == "127.0.0.1"
@@ -964,3 +1060,157 @@ def test_aurora_still_requires_explicit_iam_mode(cfg):
     cfg.pop("iam_auth")
     with pytest.raises(rp.RuntimePrincipalError, match="explicitly true or false"):
         rp.build_runtime_principal_bootstrap_plan(cfg)
+
+
+@pytest.mark.parametrize(
+    "command,operation,selector,expected",
+    [
+        (
+            "identity-access",
+            "set_runtime_identity_access",
+            ["--user-uid", "12", "--user-euid", "stored-actor-label"],
+            {"user_uid": 12, "user_euid": "stored-actor-label"},
+        ),
+        (
+            "object-reference-access",
+            "set_object_reference_access",
+            ["--template-version", "3.0"],
+            {"template_version": "3.0"},
+        ),
+    ],
+)
+def test_cli_access_passes_explicit_selectors_and_redacts_driver_errors(
+    cfg, command, operation, selector, expected, monkeypatch, tmp_path
+):
+    import cli_core_yo.runtime
+
+    monkeypatch.setattr(cli, "get_db_config", lambda: cfg)
+    monkeypatch.setattr(
+        cli_core_yo.runtime, "get_context", lambda: SimpleNamespace(dry_run=True)
+    )
+    receipt = tmp_path / "access.json"
+    args = [
+        command,
+        *selector,
+        "--revoke",
+        "--reason",
+        "End enrollment",
+        "--receipt",
+        str(receipt),
+        "--apply",
+    ]
+
+    def deny_write(target, **kwargs):
+        assert target is cfg
+        assert kwargs == {
+            **expected,
+            "enabled": False,
+            "reason": "End enrollment",
+            "receipt_path": receipt,
+            "apply": False,
+        }
+        return {"status": "planned"}
+
+    monkeypatch.setattr(cli, operation, deny_write)
+    result = CliRunner().invoke(cli.runtime_principal_app, args)
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.output) == {"status": "planned"}
+
+    def broken(*args, **kwargs):
+        raise ValueError("driver secret")
+
+    monkeypatch.setattr(cli, operation, broken)
+    result = CliRunner().invoke(cli.runtime_principal_app, args)
+    assert result.exit_code != 0
+    assert "driver secret" not in result.output
+    assert "ValueError" in result.output
+
+
+def test_object_reference_cli_never_selects_a_writer_implicitly(tmp_path, monkeypatch):
+    monkeypatch.setattr(cli, "get_db_config", lambda: pytest.fail("missing contract"))
+    result = CliRunner().invoke(
+        cli.runtime_principal_app,
+        [
+            "object-reference-access",
+            "--grant",
+            "--reason",
+            "Grant enrollment",
+            "--receipt",
+            str(tmp_path / "access.json"),
+        ],
+    )
+    assert result.exit_code != 0
+    assert "--template-version" in unstyle(result.output)
+
+
+@pytest.mark.parametrize(
+    "invalid,reason",
+    [
+        ({"user_uid": True}, "positive BIGINT"),
+        ({"user_uid": 2**63}, "positive BIGINT"),
+        ({"user_euid": " padded-key"}, "user_euid"),
+        ({"enabled": 1}, "explicit boolean"),
+        ({"reason": " "}, "reason"),
+        ({"receipt_path": Path("relative.json")}, "absolute"),
+    ],
+)
+def test_identity_authority_rejects_ambiguous_requests_before_access(
+    cfg, monkeypatch, tmp_path, invalid, reason
+):
+    monkeypatch.setattr(
+        rp, "operator_connection", lambda *a, **kw: pytest.fail("connected")
+    )
+    request = {
+        "user_uid": 12,
+        "user_euid": "stored-actor-label",
+        "enabled": True,
+        "reason": "Grant enrollment",
+        "receipt_path": tmp_path / "plan.json",
+    }
+    with pytest.raises(rp.RuntimePrincipalError, match=reason):
+        rp.set_runtime_identity_access(cfg, **{**request, **invalid})
+
+
+@pytest.mark.parametrize(
+    ("override", "message"),
+    [
+        ({"additional_tenant_ids": "all"}, "list of canonical UUIDs"),
+        ({"additional_tenant_ids": ["*"]}, "UUID"),
+        ({"additional_tenant_ids": [False]}, "canonical UUIDs"),
+        ({"tenant_id": "00000000000000000000000000000001"}, "exact canonical UUID"),
+    ],
+)
+def test_runtime_principal_preserves_explicit_finite_tenant_scope(
+    cfg, override, message
+):
+    with pytest.raises(rp.RuntimePrincipalError, match=message):
+        rp.build_runtime_principal_bootstrap_plan({**cfg, **override})
+
+
+def test_object_writer_grants_require_specific_tenant_and_explicit_enrollment(
+    cfg, tmp_path, monkeypatch
+):
+    def unexpected(*args, **kwargs):
+        pytest.fail("Invalid grant cannot acquire an operator connection")
+
+    monkeypatch.setattr(rp, "operator_connection", unexpected)
+    request = {
+        "enabled": True,
+        "template_version": "3.0",
+        "reason": "Enroll selected role",
+        "receipt_path": tmp_path / "enroll.json",
+    }
+    scoped = {**cfg, "allow_global_claims": False}
+    with pytest.raises(rp.RuntimePrincipalError, match="tenant login"):
+        rp.set_object_reference_access(scoped, **request)
+    scoped["tenant_id"] = "00000000-0000-0000-0000-000000000001"
+    for change, message in (
+        ({"enabled": 1}, "explicit boolean"),
+        ({"reason": " "}, "reason"),
+        ({"receipt_path": Path("relative.json")}, "absolute"),
+    ):
+        with pytest.raises(rp.RuntimePrincipalError, match=message):
+            rp.set_object_reference_access(scoped, **{**request, **change})
+    request["receipt_path"].write_text("{}")
+    with pytest.raises(rp.RuntimePrincipalError, match="unused object-reference"):
+        rp.set_object_reference_access(scoped, **request)

@@ -1,6 +1,6 @@
 # TapDB DAG v2 Contract
 
-TapDB 10 exposes one graph protocol: `tapdb.dag_v2` with contract `dag:v2`.
+TapDB 15 exposes one graph protocol: `tapdb.dag_v2` with contract `dag:v2`.
 It is an authenticated, bounded projection of persisted typed objects and
 authoritative `generic_instance_lineage`. The original eligibility
 specification remains preserved at
@@ -41,6 +41,14 @@ The response contains typed identity, safe public properties, presentation
 hints, `external_refs`, and `external_identifiers`. It contains no base URL,
 auth mode, credential, or route template.
 
+Ordinary instances and templates may have a flat `json_addl` object without a
+`properties` key. Detail and graph views preserve the identity and display
+label returned by search. They expose empty public properties and presentation
+for these records and still project persisted lineage. Top-level metadata
+stays private. If present, `properties` must be an object. A null, scalar or
+array stops projection at that node. Canonical XRF targets and their lineage
+assertions always require their typed `properties` objects.
+
 ### `GET /api/dag/v2/search`
 
 Performs SQL-bounded discovery with an opaque keyset cursor. Search results are
@@ -75,17 +83,26 @@ cross-tenant lineage.
 ## External projections
 
 A graph-expandable reference is authoritative only when a local source has
-persisted lineage to a canonical
-`reference/external_identifier/tapdb_object/2.0/` XRF. It projects the exact
-target service/EUID and assertion evidence.
+persisted lineage to a canonical `reference/external_identifier/tapdb_object/`
+XRF. Template `2.0` binds historical targets. Template `3.0` requires an
+explicit `target_euid_spec_version` of `2.0.0`. The projection carries the
+exact target service, EUID, version and assertion evidence.
 
 A non-expandable identifier uses
 `reference/external_identifier/opaque/1.0/` with explicit tenant or
 `public_global` scope.
 
-Copied `object_euid`, `target_object_euid`, other `*_object_euid` properties,
-`external_payload.tapdb_graph`, and URL-bearing graph blobs are rejected as
-relationship evidence. TapDB DAG routes never fetch another service.
+On ordinary objects, `object_euid`, `target_object_euid`, other
+`*_object_euid` keys and `external_payload.tapdb_graph` stop projection with
+`invalid_external_reference`. This applies at the top level of `json_addl`
+and inside `json_addl.properties`, even for empty values. URL-bearing graph
+blobs cannot establish relationships. TapDB DAG routes never fetch another
+service.
+
+Only the two TapDB object reference templates declare
+`properties.target_object_euid`. A template can declare this field with a
+null value. The corresponding instance must supply a valid target. A copied
+top-level field is invalid even on a reference.
 
 ## Federation
 
@@ -106,7 +123,7 @@ create a relationship, establish ownership, change scope, or grant access.
 
 ## Removed protocols and writers
 
-TapDB 10 does not include DAG v1, its manifest/router, the external graph
+TapDB 15 does not include DAG v1, its manifest/router, the external graph
 proxy, URL/auth routing fields, the metadata parser, the v2 compatibility
 adapter, admin proxy endpoints, or the embedded GUI external-link writer.
 Missing canonical data fails clearly.

@@ -5,15 +5,17 @@ import logging
 import re
 import unicodedata
 import uuid
+from contextlib import nullcontext
 from dataclasses import dataclass
 from enum import Enum
 from typing import Any, Dict, Optional
 
 from pydantic import ValidationError
-from sqlalchemy import and_, select, text
+from sqlalchemy import and_, func, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session
 
+from daylily_tapdb.issuance import owner_for_session
 from daylily_tapdb.models.instance import generic_instance
 from daylily_tapdb.models.lineage import generic_instance_lineage
 from daylily_tapdb.models.template import generic_template
@@ -52,6 +54,14 @@ def _instance_model_for_template(template: generic_template) -> type[generic_ins
             f"Unknown native instance polymorphic identity: {discriminator!r}"
         )
     return mapper.class_
+
+
+class SingletonRetiredError(RuntimeError):
+    """The lifetime singleton is retired. Its original identity is retained."""
+
+    def __init__(self, instance: generic_instance):
+        super().__init__("The singleton for this template and scope is retired")
+        self.instance = instance
 
 
 class IdentityClaimOutcome(str, Enum):
@@ -204,21 +214,46 @@ def materialize_actions(
         if group_name not in action_groups:
             action_groups[group_name] = {}
 
-        # Copy action definition with runtime tracking fields.
-        # Phase 2 moonshot: carry action template identity through materialization
-        # so ActionDispatcher can persist action_instance rows against the action
-        # template (ensuring XX prefix), not against the target instance template.
+        # Runtime identity comes from the resolved template. Each instance
+        # owns its mutable action parameters and execution history.
         action_groups[group_name][action_key] = {
+            **copy.deepcopy(definition),
             "action_template_uid": action_tmpl.uid,
             "action_template_euid": action_tmpl.euid,
             "action_template_code": template_code,
-            **definition,
             "action_executed": "0",
             "executed_datetime": [],
             "action_enabled": "1",
         }
 
     return action_groups
+
+
+@dataclass
+class _SiblingTemplates:
+    """Resolve a repeated child and its imports only within its creation scope."""
+
+    manager: Any
+    tenant_id: uuid.UUID | None
+    resolved: dict[tuple, generic_template]
+
+    def get_template(self, session: Session, template_code: str, **scope: Any):
+        transaction = session.get_nested_transaction() or session.get_transaction()
+        if transaction is None:
+            return self.manager.get_template(session, template_code, **scope)
+        key = (
+            transaction,
+            owner_for_session(session),
+            scope.get("domain_code"),
+            self.tenant_id,
+            template_code,
+        )
+        if key in self.resolved:
+            return self.resolved[key]
+        template = self.manager.get_template(session, template_code, **scope)
+        if template is not None:
+            self.resolved[key] = template
+        return template
 
 
 class InstanceFactory:
@@ -290,6 +325,31 @@ class InstanceFactory:
         Raises:
             ValueError: If template not found, max depth exceeded, or cycle detected.
         """
+        return self._create_instance(
+            session=session,
+            template_code=template_code,
+            name=name,
+            properties=properties,
+            create_children=create_children,
+            _depth=_depth,
+            _visited=_visited,
+            tenant_id=tenant_id,
+            sibling_templates=None,
+        )
+
+    def _create_instance(
+        self,
+        *,
+        session: Session,
+        template_code: str,
+        name: str,
+        create_children: bool,
+        _depth: int,
+        _visited: Optional[set],
+        tenant_id: Optional[uuid.UUID],
+        sibling_templates: dict[tuple, generic_template] | None,
+        properties: Optional[Dict[str, Any]] = None,
+    ) -> generic_instance:
         template_code = normalize_template_code_str(template_code)
 
         # Initialize visited set on first call
@@ -313,16 +373,16 @@ class InstanceFactory:
             )
         _visited.add(template_code)
 
-        # Get template (scoped by domain/app if configured)
-        template = self.template_manager.get_template(
-            session, template_code, **self._scope_kwargs
-        )
+        # Only template lookups are shared. Every child gets independent
+        # action arguments and execution history, including nested parameters.
+        manager = self.template_manager
+        if sibling_templates is not None:
+            manager = _SiblingTemplates(manager, tenant_id, sibling_templates)
+        template = manager.get_template(session, template_code, **self._scope_kwargs)
         if not template:
             raise ValueError(f"Template not found: {template_code}")
         _require_generic_template_write_allowed(template)
-
-        # Build json_addl
-        json_addl = self._build_json_addl(session, template, properties)
+        json_addl = self._build_json_addl(session, template, properties, manager)
         self._normalize_system_user_json_addl(template, json_addl)
 
         # Create instance
@@ -344,7 +404,7 @@ class InstanceFactory:
         session.flush()  # Get ID/EUID assigned
 
         # Create children if requested
-        if create_children:
+        if create_children and "instantiation_layouts" in template.json_addl:
             self._create_children(session, instance, template, _depth, _visited.copy())
 
         return instance
@@ -395,13 +455,27 @@ class InstanceFactory:
             template, writer_token=_external_reference_token
         )
 
-        domain_code, issuer_app_code = session.execute(
-            text("SELECT tapdb_current_domain_code(), tapdb_current_owner_repo_name()")
-        ).one()
-        domain_code = str(domain_code)
-        issuer_app_code = str(issuer_app_code)
+        # A committed replay must not invoke the allocation trigger. The
+        # partial unique index still arbitrates concurrent first claims.
+        lookup = (
+            select(generic_instance)
+            .where(
+                generic_instance.domain_code == func.tapdb_current_domain_code(),
+                generic_instance.issuer_app_code
+                == func.tapdb_current_owner_repo_name(),
+                generic_instance.template_uid == template.uid,
+                generic_instance.identity_key == validated_key,
+                generic_instance.tenant_id == persisted_tenant_id,
+            )
+            .execution_options(populate_existing=True)
+        )
+        existing = session.execute(lookup).scalar_one_or_none()
+        if existing is not None:
+            return InstanceIdentityClaim(existing, IdentityClaimOutcome.EXISTING)
 
-        json_addl = self._build_json_addl(session, template, properties)
+        json_addl = self._build_json_addl(
+            session, template, properties, self.template_manager
+        )
         self._normalize_system_user_json_addl(template, json_addl)
         json_addl["identity_claim"] = {
             "scope": scope.value,
@@ -457,28 +531,17 @@ class InstanceFactory:
         )
         with session.begin_nested():
             inserted_uid = session.execute(statement).scalar_one_or_none()
+            if inserted_uid is not None:
+                instance = session.execute(
+                    select(generic_instance).where(generic_instance.uid == inserted_uid)
+                ).scalar_one()
+                if create_children:
+                    self._create_children(
+                        session, instance, template, 0, {normalized_template_code}
+                    )
+                return InstanceIdentityClaim(instance, IdentityClaimOutcome.CREATED)
 
-        if inserted_uid is not None:
-            instance = session.execute(
-                select(generic_instance).where(generic_instance.uid == inserted_uid)
-            ).scalar_one()
-            if create_children:
-                self._create_children(session, instance, template, 0, set())
-            return InstanceIdentityClaim(instance, IdentityClaimOutcome.CREATED)
-
-        instance = session.execute(
-            select(generic_instance).where(
-                generic_instance.domain_code == domain_code,
-                generic_instance.issuer_app_code == issuer_app_code,
-                generic_instance.template_uid == template.uid,
-                generic_instance.identity_key == validated_key,
-                (
-                    generic_instance.tenant_id.is_(None)
-                    if persisted_tenant_id is None
-                    else generic_instance.tenant_id == persisted_tenant_id
-                ),
-            )
-        ).scalar_one_or_none()
+        instance = session.execute(lookup).scalar_one_or_none()
         if instance is None:
             raise RuntimeError(
                 "natural identity conflict winner disappeared before replay lookup"
@@ -547,7 +610,8 @@ class InstanceFactory:
         self,
         session: Session,
         template: generic_template,
-        properties: Optional[Dict[str, Any]] = None,
+        properties: Optional[Dict[str, Any]],
+        template_manager: Any,
     ) -> Dict[str, Any]:
         """
         Build json_addl for a new instance.
@@ -557,6 +621,7 @@ class InstanceFactory:
         Args:
             template: Source template.
             properties: Custom properties to merge.
+            template_manager: Resolver scoped to the current operation.
 
         Returns:
             Complete json_addl dictionary.
@@ -564,14 +629,14 @@ class InstanceFactory:
         json_addl = {
             "properties": copy.deepcopy(template.json_addl.get("properties", {})),
             "action_groups": materialize_actions(
-                session, template, self.template_manager, **self._scope_kwargs
+                session, template, template_manager, **self._scope_kwargs
             ),
             "audit_log": [],
         }
 
         # Merge custom properties
         if properties:
-            json_addl["properties"].update(properties)
+            json_addl["properties"].update(copy.deepcopy(properties))
 
         return json_addl
 
@@ -637,6 +702,9 @@ class InstanceFactory:
                 child_subtype = child_template_code.split("/")[2]
                 name_pattern = name_pattern or "{parent_name}_{child_subtype}_{index}"
 
+                sibling_templates: dict[tuple, generic_template] | None = (
+                    {} if count > 1 else None
+                )
                 for i in range(count):
                     child_name = name_pattern.format(
                         parent_name=parent.name,
@@ -648,7 +716,7 @@ class InstanceFactory:
                         child_template_code=child_template_code,
                     )
 
-                    child_obj = self.create_instance(
+                    child_obj = self._create_instance(
                         session=session,
                         template_code=child_template_code,
                         name=child_name,
@@ -656,6 +724,7 @@ class InstanceFactory:
                         _depth=depth + 1,
                         _visited=visited.copy(),
                         tenant_id=getattr(parent, "tenant_id", None),
+                        sibling_templates=sibling_templates,
                     )
 
                     override_json = child_overrides.get("json_addl")
@@ -687,6 +756,7 @@ class InstanceFactory:
         query = session.query(generic_template).filter(
             generic_template.is_deleted.is_(False),
             generic_template.domain_code == self.domain_code,
+            generic_template.issuer_app_code == func.tapdb_current_owner_repo_name(),
         )
         if category != "*":
             query = query.filter(generic_template.category == category)
@@ -697,11 +767,13 @@ class InstanceFactory:
         if version != "*":
             query = query.filter(generic_template.version == version)
 
-        matches = query.order_by(generic_template.version.desc()).all()
+        # A second match already proves ambiguity. Do not collect or sort
+        # an entire catalog to decide whether a wildcard is usable.
+        matches = query.limit(2).all()
         if len(matches) != 1:
             raise ValueError(
                 "Template pattern must resolve to exactly one seeded template: "
-                f"{template_code!r} -> {len(matches)} matches"
+                f"{template_code!r} -> {'multiple' if matches else 'no'} matches"
             )
 
         match = matches[0]
@@ -781,35 +853,92 @@ class InstanceFactory:
         name: str,
         properties: Optional[Dict[str, Any]] = None,
         create_children: bool = True,
+        *,
+        tenant_id: Optional[uuid.UUID] = None,
     ) -> generic_instance:
-        """Get or create the singleton instance for a singleton template.
+        """Claim one lifetime singleton in this template, owner and tenant scope.
 
-        Semantics (per Major): do not resurrect soft-deleted rows.
+        Retiring the singleton never releases its identity. On a concurrent
+        insert the unique index selects the winner and only that caller creates
+        children. The caller owns the transaction, including serialization retry.
         """
+        code = normalize_template_code_str(template_code)
         template = self.template_manager.get_template(
-            session, template_code, **self._scope_kwargs
+            session, code, **self._scope_kwargs
         )
         if template is None:
-            raise ValueError(f"Template not found: {template_code}")
+            raise ValueError(f"Template not found: {code}")
         if not bool(template.is_singleton):
-            raise ValueError(f"Template is not singleton: {template_code}")
+            raise ValueError(f"Template is not singleton: {code}")
+        _require_generic_template_write_allowed(template)
+        _require_active_postgresql_transaction(session)
+        if tenant_id is not None and not isinstance(tenant_id, uuid.UUID):
+            raise ValueError("tenant_id must be a UUID or None for a global singleton")
 
-        existing = (
-            session.query(generic_instance)
-            .filter(
-                generic_instance.template_uid == template.uid,
-                generic_instance.is_deleted.is_(False),
-            )
-            .order_by(generic_instance.created_dt.desc())
-            .first()
+        key = ["domain_code", "issuer_app_code", "template_uid"]
+        if tenant_id is not None:
+            key.append("tenant_id")
+        predicate = and_(
+            generic_instance.is_singleton == True,  # noqa: E712 - partial index predicate
+            generic_instance.tenant_id.is_(None)
+            if tenant_id is None
+            else generic_instance.tenant_id.is_not(None),
         )
+        lookup = (
+            select(generic_instance)
+            .where(
+                predicate,
+                generic_instance.domain_code == self.domain_code,
+                generic_instance.issuer_app_code
+                == func.tapdb_current_owner_repo_name(),
+                generic_instance.template_uid == template.uid,
+                generic_instance.tenant_id == tenant_id,
+            )
+            .execution_options(populate_existing=True)
+        )
+
+        def current() -> generic_instance | None:
+            row = session.execute(lookup).scalar_one_or_none()
+            if row is not None and row.is_deleted:
+                raise SingletonRetiredError(row)
+            return row
+
+        existing = current()
         if existing is not None:
             return existing
-
-        return self.create_instance(
-            session=session,
-            template_code=template_code,
-            name=name,
-            properties=properties,
-            create_children=create_children,
+        payload = self._build_json_addl(
+            session, template, properties, self.template_manager
         )
+        self._normalize_system_user_json_addl(template, payload)
+        model = _instance_model_for_template(template)
+        claim = (
+            pg_insert(generic_instance.__table__)
+            .values(
+                name=name,
+                tenant_id=tenant_id,
+                polymorphic_discriminator=model.__mapper__.polymorphic_identity,
+                category=template.category,
+                type=template.type,
+                subtype=template.subtype,
+                version=template.version,
+                template_uid=template.uid,
+                json_addl=payload,
+                bstatus=template.json_addl.get("default_status", "created"),
+                is_singleton=True,
+            )
+            .on_conflict_do_nothing(index_elements=key, index_where=predicate)
+            .returning(generic_instance.uid)
+        )
+        # A failed layout must not leave a lifetime singleton with only some
+        # children when a caller catches the error and commits unrelated work.
+        has_layout = create_children and "instantiation_layouts" in template.json_addl
+        with session.begin_nested() if has_layout else nullcontext():
+            inserted = session.execute(claim).scalar_one_or_none()
+            instance = current()
+            if instance is None:
+                raise RuntimeError(
+                    "The singleton claim is not visible in this transaction"
+                )
+            if inserted is not None and create_children:
+                self._create_children(session, instance, template, 0, {code})
+            return instance

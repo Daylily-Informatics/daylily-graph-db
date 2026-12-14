@@ -49,10 +49,16 @@ RETURNS BOOLEAN LANGUAGE sql STABLE SECURITY DEFINER
 SET search_path FROM CURRENT AS $$
     WITH claim AS (SELECT candidate -> 'json_addl' AS payload,
                           candidate #> '{json_addl,properties}' AS properties)
-    SELECT candidate @> '{"tenant_id":null,"is_deleted":false,"category":"reference","type":"external_identifier","subtype":"tapdb_object","version":"2.0","polymorphic_discriminator":"generic_instance"}'
+    SELECT candidate @> '{"tenant_id":null,"is_deleted":false,"category":"reference","type":"external_identifier","subtype":"tapdb_object","polymorphic_discriminator":"generic_instance"}'
        AND payload - 'properties' = '{"action_groups":{},"audit_log":[],"identity_claim":{"scope":"global","tenant_id":null,"create_children":false,"command_evidence":{"contract":"tapdb.external-references/v2"}}}'::jsonb
        AND properties ?& ARRAY['target_service_id','target_object_euid','target_object_kind','target_tenant_id']
-       AND properties - ARRAY['target_service_id','target_object_euid','target_object_kind','target_tenant_id'] = '{}'::jsonb
+       AND (
+           (candidate ->> 'version' = '2.0'
+             AND properties - ARRAY['target_service_id','target_object_euid','target_object_kind','target_tenant_id'] = '{}'::jsonb)
+           OR (candidate ->> 'version' = '3.0'
+             AND properties - ARRAY['target_service_id','target_object_euid','target_object_kind','target_tenant_id'] =
+                 '{"target_euid_spec_version":"2.0.0"}'::jsonb)
+       )
        AND jsonb_typeof(properties -> 'target_service_id') = 'string'
        AND (
            properties -> 'target_tenant_id' = 'null'::jsonb
@@ -74,7 +80,9 @@ SET search_path FROM CURRENT AS $$
        AND EXISTS (
            SELECT 1 FROM tapdb_object_reference_access access
            JOIN tapdb_runtime_principal_scope scope USING (role_name)
+           JOIN generic_template enrolled ON enrolled.uid = access.template_uid
            WHERE access.role_name = session_user AND access.enabled
+             AND enrolled.version = candidate ->> 'version' AND NOT enrolled.is_deleted
              AND scope.tenant_id IS NOT NULL
              AND scope.domain_code = candidate ->> 'domain_code'
              AND scope.issuer_app_code = candidate ->> 'issuer_app_code'

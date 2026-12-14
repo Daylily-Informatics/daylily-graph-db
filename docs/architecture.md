@@ -2,7 +2,10 @@
 
 This document describes the `daylily-tapdb` repository. The Python import package is `daylily_tapdb`.
 
-TAPDB is a small substrate with a large surface area. The point of the design is not to be clever; it is to keep the durable pieces generic so that application repos can stay domain-specific without re-implementing the persistence layer.
+TapDB persists typed objects, relationships and audit evidence for Python
+applications. Each client owns its business rules, authenticated principal
+and access decisions. TapDB applies those decisions within the configured
+database, owner and tenant scope.
 
 The current architecture centers on these principles:
 
@@ -63,8 +66,8 @@ TAPDB uses several identity layers that should not be conflated:
 
 - `uid`: internal BIGINT database identity
 - `euid`: external Meridian EUID
-- `domain_code`: Meridian namespace scope
-- `issuer_app_code`: issuing application metadata
+- `domain_code`: database domain used for row visibility
+- `issuer_app_code`: repository owner token used for row visibility
 - `tenant_id`: application tenancy scope
 
 The repository code, schema, and CLI all follow that separation. Natural
@@ -72,6 +75,17 @@ identity claims explicitly select `IdentityScope.GLOBAL` or
 `IdentityScope.TENANT`; tenant claims include the tenant in their uniqueness
 boundary. Existing global identities are not rewritten when tenant support is
 introduced.
+
+## Scope and issuance
+
+A runtime transaction sets the database role and request context together.
+The tenant allowlist belongs to the transaction. Template resolution also
+depends on the database, owner and authorized scope. Keep a connection pool
+within one configuration and credential policy.
+
+Allocation uses a separate issuance profile. Read a stored key with its
+declared version. A registry update cannot change a tenant, grant a writer
+access or change an old key. See the [reader and writer transition](upgrading-to-15.md).
 
 ## External References and Federation
 

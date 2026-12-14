@@ -22,6 +22,7 @@ import daylily_tapdb.templates.repository as repository
 from daylily_tapdb.cli import app
 from daylily_tapdb.cli import objects as objects_cli
 from daylily_tapdb.cli import templates as templates_cli
+from daylily_tapdb.issuance import IssuanceProfile
 from daylily_tapdb.models.instance import generic_instance
 from daylily_tapdb.models.lineage import generic_instance_lineage
 from daylily_tapdb.models.template import generic_template
@@ -72,6 +73,10 @@ class _Session:
         entity = statement.column_descriptions[0].get("entity")
         return _Scalars(self.rows.get(entity, []))
 
+    def refresh(self, row, *, with_for_update=False):
+        if not with_for_update:
+            row.record_revision += 1
+
     def flush(self):
         self.flush_count += 1
 
@@ -107,6 +112,9 @@ def _template(euid="stored-template-one"):
         euid=euid,
         euid_prefix="TPX",
         euid_seq=91,
+        euid_site=None,
+        euid_spec_version=None,
+        euid_registry_revision=None,
         domain_code="Z",
         issuer_app_code="example-owner",
         tenant_id=None,
@@ -132,6 +140,9 @@ def _template(euid="stored-template-one"):
 def _instance():
     return SimpleNamespace(
         uid=11,
+        __table__=generic_instance.__table__,
+        record_revision=1,
+        euid_spec_version=None,
         euid="stored-instance-one",
         machine_uuid=None,
         domain_code="Z",
@@ -180,6 +191,7 @@ def test_repository_pack_is_deterministic_seedable_and_identity_free(tmp_path: P
     receipt = export_repository_pack(
         session,
         first,
+        issuance_profile=IssuanceProfile(1, "canonical"),
         domain_code="Z",
         issuer_app_code="example-owner",
         prefix_registry_path=prefix,
@@ -188,6 +200,7 @@ def test_repository_pack_is_deterministic_seedable_and_identity_free(tmp_path: P
     export_repository_pack(
         session,
         second,
+        issuance_profile=IssuanceProfile(1, "canonical"),
         domain_code="Z",
         issuer_app_code="example-owner",
         prefix_registry_path=prefix,
@@ -208,6 +221,7 @@ def test_repository_pack_is_deterministic_seedable_and_identity_free(tmp_path: P
         export_repository_pack(
             session,
             first,
+            issuance_profile=IssuanceProfile(1, "canonical"),
             domain_code="Z",
             issuer_app_code="example-owner",
             prefix_registry_path=prefix,
@@ -230,6 +244,7 @@ def test_repository_inventory_and_import_round_trip_revalidates_claims(
     export_repository_pack(
         source,
         pack_path,
+        issuance_profile=IssuanceProfile(1, "canonical"),
         domain_code="Z",
         issuer_app_code="example-owner",
         prefix_registry_path=prefix,
@@ -248,6 +263,8 @@ def test_repository_inventory_and_import_round_trip_revalidates_claims(
     result = import_repository_pack(
         target,
         pack_path,
+        execution="operator",
+        issuance_profile=IssuanceProfile(1, "canonical"),
         domain_code="Z",
         owner_repo_name="example-owner",
         domain_registry_path=domain,
@@ -271,6 +288,8 @@ def test_repository_inventory_and_import_round_trip_revalidates_claims(
     applied = import_repository_pack(
         target,
         pack_path,
+        execution="operator",
+        issuance_profile=IssuanceProfile(1, "canonical"),
         domain_code="Z",
         owner_repo_name="example-owner",
         domain_registry_path=domain,
@@ -296,6 +315,8 @@ def test_repository_inventory_and_import_round_trip_revalidates_claims(
         import_repository_pack(
             target,
             pack_path,
+            execution="operator",
+            issuance_profile=IssuanceProfile(1, "canonical"),
             domain_code="Z",
             owner_repo_name="example-owner",
             domain_registry_path=domain,
@@ -319,6 +340,7 @@ def test_repository_pack_receipt_is_portable_across_checkout_paths(
     receipt = export_repository_pack(
         session,
         source_path,
+        issuance_profile=IssuanceProfile(1, "canonical"),
         domain_code="Z",
         issuer_app_code="example-owner",
         prefix_registry_path=prefix,
@@ -334,6 +356,8 @@ def test_repository_pack_receipt_is_portable_across_checkout_paths(
     result = import_repository_pack(
         _Session({generic_template: []}),
         target_path,
+        execution="operator",
+        issuance_profile=IssuanceProfile(1, "canonical"),
         domain_code="Z",
         owner_repo_name="example-owner",
         domain_registry_path=domain,
@@ -389,6 +413,7 @@ def test_repository_export_refuses_a_dangling_symlink_collision(tmp_path: Path) 
         export_repository_pack(
             _Session({generic_template: [_template()]}),
             pack_path,
+            issuance_profile=IssuanceProfile(1, "canonical"),
             domain_code="Z",
             issuer_app_code="example-owner",
             prefix_registry_path=prefix,
@@ -411,6 +436,7 @@ def test_repository_export_rejects_sensitive_prefix_claims(tmp_path: Path) -> No
         export_repository_pack(
             _Session({generic_template: [_template()]}),
             pack_path,
+            issuance_profile=IssuanceProfile(1, "canonical"),
             domain_code="Z",
             issuer_app_code="example-owner",
             prefix_registry_path=prefix,
@@ -493,6 +519,7 @@ def test_repository_export_and_inventory_failure_paths(tmp_path: Path):
         export_repository_pack(
             empty,
             tmp_path / "empty.json",
+            issuance_profile=IssuanceProfile(1, "canonical"),
             domain_code="Z",
             issuer_app_code="example-owner",
             prefix_registry_path=prefix,
@@ -502,6 +529,7 @@ def test_repository_export_and_inventory_failure_paths(tmp_path: Path):
         export_repository_pack(
             empty,
             tmp_path / "missing.json",
+            issuance_profile=IssuanceProfile(1, "canonical"),
             domain_code="Z",
             issuer_app_code="example-owner",
             prefix_registry_path=prefix,
@@ -533,6 +561,7 @@ def test_repository_export_and_inventory_failure_paths(tmp_path: Path):
         export_repository_pack(
             source,
             collision_path,
+            issuance_profile=IssuanceProfile(1, "canonical"),
             domain_code="Z",
             issuer_app_code="example-owner",
             prefix_registry_path=prefix,
@@ -550,6 +579,7 @@ def test_repository_import_detects_scope_registry_and_semantic_conflicts(
     export_repository_pack(
         source,
         pack_path,
+        issuance_profile=IssuanceProfile(1, "canonical"),
         domain_code="Z",
         issuer_app_code="example-owner",
         prefix_registry_path=prefix,
@@ -558,6 +588,8 @@ def test_repository_import_detects_scope_registry_and_semantic_conflicts(
     same = import_repository_pack(
         source,
         pack_path,
+        execution="operator",
+        issuance_profile=IssuanceProfile(1, "canonical"),
         domain_code="Z",
         owner_repo_name="example-owner",
         domain_registry_path=domain,
@@ -571,6 +603,8 @@ def test_repository_import_detects_scope_registry_and_semantic_conflicts(
         import_repository_pack(
             _Session({generic_template: [conflicting]}),
             pack_path,
+            execution="operator",
+            issuance_profile=IssuanceProfile(1, "canonical"),
             domain_code="Z",
             owner_repo_name="example-owner",
             domain_registry_path=domain,
@@ -580,6 +614,8 @@ def test_repository_import_detects_scope_registry_and_semantic_conflicts(
         import_repository_pack(
             _Session({generic_template: []}),
             pack_path,
+            execution="operator",
+            issuance_profile=IssuanceProfile(1, "canonical"),
             domain_code="Z",
             owner_repo_name="different-owner",
             domain_registry_path=domain,
@@ -592,6 +628,8 @@ def test_repository_import_detects_scope_registry_and_semantic_conflicts(
         import_repository_pack(
             _Session({generic_template: []}),
             pack_path,
+            execution="operator",
+            issuance_profile=IssuanceProfile(1, "canonical"),
             domain_code="Z",
             owner_repo_name="example-owner",
             domain_registry_path=wrong_domain,
@@ -677,7 +715,24 @@ def test_repository_receipt_and_registry_validation_is_fail_closed(tmp_path: Pat
         read_repository_pack(non_object)
 
 
-def test_exact_selector_mutations_are_allowlisted_audited_and_dry_run_first():
+@pytest.fixture
+def in_memory_object_labels(monkeypatch):
+    def read_label(value, *, spec_version):
+        assert spec_version == "1.0.1"
+        assert value in {
+            "stored-template-one",
+            "stored-instance-one",
+            "stored-lineage-one",
+        }
+
+    monkeypatch.setattr(
+        "daylily_tapdb.services.object_operations.parse_euid", read_label
+    )
+
+
+def test_exact_selector_mutations_are_allowlisted_audited_and_dry_run_first(
+    in_memory_object_labels,
+):
     instance = _instance()
     session = _Session(
         {
@@ -704,8 +759,10 @@ def test_exact_selector_mutations_are_allowlisted_audited_and_dry_run_first():
         selector,
         {"name": "Run two", "json_addl": {"lane": 2}},
         actor="operator@example.test",
+        expected_revision=1,
         dry_run=False,
     )
+    assert applied["record_revision"] == 2
     assert applied["applied"] is True
     assert instance.name == "Run two"
     assert session.flush_count == 1
@@ -722,14 +779,26 @@ def test_exact_selector_mutations_are_allowlisted_audited_and_dry_run_first():
     )
     assert preview_delete["operation"] == "soft-delete"
     assert instance.is_deleted is False
-    soft_delete_object(session, selector, actor="operator@example.test", dry_run=False)
+    soft_delete_object(
+        session,
+        selector,
+        actor="operator@example.test",
+        expected_revision=2,
+        dry_run=False,
+    )
     assert instance.is_deleted is True
 
 
-def test_lineage_relationship_identity_is_not_operator_updateable() -> None:
+def test_lineage_relationship_identity_is_not_operator_updateable(
+    in_memory_object_labels,
+) -> None:
     lineage = SimpleNamespace(
         uid=21,
         euid="stored-lineage-one",
+        euid_spec_version=None,
+        record_revision=1,
+        parent_instance=_instance(),
+        child_instance=_instance(),
         relationship_type="contains",
         name="contains",
         bstatus="active",
@@ -748,13 +817,19 @@ def test_lineage_relationship_identity_is_not_operator_updateable() -> None:
         )
 
 
-def test_exact_selectors_and_payloads_cover_each_governed_object_kind():
+def test_exact_selectors_and_payloads_cover_each_governed_object_kind(
+    in_memory_object_labels,
+):
     instance = _instance()
     instance.machine_uuid = uuid4()
     template = _template()
     lineage = SimpleNamespace(
         uid=21,
         euid="stored-lineage-one",
+        euid_spec_version=None,
+        record_revision=1,
+        parent_instance=_instance(),
+        child_instance=_instance(),
         name="contains",
         domain_code="Z",
         issuer_app_code="example-owner",
@@ -836,7 +911,9 @@ def test_selector_validation_fails_loudly(selector, message):
         selector.validated()
 
 
-def test_object_resolution_and_mutation_error_paths(monkeypatch):
+def test_object_resolution_and_mutation_error_paths(
+    monkeypatch, in_memory_object_labels
+):
     template = _template()
     instance = _instance()
     with pytest.raises(RuntimeError, match="ambiguous"):
@@ -942,6 +1019,10 @@ class _Query:
         self.rows = list(rows)
         self.calls = calls
 
+    def options(self, *options):
+        self.calls.extend(options)
+        return self
+
     def filter(self, *criteria):
         self.calls.extend(criteria)
         return self
@@ -961,8 +1042,10 @@ class _SearchSession:
     def __init__(self, mapping):
         self.mapping = mapping
         self.calls = []
+        self.models = []
 
     def query(self, model):
+        self.models.append(model)
         return _Query(self.mapping.get(model, []), self.calls)
 
 
@@ -994,6 +1077,10 @@ def test_search_covers_all_sql_filters_record_types_and_cursor_guards():
     lineage = SimpleNamespace(
         uid=3,
         euid="stored-lineage-one",
+        euid_spec_version=None,
+        record_revision=1,
+        parent_instance=_instance(),
+        child_instance=_instance(),
         name="contains",
         category="lineage",
         type="lineage",
@@ -1024,7 +1111,6 @@ def test_search_covers_all_sql_filters_record_types_and_cursor_guards():
         type_name="sequencing",
         subtype="short_read",
         tenant_id="tenant-one",
-        relationship_type="contains",
         limit=10,
     )
     assert {item["record_type"] for item in page["items"]} == {
@@ -1036,7 +1122,11 @@ def test_search_covers_all_sql_filters_record_types_and_cursor_guards():
     assert page["items"][2]["relationship_type"] == "contains"
     assert page["filters"]["name_like"] == "sample"
     assert page["filters"]["euid_like"] == "object"
-    assert len(session.calls) >= 25
+    assert session.models == [
+        generic_template,
+        generic_instance,
+        generic_instance_lineage,
+    ]
 
     template_cursor = search_objects(
         _SearchSession(
@@ -1046,11 +1136,33 @@ def test_search_covers_all_sql_filters_record_types_and_cursor_guards():
         record_type="template",
         limit=1,
     )["page"]["next_cursor"]
+    edge_session = _SearchSession(session.mapping)
+    edges = search_objects(
+        edge_session,
+        service_name="example-service",
+        relationship_type="contains",
+        cursor=template_cursor,
+    )
+    assert edge_session.models == [generic_instance_lineage]
+    assert [row["uid"] for row in edges["items"]] == [lineage.uid]
+    assert edges["filters"]["record_type"] == "all"
+    assert edges["filters"]["relationship_type"] == "contains"
+
+    incompatible = _SearchSession(session.mapping)
+    empty = search_objects(
+        incompatible,
+        service_name="example-service",
+        record_type="instance",
+        relationship_type="contains",
+    )
+    assert empty["page"] == {"limit": 25, "returned": 0, "next_cursor": None}
+    assert not incompatible.models
     with pytest.raises(ValueError, match="selected record_type"):
         search_objects(
-            session,
+            incompatible,
             service_name="example-service",
             record_type="instance",
+            relationship_type="contains",
             cursor=template_cursor,
         )
     invalid_kind = base64.urlsafe_b64encode(
@@ -1091,19 +1203,19 @@ def test_search_cursor_skips_completed_kinds_and_stops_after_full_page():
     )
     assert [item["uid"] for item in resumed["items"]] == [3]
 
-    full_first_kind = search_objects(
-        _SearchSession(
-            {
-                generic_template: [
-                    template,
-                    SimpleNamespace(**{**template.__dict__, "uid": 4}),
-                ],
-                generic_instance: [instance],
-            }
-        ),
-        service_name="example-service",
-        limit=1,
+    first_page = _SearchSession(
+        {
+            generic_template: [
+                template,
+                SimpleNamespace(**{**template.__dict__, "uid": 4}),
+            ],
+            generic_instance: [instance],
+        }
     )
+    full_first_kind = search_objects(
+        first_page, service_name="example-service", limit=1
+    )
+    assert first_page.models == [generic_template]
     assert full_first_kind["page"]["returned"] == 1
     assert full_first_kind["page"]["next_cursor"]
 
@@ -1147,7 +1259,7 @@ def test_runtime_payload_is_shared_shape_and_never_exposes_secrets(tmp_path: Pat
     assert payload["format"] == "tapdb.runtime-info/v1"
     assert payload["package"]["version"]
     assert payload["python"]["version"]
-    assert payload["meridian"]["version"] == "0.4.8"
+    assert payload["meridian"]["version"] == "2.0.2"
     assert set(payload) == {
         "format",
         "package",
@@ -1448,13 +1560,22 @@ def test_template_import_cli_accepts_explicit_dry_run_and_documents_both_modes(
     assert "--dry-run" in help_text
 
 
-def test_object_cli_commands_use_exact_selectors_and_dry_run_defaults(monkeypatch):
+def test_object_cli_commands_use_exact_selectors_and_dry_run_defaults(
+    monkeypatch, attributed_write
+):
     emitted = []
     calls = []
     conn = _CliConn(object())
     monkeypatch.setattr(objects_cli, "_emit", emitted.append)
     monkeypatch.setattr(objects_cli, "_dry_run_requested", lambda: False)
     monkeypatch.setattr(objects_cli, "_connection", lambda _actor: conn)
+
+    def connect(_env, *, app_username, attribution):
+        assert app_username == "operator"
+        assert attribution is attributed_write
+        return conn
+
+    monkeypatch.setattr(objects_cli, "_tapdb_connection_for_env", connect)
     monkeypatch.setattr(
         objects_cli,
         "get_db_config",
@@ -1497,7 +1618,9 @@ def test_object_cli_commands_use_exact_selectors_and_dry_run_defaults(monkeypatc
     objects_cli.objects_get(**selector_args, include_deleted=True)
     objects_cli.objects_update(
         **selector_args,
-        set_values=["name=Run two", 'json_addl={"lane":2}'],
+        set_values=['name="Run two"', 'json_addl={"lane":2}'],
+        attribution=None,
+        expected_revision=1,
         apply=False,
     )
     objects_cli.objects_repair(
@@ -1506,7 +1629,9 @@ def test_object_cli_commands_use_exact_selectors_and_dry_run_defaults(monkeypatc
         repair_json='{"field":"name"}',
         apply=True,
     )
-    objects_cli.objects_delete(**selector_args, apply=False)
+    objects_cli.objects_delete(
+        **selector_args, apply=False, attribution=None, expected_revision=1
+    )
     assert [item["operation"] for item in emitted] == [
         "search",
         "get",
@@ -1517,10 +1642,16 @@ def test_object_cli_commands_use_exact_selectors_and_dry_run_defaults(monkeypatc
     assert dict(calls)["update"]["dry_run"] is True
     assert dict(calls)["repair"]["dry_run"] is False
     assert dict(calls)["delete"]["dry_run"] is True
-    assert objects_cli._changes(["name=Run two", "bstatus=active"]) == {
+    assert objects_cli._changes(['name="Run two"', 'bstatus="active"']) == {
         "name": "Run two",
         "bstatus": "active",
     }
+    with pytest.raises(Exception, match="valid JSON"):
+        objects_cli._changes(["name=unquoted"])
+    with pytest.raises(Exception, match="repeats"):
+        objects_cli._changes(["name=null", "name=null"])
+    with pytest.raises(Exception, match="explicit"):
+        objects_cli._actor(" ")
     with pytest.raises(Exception, match="FIELD=JSON_VALUE"):
         objects_cli._changes(["missing-separator"])
     with pytest.raises(Exception, match="field may not be blank"):
@@ -1538,4 +1669,75 @@ def test_object_cli_commands_use_exact_selectors_and_dry_run_defaults(monkeypatc
             reason="repair",
             repair_json="[]",
             apply=False,
+        )
+
+
+def test_v2_mixed_repository_preserves_retained_rows_without_granting_historical_apps(
+    tmp_path, versioned_issuance_config
+):
+    cfg = versioned_issuance_config
+    profile = IssuanceProfile.from_mapping(cfg["issuance_profile"])
+    retained = _template("retained label")
+    retained.issuer_app_code = cfg["owner_repo_name"]
+    current = _template("current label")
+    current.issuer_app_code = cfg["owner_repo_name"]
+    current.euid_spec_version = profile.spec_version
+    current.euid_site = profile.site
+    current.euid_registry_revision = profile.registry_revision
+    current.version = "2.0"
+    current.instance_prefix = "GX"
+    pack = tmp_path / "mixed.json"
+    source = _Session({generic_template: [retained, current]})
+    common = dict(
+        issuance_profile=profile,
+        domain_code=cfg["domain_code"],
+        prefix_registry_path=cfg["prefix_ownership_registry_path"],
+    )
+    export = dict(actor="operator", issuer_app_code=cfg["owner_repo_name"], **common)
+    with pytest.raises(ValueError, match="exact nonempty selector"):
+        export_repository_pack(source, pack, template_euid="", **export)
+    receipt = export_repository_pack(source, pack, **export)
+    assert set(receipt["prefix_registry"]["claims"]) == {"GX"}
+    original, new = receipt["templates"]
+    assert original["instance_prefix"] == "ASY"
+    assert original["euid_spec_version"] is None
+    assert new["instance_prefix"] == "GX"
+    assert new["euid_spec_version"] == profile.spec_version
+    assert new["euid_registry_revision"] == profile.registry_revision
+    destination = dict(
+        owner_repo_name=cfg["owner_repo_name"],
+        domain_registry_path=cfg["domain_registry_path"],
+        governance_authorization=cfg["governance_authorization"],
+        **common,
+    )
+    for execution in ("runtime", "operator"):
+        replay = import_repository_pack(
+            source, pack, execution=execution, dry_run=False, **destination
+        )
+        assert (replay.skipped, replay.inserted, replay.prefixes_validated) == (
+            2,
+            0,
+            ("GX",),
+        )
+        with pytest.raises(ValueError, match="Template APP differs"):
+            import_repository_pack(
+                _Session({}), pack, execution=execution, **destination
+            )
+    retained.name = "Conflict"
+    with pytest.raises(ValueError, match="conflicts with stored identity"):
+        import_repository_pack(source, pack, execution="runtime", **destination)
+
+
+def test_repository_import_requires_issuer_app_code_claim(tmp_path):
+    domain, prefix = _registries(tmp_path)
+    prefix.write_text(
+        json.dumps({"ownership": {"Z": {"ASY": {"repo_name": "example-owner"}}}})
+    )
+    with pytest.raises(ValueError, match="is claimed by"):
+        repository._validate_import_claims(
+            {"templates": [{"instance_prefix": "ASY"}]},
+            domain_code="Z",
+            owner_repo_name="example-owner",
+            domain_registry_path=domain,
+            prefix_registry_path=prefix,
         )

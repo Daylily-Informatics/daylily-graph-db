@@ -8,6 +8,7 @@ from pathlib import Path
 import typer
 
 from daylily_tapdb.cli.db import Environment, _tapdb_connection_for_env
+from daylily_tapdb.cli.output import dry_run_requested, emit_document
 from daylily_tapdb.security_context import Attribution, invocation_attribution
 from daylily_tapdb.services.integrity_operations import (
     WRITE_OPERATIONS,
@@ -23,7 +24,6 @@ references_app = typer.Typer(
 
 
 def run(operation: str, payload: Path | None, attribution: Path | None, apply: bool):
-    from cli_core_yo.runtime import get_context
 
     data = json.loads(payload.read_text()) if payload else {}
     ctx = (
@@ -32,7 +32,7 @@ def run(operation: str, payload: Path | None, attribution: Path | None, apply: b
         else invocation_attribution()
     )
     writing = operation in WRITE_OPERATIONS
-    if writing and (not apply or get_context().dry_run):
+    if writing and (not apply or dry_run_requested()):
         raise typer.BadParameter(
             "write operation requires explicit --apply; use resolve/plan-correction for read-only preview"
         )
@@ -47,7 +47,7 @@ def run(operation: str, payload: Path | None, attribution: Path | None, apply: b
     ) as conn:
         with conn.session_scope(commit=writing) as session:
             result = execute_integrity_operation(session, operation, data)
-    typer.echo(json.dumps(result, indent=2, sort_keys=True, default=str))
+    emit_document(result)
 
 
 def _command(operation):
@@ -112,7 +112,7 @@ def adoption_plan(
         )
     with output.open("x") as f:
         json.dump(plan, f, indent=2, sort_keys=True, default=str)
-    typer.echo(json.dumps({"plan": str(output), "sha256": plan["sha256"]}))
+    emit_document({"plan": str(output), "sha256": plan["sha256"]})
 
 
 @adoption_app.command("apply")
@@ -126,12 +126,11 @@ def adoption_apply(
     ),
     apply: bool = typer.Option(False, "--apply"),
 ):
-    from cli_core_yo.runtime import get_context
 
     from daylily_tapdb.cli.db_config import get_db_config
     from daylily_tapdb.integrity_lifecycle import adopt_integrity
 
-    if not apply or get_context().dry_run:
+    if not apply or dry_run_requested():
         raise typer.BadParameter(
             "explicit --apply required; inspect the separate plan first"
         )
@@ -152,4 +151,4 @@ def adoption_apply(
     )
     with receipt.open("x") as f:
         json.dump(result, f, indent=2, sort_keys=True, default=str)
-    typer.echo(json.dumps(result, default=str))
+    emit_document(result)

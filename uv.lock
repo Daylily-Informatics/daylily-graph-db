@@ -332,16 +332,16 @@ wheels = [
 
 [[package]]
 name = "cli-core-yo"
-version = "2.1.1"
+version = "3.0.3"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "click" },
     { name = "rich" },
     { name = "typer" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/40/6e/2d5b690639e684483b55633f88a68280b96a87cc00a87e860f784701e31c/cli_core_yo-2.1.1.tar.gz", hash = "sha256:cc73bc220e48051843294f4d4d97067492ce01b41b961a1da23ad6af39153c86", size = 63822, upload-time = "2026-04-27T14:49:18.808Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/35/de/54a5fc9d3e194ed941e6446b2596163f79b543991d72c04a6f1bf7353edc/cli_core_yo-3.0.3.tar.gz", hash = "sha256:b2c23145379e1fdd351ab62f50b2c71c9eb82a02766192081c4e0c1af773836e", size = 54023, upload-time = "2026-12-13T23:50:32.161Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/3b/15/d7b7e1de008ba81968c56ad6a7e609c72cba38dca284638c720262ce807c/cli_core_yo-2.1.1-py3-none-any.whl", hash = "sha256:c23685086fa2f96ebdcf6fbf64f3a6d7fb96ce8a8a7c262a7f52cadbc2b139e1", size = 36913, upload-time = "2026-04-27T14:49:17.506Z" },
+    { url = "https://files.pythonhosted.org/packages/61/0f/ebf206785a1f30b77ade0c190f79f05999a50d066d9fa49d1ed08902aff6/cli_core_yo-3.0.3-py3-none-any.whl", hash = "sha256:0d86997b00ebb8e4c18a050901a08eabae73a241c702dc80fe8b9238918c22ff", size = 42015, upload-time = "2026-12-13T23:50:31.135Z" },
 ]
 
 [[package]]
@@ -504,21 +504,27 @@ wheels = [
 
 [[package]]
 name = "daylily-auth-cognito"
-version = "2.1.9"
+version = "4.0.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
+    { name = "python-jose", extra = ["cryptography"] },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/0c/83/a6a0987d104e48bb0f486bac83db7ca4b4e871a1d47a2d56f753cbf51209/daylily_auth_cognito-4.0.0.tar.gz", hash = "sha256:a05bd53136399c305516ac252dfac989741167b146def195520b6b2b4bae0769", size = 105576, upload-time = "2026-12-14T00:05:20.756Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/e5/1c/8593225956bbdb4ef5ef8b373cfb854bcee4dc33b9768a0ed9e170c0be59/daylily_auth_cognito-4.0.0-py3-none-any.whl", hash = "sha256:1537a6f9d8031074e9e72afd4262a5c74d1486e0d0cfebcdf3421334f32fa150", size = 57332, upload-time = "2026-12-14T00:05:19.517Z" },
+]
+
+[package.optional-dependencies]
+cli = [
     { name = "boto3" },
     { name = "cli-core-yo" },
-    { name = "fastapi" },
-    { name = "itsdangerous" },
-    { name = "python-jose", extra = ["cryptography"] },
     { name = "pyyaml" },
     { name = "rich" },
     { name = "typer" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/e3/24/078f8e7114527d05f31fe306121b67cd64c88cd6f8b85f3d4ab3af26e604/daylily_auth_cognito-2.1.9.tar.gz", hash = "sha256:c20876a033606a4af3ebf43243db8e5750b539fdd5469cf724a188ec01bb116a", size = 67988, upload-time = "2026-10-14T06:23:45.675Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/a7/63/faa9ae0788ae55a10b4c03ec193cbba07692ea9c9defc85c1e121954b6e7/daylily_auth_cognito-2.1.9-py3-none-any.whl", hash = "sha256:2cfdf832be3a19210706fd2c4377cfc004dae98410a887449ed99bcc1ffae62d", size = 51170, upload-time = "2026-10-14T06:23:44.522Z" },
+web = [
+    { name = "fastapi" },
+    { name = "starlette" },
 ]
 
 [[package]]
@@ -545,6 +551,9 @@ aurora = [
     { name = "boto3" },
     { name = "botocore" },
 ]
+cli = [
+    { name = "daylily-auth-cognito", extra = ["cli"] },
+]
 dev = [
     { name = "bandit" },
     { name = "black" },
@@ -562,7 +571,7 @@ dev = [
 ]
 gui = [
     { name = "bcrypt" },
-    { name = "daylily-auth-cognito" },
+    { name = "daylily-auth-cognito", extra = ["cli", "web"] },
     { name = "fastapi" },
     { name = "itsdangerous" },
     { name = "jinja2" },
@@ -578,9 +587,10 @@ requires-dist = [
     { name = "black", marker = "extra == 'dev'", specifier = ">=23.0" },
     { name = "boto3", marker = "extra == 'aurora'", specifier = ">=1.34" },
     { name = "botocore", marker = "extra == 'aurora'" },
-    { name = "cli-core-yo", specifier = "==2.1.1" },
-    { name = "cli-core-yo", marker = "extra == 'dev'", specifier = "==2.1.1" },
-    { name = "daylily-auth-cognito", marker = "extra == 'gui'", specifier = "==2.1.9" },
+    { name = "cli-core-yo", specifier = "==3.0.3" },
+    { name = "cli-core-yo", marker = "extra == 'dev'", specifier = "==3.0.3" },
+    { name = "daylily-auth-cognito", extras = ["cli"], marker = "extra == 'cli'", specifier = "==4.0.0" },
+    { name = "daylily-auth-cognito", extras = ["cli", "web"], marker = "extra == 'gui'", specifier = "==4.0.0" },
     { name = "detect-secrets", marker = "extra == 'dev'", specifier = ">=1.4" },
     { name = "fastapi", marker = "extra == 'api'" },
     { name = "fastapi", marker = "extra == 'gui'" },
@@ -588,7 +598,7 @@ requires-dist = [
     { name = "itsdangerous", marker = "extra == 'gui'" },
     { name = "jinja2", marker = "extra == 'gui'" },
     { name = "jsonschema", specifier = ">=4.0" },
-    { name = "meridian-euid", specifier = "==1.0.1" },
+    { name = "meridian-euid", specifier = "==2.0.2" },
     { name = "mypy", marker = "extra == 'dev'", specifier = ">=1.0" },
     { name = "passlib", extras = ["bcrypt"], marker = "extra == 'gui'" },
     { name = "playwright", marker = "extra == 'dev'", specifier = ">=1.45" },
@@ -596,7 +606,7 @@ requires-dist = [
     { name = "psycopg2-binary", specifier = ">=2.9" },
     { name = "pydantic" },
     { name = "pytest", marker = "extra == 'dev'", specifier = ">=7.0" },
-    { name = "pytest-cov", marker = "extra == 'dev'", specifier = ">=4.0" },
+    { name = "pytest-cov", marker = "extra == 'dev'", specifier = ">=7.0" },
     { name = "python-multipart", marker = "extra == 'dev'" },
     { name = "python-multipart", marker = "extra == 'gui'" },
     { name = "pyyaml" },
@@ -1003,11 +1013,11 @@ wheels = [
 
 [[package]]
 name = "meridian-euid"
-version = "1.0.1"
+version = "2.0.2"
 source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/e8/1e/979db40ac4885dd5c82abd8f5efac3fa48378969cccd76367fa6e4f7a236/meridian_euid-1.0.1.tar.gz", hash = "sha256:ac34e3e7ca9ca667be87505ecc7d1422e8ed06292ab27cc2c80c47e10dea3a7f", size = 21986, upload-time = "2026-12-03T01:04:46.495Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/cb/05/26e3835fd8db42e4de8c03cef2e7dfd38bf800287b4689f1659237d69223/meridian_euid-2.0.2.tar.gz", hash = "sha256:f4a18738ac63a2c811bcb4a921d1e948327828178bc8d50162649301219ea091", size = 25910, upload-time = "2026-12-13T21:57:07.03Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/0b/b9/a966534a8d556c902f0955038b8412e70db78caf4127641132d993917c7b/meridian_euid-1.0.1-py3-none-any.whl", hash = "sha256:bd695e59eaa437689f8b891824f0fbc31f374230f540bad4753ff52fc4c111f2", size = 16894, upload-time = "2026-12-03T01:04:45.598Z" },
+    { url = "https://files.pythonhosted.org/packages/6b/d0/0451a057a1229fc6b80e1c75253674ff1324dc6d7d4d3bb8082673e0c54c/meridian_euid-2.0.2-py3-none-any.whl", hash = "sha256:883a61da4558966b567e96eed6883e7db13dfb4f6feb7dda94672512a5540ba2", size = 16038, upload-time = "2026-12-13T21:57:05.936Z" },
 ]
 
 [[package]]

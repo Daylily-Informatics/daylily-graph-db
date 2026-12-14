@@ -170,20 +170,16 @@ def test_read_only_capture_rejects_incomplete_forced_rls_visibility(
         assert full["tables"]["original_history"]["rls_forced"]
 
 
-@pytest.mark.parametrize(
-    ("constant", "bound"),
-    [("MAX_ROWS", 1), ("MAX_ROW_BYTES", 1), ("MAX_RECEIPT_BYTES", 1)],
-)
-def test_capture_content_and_receipt_bounds_fail_loudly(
-    historical, monkeypatch, constant, bound
-):
+@pytest.mark.parametrize("limit", ["max_rows", "max_row_bytes", "max_receipt_bytes"])
+def test_capture_content_and_receipt_bounds_fail_loudly(historical, limit):
     engine, target = historical
-    monkeypatch.setattr(inventory_module, constant, bound)
     with (
         engine.begin() as connection,
-        pytest.raises(IdentityInventoryError, match="bound"),
+        pytest.raises(inventory_module.InventoryLimitExceededError) as failure,
     ):
-        capture(connection, target)
+        capture(connection, dict(target, inventory_limits={limit: 1}))
+    assert failure.value.diagnostics["limit_name"] == limit
+    assert failure.value.diagnostics["attempted_value"] > 1
 
 
 def test_current_tapdb_inventory_contains_only_owner_minted_euids(pg_instance):
@@ -216,24 +212,15 @@ def test_current_tapdb_inventory_contains_only_owner_minted_euids(pg_instance):
             templates = evidence["tables"]["generic_template"]["rows"]
             # The session-scoped database may contain other tests' legitimate
             # templates; every persisted row must still be inventoried.
-            assert (
-                templates
-                and len(templates)
-                == connection.execute(
-                    text(
-                        f'SELECT count(*) FROM "{target["schema_name"]}".generic_template'
-                    )
-                ).scalar_one()
-            )
-            for row in templates.values():
-                identity = row["identity"]
-                persisted = connection.execute(
-                    text(
-                        f'SELECT euid FROM "{target["schema_name"]}".generic_template WHERE uid=:uid'
-                    ),
-                    {"uid": identity["uid"]},
-                ).scalar_one()
-                assert identity["euid"] == persisted
+            persisted = connection.execute(
+                text(
+                    f'SELECT uid, euid FROM "{target["schema_name"]}".generic_template'
+                )
+            ).all()
+            assert templates and {
+                (row["identity"]["uid"], row["identity"]["euid"])
+                for row in templates.values()
+            } == set(persisted)
     finally:
         engine.dispose()
 

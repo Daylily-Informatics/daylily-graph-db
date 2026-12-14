@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 import sysconfig
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Optional, Sequence
@@ -22,19 +23,16 @@ _TABLE_BLOCK_RE = re.compile(
     r"CREATE TABLE(?: IF NOT EXISTS)?\s+\"?([A-Za-z_][A-Za-z0-9_]*)\"?\s*\((.*?)\);",
     re.IGNORECASE | re.DOTALL,
 )
-_ALTER_ADD_COLUMN_RE = re.compile(
-    r"ALTER TABLE\s+\"?([A-Za-z_][A-Za-z0-9_]*)\"?\s+ADD COLUMN(?: IF NOT EXISTS)?\s+"
-    r"\"?([A-Za-z_][A-Za-z0-9_]*)\"?",
+_ALTER_TABLE_RE = re.compile(
+    r'ALTER TABLE\s+"?([A-Za-z_][A-Za-z0-9_]*)"?\s+((?:ADD|DROP|ALTER)\b[^;]*);',
     re.IGNORECASE,
 )
-_ALTER_ADD_COLUMN_UNIQUE_RE = re.compile(
-    r"ALTER TABLE\s+\"?([A-Za-z_][A-Za-z0-9_]*)\"?\s+ADD COLUMN(?: IF NOT EXISTS)?\s+"
-    r"\"?([A-Za-z_][A-Za-z0-9_]*)\"?[^;]*\bUNIQUE\b",
+_ALTER_ADD_COLUMN_RE = re.compile(
+    r'ADD COLUMN(?: IF NOT EXISTS)?\s+"?([A-Za-z_][A-Za-z0-9_]*)"?',
     re.IGNORECASE,
 )
 _ALTER_ADD_UNIQUE_CONSTRAINT_RE = re.compile(
-    r"ALTER TABLE\s+\"?([A-Za-z_][A-Za-z0-9_]*)\"?\s+ADD CONSTRAINT(?: IF NOT EXISTS)?\s+"
-    r"\"?([A-Za-z_][A-Za-z0-9_]*)\"?\s+UNIQUE\b",
+    r'ADD CONSTRAINT(?: IF NOT EXISTS)?\s+"?([A-Za-z_][A-Za-z0-9_]*)"?\s+UNIQUE\b',
     re.IGNORECASE,
 )
 _CREATE_SEQUENCE_RE = re.compile(
@@ -518,17 +516,16 @@ def _parse_schema_file(path: Path, inventory: TapdbSchemaInventory) -> None:
             inventory.add_column(table_name, column_name)
         _add_constraint_backed_indexes(table_name, match.group(2), inventory)
 
-    for match in _ALTER_ADD_COLUMN_RE.finditer(sql):
-        inventory.add_column(match.group(1), match.group(2))
-
-    for match in _ALTER_ADD_COLUMN_UNIQUE_RE.finditer(sql):
-        inventory.add_index(
-            match.group(1),
-            f"{_normalize_identifier(match.group(1))}_{_normalize_identifier(match.group(2))}_key",
-        )
-
-    for match in _ALTER_ADD_UNIQUE_CONSTRAINT_RE.finditer(sql):
-        inventory.add_index(match.group(1), match.group(2))
+    for match in _ALTER_TABLE_RE.finditer(sql):
+        table_name = _normalize_identifier(match.group(1))
+        for clause in _table_entries(match.group(2)):
+            if column := _ALTER_ADD_COLUMN_RE.match(clause):
+                column_name = _normalize_identifier(column.group(1))
+                inventory.add_column(table_name, column_name)
+                if re.search(r"\bUNIQUE\b", clause, re.IGNORECASE):
+                    inventory.add_index(table_name, f"{table_name}_{column_name}_key")
+            elif constraint := _ALTER_ADD_UNIQUE_CONSTRAINT_RE.match(clause):
+                inventory.add_index(table_name, constraint.group(1))
 
     for match in _CREATE_SEQUENCE_RE.finditer(sql):
         inventory.add_sequence(match.group(1))
@@ -549,14 +546,11 @@ def _parse_schema_file(path: Path, inventory: TapdbSchemaInventory) -> None:
         inventory.remove_index(match.group(1))
 
 
-def _table_definitions(block: str) -> list[str]:
-    """Split the bundled CREATE TABLE body at top-level commas only.
-
-    CHECK expressions can span lines. Their boolean operators are part of
-    the constraint, and commas inside literals or nested lists are data.
-    """
-    definitions = []
-    start = depth = 0
+def _table_entries(block: str) -> Iterator[str]:
+    """Split packaged CREATE and ALTER TABLE clauses only at top-level commas."""
+    depth = start = 0
+    # SQL quotes are escaped by doubling. Ignore punctuation in quoted values,
+    # identifiers, type parameters, array literals and nested expressions.
     for match in re.finditer(r"""'(?:''|[^'])*'|"(?:""|[^"])*"|[(),\[\]]""", block):
         token = match.group()
         if token in ("(", "["):
@@ -564,15 +558,14 @@ def _table_definitions(block: str) -> list[str]:
         elif token in (")", "]"):
             depth -= 1
         elif token == "," and depth == 0:
-            definitions.append(block[start : match.start()].strip())
+            yield block[start : match.start()].strip()
             start = match.end()
-    definitions.append(block[start:].strip())
-    return definitions
+    yield block[start:].strip()
 
 
 def _parse_table_columns(block: str) -> list[str]:
     columns: list[str] = []
-    for line in _table_definitions(block):
+    for line in _table_entries(block):
         if not line:
             continue
         token = line.split(None, 1)[0].strip('"')
@@ -592,7 +585,7 @@ def _add_constraint_backed_indexes(
     normalized_table = _normalize_identifier(table_name)
     has_primary_key = False
 
-    for line in _table_definitions(block):
+    for line in _table_entries(block):
         if not line:
             continue
 

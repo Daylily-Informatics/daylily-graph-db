@@ -4,6 +4,7 @@ from pathlib import Path
 
 import yaml
 from sqlalchemy import func, select
+from sqlalchemy.engine import make_url
 
 from daylily_tapdb.cli.context import clear_cli_context, set_cli_context
 from daylily_tapdb.cli.db_config import get_db_config
@@ -20,10 +21,11 @@ from tests.test_integration import (
 
 def _conn_kwargs(**overrides):
     values = {
-        "db_user": "tapdb",
+        "db_user": make_url(overrides["db_url"]).username,
         "app_username": "pytest",
         "domain_code": "T",
         "owner_repo_name": "daylily-tapdb",
+        "issuance_profile": {"version": 1, "mode": "canonical"},
         "echo_sql": False,
         "engine_type": "local",
     }
@@ -122,6 +124,7 @@ def _template_names(*, dsn: str, schema_name: str, config_identity: str) -> set[
 def test_two_configured_schemas_share_one_physical_database_without_cross_reads(
     pg_instance,
     tmp_path: Path,
+    attributed_write,
 ) -> None:
     repo_root = Path(__file__).resolve().parents[1]
     schema_sql_path = repo_root / "schema" / "tapdb_schema.sql"

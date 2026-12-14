@@ -15,6 +15,7 @@ from daylily_tapdb.connection import TAPDBConnection
 from daylily_tapdb.external_references import (
     ExternalIdentifierTarget,
     ExternalLinkSpec,
+    ExternalLinkWrite,
     ExternalReferenceContractError,
     ExternalReferenceService,
     TapDBObjectTarget,
@@ -146,8 +147,10 @@ def test_opaque_identifier_validation_and_identity_are_exact():
 
 
 def test_tapdb_target_rejects_nonpersisted_identifier():
-    with pytest.raises(ValueError, match="canonical persisted Meridian EUID"):
-        TapDBObjectTarget("atlas", "not-a-persisted-euid")
+    with pytest.raises(ValueError, match="historical|Meridian"):
+        TapDBObjectTarget(
+            "atlas", "not-a-persisted-euid", target_euid_spec_version="1.0.1"
+        )
 
 
 def test_attach_detach_reactivate_reverse_lookup_and_guards(
@@ -157,17 +160,26 @@ def test_attach_detach_reactivate_reverse_lookup_and_guards(
         with connection.session_scope(commit=True) as session:
             source = _create_instance(session, "External lifecycle source")
             remote_receipt = _create_instance(session, "Persisted target receipt")
-            target = TapDBObjectTarget("remote-catalog", remote_receipt.euid)
+            target = TapDBObjectTarget(
+                "remote-catalog", remote_receipt.euid, target_euid_spec_version="1.0.1"
+            )
             service = ExternalReferenceService(session)
 
-            created = service.attach(source, _spec(target))
+            created = service.attach(
+                source, _spec(target), expected_source_revision=source.record_revision
+            )
             assert created.status == "created"
             assert created.reference is not None
             assert created.lineage is not None
             lineage_euid = created.lineage.euid
             reference_uid = created.reference.uid
 
-            replay = service.attach(source, _spec(target))
+            replay = service.attach(
+                source,
+                _spec(target),
+                expected_source_revision=source.record_revision,
+                expected_lineage_revision=created.lineage.record_revision,
+            )
             assert replay.status == "existing"
             assert replay.reference.uid == reference_uid
             assert replay.lineage.euid == lineage_euid
@@ -193,6 +205,7 @@ def test_attach_detach_reactivate_reverse_lookup_and_guards(
                     selector,
                     {"name": "Forbidden update"},
                     actor="pytest",
+                    expected_revision=created.reference.record_revision,
                     dry_run=False,
                 )
             with pytest.raises(PermissionError, match="ExternalReferenceService"):
@@ -200,6 +213,7 @@ def test_attach_detach_reactivate_reverse_lookup_and_guards(
                     session,
                     selector,
                     actor="pytest",
+                    expected_revision=created.reference.record_revision,
                     dry_run=False,
                 )
 
@@ -207,6 +221,8 @@ def test_attach_detach_reactivate_reverse_lookup_and_guards(
                 source,
                 target,
                 relationship_type="references",
+                expected_source_revision=source.record_revision,
+                expected_lineage_revision=created.lineage.record_revision,
                 assertion_authority="tests.lifecycle",
                 deactivated_at=datetime(2026, 9, 4, 7, tzinfo=UTC),
                 deactivation_provenance="pytest deactivation",
@@ -220,13 +236,20 @@ def test_attach_detach_reactivate_reverse_lookup_and_guards(
                 source,
                 target,
                 relationship_type="references",
+                expected_source_revision=source.record_revision,
+                expected_lineage_revision=created.lineage.record_revision,
                 assertion_authority="tests.lifecycle",
                 deactivated_at=datetime(2026, 9, 4, 8, tzinfo=UTC),
                 deactivation_provenance="pytest repeated deactivation",
             )
             assert repeated.status == "already_inactive"
 
-            reactivated = service.attach(source, _spec(target, offset=180))
+            reactivated = service.attach(
+                source,
+                _spec(target, offset=180),
+                expected_source_revision=source.record_revision,
+                expected_lineage_revision=deactivated.lineage.record_revision,
+            )
             assert reactivated.status == "reactivated"
             assert reactivated.lineage.euid == lineage_euid
             assert reactivated.reference.uid == reference_uid
@@ -241,15 +264,23 @@ def test_shared_target_authority_conflict_and_reconcile_isolation(
             second_source = _create_instance(session, "Second shared source")
             first_remote = _create_instance(session, "First persisted target")
             second_remote = _create_instance(session, "Second persisted target")
-            first_target = TapDBObjectTarget("remote-catalog", first_remote.euid)
-            second_target = TapDBObjectTarget("remote-catalog", second_remote.euid)
+            first_target = TapDBObjectTarget(
+                "remote-catalog", first_remote.euid, target_euid_spec_version="1.0.1"
+            )
+            second_target = TapDBObjectTarget(
+                "remote-catalog", second_remote.euid, target_euid_spec_version="1.0.1"
+            )
             service = ExternalReferenceService(session)
 
             first = service.attach(
-                first_source, _spec(first_target, authority="tests.owner-a")
+                first_source,
+                _spec(first_target, authority="tests.owner-a"),
+                expected_source_revision=first_source.record_revision,
             )
             shared = service.attach(
-                second_source, _spec(first_target, authority="tests.owner-a")
+                second_source,
+                _spec(first_target, authority="tests.owner-a"),
+                expected_source_revision=second_source.record_revision,
             )
             assert first.reference.uid == shared.reference.uid
             assert first.lineage.uid != shared.lineage.uid
@@ -260,16 +291,23 @@ def test_shared_target_authority_conflict_and_reconcile_isolation(
                 service.attach(
                     first_source,
                     _spec(first_target, authority="tests.owner-b"),
+                    expected_source_revision=first_source.record_revision,
+                    expected_lineage_revision=first.lineage.record_revision,
                 )
 
             service.attach(
                 first_source,
                 _spec(second_target, authority="tests.owner-b"),
+                expected_source_revision=first_source.record_revision,
             )
             outcomes = service.reconcile(
                 first_source,
                 "tests.owner-a",
                 [],
+                expected_source_revision=first_source.record_revision,
+                expected_lineage_revisions={
+                    first.lineage.euid: first.lineage.record_revision
+                },
                 deactivated_at=datetime(2026, 9, 4, 9, tzinfo=UTC),
                 deactivation_provenance="pytest reconcile",
             )
@@ -279,6 +317,101 @@ def test_shared_target_authority_conflict_and_reconcile_isolation(
             assert active["items"][0]["assertion_authority"] == "tests.owner-b"
             historical = service.list_for_source(first_source, include_inactive=True)
             assert historical["page"]["returned"] == 2
+
+
+def test_batch_preserves_one_claim_per_target_and_atomically_rejects_conflicts(
+    pg_instance, attributed_write
+):
+    from daylily_tapdb.revisions import RevisionConflict
+
+    with (
+        _connection(pg_instance, "pytest:batch") as conn,
+        conn.session_scope(commit=False) as session,
+    ):
+        service = ExternalReferenceService(session)
+        assert service.attach_many([]) == ()
+        source = _create_instance(session, "Batch source")
+        second = _create_instance(session, "Second batch source")
+        target = ExternalIdentifierTarget(
+            "testing", "case", str(uuid.uuid4()), "public_global"
+        )
+        other = ExternalIdentifierTarget(
+            "testing", "case", str(uuid.uuid4()), "public_global"
+        )
+        write = ExternalLinkWrite(source, _spec(target), source.record_revision)
+        duplicate = ExternalLinkWrite(second, _spec(target), second.record_revision)
+        distinct = ExternalLinkWrite(source, _spec(other), source.record_revision)
+
+        with pytest.raises(RevisionConflict):
+            service.attach_many(
+                [
+                    write,
+                    ExternalLinkWrite(second, _spec(other), second.record_revision + 1),
+                ]
+            )
+        assert service.resolve(target) is None and service.resolve(other) is None
+        with pytest.raises(RevisionConflict, match="does not exist"):
+            service.attach_many(
+                [ExternalLinkWrite(source, _spec(target), source.record_revision, 1)]
+            )
+        with pytest.raises(ExternalReferenceContractError, match="divergent"):
+            service.attach_many(
+                [
+                    write,
+                    ExternalLinkWrite(
+                        source, _spec(target, offset=1), source.record_revision
+                    ),
+                ]
+            )
+        assert service.resolve(target) is None
+        with pytest.raises(ValueError, match="tenant"):
+            tenant_target = ExternalIdentifierTarget(
+                "testing", "case", "private", "tenant", uuid.uuid4()
+            )
+            service.attach_many(
+                [
+                    ExternalLinkWrite(
+                        source, _spec(tenant_target), source.record_revision
+                    )
+                ]
+            )
+
+        observed = []
+        results = service.attach_many(
+            [write, duplicate, distinct, write],
+            owner_validator=lambda _, src, ref, spec: observed.append(
+                (src.uid, ref.uid)
+            ),
+        )
+        assert [r.status for r in results] == [
+            "created",
+            "created",
+            "created",
+            "existing",
+        ]
+        assert (
+            results[0].reference.uid
+            == results[1].reference.uid
+            != results[2].reference.uid
+        )
+        assert results[0].lineage.euid == results[3].lineage.euid
+        assert len(observed) == 4 and observed[0] == observed[-1]
+        edge = results[0].lineage
+        replay = ExternalLinkWrite(
+            source, _spec(target), source.record_revision, edge.record_revision
+        )
+        assert service.attach_many([replay])[0].status == "existing"
+        with pytest.raises(RevisionConflict):
+            service.attach_many(
+                [
+                    ExternalLinkWrite(
+                        source,
+                        _spec(target),
+                        source.record_revision,
+                        edge.record_revision + 1,
+                    )
+                ]
+            )
 
 
 def test_public_opaque_projection_is_visible_and_non_federated(
@@ -295,7 +428,11 @@ def test_public_opaque_projection_is_visible_and_non_federated(
                 canonical_uri="https://pubmed.ncbi.nlm.nih.gov/12345678/",
             )
             service = ExternalReferenceService(session)
-            result = service.attach(source, _spec(target, authority="tests.public-id"))
+            result = service.attach(
+                source,
+                _spec(target, authority="tests.public-id"),
+                expected_source_revision=source.record_revision,
+            )
             assert result.status == "created"
             projected = external_references._project_outbound_external_references(
                 source
@@ -303,6 +440,25 @@ def test_public_opaque_projection_is_visible_and_non_federated(
             assert projected["external_refs"] == []
             assert projected["external_identifiers"][0]["namespace"] == "pmid"
             assert "target_service_id" not in projected["external_identifiers"][0]
+            from daylily_tapdb.services.graph_payloads import (
+                GraphLineageReader,
+                build_graph_v2_payload,
+            )
+
+            rendered = build_graph_v2_payload(
+                source,
+                record_type="instance",
+                depth=0,
+                max_nodes=1,
+                service_id="catalog",
+                lineage_reader=GraphLineageReader(session),
+            )
+            (node,) = rendered["elements"]["nodes"]
+            assert rendered["elements"]["edges"] == []
+            assert (
+                node["data"]["external_identifiers"]
+                == projected["external_identifiers"]
+            )
 
 
 def test_outer_transaction_rollback_removes_link_and_xrf(pg_instance, attributed_write):
@@ -310,8 +466,12 @@ def test_outer_transaction_rollback_removes_link_and_xrf(pg_instance, attributed
         with connection.session_scope(commit=False) as session:
             source = _create_instance(session, "Rollback source")
             remote_receipt = _create_instance(session, "Rollback target receipt")
-            target = TapDBObjectTarget("rollback-remote", remote_receipt.euid)
-            result = ExternalReferenceService(session).attach(source, _spec(target))
+            target = TapDBObjectTarget(
+                "rollback-remote", remote_receipt.euid, target_euid_spec_version="1.0.1"
+            )
+            result = ExternalReferenceService(session).attach(
+                source, _spec(target), expected_source_revision=source.record_revision
+            )
             identity_key = result.reference.identity_key
             assert result.status == "created"
 
@@ -335,7 +495,11 @@ def test_exact_reverse_search_paginates_active_sources_without_gaps(
     with _connection(pg_instance, "pytest:external-search-page") as connection:
         with connection.session_scope(commit=True) as session:
             remote_receipt = _create_instance(session, "Search page target receipt")
-            target = TapDBObjectTarget("search-page-remote", remote_receipt.euid)
+            target = TapDBObjectTarget(
+                "search-page-remote",
+                remote_receipt.euid,
+                target_euid_spec_version="1.0.1",
+            )
             sources = [
                 _create_instance(session, f"Search page source {index}")
                 for index in range(3)
@@ -345,6 +509,7 @@ def test_exact_reverse_search_paginates_active_sources_without_gaps(
                 service.attach(
                     source,
                     _spec(target, authority="tests.search-page"),
+                    expected_source_revision=source.record_revision,
                 )
 
             first = search_external_reference_sources(
@@ -352,6 +517,7 @@ def test_exact_reverse_search_paginates_active_sources_without_gaps(
                 service_name="tapdb",
                 external_service_id="search-page-remote",
                 external_object_euid=remote_receipt.euid,
+                external_euid_spec_version="1.0.1",
                 limit=2,
             )
             assert [item["euid"] for item in first["items"]] == [
@@ -365,6 +531,7 @@ def test_exact_reverse_search_paginates_active_sources_without_gaps(
                 service_name="tapdb",
                 external_service_id="search-page-remote",
                 external_object_euid=remote_receipt.euid,
+                external_euid_spec_version="1.0.1",
                 limit=2,
                 cursor=first["page"]["next_cursor"],
             )
@@ -421,16 +588,18 @@ class _ExternalSearchSession:
         ({}, "one complete external target filter group"),
         (
             {
-                "external_service_id": "remote",
-                "external_object_euid": "<persisted-target-euid>",
+                "external_namespace": "doi",
+                "external_kind": "article",
+                "external_value": "10.1/example",
                 "limit": True,
             },
             "integer from 1 through 100",
         ),
         (
             {
-                "external_service_id": "remote",
-                "external_object_euid": "<persisted-target-euid>",
+                "external_namespace": "doi",
+                "external_kind": "article",
+                "external_value": "10.1/example",
                 "external_relationship_type": " references ",
             },
             "must be exact",
@@ -440,7 +609,6 @@ class _ExternalSearchSession:
 def test_exact_reverse_search_rejects_ambiguous_or_incomplete_filters(
     monkeypatch, kwargs, message
 ):
-    monkeypatch.setattr(external_references, "validate_euid", lambda _value: True)
     with pytest.raises(ValueError, match=message):
         search_external_reference_sources(
             _ExternalSearchSession(),
@@ -464,6 +632,7 @@ def test_exact_reverse_search_builds_typed_opaque_query_and_relationship_filter(
     assert response["filters"] == {
         "external_service_id": "",
         "external_object_euid": "",
+        "external_euid_spec_version": "",
         "external_namespace": "doi",
         "external_kind": "article",
         "external_value": "10.1/example",
@@ -473,9 +642,28 @@ def test_exact_reverse_search_builds_typed_opaque_query_and_relationship_filter(
     }
 
 
+def _mock_reference_scope(monkeypatch):
+    """Isolate projection from the codec and native identity map in unit cases."""
+    from daylily_tapdb.issuance import IssuanceProfile
+
+    monkeypatch.setattr(
+        external_references,
+        "parse_euid",
+        lambda value, *, spec_version: SimpleNamespace(canonical=value),
+    )
+    monkeypatch.setattr("sqlalchemy.orm.object_session", lambda row: None)
+    monkeypatch.setattr(
+        "daylily_tapdb.issuance.profile_for_session",
+        lambda session: IssuanceProfile(version=1, mode="canonical"),
+    )
+
+
 def _core_template(subtype: str):
-    definition = external_references._canonical_template_definition(subtype)
+    definition = external_references._canonical_template_definition(
+        subtype, "2.0" if subtype == "tapdb_object" else "1.0"
+    )
     return SimpleNamespace(
+        euid_spec_version=None,
         **definition,
         uid=1,
         euid=f"persisted-{subtype}-template",
@@ -490,6 +678,7 @@ def _reference_row(target, *, uid=31, euid="persisted-reference"):
     )
     properties = external_references._target_properties(target)
     return SimpleNamespace(
+        euid_spec_version=None,
         uid=uid,
         euid=euid,
         category="reference",
@@ -508,6 +697,7 @@ def _reference_row(target, *, uid=31, euid="persisted-reference"):
 
 def _lineage_row(reference, *, uid=41, deleted=False):
     return SimpleNamespace(
+        euid_spec_version=None,
         uid=uid,
         euid=f"persisted-lineage-{uid}",
         relationship_type="references",
@@ -527,14 +717,26 @@ def _lineage_row(reference, *, uid=41, deleted=False):
 
 
 def test_external_target_value_contracts_cover_all_failure_classes(monkeypatch):
-    monkeypatch.setattr(external_references, "validate_euid", lambda value: bool(value))
+    _mock_reference_scope(monkeypatch)
     tenant_id = uuid.uuid4()
     with pytest.raises(ValueError, match="service_id"):
-        TapDBObjectTarget("bad service!", "persisted-target")
+        TapDBObjectTarget(
+            "bad service!", "persisted-target", target_euid_spec_version="1.0.1"
+        )
     with pytest.raises(ValueError, match="target_tenant_id"):
-        TapDBObjectTarget("atlas", "persisted-target", target_tenant_id="not-uuid")
+        TapDBObjectTarget(
+            "atlas",
+            "persisted-target",
+            target_tenant_id="not-uuid",
+            target_euid_spec_version="1.0.1",
+        )
     with pytest.raises(ValueError, match="target_object_kind"):
-        TapDBObjectTarget("atlas", "persisted-target", target_object_kind=" bad ")
+        TapDBObjectTarget(
+            "atlas",
+            "persisted-target",
+            target_object_kind=" bad ",
+            target_euid_spec_version="1.0.1",
+        )
     with pytest.raises(ValueError, match="scope"):
         ExternalIdentifierTarget("doi", "article", "value", "global")
     with pytest.raises(ValueError, match="must be a string"):
@@ -601,13 +803,14 @@ def test_external_reference_parsers_and_cursor_contracts():
 def test_persisted_reference_contract_rejects_drift_and_projects_descriptors(
     monkeypatch,
 ):
-    monkeypatch.setattr(external_references, "validate_euid", lambda value: bool(value))
+    _mock_reference_scope(monkeypatch)
     tenant_id = uuid.uuid4()
     tapdb_target = TapDBObjectTarget(
         "atlas",
         "persisted-target",
         target_tenant_id=tenant_id,
         target_object_kind="analysis",
+        target_euid_spec_version="1.0.1",
     )
     tapdb_reference = _reference_row(tapdb_target)
     assert external_references._target_from_reference(tapdb_reference) == tapdb_target
@@ -652,16 +855,17 @@ def test_persisted_reference_contract_rejects_drift_and_projects_descriptors(
         is False
     )
     with pytest.raises(RuntimeError, match="no exact missing"):
-        external_references._canonical_template_definition("missing")
+        external_references._canonical_template_definition("missing", "1.0")
 
     extra_field = _reference_row(tapdb_target)
     extra_field.json_addl["properties"]["legacy"] = True
     with pytest.raises(ExternalReferenceContractError, match="canonical fields"):
         external_references._target_from_reference(extra_field)
-    bad_uuid = _reference_row(tapdb_target)
-    bad_uuid.json_addl["properties"]["target_tenant_id"] = "not-a-uuid"
-    with pytest.raises(ExternalReferenceContractError, match="canonical UUID"):
-        external_references._target_from_reference(bad_uuid)
+    for invalid_tenant in ("not-a-uuid", "", False, 0, [], 1, True, tenant_id.hex):
+        bad_uuid = _reference_row(tapdb_target)
+        bad_uuid.json_addl["properties"]["target_tenant_id"] = invalid_tenant
+        with pytest.raises(ExternalReferenceContractError, match="canonical UUID"):
+            external_references._target_from_reference(bad_uuid)
     wrong_identity = _reference_row(tapdb_target)
     wrong_identity.identity_key = "wrong"
     with pytest.raises(ExternalReferenceContractError, match="identity_key"):
@@ -682,8 +886,10 @@ def test_persisted_reference_contract_rejects_drift_and_projects_descriptors(
 
 
 def test_lineage_and_metadata_projection_fail_closed(monkeypatch):
-    monkeypatch.setattr(external_references, "validate_euid", lambda value: bool(value))
-    target = TapDBObjectTarget("atlas", "persisted-target")
+    _mock_reference_scope(monkeypatch)
+    target = TapDBObjectTarget(
+        "atlas", "persisted-target", target_euid_spec_version="1.0.1"
+    )
     reference = _reference_row(target)
     lineage = _lineage_row(reference)
     malformed = _lineage_row(reference)
@@ -719,8 +925,38 @@ def test_lineage_and_metadata_projection_fail_closed(monkeypatch):
     assert projected["external_refs"][0]["target_service_id"] == "atlas"
 
 
+def test_flat_source_still_requires_typed_target_and_assertion_properties(monkeypatch):
+    _mock_reference_scope(monkeypatch)
+    source = SimpleNamespace(json_addl={"note": "flat source"})
+    reference = _reference_row(
+        TapDBObjectTarget("atlas", "persisted-target", target_euid_spec_version="1.0.1")
+    )
+    lineage = _lineage_row(reference)
+
+    def project():
+        return external_references._project_outbound_external_references(
+            source, lineages=[lineage]
+        )
+
+    (projected,) = project()["external_refs"]
+    assert projected["target_object_euid"] == "persisted-target"
+    assert projected["target_euid_spec_version"] == "1.0.1"
+    assert projected["lineage_euid"] == lineage.euid
+    with monkeypatch.context() as patch:
+        patch.setitem(reference.json_addl, "object_euid", "copied")
+        with pytest.raises(ExternalReferenceContractError, match="non-authoritative"):
+            project()
+    for row in (reference, lineage):
+        with monkeypatch.context() as patch:
+            patch.setattr(row, "json_addl", row.json_addl["properties"])
+            with pytest.raises(
+                ExternalReferenceContractError, match=r"json_addl\.properties"
+            ):
+                project()
+
+
 def test_lifecycle_input_guards_do_not_require_a_database(monkeypatch):
-    monkeypatch.setattr(external_references, "validate_euid", lambda value: bool(value))
+    _mock_reference_scope(monkeypatch)
     service = ExternalReferenceService(None)
     with pytest.raises(ValueError, match="TapDB instance"):
         service._require_source(object())
@@ -728,15 +964,19 @@ def test_lifecycle_input_guards_do_not_require_a_database(monkeypatch):
     with pytest.raises(ValueError, match="persisted active"):
         service._require_source(incomplete)
 
-    target = TapDBObjectTarget("atlas", "persisted-target")
+    target = TapDBObjectTarget(
+        "atlas", "persisted-target", target_euid_spec_version="1.0.1"
+    )
     spec = _spec(target)
     with pytest.raises(ValueError, match="ExternalLinkSpec"):
-        service.attach(incomplete, object())
+        service.attach(incomplete, object(), expected_source_revision=1)
     with pytest.raises(ValueError, match="sequence"):
         service.reconcile(
             incomplete,
             "tests.contract",
             "not-a-sequence",
+            expected_source_revision=1,
+            expected_lineage_revisions={},
             deactivated_at=datetime.now(UTC),
             deactivation_provenance="receipt",
         )
@@ -745,16 +985,19 @@ def test_lifecycle_input_guards_do_not_require_a_database(monkeypatch):
             incomplete,
             "tests.contract",
             [spec] * 501,
+            expected_source_revision=1,
+            expected_lineage_revisions={},
             deactivated_at=datetime.now(UTC),
             deactivation_provenance="receipt",
         )
 
-    monkeypatch.setattr(service, "_lock_source", lambda source: source)
     with pytest.raises(ValueError, match="only ExternalLinkSpec"):
         service.reconcile(
             incomplete,
             "tests.contract",
             [object()],
+            expected_source_revision=1,
+            expected_lineage_revisions={},
             deactivated_at=datetime.now(UTC),
             deactivation_provenance="receipt",
         )
@@ -764,19 +1007,18 @@ def test_lifecycle_input_guards_do_not_require_a_database(monkeypatch):
             incomplete,
             "tests.contract",
             [other_authority],
+            expected_source_revision=1,
+            expected_lineage_revisions={},
             deactivated_at=datetime.now(UTC),
             deactivation_provenance="receipt",
         )
-    monkeypatch.setattr(
-        service,
-        "_attach_locked",
-        lambda *_args: external_references.ExternalLinkOutcome("existing", None, None),
-    )
     with pytest.raises(ValueError, match="duplicate"):
         service.reconcile(
             incomplete,
             "tests.lifecycle",
             [spec, spec],
+            expected_source_revision=1,
+            expected_lineage_revisions={},
             deactivated_at=datetime.now(UTC),
             deactivation_provenance="receipt",
         )

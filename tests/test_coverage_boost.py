@@ -274,6 +274,7 @@ class TestLineageDBHelpers:
 # ────────────────────────────────────────────────────────────────────
 
 
+@pytest.mark.usefixtures("attributed_write")
 class TestConnection:
     @staticmethod
     def _kwargs(**overrides):
@@ -290,8 +291,7 @@ class TestConnection:
         values.update(overrides)
         return values
 
-    @mock.patch("daylily_tapdb.connection.create_engine")
-    def test_init_with_url(self, mock_ce):
+    def test_init_with_url(self):
         from daylily_tapdb.connection import TAPDBConnection
 
         conn = TAPDBConnection(
@@ -299,8 +299,7 @@ class TestConnection:
         )
         assert conn._db_url == "postgresql://u:p@localhost:5432/test"
 
-    @mock.patch("daylily_tapdb.connection.create_engine")
-    def test_init_with_components(self, mock_ce):
+    def test_init_with_components(self):
         from daylily_tapdb.connection import TAPDBConnection
 
         conn = TAPDBConnection(
@@ -313,23 +312,20 @@ class TestConnection:
         )
         assert "myhost" in conn._db_url
 
-    @mock.patch("daylily_tapdb.connection.create_engine")
-    def test_missing_explicit_connection_fields_raise(self, mock_ce):
+    def test_missing_explicit_connection_fields_raise(self):
         from daylily_tapdb.connection import TAPDBConnection
 
         with pytest.raises(ValueError, match="db_user is required"):
-            TAPDBConnection()
+            TAPDBConnection(issuance_profile={"version": 1, "mode": "canonical"})
 
-    @mock.patch("daylily_tapdb.connection.create_engine")
-    def test_context_manager(self, mock_ce):
+    def test_context_manager(self):
         from daylily_tapdb.connection import TAPDBConnection
 
         conn = TAPDBConnection(**self._kwargs(db_url="postgresql://u:p@localhost/test"))
         with conn as c:
             assert c is conn
 
-    @mock.patch("daylily_tapdb.connection.create_engine")
-    def test_session_scope_commit(self, mock_ce):
+    def test_session_scope_commit(self):
         from daylily_tapdb.connection import TAPDBConnection
 
         conn = TAPDBConnection(**self._kwargs(db_url="postgresql://u:p@localhost/test"))
@@ -341,8 +337,7 @@ class TestConnection:
             assert session is mock_session
         mock_trans.commit.assert_called()
 
-    @mock.patch("daylily_tapdb.connection.create_engine")
-    def test_session_scope_rollback_on_error(self, mock_ce):
+    def test_session_scope_rollback_on_error(self):
         from daylily_tapdb.connection import TAPDBConnection
 
         conn = TAPDBConnection(**self._kwargs(db_url="postgresql://u:p@localhost/test"))
@@ -355,8 +350,7 @@ class TestConnection:
                 raise ValueError("boom")
         mock_trans.rollback.assert_called()
 
-    @mock.patch("daylily_tapdb.connection.create_engine")
-    def test_session_scope_no_commit(self, mock_ce):
+    def test_session_scope_no_commit(self):
         from daylily_tapdb.connection import TAPDBConnection
 
         conn = TAPDBConnection(**self._kwargs(db_url="postgresql://u:p@localhost/test"))
@@ -369,8 +363,7 @@ class TestConnection:
         mock_trans.commit.assert_not_called()
         mock_trans.rollback.assert_called()
 
-    @mock.patch("daylily_tapdb.connection.create_engine")
-    def test_aurora_engine_type(self, mock_ce):
+    def test_aurora_engine_type(self):
         from daylily_tapdb.connection import TAPDBConnection
 
         with mock.patch(
@@ -387,8 +380,7 @@ class TestConnection:
             )
             assert conn._db_url == "postgresql://aurora/test"
 
-    @mock.patch("daylily_tapdb.connection.create_engine")
-    def test_aurora_no_hostname_raises(self, mock_ce):
+    def test_aurora_no_hostname_raises(self):
         from daylily_tapdb.connection import TAPDBConnection
 
         with pytest.raises(ValueError, match="db_hostname"):
@@ -396,8 +388,7 @@ class TestConnection:
                 **self._kwargs(engine_type="aurora", db_user="u", db_hostname="")
             )
 
-    @mock.patch("daylily_tapdb.connection.create_engine")
-    def test_is_postgresql_session(self, mock_ce):
+    def test_is_postgresql_session(self):
         from daylily_tapdb.connection import TAPDBConnection
 
         mock_session = mock.MagicMock()
@@ -615,19 +606,29 @@ class TestOutboxRepository:
         from daylily_tapdb.outbox.repository import mark_received
 
         mock_session = mock.MagicMock()
-        mark_received(mock_session, row_id=1)
+        mock_session.execute.return_value.scalar_one_or_none.return_value = 1
+        assert (
+            mark_received(
+                mock_session, row_id=1, claim_token=uuid.uuid4(), attempt_no=1
+            )
+            is True
+        )
         mock_session.execute.assert_called_once()
-        mock_session.flush.assert_called_once()
 
     def test_mark_failed(self):
         from daylily_tapdb.outbox.repository import mark_failed
 
         mock_session = mock.MagicMock()
-        mark_failed(
-            mock_session,
-            row_id=1,
-            error="timeout",
-            next_attempt_at=datetime.now(UTC) + timedelta(minutes=5),
+        mock_session.execute.return_value.scalar_one_or_none.return_value = None
+        assert (
+            mark_failed(
+                mock_session,
+                claim_token=uuid.uuid4(),
+                attempt_no=2,
+                row_id=1,
+                error="timeout",
+                next_attempt_at=datetime.now(UTC) + timedelta(minutes=5),
+            )
+            is False
         )
         mock_session.execute.assert_called_once()
-        mock_session.flush.assert_called_once()

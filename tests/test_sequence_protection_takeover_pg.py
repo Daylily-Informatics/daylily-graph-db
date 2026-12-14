@@ -88,6 +88,126 @@ def kill_owner(engine, target, control_connection, directory, phase):
     )
 
 
+def test_reconcile_original_acl_requires_an_observed_open_gate_and_stable_review(
+    allocator, control_connection, tmp_path
+):
+    from daylily_tapdb.audit_inventory import MODE
+    from daylily_tapdb.backup.recovery import build_recovery_family
+    from daylily_tapdb.identity_inventory import InventoryLimits
+    from daylily_tapdb.sequence_fence import (
+        control_state,
+        reconcile_original_acl_restoration,
+        restore_acl,
+    )
+    from daylily_tapdb.sequences import SequenceProtectionError
+
+    engine, target = allocator
+    with engine.connect() as owner, control_connection.engine.connect() as control:
+        with owner.begin():
+            owner.execute(
+                text(f'GRANT CONNECT ON DATABASE "{target["database"]}" TO PUBLIC')
+            )
+            owner.execute(
+                text(
+                    f'CREATE TABLE "{target["schema_name"]}".audit_log ('
+                    "uid bigint PRIMARY KEY, changed_by text, domain_code text, "
+                    "issuer_app_code text, is_deleted boolean)"
+                )
+            )
+            original = capture(owner, target)
+        family = build_recovery_family(
+            family_id="a184b484-9263-4b93-a21f-8076c9dc9117",
+            origin_inventory=original,
+            receipts_dirs=[tmp_path],
+        )
+        acquired = acquire_database_writer_fence(
+            owner,
+            control_connection=control,
+            inventory=original,
+            receipts_dir=tmp_path,
+            recovery_family=family,
+        )
+    # Neither session survived. Only the independently authenticated operator
+    # may take over and restore the original ACL on this disposable database.
+    target = dict(
+        target,
+        sequence_mappings=original["sequence_mappings"],
+        inventory_mode=MODE,
+        inventory_limits=InventoryLimits(max_rows=450_000).as_mapping(),
+    )
+    plan = build_writer_fence_takeover_plan(
+        control_connection,
+        target=target,
+        receipts_dir=tmp_path,
+        fence_intent_receipt_id=acquired["intent_receipt_id"],
+        recovery_family=family,
+    )
+    assert plan["inventory_mode"] == target["inventory_mode"]
+    assert plan["inventory_limits"] == target["inventory_limits"]
+    quarantine = apply_writer_fence_takeover(
+        control_connection,
+        plan,
+        target_connection_factory=engine.connect,
+        receipts_dir=tmp_path,
+    )
+
+    def review(**changes):
+        options = {
+            "target_connection_factory": engine.connect,
+            "target": target,
+            "fence_intent_receipt_id": quarantine["intent_receipt_id"],
+            "receipts_dir": tmp_path,
+            "recovery_family": family,
+            **changes,
+        }
+        return reconcile_original_acl_restoration(control_connection, **options)
+
+    with pytest.raises(SequenceProtectionError, match="original database ACL"):
+        review()
+    with control_connection.begin():
+        restore_acl(
+            control_connection,
+            state=control_state(control_connection, target),
+            original_acl=plan["original_acl"],
+        )
+    with pytest.raises(
+        SequenceProtectionError, match="original explicit recovery family"
+    ):
+        review(recovery_family=None)
+    with pytest.raises(
+        SequenceProtectionError, match="original explicit sequence mappings"
+    ):
+        review(target=original["target"])
+    with pytest.raises(SequenceProtectionError, match="unchanged reviewed plan"):
+        review(dry_run=False)
+    with (
+        control_connection.begin(),
+        pytest.raises(SequenceProtectionError, match="transaction-free control"),
+    ):
+        review()
+    with pytest.raises(SequenceProtectionError, match="target observation requires"):
+        review(
+            target_connection_factory=engine.execution_options(
+                isolation_level="READ COMMITTED"
+            ).connect
+        )
+    stale = review()
+    with engine.begin() as connection:
+        connection.execute(
+            text(f'INSERT INTO "{target["schema_name"]}".objects DEFAULT VALUES')
+        )
+    with pytest.raises(SequenceProtectionError, match="plan changed"):
+        review(dry_run=False, preflight_receipt=stale)
+    current = review()
+    outcome = review(dry_run=False, preflight_receipt=current)
+    assert outcome["reviewed_plan_sha256"] == current["sha256"]
+    assert outcome["sequence_verification"]["ok"] is True
+    assert outcome["old_operation_outcome"] == "unknown"
+    assert outcome["establishes_writer_fence"] is False
+    with pytest.raises(SequenceProtectionError, match="latest unresolved takeover"):
+        review()
+
+
 @pytest.mark.parametrize("phase", ["acquire", "uncommitted", "commit"])
 def test_new_process_takeover_preserves_all_floors_and_restores_exact_acl(
     allocator, control_connection, tmp_path, phase

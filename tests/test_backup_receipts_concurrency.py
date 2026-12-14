@@ -64,17 +64,37 @@ def test_write_parses_only_the_tail_not_every_receipt(tmp_path: Path, monkeypatc
         _write(tmp_path, index)
 
     parsed: list[str] = []
+    listings: list[Path] = []
     real_parse = receipts_mod._try_parse
+    real_list = receipts_mod._receipt_paths
 
     def _counting_parse(path: Path):
         parsed.append(path.name)
         return real_parse(path)
 
+    def _counting_list(path: Path):
+        listings.append(path)
+        return real_list(path)
+
     monkeypatch.setattr(receipts_mod, "_try_parse", _counting_parse)
+    monkeypatch.setattr(receipts_mod, "_receipt_paths", _counting_list)
     _write(tmp_path, 6)
 
     # The whole point: appending must not re-parse the history.
     assert parsed == ["000006.json"]
+    assert listings == [tmp_path]
+
+
+def test_health_uses_the_captured_anchor_if_another_writer_appends(tmp_path):
+    from daylily_tapdb.backup.service import _health_receipt_checks
+
+    _write(tmp_path)
+    snapshot = receipts_mod.read_journal(tmp_path)
+    _write(tmp_path, 1)
+    checks = _health_receipt_checks(snapshot, settings={}, now=BASE)
+    chain = next(item for item in checks if item.id == "health.receipt_chain")
+    assert chain.status == "pass"
+    assert chain.data == {"count": 1}
 
 
 def test_sequence_ordering_survives_padding_overflow(tmp_path: Path):
@@ -159,10 +179,75 @@ def test_concurrent_writers_leave_a_verifiable_chain(tmp_path: Path):
         list(pool.map(lambda i: _write(tmp_path, i), range(8)))
 
     stored = read_receipts(tmp_path)
-    verification = verify_receipt_chain(stored)
+    head = receipts_mod.read_head(tmp_path)
+    assert head["sequence"] == stored[-1].sequence
+    verification = verify_receipt_chain(stored, head=head)
 
     assert verification.count == 8
     assert verification.ok, verification.findings
+
+
+def test_interrupted_head_resumes_from_the_published_receipt(tmp_path, monkeypatch):
+    with monkeypatch.context() as patch:
+        patch.setattr(receipts_mod, "_write_head", lambda *_: False)
+        published = _write(tmp_path)
+    with receipts_mod.journal_publication(tmp_path):
+        assert receipts_mod.read_head(tmp_path)["receipt_id"] == published.receipt_id
+        assert len(read_receipts(tmp_path)) == 1
+    assert _write(tmp_path, 1).prev_receipt_sha256 == published.checksum()
+
+
+def test_interrupted_link_is_resumed_before_the_next_append(tmp_path, monkeypatch):
+    def stop_before_link(*_):
+        raise InterruptedError("interrupted before publication")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(receipts_mod.os, "link", stop_before_link)
+        with pytest.raises(InterruptedError):
+            _write(tmp_path, 1)
+    second = _write(tmp_path, 2)
+    first, published = read_receipts(tmp_path)
+    assert first.backup_id == "full-1"
+    assert published.receipt_id == second.receipt_id
+    assert second.prev_receipt_sha256 == first.checksum()
+
+
+@pytest.mark.parametrize(
+    "conflict",
+    ["unreadable", "occupied", "stale", "anchored_missing", "head_unavailable"],
+)
+def test_ambiguous_pending_receipt_never_replaces_history(
+    tmp_path, monkeypatch, conflict
+):
+    from daylily_tapdb.backup.errors import BackupVerificationError
+
+    pending = tmp_path / receipts_mod._PENDING_RECEIPT
+    original = _write(tmp_path)
+    if conflict == "unreadable":
+        pending.write_bytes(b"{")
+    elif conflict == "occupied":
+        pending.write_bytes(original.path.read_bytes())
+    elif conflict == "stale":
+        _write(tmp_path, 1)
+        os.link(original.path, pending)
+    elif conflict == "anchored_missing":
+        original.path.rename(pending)
+    else:
+        os.link(original.path, pending)
+        monkeypatch.setattr(receipts_mod, "_write_head", lambda *_: False)
+    head = receipts_mod.read_head(tmp_path)
+    with pytest.raises(BackupVerificationError):
+        _write(tmp_path, 2)
+    assert receipts_mod.read_head(tmp_path) == head
+    assert pending.exists()
+
+
+def test_interrupted_head_does_not_reuse_a_previously_anchored_number(tmp_path):
+    _write(tmp_path)
+    newest = _write(tmp_path, 1)
+    newest.path.unlink()
+    assert _write(tmp_path, 2).sequence == 3
+    assert not verify_receipt_chain(read_receipts(tmp_path)).ok
 
 
 def test_concurrent_writers_leave_no_temp_files(tmp_path: Path):

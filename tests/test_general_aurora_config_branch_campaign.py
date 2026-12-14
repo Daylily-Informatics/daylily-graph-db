@@ -6,6 +6,7 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
+from cli_core_yo.runtime import service_settings
 
 from daylily_tapdb import euid, governance
 from daylily_tapdb.aurora import cfn_template
@@ -17,6 +18,7 @@ from daylily_tapdb.aurora.stack_manager import (
     _cfn_events_summary,
 )
 from daylily_tapdb.cli import context, db_config
+from daylily_tapdb.cli.spec import spec
 
 
 def test_general_campaign_cfn_default_and_explicit_tags_and_output(
@@ -229,27 +231,17 @@ def test_general_campaign_governance_validation_and_resolution(
 ) -> None:
     with pytest.raises(ValueError, match="explicit registry"):
         governance._resolved_path(None)
-    for invalid in ("", "AB", "-"):
+    for invalid in ("", "ABCDE", "-", "L"):
         with pytest.raises(ValueError, match="domain code"):
             governance._validate_domain_code(invalid)
     assert governance._validate_domain_code(" z ") == "Z"
+    assert governance._validate_domain_code("AB") == "AB"
 
-    calls = []
-    monkeypatch.setattr(
-        governance,
-        "meridian_assert_registered_domain",
-        lambda code, **kwargs: calls.append((code, kwargs)) or code,
-    )
     registry_path = tmp_path / "domains.json"
+    registry_path.write_text(json.dumps({"domains": {"Z": {"name": "test"}}}))
     assert governance.assert_registered_domain("z", path=registry_path) == "Z"
-    assert (
-        governance.assert_registered_domain(
-            "z", registry=frozenset({"Z"}), registry_metadata={"Z": {}}, path=None
-        )
-        == "Z"
-    )
-    assert calls[0][1]["path"] == registry_path.resolve()
-    assert calls[1][1]["registry"] == frozenset({"Z"})
+    with pytest.raises(ValueError, match="not registered"):
+        governance.assert_registered_domain("z", registry_metadata={})
 
     registry = {("Z", "TPX"): "daylily-tapdb"}
     assert governance.resolve_prefix_owner_repo_name("z", "tpx", registry=registry) == (
@@ -271,9 +263,6 @@ def test_general_campaign_governance_context_loads_and_requires_prefix(
     metadata = {"Z": {"name": "test"}}
     ownership = {("Z", "TPX"): "daylily-tapdb"}
     monkeypatch.setattr(
-        governance, "validate_registries_consistent", lambda **_kwargs: None
-    )
-    monkeypatch.setattr(
         governance, "load_domain_registry_metadata", lambda _path: metadata
     )
     monkeypatch.setattr(
@@ -287,24 +276,21 @@ def test_general_campaign_governance_context_loads_and_requires_prefix(
         owner_repo_name="daylily-tapdb",
         domain_registry_path=domain_path,
         prefix_ownership_registry_path=prefix_path,
+        issuance_profile={"version": 1, "mode": "canonical"},
     )
     assert loaded.registered_domains == frozenset({"Z"})
     assert loaded.require_prefix("TPX") == "daylily-tapdb"
 
 
 def test_general_campaign_euid_rejects_ambiguous_inputs() -> None:
-    for bad in (True, 0, -1, "1"):
-        with pytest.raises(ValueError, match="positive int"):
-            euid._int_to_base32(bad)
-    assert euid._canonical_euid_parts(123) is None
     with pytest.raises(ValueError, match="empty string"):
         euid.resolve_runtime_owner_repo_name({"TAPDB_OWNER_REPO": " "})
     with pytest.raises(ValueError, match="empty string"):
         euid.resolve_runtime_domain_code({"MERIDIAN_DOMAIN_CODE": " "})
-    with pytest.raises(ValueError, match="prefix is required"):
-        euid.format_euid("", 1, domain_code="Z")
-    with pytest.raises(ValueError, match="Unsupported"):
-        euid.validate_euid("<persisted-euid>", environment="legacy")
+    with pytest.raises(ValueError, match="STRUCTURE"):
+        euid.format_euid(site="Z", app="", x=1, spec_version="2.0.0")
+    with pytest.raises(ValueError, match="VERSION"):
+        euid.parse_euid("<persisted-euid>", spec_version="legacy")
     config = euid.EUIDConfig()
     assert config.get_discriminator_for_prefix("") is None
     assert config.is_canonical_prefix("") is False
@@ -349,6 +335,7 @@ def test_general_campaign_context_paths_and_socket_fallback(
 ) -> None:
     implicit = context.TapdbContext("alpha", "beta")
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    monkeypatch.delenv("XDG_STATE_HOME", raising=False)
     assert implicit.config_dir() == tmp_path / ".config/tapdb/alpha/beta"
     assert implicit.config_path().name == context.CONFIG_FILENAME
     short = context.TapdbContext("alpha", "beta", Path("/tmp/tapdb-config.yaml"))
@@ -378,14 +365,16 @@ def test_general_campaign_context_config_metadata_failures(
     monkeypatch.setattr(
         context,
         "_runtime_context",
-        lambda: SimpleNamespace(config_path=""),
+        lambda: SimpleNamespace(settings=service_settings(spec)),
     )
     assert context.active_config_path() is None
 
 
 def test_general_campaign_context_resolution_optional_and_required(
     tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    monkeypatch.setattr(context, "_runtime_context", lambda: None)
     resolved = context.resolve_context(
         require_keys=False, client_id="alpha", database_name="beta"
     )
@@ -443,6 +432,7 @@ def test_general_campaign_db_config_small_helper_branches(
     assert db_config.default_database_name_for_namespace("db", "dev") == "tapdb_db_dev"
     ctx = _db_context(tmp_path)
     monkeypatch.setattr(db_config, "resolve_context", lambda **_kwargs: ctx)
+    monkeypatch.setattr(db_config, "active_config_path", lambda: None)
     assert db_config.get_config_paths() == [ctx.config_path()]
     assert db_config.get_config_path() == ctx.config_path()
 

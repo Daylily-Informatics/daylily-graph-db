@@ -319,14 +319,15 @@ def test_activity_census_refreshes_snapshot_before_every_check_and_never_reads_s
     "backend_type",
     [
         "client backend",
-        "autovacuum worker",
+        "autovacuum launcher",
+        "custom autovacuum worker",
         "parallel worker",
         "logical replication worker",
         "custom scheduler",
         None,
     ],
 )
-def test_every_other_target_backend_type_is_excluded(backend_type):
+def test_other_clients_and_unsupported_workers_are_excluded(backend_type):
     connection, _ = census_connection(
         rows=[
             {
@@ -380,7 +381,25 @@ def test_retained_backend_cannot_mask_obscured_or_different_session(change):
         )
 
 
-def test_exact_retained_backend_is_the_only_permitted_activity():
+@pytest.mark.parametrize("prepared,subscriptions", [(0, 0), (1, 0), (0, 1)])
+def test_native_autovacuum_does_not_mask_other_writer_state(prepared, subscriptions):
+    worker = {
+        "pid": 4,
+        "backend_start": datetime(2026, 1, 1),
+        "backend_type": "autovacuum worker",
+        "usename": None,
+    }
+    connection, _ = census_connection(
+        rows=[worker], prepared=prepared, subscriptions=subscriptions
+    )
+    if prepared or subscriptions:
+        with pytest.raises(SequenceProtectionError, match="Prepared transactions"):
+            fence.census(connection, database="target", database_oid=42)
+    else:
+        fence.census(connection, database="target", database_oid=42)
+
+
+def test_exact_retained_backend_is_the_only_permitted_client():
     row = {
         "pid": 7,
         "backend_start": datetime(2026, 1, 1),

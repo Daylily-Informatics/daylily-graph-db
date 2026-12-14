@@ -16,6 +16,47 @@ from daylily_tapdb.migration_identity import (
 )
 
 
+def test_adoption_never_acquires_a_fence_from_the_target_or_another_journal(tmp_path):
+    from daylily_tapdb.identity_inventory import seal_receipt
+    from daylily_tapdb.integrity_lifecycle import adopt_integrity, apply_adoption
+
+    reviewed = tmp_path / "original"
+    replacement = tmp_path / "replacement"
+    cfg = {"database": "source"}
+    plan = seal_receipt(
+        {
+            "schema_version": "tapdb.integrity-adoption/v2",
+            "history": {"receipts_dir": str(reviewed)},
+        }
+    )
+    with pytest.raises(ValueError, match="independent control database"):
+        adopt_integrity(cfg, cfg, plan=plan, receipts_dir=reviewed)
+    with pytest.raises(ValueError, match="reviewed original receipts_dir"):
+        adopt_integrity(
+            cfg, {"database": "control"}, plan=plan, receipts_dir=replacement
+        )
+    with pytest.raises(ValueError, match="reviewed original journal"):
+        apply_adoption(
+            object(), cfg, plan=plan, receipts_dir=replacement, fence_receipt={}
+        )
+
+
+def test_adoption_requires_the_complete_integrity_template_set(monkeypatch):
+    from daylily_tapdb.integrity_lifecycle import _integrity_templates
+    from daylily_tapdb.templates import loader
+
+    monkeypatch.setattr(loader, "load_template_configs", lambda root: [])
+    with pytest.raises(ValueError, match="exact installed TapDB 11 template"):
+        _integrity_templates()
+
+
+def test_epoch_origin_must_identify_its_owning_workflow():
+    from daylily_tapdb.integrity_lifecycle import _establish_epoch
+
+    with pytest.raises(ValueError, match="explicit adoption or restore origin"):
+        _establish_epoch(object(), {}, origin="migration")
+
+
 def test_identity_migration_leaves_existing_values_null():
     migration = (
         Path(__file__).resolve().parents[1]
@@ -696,3 +737,281 @@ def test_operator_context_requires_exact_config_identity_without_schema_fallback
         and item.get("value") == "same_schema_is_not_config_identity"
         for item in connection.settings
     )
+
+
+@pytest.mark.parametrize("missing", ["tapdb_history_epoch", "tapdb_history_baseline"])
+def test_partial_history_cannot_route_through_pre_adoption_assets(missing):
+    migrations = Path(__file__).resolve().parents[1] / "schema" / "migrations"
+    native = {"tapdb_history_epoch": {}, "tapdb_history_baseline": {}}
+    del native[missing]
+    with pytest.raises(MigrationPreflightError, match="Incomplete"):
+        migration_identity._requires_adoption(migrations, {"tables": native})
+
+
+@pytest.mark.parametrize(
+    "column",
+    [
+        None,
+        {
+            "name": "lineage_parent_uid",
+            "generated": "",
+            "data_type": "text",
+            "identity": "",
+        },
+        {
+            "name": "lineage_parent_uid",
+            "generated": "s",
+            "data_type": "text",
+            "identity": "",
+            "default": "(json_addl ->> 'unrelated'::text)",
+        },
+    ],
+)
+def test_generated_endpoint_marker_is_not_general_backfill_authority(column):
+    pending = {
+        "allowed_transformations": [
+            "audit_log.lineage_parent_uid:generated_endpoint_v1"
+        ]
+    }
+    before = _preservation_receipt(pending=pending, tables={})
+    after = dict(
+        _preservation_receipt(pending={}, tables={}),
+        identity_inventory={
+            "tables": {"audit_log": {"columns": [column] if column else []}}
+        },
+    )
+    with pytest.raises(
+        MigrationReceiptMismatchError, match="stored endpoint projection"
+    ):
+        _verify_preservation(before, after)
+
+
+@pytest.mark.parametrize(
+    ("changed", "allowed", "advance", "error"),
+    [
+        ({"cache_size": 3}, True, None, "definition changed"),
+        ({"owner": "other"}, True, None, "ownership"),
+        ({"dependencies": ["other"]}, True, None, "ownership"),
+        ({"assigned_floor": 8}, False, None, None),
+        ({"last_value": 11}, False, None, "undeclared"),
+        ({"last_value": 5}, True, None, "invalid identity"),
+        ({"last_value": 11}, True, None, None),
+        ({"last_value": 11}, False, 14, None),
+        ({"last_value": 11}, False, 17, "differs from reviewed"),
+    ],
+)
+def test_recovery_preserves_native_sequence_definition_and_exact_approved_next_value(
+    changed, allowed, advance, error
+):
+    from tests.test_sequence_protection import state
+
+    old = state()
+    name = old["name"]
+    before = dict(
+        _preservation_receipt(
+            pending={"allowed_sequences": [name] if allowed else []}, tables={}
+        ),
+        sequences=[old],
+    )
+    after = {"tables": {}, "sequences": [state(**changed)]}
+    policy = {name: advance} if advance else {}
+    if error:
+        with pytest.raises(MigrationReceiptMismatchError, match=error):
+            _verify_preservation(before, after, recovery_sequence_advances=policy)
+    else:
+        _verify_preservation(before, after, recovery_sequence_advances=policy)
+
+
+@pytest.mark.parametrize(
+    ("pending", "actual", "error"),
+    [
+        ([], 14, "undeclared sequence advance"),
+        ([{"name": "object_uid_seq", "next_value": 14}], 17, "differs from reviewed"),
+    ],
+)
+def test_unreviewed_allocator_advance_stops_before_mutation(
+    tmp_path, monkeypatch, pending, actual, error
+):
+    from daylily_tapdb import sequences
+    from tests.test_sequence_protection import inventory
+
+    evidence = inventory()
+    before = {
+        "sequences": evidence["sequences"],
+        "sequence_inventory": evidence,
+        "pending_migrations": [{"allowed_sequences": []}],
+        "allocator_recovery": {"plan": {"advances": pending}},
+    }
+    monkeypatch.setattr(
+        sequences,
+        "apply_sequence_advance_plan",
+        lambda *args, **kwargs: pytest.fail(
+            "unreviewed sequence change reached the allocator"
+        ),
+    )
+    with pytest.raises(MigrationReceiptMismatchError, match=error):
+        migration_identity._advance_permitted_identity_sequences(
+            None,
+            preflight=before,
+            interim=before,
+            schema_name="objects",
+            writer_fence={},
+            receipts_dir=tmp_path,
+            retained_floors=[
+                {"name": "object_uid_seq", "value": actual - 1, "source": "retained"}
+            ],
+        )
+
+
+def test_preflight_checks_explicit_transaction_schema_and_family_directory(tmp_path):
+    from types import SimpleNamespace
+
+    connection = SimpleNamespace(in_transaction=lambda: False)
+    with pytest.raises(MigrationPreflightError, match="active transaction"):
+        migration_identity._apply_operator_context(connection, {})
+    with pytest.raises(MigrationPreflightError, match="active transaction"):
+        migration_identity.apply_migration_preflight(
+            connection, migrations_dir=tmp_path, target={}, preflight={}
+        )
+    with pytest.raises(MigrationPreflightError, match="requires explicit receipts_dir"):
+        migration_identity.build_migration_preflight(
+            connection, migrations_dir=tmp_path, target={}, recovery_family={}
+        )
+    with pytest.raises(MigrationPreflightError, match="schema_name is required"):
+        migration_identity.build_migration_preflight(
+            connection, migrations_dir=tmp_path, target={}
+        )
+
+
+def test_migration_apply_cannot_change_the_reviewed_external_journal(tmp_path):
+    from types import SimpleNamespace
+
+    connection = SimpleNamespace(
+        in_transaction=lambda: True, execute=lambda *args: None
+    )
+    params = {
+        "migrations_dir": tmp_path,
+        "target": {"database": "objects", "schema_name": "objects"},
+        "preflight": {
+            "identity_inventory": {},
+            "allocator_recovery": {"receipts_dir": str(tmp_path)},
+        },
+    }
+    with pytest.raises(MigrationPreflightError, match="verified writer_fence"):
+        migration_identity.apply_migration_preflight(connection, **params)
+    with pytest.raises(
+        MigrationReceiptMismatchError, match="exact external receipts_dir"
+    ):
+        migration_identity.apply_migration_preflight(
+            connection, writer_fence={}, receipts_dir=tmp_path / "other", **params
+        )
+
+
+@pytest.mark.parametrize(
+    ("contents", "error"),
+    [
+        (None, "existing absolute file"),
+        ("[]", "JSON object"),
+        ('{"receipt_version":"foreign"}', "unsupported"),
+        (
+            '{"receipt_version":"tapdb-migration-receipt/v1","evidence_sha256":"invalid"}',
+            "hash mismatch",
+        ),
+    ],
+)
+def test_unusable_migration_receipts_are_never_applied(tmp_path, contents, error):
+    path = tmp_path / "preflight.json"
+    if contents is not None:
+        path.write_text(contents)
+    with pytest.raises(MigrationPreflightError, match=error):
+        migration_identity.load_json_receipt(path)
+
+
+@pytest.mark.parametrize("published", [False, True])
+def test_migration_receipt_publication_failure_reports_actual_link_state(
+    tmp_path, monkeypatch, published
+):
+    directory_sync = os.fsync
+
+    def fail_selected_write(fd):
+        if stat.S_ISDIR(os.fstat(fd).st_mode) is published:
+            raise OSError("unavailable storage")
+        directory_sync(fd)
+
+    path = tmp_path / "receipt.json"
+    monkeypatch.setattr(os, "fsync", fail_selected_write)
+    phase = "published" if published else "not published"
+    with pytest.raises(MigrationPreflightError, match=rf"failed \({phase}\)"):
+        write_json_receipt(
+            path, {"receipt_version": migration_identity.RECEIPT_VERSION}
+        )
+    assert path.exists() is published
+    assert not list(tmp_path.glob("*.tmp"))
+
+
+@pytest.mark.parametrize(
+    ("include", "message"),
+    [
+        ("attempt.sql", "cyclic"),
+        ("../../outside.sql", "escapes schema root"),
+        ("/absolute.sql", "absolute migration include"),
+        ("missing.sql", "not a SQL file"),
+    ],
+)
+def test_nested_migration_include_must_be_within_the_selected_bundle(
+    tmp_path, include, message
+):
+    folder = tmp_path / "migrations"
+    folder.mkdir()
+    (folder / "attempt.sql").write_text(f"-- tapdb-include: {include}\n")
+    with pytest.raises(MigrationPreflightError, match=message):
+        _migration_assets(folder)
+
+
+def test_preflight_identity_receipt_preserves_date_decimal_binary_and_uuid(tmp_path):
+    from datetime import UTC, datetime
+    from decimal import Decimal
+    from uuid import uuid4
+
+    uid = uuid4()
+    created = datetime(2026, 12, 13, tzinfo=UTC)
+    receipt = {
+        "receipt_version": migration_identity.RECEIPT_VERSION,
+        "key": [uid, created, created.date(), Decimal("1.2500"), bytes([1, 247])],
+    }
+    receipt["evidence_sha256"] = _sha256(receipt)
+    path = tmp_path / "review.json"
+    write_json_receipt(path, receipt)
+    decoded = migration_identity.load_json_receipt(path)
+    assert decoded["key"] == [
+        str(uid),
+        created.isoformat(),
+        "2026-12-13",
+        "1.2500",
+        "01f7",
+    ]
+
+
+@pytest.mark.parametrize("column", ["domain_code", "issuer_app_code"])
+def test_row_without_required_operating_scope_is_ineligible_for_migration(column):
+    row = _row(key=17, identity={column: " "}, hashes={})
+    with pytest.raises(MigrationPreflightError, match=f"missing {column}"):
+        migration_identity._validate_scope_and_sequences(
+            {"tables": {"generic_instance": {"rows": [row]}}}, validate_generators=False
+        )
+
+
+def test_preservation_requires_original_rows_even_when_inserts_are_allowed():
+    before = _preservation_receipt(
+        pending={"allowed_new_rows": ["history"]},
+        tables={"history": {"rows": [_row(key=1, identity={}, hashes={})]}},
+    )
+    after = _preservation_receipt(pending={}, tables={})
+    with pytest.raises(MigrationReceiptMismatchError, match="table disappeared"):
+        _verify_preservation(before, after)
+    after["tables"]["history"] = {"rows": [_row(key=2, identity={}, hashes={})]}
+    with pytest.raises(MigrationReceiptMismatchError, match="rows disappeared"):
+        _verify_preservation(before, after)
+    before["pending_migrations"] = []
+    with pytest.raises(MigrationReceiptMismatchError, match="row keys changed"):
+        _verify_preservation(before, after)

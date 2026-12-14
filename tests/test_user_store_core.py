@@ -108,19 +108,22 @@ def test_select_user_columns_contains_expected_aliases_and_filters():
     assert "gi.subtype = 'system'" in sql
 
 
-def test_get_system_user_template_uid_returns_uid_and_uses_expected_params():
-    session = _FakeSession(row=(42, "SYS"))
+@pytest.mark.parametrize("effective_prefix", ["SYS", "GX"])
+def test_get_system_user_template_uid_returns_uid_and_uses_expected_params(
+    effective_prefix,
+):
+    session = _FakeSession(row=(42, effective_prefix))
 
     uid = m._get_system_user_template_uid(session)
 
     assert uid == 42
     stmt, params = session.calls[0]
     assert "FROM generic_template" in stmt
-    assert "NULLIF(instance_prefix, '')" in stmt
-    assert "upper(NULLIF(instance_prefix, '')) = 'SYS'" in stmt
+    assert "AND polymorphic_discriminator = 'actor_template'" in stmt
+    assert "AND bstatus = 'active'" in stmt
+    assert "AND tenant_id IS NULL" in stmt
     assert "AND domain_code = tapdb_current_domain_code()" in stmt
     assert "AND issuer_app_code = tapdb_current_owner_repo_name()" in stmt
-    assert "uid DESC" in stmt
     assert params == {
         "category": m.SYSTEM_USER_TEMPLATE_CATEGORY,
         "type": m.SYSTEM_USER_TEMPLATE_TYPE,
@@ -150,7 +153,8 @@ def test_get_system_user_template_uid_filters_to_exact_bound_runtime_scope():
     stmt, _ = session.calls[0]
     assert "AND domain_code = tapdb_current_domain_code()" in stmt
     assert "AND issuer_app_code = tapdb_current_owner_repo_name()" in stmt
-    assert "AND upper(NULLIF(instance_prefix, '')) = 'SYS'" in stmt
+    assert "tapdb_issuance_policy()->>'version' = '2'" in stmt
+    assert "OR instance_prefix = tapdb_resolve_issuance_prefix('SYS')" in stmt
     assert "daylily-tapdb" not in stmt
 
 

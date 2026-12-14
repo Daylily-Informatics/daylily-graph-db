@@ -15,7 +15,7 @@ from daylily_tapdb import runtime_principal as rp
 
 def _catalog():
     contract = rc.canonical_security_contract("canonical", "canonical")
-    tables = rp._WRITABLE | rp._READABLE | {rp._SCOPE}
+    tables = rp._WRITABLE | rp._READABLE | rp._PRIVATE
     policies = []
     for table in tables - {"_tapdb_migrations"}:
         policies.append(
@@ -29,7 +29,7 @@ def _catalog():
                 "with_check": "true",
             }
         )
-        if table != rp._SCOPE:
+        if table not in rp._PRIVATE:
             using, check = contract["policies"][table]
             policies.append(
                 {
@@ -42,13 +42,32 @@ def _catalog():
                     "with_check": check,
                 }
             )
+    for (table, name), check in contract["insert_policies"].items():
+        policies.append(
+            {
+                "relation": table,
+                "name": name,
+                "command": "a",
+                "permissive": True,
+                "roles": "{0}",
+                "using": None,
+                "with_check": check,
+            }
+        )
     return contract, {
         "owner": "operator",
+        "audit_writer": "audit_writer",
         "owner_oid": 10,
         "managed_tables": tables,
         "policies": policies,
         "functions": [
-            {**copy.deepcopy(row), "owner": "operator"}
+            {
+                **copy.deepcopy(row),
+                "owner": "audit_writer"
+                if row["name"] in {"record_insert", "record_update"}
+                else "operator",
+                "public_execute": False,
+            }
             for row in contract["functions"].values()
         ],
         "triggers": [copy.deepcopy(row) for row in contract["triggers"].values()],
@@ -63,7 +82,11 @@ def test_complete_canonical_authority_and_preserved_extra_metadata():
     catalog["policies"].append({"relation": "historical", "name": "arbitrary"})
     catalog["triggers"].append({"relation": "historical", "name": "arbitrary"})
     granted = rc.validate_managed_security(contract, **catalog)
-    assert len(granted) == 31
+    assert {(row["name"], row["arguments"]) for row in granted} == {
+        key
+        for key in contract["functions"]
+        if key[0] not in {"record_insert", "record_update"}
+    }
     assert all(row["name"] != "historical" for row in granted)
 
 
@@ -82,7 +105,9 @@ def test_allocator_api_and_resolution_are_explicitly_schema_bound():
         assert "TG_TABLE_SCHEMA" in function["source"]
         assert "pg_catalog.nextval(seq_name::pg_catalog.regclass)" in function["source"]
         assert "SELECT nextval" not in function["source"]
-    helper = contract["functions"][("tapdb_get_identity_prefix", "entity_name text")]
+    helper = contract["functions"][
+        ("tapdb_policy_identity_prefix", "entity_name text, policy jsonb")
+    ]
     assert helper["settings"] == ["search_path=canonical, pg_catalog, pg_temp"]
     assert helper["security_definer"] is False
     assert "FROM %I.tapdb_identity_prefix_config" in helper["source"]
@@ -172,6 +197,10 @@ def test_allocator_migration_is_only_the_shared_function_asset():
     assert "tapdb_schema.sql" not in source
     assert (schema / "allocator_functions.sql").read_text() in _expand_migration_source(
         migration, schema_root=schema
+    )
+    frozen = schema / "pre_adoption_10_1_11" / "allocator_functions.sql"
+    assert frozen.read_text() in _expand_migration_source(
+        migration, schema_root=schema, pre_adoption=True
     )
 
 
@@ -402,6 +431,7 @@ def test_mapping_evidence_is_not_automatically_runtime_authority(
         "operator_user": "operator",
         "domain_code": "Z",
         "owner_repo_name": "owner",
+        "issuance_profile": {"version": 1, "mode": "canonical"},
         "config_path": "/explicit/config",
     }
     state = {"name": "allocator", "owner": "operator", "mapping": mapping}

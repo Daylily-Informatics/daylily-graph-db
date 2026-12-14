@@ -1,27 +1,9 @@
-"""Exit codes, asserted through the real ``tapdb`` entry point.
+"""Exercise the same process statuses an operator or scheduler receives.
 
-Every other CLI test drives the app with ``CliRunner``. That is fast and right
-for behaviour, but it cannot see the bug this file exists for.
-
-``main()`` calls ``cli_core_yo.app.run``, which invokes the app with
-``standalone_mode=False``. In that mode click *returns* the code carried by a
-``click.exceptions.Exit`` -- which is what ``typer.Exit`` raises -- rather than
-raising it, and ``run`` discards that return value and reports ``0``. So the
-commands below exited ``1`` under ``CliRunner`` and ``0`` from the shell, and
-four passing tests said the contract held.
-
-A monitoring job would have been told a corrupt backup was fine.
-
-These tests therefore spawn the CLI as a subprocess -- the same path an
-operator or a cron entry takes -- and assert the process exit status. Anything
-that reintroduces ``typer.Exit`` in ``cli/backup.py``, or that changes how
-``main()`` propagates codes, fails here.
-
-The contract:
-
-* ``0`` succeeded
-* ``1`` ran and found a problem -- page on this
-* ``2`` could not run at all -- a broken runner, not a broken backup
+cli-core-yo 3 propagates integer returns and explicit Typer exits. These
+subprocess tests cover the real entry point independently of embedded calls.
+A completed operation returns 0, a finding returns 1 and an invocation that
+cannot run returns 2.
 """
 
 from __future__ import annotations
@@ -255,29 +237,4 @@ def test_a_missing_config_exits_two(tmp_path, prepared):
 
     assert result.returncode == EXIT_ERROR, (
         f"expected 2, got {result.returncode}\n{result.stdout}{result.stderr}"
-    )
-
-
-def test_the_backup_cli_never_uses_typer_exit():
-    """The mechanism, pinned directly.
-
-    ``typer.Exit`` is swallowed by the real entry point. Reintroducing it would
-    make every assertion above fail, but it would fail with a confusing "got 0"
-    rather than naming the cause -- so name it here too.
-    """
-    source = (REPO_ROOT / "daylily_tapdb" / "cli" / "backup.py").read_text()
-
-    import ast
-
-    offenders = []
-    for node in ast.walk(ast.parse(source)):
-        if isinstance(node, ast.Raise) and isinstance(node.exc, ast.Call):
-            target = node.exc.func
-            name = getattr(target, "attr", getattr(target, "id", ""))
-            if name == "Exit":
-                offenders.append(node.lineno)
-
-    assert offenders == [], (
-        f"typer.Exit at line(s) {offenders}: the real entry point discards its "
-        "code. Use _exit() instead."
     )

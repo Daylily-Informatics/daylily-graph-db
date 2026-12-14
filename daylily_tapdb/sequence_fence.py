@@ -38,18 +38,18 @@ def _fail(message: str) -> NoReturn:
 
 def read_fence_history(directory: Path) -> tuple[list[Any], Any]:
     from daylily_tapdb.backup.receipts import (
-        read_head,
-        read_receipts,
+        read_journal,
         verify_receipt_chain,
     )
 
     if not directory.is_absolute():
         _fail("Fence reconciliation requires an absolute external receipt directory")
-    receipts, head = read_receipts(directory), read_head(directory)
+    journal = read_journal(directory)
+    receipts, head = journal.receipts, journal.head
     if (
         not verify_receipt_chain(receipts, head=head).ok
         or (receipts and head is None)
-        or len(list(directory.glob("*.json"))) != len(receipts)
+        or journal.unreadable
     ):
         _fail("Fence reconciliation receipt chain is incomplete or corrupt")
     return receipts, head
@@ -275,7 +275,7 @@ def census(
     database_oid: int,
     retained_backend: Mapping[str, Any] | None = None,
 ) -> None:
-    """Require complete fresh statistics and no other target backend of any type."""
+    """Exclude other allocator sessions and unsupported background workers."""
     visible = connection.execute(
         text(
             "SELECT rolsuper OR pg_has_role(session_user,'pg_read_all_stats','USAGE') "
@@ -297,6 +297,11 @@ def census(
         .all()
     )
     for row in rows:
+        # PostgreSQL starts native maintenance independently of CONNECT.
+        # Trust only its exact server-assigned backend type, never a process
+        # title, username, application_name or SQL text supplied by a client.
+        if row["backend_type"] == "autovacuum worker":
+            continue
         identity = {
             "pid": row["pid"],
             "backend_start": row["backend_start"].isoformat()
@@ -305,7 +310,7 @@ def census(
         }
         if (
             identity != retained_backend
-            or not row["backend_type"]
+            or row["backend_type"] != "client backend"
             or not row["usename"]
         ):
             _fail(

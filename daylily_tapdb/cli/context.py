@@ -10,6 +10,9 @@ import hashlib
 import os
 import re
 import tempfile
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
@@ -20,18 +23,30 @@ _KEY_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 _ACTIVE_CLIENT_ID: Optional[str] = None
 _ACTIVE_DATABASE_NAME: Optional[str] = None
 _ACTIVE_CONFIG_PATH: Optional[Path] = None
+_REQUEST_CONFIG_PATH: ContextVar[Path | None] = ContextVar(
+    "tapdb_request_config_path", default=None
+)
+
+
+@contextmanager
+def request_config_path(path: Path) -> Iterator[None]:
+    """Pin implicit admin and auth lookups to the owning ASGI request."""
+    token = _REQUEST_CONFIG_PATH.set(path)
+    try:
+        yield
+    finally:
+        _REQUEST_CONFIG_PATH.reset(token)
 
 
 def _runtime_context():
-    try:
-        from cli_core_yo.runtime import get_context
-    except Exception:
-        return None
+    from cli_core_yo.errors import ContextNotInitializedError
+    from cli_core_yo.runtime import get_context
 
     try:
-        return get_context()
-    except Exception:
+        ctx = get_context()
+    except ContextNotInitializedError:
         return None
+    return ctx if ctx.spec.prog_name == "tapdb" else None
 
 
 def _runtime_invocation_value(name: str) -> Optional[str]:
@@ -39,7 +54,7 @@ def _runtime_invocation_value(name: str) -> Optional[str]:
     if runtime_context is None:
         return None
     invocation = getattr(runtime_context, "invocation", None)
-    if not isinstance(invocation, dict):
+    if not isinstance(invocation, Mapping):
         return None
     value = invocation.get(name)
     if value is None:
@@ -144,17 +159,16 @@ def clear_cli_context() -> None:
 def active_config_path() -> Optional[Path]:
     """Return the current explicit TapDB config path for this process, if any."""
 
-    if _ACTIVE_CONFIG_PATH is not None:
-        return _ACTIVE_CONFIG_PATH
-
-    runtime_context = _runtime_context()
-    if runtime_context is None:
+    # A dispatched TapDB command owns its explicit selector. Never use a
+    # framework-generated XDG path as a database target.
+    runtime = _runtime_context()
+    if runtime is not None:
+        selection = runtime.settings.config
+        if selection is not None and selection.source == "argument":
+            return selection.path
         return None
-
-    config_path = getattr(runtime_context, "config_path", None)
-    if not config_path:
-        return None
-    return Path(config_path).expanduser().resolve()
+    request_path = _REQUEST_CONFIG_PATH.get()
+    return request_path if request_path is not None else _ACTIVE_CONFIG_PATH
 
 
 def active_context_overrides() -> dict[str, Optional[str | Path]]:
@@ -213,6 +227,12 @@ def resolve_context(
 
     resolved_config_path: Optional[Path] = None
     raw_config_path = config_path if config_path is not None else active_config_path()
+    if raw_config_path is None and _runtime_context() is not None:
+        # Namespace labels are metadata. They cannot select a CLI target or
+        # inherit the configuration of an embedding process.
+        if require_keys:
+            raise RuntimeError("TapDB config path is required. Set --config.")
+        return None
     if raw_config_path is not None and str(raw_config_path).strip():
         resolved_config_path = Path(raw_config_path).expanduser().resolve()
 

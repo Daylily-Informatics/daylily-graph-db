@@ -105,10 +105,6 @@ class RuntimeTemplateDefinition(BaseModel):
     def layouts(self) -> RuntimeTemplateDefinition:
         if self.category.upper() == self.instance_prefix:
             raise ValueError("category must be semantic, not an allocation prefix")
-        if self.instance_prefix in EUIDConfig().CORE_PREFIXES.values():
-            raise ValueError(
-                "reserved TapDB operational prefixes require bundled core provisioning"
-            )
         if "instantiation_layouts" in self.json_addl:
             validate_instantiation_layouts(self.json_addl["instantiation_layouts"])
         if "properties" in self.json_addl and not isinstance(
@@ -148,6 +144,8 @@ def author_templates(
     Global template visibility requires the runtime's existing global-row grant.
     """
     pack = RuntimeTemplatePack.model_validate(payload)
+    if issuance_profile.version == 2:
+        governance.require_profile(issuance_profile)
     template_prefix = issuance_profile.identity_prefix("generic_template")
     if (
         issuance_profile.mode != "canonical"
@@ -168,7 +166,17 @@ def author_templates(
             raise PermissionError(
                 "native core template coordinates require bundled core provisioning"
             )
-        if not issuance_profile.accepts_template_prefix(definition.instance_prefix):
+        if (
+            issuance_profile.version == 1
+            and definition.instance_prefix in EUIDConfig().CORE_PREFIXES.values()
+        ):
+            raise ValueError(
+                "Reserved operational prefixes require bundled core provisioning"
+            )
+        if not issuance_profile.accepts_template_prefix(
+            definition.instance_prefix,
+            coordinate=(definition.category, definition.type, definition.subtype),
+        ):
             raise ValueError(
                 "instance_prefix differs from the configured issuance profile"
             )

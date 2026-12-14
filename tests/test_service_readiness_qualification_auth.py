@@ -26,7 +26,12 @@ CORE_TABLES = (
     "inbox_message",
     "outbox_event",
     "outbox_event_attempt",
+    "tapdb_history_epoch",
+    "tapdb_history_baseline",
     "tapdb_identity_prefix_config",
+    "tapdb_issuance_profile",
+    "tapdb_runtime_identity_access",
+    "tapdb_object_reference_access",
     "tapdb_legacy_outbox_mapping",
     "tapdb_runtime_principal_scope",
 )
@@ -72,7 +77,11 @@ class _OfflineCatalog:
             self.policies.append(
                 self.policy(obj["name"], "tapdb_operator_access", "{71}", "true")
             )
-            if obj["name"] != "tapdb_runtime_principal_scope":
+            if obj["name"] not in {
+                "tapdb_runtime_principal_scope",
+                "tapdb_runtime_identity_access",
+                "tapdb_object_reference_access",
+            }:
                 self.policies.append(
                     self.policy(
                         obj["name"],
@@ -82,11 +91,24 @@ class _OfflineCatalog:
                     )
                 )
                 self.policies[-1]["with_check"] = contract["policies"][obj["name"]][1]
+        for (relation, name), check in contract["insert_policies"].items():
+            self.policies.append(
+                {
+                    **self.policy(relation, name, "{0}", None),
+                    "command": "a",
+                    "with_check": check,
+                }
+            )
         self.functions = [
             {
                 **copy.deepcopy(expected),
                 "oid": 300 + index,
-                "owner": cfg["operator_user"],
+                "owner": (
+                    rp.audit_writer_role(cfg["database"], cfg["schema_name"])
+                    if expected["name"] in {"record_insert", "record_update"}
+                    else cfg["operator_user"]
+                ),
+                "public_execute": False,
                 "acl": "{qualification_operator=X/qualification_operator}",
                 "definition_hash": "1" * 32,
             }
@@ -143,7 +165,15 @@ class _OfflineCatalog:
         self.commands.append((sql, params))
         rows = {
             "search_path": ["qualification_scope"],
-            "database_access": [{"acl": None, "runtime_connect": True}],
+            "database_access": [
+                {
+                    "acl": None,
+                    "runtime_connect": True,
+                    "runtime_temp": False,
+                    "operator_temp": True,
+                    "operator_temp_after_revokes": True,
+                }
+            ],
             "identity": [
                 {
                     "database": self.cfg["database"],
@@ -186,6 +216,22 @@ class _OfflineCatalog:
                 }
             ],
             "objects": self.objects,
+            "binding": [
+                {
+                    "existing_scope": None,
+                    "installed_profile": {
+                        "version": 1,
+                        "mode": "canonical",
+                        "prefix": None,
+                        "template_prefix": None,
+                        "external_reference_prefix": None,
+                        "role_prefixes": None,
+                        "spec_version": None,
+                        "site": None,
+                        "registry_revision": None,
+                    },
+                }
+            ],
             "policies": self.policies,
             "functions": self.functions,
             "triggers": self.triggers,
@@ -195,8 +241,6 @@ class _OfflineCatalog:
         for marker, result in rows.items():
             if f"/* tapdb_principal:{marker} */" in sql:
                 return _Rows(copy.deepcopy(result))
-        if sql.startswith("SELECT config_identity"):
-            return _Rows()
         if sql.startswith("SELECT pg_catalog.set_config('search_path'"):
             return _Rows([params["path"] if params else "pg_catalog"])
         # Operator/ACL assertion blocks and write statements are recorded only.
@@ -240,6 +284,14 @@ def offline_binding(tmp_path, monkeypatch):
 
     monkeypatch.setattr(rp, "operator_connection", connection)
     monkeypatch.setattr(rp, "create_engine", forbid_network)
+    # The dedicated audit writer tests own audit sequence denial.
+    denial = {"sequence": {"oid": 201, "name": "audit_log_uid_seq"}, "revokes": []}
+    monkeypatch.setattr(rp, "plan_audit_uid_sequence_denial", lambda *_, **__: denial)
+    monkeypatch.setattr(
+        rp,
+        "apply_audit_uid_sequence_denial",
+        lambda *_, **__: {"effective_runtime_privileges_absent": True},
+    )
     # The classifier has its own real-PG coverage. This catalog-boundary double
     # supplies one explicit canonical annotation, never inferred unknown access.
     monkeypatch.setattr(

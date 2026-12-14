@@ -570,6 +570,10 @@ def test_config_update_all_fields_and_validation_errors(
         "operator_iam_auth": False,
         "database": "tapdb_new",
         "schema_name": "tapdb_new",
+        "cognito_auth_config_path": None,
+        "governance_authorization_json": None,
+        "backup_receipts_directory": None,
+        "issuance_profile_json": None,
         "cognito_user_pool_id": "pool",
         "cognito_app_client_id": "client",
         "cognito_app_client_secret": "client-secret",
@@ -709,14 +713,9 @@ def test_config_update_rejects_missing_and_malformed_documents(
 def test_framework_registration_and_main_helpers(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    class Registry:
-        def __init__(self):
-            self.calls = []
+    from cli_core_yo.registry import CommandRegistry
 
-        def add_command(self, **kwargs):
-            self.calls.append(kwargs)
-
-    registry = Registry()
+    registry = CommandRegistry()
     cli._registry_add_command(
         registry=registry,
         group_path=None,
@@ -724,17 +723,15 @@ def test_framework_registration_and_main_helpers(
         callback=lambda: None,
         help_text="sample",
     )
-    assert registry.calls[0]["name"] == "sample"
-    assert "policy" not in registry.calls[0]
+    entry = registry.get_command("sample")
+    assert not entry.policy.mutates_state
+    assert not entry.supports_dry_run
 
     monkeypatch.setattr(cli, "clear_cli_context", lambda: None)
     import cli_core_yo.app as core_app
 
-    monkeypatch.setattr(core_app, "run", lambda _spec, _args: 7)
-    monkeypatch.setattr(cli.sys, "argv", ["tapdb", "info"])
-    with pytest.raises(SystemExit) as raised:
-        cli.main()
-    assert raised.value.code == 7
+    monkeypatch.setattr(core_app, "run", lambda _spec: 7)
+    assert cli.main() == 7
 
 
 def test_ui_start_rejects_missing_admin_extras(
@@ -784,6 +781,7 @@ def test_config_init_rejects_namespace_and_invalid_policy_fields(
         "client_id": "alpha",
         "database_name": "beta",
         "owner_repo_name": "daylily-tapdb",
+        "issuance_profile_json": '{"version":1,"mode":"canonical"}',
         "domain_code": "Z",
         "domain_registry_path": "/tmp/domains.json",
         "prefix_ownership_registry_path": "/tmp/prefixes.json",

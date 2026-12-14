@@ -100,9 +100,9 @@ That split is deliberate:
 - `ui` manages the canonical TapDB GUI server process.
 - `bootstrap` is the one-command orchestration path.
 - `users` manages actor-backed TAPDB auth users.
-- `cognito` is the TAPDB-side bridge to `daylily-auth-cognito`. It selects one
-  explicit flat auth-config file through `target.cognito_auth_config_path`;
-  see [native Admin authentication](cognito-native-admin.md).
+- `cognito` runs Daycog 4.0.0 with the flat config selected by
+  `target.cognito_auth_config_path`. Install `daylily-tapdb[cli]` to use
+  [Cognito administration](daycog.md) without installing the GUI.
 - `aurora` is optional cloud infrastructure support.
 
 Existing-service recovery and conversion must follow the ordered operator
@@ -128,6 +128,7 @@ tapdb --config <path> db-config init \
   --client-id <client-id> \
   --database-name <database-name> \
   --owner-repo-name <repo-name> \
+  --issuance-profile-json '{"version":1,"mode":"canonical"}' \
   --domain-code <domain-code> \
   --domain-registry-path /abs/path/to/domain_code_registry.json \
   --prefix-ownership-registry-path /abs/path/to/prefix_ownership_registry.json \
@@ -142,6 +143,7 @@ tapdb --config <path> db-config init \
 
 tapdb --config <path> pg init
 tapdb --config <path> pg start-local
+tapdb --config <path> db create
 tapdb --config <path> db config validate
 tapdb --config <path> db schema apply
 tapdb --config <path> db data seed
@@ -175,20 +177,17 @@ For local single-repo runs, TAPDB also ships packaged example registry fixtures
 under [`daylily_tapdb/etc`](../daylily_tapdb/etc). They are useful for docs
 examples, tests, and isolated TapDB-only bootstrap flows.
 
-Public Meridian domain-code allocation now lives in
-[`lsmc-bio/meridian-registry`](https://github.com/lsmc-bio/meridian-registry).
-TapDB depends on `meridian-euid==1.0.0`, which pins `meridian-registry` at
-`0.1.1` and provides the explicit checker:
+This example uses the historical canonical issuance policy explicitly.
+TapDB 15 pins `meridian-euid==2.0.2`. The new Base23 contract has
+specification version `2.0.0`. A package install does not change the active
+issuer. See [Upgrading to TapDB 15](upgrading-to-15.md) for the policy inputs,
+registry revision, role assignments and the reviewed transition.
 
-```bash
-meridian-euid domain-check <DOMAIN> \
-  --registry-index /abs/path/to/meridian-registry/registry/generated/domains.json
-```
-
-Domain and prefix requests, including reserved namespaces, require authorized
-PRs to `main` in the public registry. Hosted prefix grants remain holder-governed
-and are supplied to TapDB through the explicit
-`meta.prefix_ownership_registry_path` config key.
+The package references [Meridian registry 0.3.0](https://github.com/lsmc-bio/meridian-registry/releases/tag/0.3.0).
+The `0.1.1` shown by the GUI describes the public index format. TapDB consumes
+the selected local policy and assigned grants.
+Keep owner, access, tenant and deployment identity explicit in configuration.
+A prefix never selects an actor, database or service.
 
 ### Schema and Seed Flow
 
@@ -255,6 +254,11 @@ there are no duplicate top-level compatibility aliases.
 
 ## UI Runtime
 
+For standalone [Cognito 4 sign-in](cognito-native-admin.md), install the
+`gui` extra. An [embedded host](integration-and-embedding.md) can instead
+resolve the user from its own authenticated session. The host owns the
+login redirect, access decision and logout for that session.
+
 The canonical GUI is managed separately from the database, but still inside
 the TAPDB namespace model. The standalone process and host-mounted form both
 use `daylily_tapdb.gui`; there is no separate `admin.main` web application.
@@ -275,6 +279,13 @@ overrides, and explicit TLS certificate overrides. The command adapter lives in
 loads the same `create_tapdb_gui_app(...)` factory used for embedding.
 
 ## Aurora
+
+The release suite targets PostgreSQL 16.13 only. The Aurora configuration,
+CloudFormation template, bootstrap command and cluster creation command
+default to that version. An existing target keeps its configured version.
+The native Aurora writer fence requires the 16.13 provider contract.
+The [operator image](operator-migrations.md) provides client tools and
+does not run a database server.
 
 Aurora support is available, but it is optional infrastructure rather than the
 default developer path. Every operation still requires one exact config,

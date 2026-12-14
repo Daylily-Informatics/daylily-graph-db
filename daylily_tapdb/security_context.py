@@ -9,7 +9,7 @@ from contextvars import ContextVar
 from dataclasses import asdict, dataclass
 from typing import Any
 
-from sqlalchemy import text
+from sqlalchemy import String, func, literal_column, select, text
 
 
 def _exact(value: Any, field: str, *, allow_empty: bool = False) -> str:
@@ -180,6 +180,31 @@ def is_postgresql_session(session: Any) -> bool:
     return str(getattr(dialect, "name", "") or "").strip().lower() == "postgresql"
 
 
+def _transaction_settings(
+    context: TapdbTransactionContext,
+) -> tuple[tuple[str, str], ...]:
+    return (
+        ("TimeZone", "UTC"),
+        ("DateStyle", "ISO, YMD"),
+        ("search_path", context.schema_name),
+        ("session.current_config_identity", context.config_identity),
+        ("session.current_schema_name", context.schema_name),
+        ("session.current_domain_code", context.domain_code),
+        ("session.current_owner_repo_name", context.owner_repo_name),
+        ("session.current_tenant_id", context.tenant_setting),
+        ("session.additional_tenant_ids", context.additional_tenants_setting),
+        ("session.current_username", context.actor),
+        (
+            "session.tapdb_attribution",
+            context.attribution.to_json() if context.attribution else "",
+        ),
+        (
+            "session.allow_global_rows",
+            "true" if context.allow_global_rows else "false",
+        ),
+    )
+
+
 def transaction_context_pgoptions(context: TapdbTransactionContext) -> str:
     """Render complete per-process libpq context for a database client.
 
@@ -193,27 +218,30 @@ def transaction_context_pgoptions(context: TapdbTransactionContext) -> str:
     def escaped(value: str) -> str:
         return value.replace("\\", "\\\\").replace(" ", "\\ ")
 
-    settings = (
-        ("TimeZone", "UTC"),
-        ("DateStyle", "ISO, YMD"),
-        ("search_path", context.schema_name),
-        ("session.current_config_identity", context.config_identity),
-        ("session.current_schema_name", context.schema_name),
-        ("session.current_domain_code", context.domain_code),
-        ("session.current_owner_repo_name", context.owner_repo_name),
-        ("session.current_tenant_id", context.tenant_setting),
-        ("session.additional_tenant_ids", context.additional_tenants_setting),
-        ("session.current_username", context.actor),
-        (
-            "session.tapdb_attribution",
-            context.attribution.to_json() if context.attribution else "",
-        ),
-        (
-            "session.allow_global_rows",
-            "true" if context.allow_global_rows else "false",
-        ),
-    )
+    settings = _transaction_settings(context)
     return " ".join(f"-c{name}={escaped(value)}" for name, value in settings)
+
+
+# Parsing precedes installation of the target search path. Resolve every
+# built-in in pg_catalog, even on a connection with an unrelated search path.
+_INSTALL_CONTEXT = text("""
+    SELECT pg_catalog.set_config(
+        setting OPERATOR(pg_catalog.->>) 0,
+        setting OPERATOR(pg_catalog.->>) 1,
+        true
+    ) AS applied
+    FROM pg_catalog.jsonb_array_elements(CAST(:settings AS pg_catalog.jsonb))
+         WITH ORDINALITY AS entries(setting, ordinal)
+    ORDER BY ordinal
+""")
+_INSTALLED = (
+    _INSTALL_CONTEXT.columns(applied=String)
+    .cte("installed")
+    .prefix_with("MATERIALIZED")
+)
+# A materialized CTE alone can be read lazily. The aggregate must consume
+# every setting before its single output row evaluates the role assertion.
+_RUNTIME_CONTEXT = select(func.pg_catalog.count(_INSTALLED.c.applied))
 
 
 def apply_transaction_context(
@@ -226,33 +254,15 @@ def apply_transaction_context(
 
     if not is_postgresql_session(session):
         return
-    settings = (
-        ("TimeZone", "UTC"),
-        ("DateStyle", "ISO, YMD"),
-        ("search_path", context.schema_name),
-        ("session.current_config_identity", context.config_identity),
-        ("session.current_schema_name", context.schema_name),
-        ("session.current_domain_code", context.domain_code),
-        ("session.current_owner_repo_name", context.owner_repo_name),
-        ("session.current_tenant_id", context.tenant_setting),
-        ("session.additional_tenant_ids", context.additional_tenants_setting),
-        ("session.current_username", context.actor),
-        (
-            "session.tapdb_attribution",
-            context.attribution.to_json() if context.attribution else "",
-        ),
-        (
-            "session.allow_global_rows",
-            "true" if context.allow_global_rows else "false",
-        ),
-    )
-    for name, value in settings:
-        session.execute(
-            text("SELECT set_config(:name, :value, true)"),
-            {"name": name, "value": value},
-        )
+    params = {"settings": json.dumps(_transaction_settings(context))}
     if assert_runtime_role:
-        session.execute(text("SELECT tapdb_assert_runtime_role()"))
+        # Qualify the assertion against the explicit schema. A quoted identifier
+        # is the only dynamic SQL. Keep all request data in execution parameters.
+        schema = context.schema_name.replace('"', '""')
+        assertion = literal_column(f'"{schema}".tapdb_assert_runtime_role()')
+        session.execute(_RUNTIME_CONTEXT.add_columns(assertion), params)
+    else:
+        session.execute(_INSTALL_CONTEXT, params)
 
 
 def operator_role_assertion_sql(

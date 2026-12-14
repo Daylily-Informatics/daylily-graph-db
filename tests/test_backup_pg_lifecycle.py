@@ -70,6 +70,10 @@ def _context(pg_instance, monkeypatch, attributed_write):
 
 @pytest.fixture(scope="module")
 def _schema_applied(pg_instance):
+    return _install_backup_schema(pg_instance)
+
+
+def _install_backup_schema(pg_instance):
     config = str(pg_instance["config_path"])
     applied = runner.invoke(app, ["--config", config, "db", "schema", "apply"])
     assert applied.exit_code == 0, applied.output
@@ -81,7 +85,17 @@ def _schema_applied(pg_instance):
 
 
 @pytest.fixture
-def env(pg_instance, _schema_applied, tmp_path):
+def env(pg_instance, _schema_applied, tmp_path, request):
+    if "recovery_backup" in request.fixturenames:
+        from tests.postgres_fences import disposable_postgres_target
+
+        target = disposable_postgres_target(pg_instance, tmp_path)
+        set_cli_context(
+            client_id="testclient",
+            database_name="testdb",
+            config_path=target["config_path"],
+        )
+        _install_backup_schema(target)
     cfg = dict(get_db_config())
     settings = dict(get_backup_settings())
     settings["config_dir"] = str(tmp_path)
@@ -113,11 +127,9 @@ def recovery_backup(env):
     family = build_recovery_family(
         family_id=str(uuid4()), origin_inventory=inventory, receipts_dirs=[directory]
     )
-    result = service.create_backup(cfg, settings, recovery_family=family)
-    yield result
-    # Test teardown only: tests assert failure/quarantine before this reviewed
-    # binding resets the shared ephemeral fixture for its next independent case.
-    _bind_runtime(cfg, settings)
+    # On failure keep the quarantine on this case's own database. The local
+    # cluster fixture owns the entire disposable database lifecycle.
+    return service.create_backup(cfg, settings, recovery_family=family)
 
 
 def _bind_runtime(cfg, settings):

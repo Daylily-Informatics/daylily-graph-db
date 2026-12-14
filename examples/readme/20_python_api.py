@@ -6,6 +6,8 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+from uuid import uuid4
+from daylily_tapdb.security_context import Attribution
 
 from daylily_tapdb import InstanceFactory, TAPDBConnection, TemplateManager
 from daylily_tapdb.cli.context import set_cli_context
@@ -42,10 +44,15 @@ def main() -> None:
 
     set_cli_context(config_path=config_path)
     cfg = get_db_config()
-    domain_code = os.environ.get("TAPDB_DOCS_DOMAIN_CODE", str(cfg["domain_code"]))
-    owner_repo_name = os.environ.get(
-        "TAPDB_DOCS_OWNER_REPO_NAME",
-        str(cfg["owner_repo_name"]),
+    domain_code = cfg["domain_code"]
+    owner_repo_name = cfg["owner_repo_name"]
+    actor = Attribution(
+        actor_kind="service",
+        actor_issuer="daylily-tapdb",
+        actor_subject="tapdb_readme_example",
+        service_identity="tapdb-local-example",
+        request_id=str(uuid4()),
+        operation_id="create-webhook-event",
     )
     conn = TAPDBConnection(
         db_hostname=f"{cfg['host']}:{cfg['port']}",
@@ -54,7 +61,8 @@ def main() -> None:
         db_name=cfg["database"],
         schema_name=cfg["schema_name"],
         engine_type=cfg["engine_type"],
-        app_username="tapdb_readme_example",
+        app_username=actor.actor_subject,
+        attribution=actor,
         domain_code=domain_code,
         owner_repo_name=owner_repo_name,
         issuance_profile=cfg["issuance_profile"],

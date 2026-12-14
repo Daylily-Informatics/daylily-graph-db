@@ -20,6 +20,7 @@ from daylily_tapdb.backup.recovery import (
 from daylily_tapdb.identity_inventory import (
     catalog_capture_context,
     catalog_columns,
+    is_lineage_endpoint_projection,
     quote_identifier,
     seal_receipt,
 )
@@ -352,6 +353,8 @@ def _capture_allocation_surface(connection, cfg):
                     )
                 continue
             default = column["default"]
+            if is_lineage_endpoint_projection(relation["name"], column):
+                continue
             literal = default is None or default in {
                 "CURRENT_TIMESTAMP",
                 "now()",
@@ -368,12 +371,15 @@ def _capture_allocation_surface(connection, cfg):
                 raise SequenceProtectionError(
                     "Unbounded native template/audit column allocation"
                 )
-        # Constraint expressions may call only immutable builtins.
+        # Constraint and generated expressions may call only immutable builtins.
         # Mutable/custom expression hooks are unsupported.
         unsafe = connection.execute(
             text(
                 "WITH expressions AS ("
                 "SELECT 'pg_constraint'::regclass AS classid,oid FROM pg_constraint WHERE conrelid=:oid "
+                "UNION ALL SELECT 'pg_attrdef'::regclass,f.oid FROM pg_attrdef f "
+                "JOIN pg_attribute a ON a.attrelid=f.adrelid AND a.attnum=f.adnum "
+                "WHERE f.adrelid=:oid AND a.attgenerated='s' "
                 "UNION ALL SELECT 'pg_class'::regclass,indexrelid FROM pg_index WHERE indrelid=:oid) "
                 "SELECT count(*) FROM expressions e JOIN pg_depend d ON d.classid=e.classid AND d.objid=e.oid "
                 "LEFT JOIN pg_operator op ON d.refclassid='pg_operator'::regclass AND d.refobjid=op.oid "

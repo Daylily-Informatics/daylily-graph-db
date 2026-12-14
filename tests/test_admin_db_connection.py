@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import json
+
 import pytest
 from sqlalchemy import create_engine as sa_create_engine
 
 import admin.auth as auth_mod
 import admin.db_metrics as metrics_mod
 import admin.db_pool as pool_mod
+from daylily_tapdb.aurora.connection import AuroraConnectionBuilder
 
 
 def test_admin_get_db_reuses_single_engine_bundle(monkeypatch):
@@ -29,6 +32,7 @@ def test_admin_get_db_reuses_single_engine_bundle(monkeypatch):
         pool_mod,
         "get_db_config",
         lambda: {
+            "config_path": "/tmp/test-target.yaml",
             "engine_type": "local",
             "host": "localhost",
             "port": "5533",
@@ -36,6 +40,8 @@ def test_admin_get_db_reuses_single_engine_bundle(monkeypatch):
             "password": "",
             "database": "tapdb_dev",
             "schema_name": "tapdb_dev",
+            "issuance_profile": {"version": 1, "mode": "canonical"},
+            "owner_repo_name": "daylily-tapdb",
         },
     )
 
@@ -61,6 +67,7 @@ def test_admin_get_engine_bundle_requires_schema_name(monkeypatch):
         pool_mod,
         "get_db_config",
         lambda: {
+            "config_path": "/tmp/test-target.yaml",
             "engine_type": "local",
             "host": "localhost",
             "port": "5533",
@@ -105,10 +112,16 @@ def test_admin_session_scope_sets_search_path(monkeypatch):
         env_name="dev",
         engine=sa_create_engine("sqlite:///:memory:"),
         SessionFactory=lambda: session,
-        cfg={"schema_name": "tapdb_dev"},
+        cfg={
+            "config_path": "/tmp/explicit.yaml",
+            "schema_name": "tapdb_dev",
+            "domain_code": "Z",
+            "owner_repo_name": "daylily-tapdb",
+        },
         schema_name="tapdb_dev",
     )
     conn = pool_mod.AdminDBConnection(bundle)
+    conn.app_username = "test-operator"
     monkeypatch.setattr(
         "admin.db_metrics.db_username_var",
         type(
@@ -121,14 +134,16 @@ def test_admin_session_scope_sets_search_path(monkeypatch):
     with conn.session_scope(commit=False):
         pass
 
-    assert "set_config('search_path'" in session.statements[0][0]
-    assert session.statements[0][1]["schema_name"] == "tapdb_dev"
+    settings = dict(json.loads(session.statements[0][1]["settings"]))
+    assert settings["search_path"] == "tapdb_dev"
+    assert len(session.statements) == 1
+    assert '"tapdb_dev".tapdb_assert_runtime_role()' in session.statements[0][0]
 
 
 def test_attach_aurora_password_provider_refreshes_iam_token(monkeypatch):
     engine = sa_create_engine("sqlite:///:memory:")
     monkeypatch.setattr(
-        pool_mod.AuroraConnectionBuilder,
+        AuroraConnectionBuilder,
         "get_iam_auth_token",
         lambda **_k: "tok123",
     )
@@ -170,7 +185,7 @@ def test_attach_aurora_password_provider_uses_static_password_when_iam_disabled(
 def test_attach_aurora_password_provider_uses_secret_arn(monkeypatch):
     engine = sa_create_engine("sqlite:///:memory:")
     monkeypatch.setattr(
-        pool_mod.AuroraConnectionBuilder,
+        AuroraConnectionBuilder,
         "get_secret_password",
         lambda **_k: "secret-from-arn",
     )

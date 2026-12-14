@@ -6,9 +6,10 @@ import base64
 import json
 from typing import Any
 
-from sqlalchemy import String, cast, or_
+from sqlalchemy import String, case, cast, func, or_
 from sqlalchemy.orm import aliased, load_only
 
+from daylily_tapdb.euid import binding_spec_version, exact_euid_key
 from daylily_tapdb.external_references import (
     ExternalIdentifierTarget,
     TapDBObjectTarget,
@@ -86,6 +87,7 @@ def _to_search_result(
         "kind": record_type,
         "uid": getattr(row, "uid", None),
         "euid": euid,
+        "euid_spec_version": binding_spec_version(row.euid_spec_version),
         "name": name,
         "display_label": name or euid,
         "category": getattr(row, "category", None),
@@ -132,8 +134,6 @@ def _apply_filters(
     if tenant_id:
         query = query.filter(cast(model.tenant_id, String) == tenant_id)
     if relationship_type:
-        if model is not generic_instance_lineage:
-            return query.filter(False)
         query = query.filter(model.relationship_type == relationship_type)
     if q:
         pattern = f"%{q}%"
@@ -148,9 +148,18 @@ def _apply_filters(
         ]
         if model is generic_instance_lineage:
             columns.append(model.relationship_type)
-        query = query.filter(
-            or_(*(cast(column, String).ilike(pattern) for column in columns))
-        )
+        field_match = or_(*(cast(column, String).ilike(pattern) for column in columns))
+        # PostgreSQL can reject a literal miss with one ILIKE before evaluating
+        # each field. concat_ws skips NULLs. A non-word control separator keeps
+        # case conversion local to each field and cannot occur in this pattern.
+        # Leave escapes, wildcards and Unicode patterns to the original search.
+        if q.isascii() and q.isprintable() and not any(c in q for c in "%_\\"):
+            candidate = func.concat_ws("\x1f", *columns, type_=String)
+            # Keep the related checks in a single predicate. Independent AND
+            # clauses multiply selectivity estimates and can turn a short
+            # ordered page of common hits into a full scan before LIMIT.
+            field_match = case((candidate.ilike(pattern), field_match), else_=False)
+        query = query.filter(field_match)
     return query
 
 
@@ -187,7 +196,7 @@ def search_objects(
     cursor_uid = decoded[1] if decoded else -1
     filters: dict[str, Any] = {
         "q": _clean(q),
-        "euid": _clean(euid),
+        "euid": exact_euid_key(euid) if euid != "" else "",
         "name_like": _clean(name_like),
         "euid_like": _clean(euid_like),
         "record_type": normalized_record_type,
@@ -201,6 +210,13 @@ def search_objects(
 
     found: list[tuple[str, Any]] = []
     for kind in selected:
+        remaining = normalized_limit + 1 - len(found)
+        if remaining <= 0:
+            break
+        # A relationship filter can only match lineage. Keep the caller's
+        # selected kinds for cursor validation and the returned filter echo.
+        if filters["relationship_type"] and kind != "lineage":
+            continue
         kind_index = _KINDS.index(kind)
         if decoded and kind_index < cursor_kind_index:
             continue
@@ -212,6 +228,7 @@ def search_objects(
             for name in (
                 "uid",
                 "euid",
+                "euid_spec_version",
                 "name",
                 "category",
                 "type",
@@ -240,9 +257,6 @@ def search_objects(
         )
         if decoded and kind_index == cursor_kind_index:
             query = query.filter(model.uid > cursor_uid)
-        remaining = normalized_limit + 1 - len(found)
-        if remaining <= 0:
-            break
         rows = query.order_by(model.uid.asc()).limit(remaining).all()
         found.extend((kind, row) for row in rows)
 
@@ -273,6 +287,7 @@ def search_external_reference_sources(
     service_name: str,
     external_service_id: str = "",
     external_object_euid: str = "",
+    external_euid_spec_version: str = "",
     external_namespace: str = "",
     external_kind: str = "",
     external_value: str = "",
@@ -288,7 +303,7 @@ def search_external_reference_sources(
         str(external_kind or ""),
         str(external_value or ""),
     ]
-    has_tapdb = any(tapdb_values)
+    has_tapdb = bool(external_euid_spec_version) or any(tapdb_values)
     has_opaque = any(opaque_values)
     target: TapDBObjectTarget | ExternalIdentifierTarget
     if has_tapdb and has_opaque:
@@ -298,7 +313,11 @@ def search_external_reference_sources(
             raise ValueError(
                 "external_service_id and external_object_euid are required together"
             )
-        target = TapDBObjectTarget(tapdb_values[0], tapdb_values[1])
+        target = TapDBObjectTarget(
+            tapdb_values[0],
+            tapdb_values[1],
+            target_euid_spec_version=external_euid_spec_version,
+        )
         subtype = "tapdb_object"
     elif has_opaque:
         if not all(opaque_values):
@@ -379,6 +398,7 @@ def search_external_reference_sources(
         "filters": {
             "external_service_id": tapdb_values[0],
             "external_object_euid": tapdb_values[1],
+            "external_euid_spec_version": external_euid_spec_version,
             "external_namespace": opaque_values[0],
             "external_kind": opaque_values[1],
             "external_value": opaque_values[2],

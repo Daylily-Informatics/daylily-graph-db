@@ -13,11 +13,11 @@ from typing import Any, Mapping, Sequence
 from uuid import UUID, uuid4
 
 from daylily_tapdb.backup.errors import BackupVerificationError
+from daylily_tapdb.backup.manifest import canonical_bytes
 from daylily_tapdb.backup.receipts import (
     Actor,
     Receipt,
-    read_head,
-    read_receipts,
+    read_journal,
     verify_receipt_chain,
     write_receipt,
 )
@@ -28,12 +28,15 @@ RECOVERY_FAMILY_VERSION = "tapdb-recovery-family/v1"
 
 
 def _history(directory: Path) -> list[Receipt]:
+    return _journal_snapshot(directory)[0]
+
+
+def _journal_snapshot(directory: Path) -> tuple[list[Receipt], dict[str, Any] | None]:
     if not directory.is_absolute():
         raise BackupVerificationError("recovery receipts directory must be absolute")
-    receipts: list[Receipt] = read_receipts(directory)
-    head = read_head(directory)
-    paths = list(directory.glob("[0-9]*.json")) if directory.exists() else []
-    if len(paths) != len(receipts) or (receipts and not head):
+    journal = read_journal(directory)
+    receipts, head = journal.receipts, journal.head
+    if journal.numbered_files != len(receipts) or (receipts and not head):
         raise BackupVerificationError(
             "recovery receipt chain is unreadable or lacks its head"
         )
@@ -45,7 +48,7 @@ def _history(directory: Path) -> list[Receipt]:
         )
     if receipts and head is not None and int(head["sequence"]) != receipts[-1].sequence:
         raise BackupVerificationError("recovery receipt head is stale")
-    return receipts
+    return receipts, head
 
 
 def _member_identity(value: Mapping[str, Any]) -> dict[str, Any]:
@@ -200,12 +203,7 @@ def recovery_family_state(
     intents: dict[str, Receipt] = {}
     pending: dict[str, str] = {}
     for root in family["receipts_dirs"]:
-        heads[root] = read_head(Path(root))
-        history = _history(Path(root))
-        if read_head(Path(root)) != heads[root]:
-            raise BackupVerificationError(
-                "recovery family journal changed during capture"
-            )
+        history, heads[root] = _journal_snapshot(Path(root))
         receipt_ids[root] = [receipt.receipt_id for receipt in history]
         for receipt in history:
             rows.append((root, receipt))
@@ -392,9 +390,9 @@ def recovery_family_state(
         (item["name"], item["value"], item["source"]): item for item in floors
     }
     for root in family["receipts_dirs"]:
-        final_history = _history(Path(root))
+        final_history, final_head = _journal_snapshot(Path(root))
         if (
-            read_head(Path(root)) != heads[root]
+            final_head != heads[root]
             or [receipt.receipt_id for receipt in final_history] != receipt_ids[root]
         ):
             raise BackupVerificationError(
@@ -448,6 +446,15 @@ def inventory_floors(
 def retained_recovery_state(
     directory: Path, *, target: Mapping[str, Any], require_terminal: bool = True
 ) -> dict[str, Any]:
+    return _retained_state(
+        _history(Path(directory)), target=target, require_terminal=require_terminal
+    )
+
+
+def _retained_state(
+    history: list[Receipt], *, target: Mapping[str, Any], require_terminal: bool
+) -> dict[str, Any]:
+    """Derive allocator floors and pending intents from one verified publication."""
     from daylily_tapdb.identity_inventory import validate_target
 
     target = validate_target(target, str(target["schema_name"]))
@@ -455,7 +462,7 @@ def retained_recovery_state(
     inventories: list[dict[str, Any]] = []
     pending: dict[str, str] = {}
     intent_hashes: dict[str, str] = {}
-    for receipt in _history(Path(directory)):
+    for receipt in history:
         data = receipt.detail
         if receipt.operation == "sequence_advance":
             plan = data.get("plan", {})
@@ -550,6 +557,19 @@ def _append(directory: Path, *, actor: Actor, detail: dict[str, Any]) -> Receipt
     return receipt
 
 
+def _distinct_evidence(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Keep the last occurrence of each exact record, including its source.
+
+    Older intents contain all earlier evidence. Copying every repeated entry
+    into the next intent doubles its size on each attempt. Reconciliation uses
+    the last inventory for the active mapping, so preserve last-seen order.
+    """
+    unique: dict[bytes, dict[str, Any]] = {}
+    for record in reversed(records):
+        unique.setdefault(canonical_bytes(record), record)
+    return list(reversed(unique.values()))
+
+
 def begin_recovery(
     directory: Path,
     *,
@@ -603,8 +623,8 @@ def begin_recovery(
         "phase": "intent",
         "target": dict(target),
         "evidence": dict(evidence),
-        "floors": combined,
-        "inventories": retained["inventories"] + inventories,
+        "floors": _distinct_evidence(combined),
+        "inventories": _distinct_evidence(retained["inventories"] + inventories),
     }
     if family is not None:
         detail["recovery_family"] = family
@@ -631,13 +651,12 @@ def observe_recovery(
     """
     from daylily_tapdb.identity_inventory import physical_target
 
-    state = retained_recovery_state(
-        directory, target=intent["target"], require_terminal=False
-    )
+    history = _history(directory)
+    state = _retained_state(history, target=intent["target"], require_terminal=False)
     saved = next(
         (
             row
-            for row in _history(directory)
+            for row in history
             if row.receipt_id == state["pending"].get(intent["operation_id"])
         ),
         None,
@@ -686,15 +705,14 @@ def finish_recovery(
 ) -> Receipt:
     if phase not in {"committed", "aborted", "ambiguous", "reconciled"}:
         raise BackupVerificationError("invalid recovery outcome phase")
-    state = retained_recovery_state(
-        directory, target=intent["target"], require_terminal=False
-    )
+    history = _history(directory)
+    state = _retained_state(history, target=intent["target"], require_terminal=False)
     if intent["operation_id"] not in state["pending"]:
         raise BackupVerificationError("recovery intent is not pending")
     saved = next(
         (
             receipt
-            for receipt in _history(directory)
+            for receipt in history
             if receipt.receipt_id == state["pending"][intent["operation_id"]]
         ),
         None,
@@ -751,10 +769,11 @@ def reconcile_recovery(
         verify_sequence_floors,
     )
 
+    history = _history(directory)
     saved = next(
         (
             receipt
-            for receipt in _history(directory)
+            for receipt in history
             if receipt.operation == OPERATION_RECOVERY
             and receipt.detail.get("operation_id") == operation_id
             and receipt.detail.get("phase") == "intent"
@@ -764,9 +783,7 @@ def reconcile_recovery(
     if saved is None:
         raise BackupVerificationError("recovery intent was not found")
     intent = dict(saved.detail, intent_sha256=saved.checksum())
-    retained = retained_recovery_state(
-        directory, target=intent["target"], require_terminal=False
-    )
+    retained = _retained_state(history, target=intent["target"], require_terminal=False)
     mappings = intent["inventories"][-1]["sequence_mappings"]
     target = dict(intent["target"], sequence_mappings=mappings)
     current = capture_sequence_inventory(
@@ -827,8 +844,8 @@ def reconcile_recovery_observed(
         raise BackupVerificationError(
             "quarantine proof has no matching durable successful receipt"
         )
-    state = retained_recovery_state(
-        directory, target=quarantine_proof["target"], require_terminal=False
+    state = _retained_state(
+        history, target=quarantine_proof["target"], require_terminal=False
     )
     saved = next(
         (

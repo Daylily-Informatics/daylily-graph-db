@@ -70,6 +70,8 @@ def test_coverage_failures_enforces_present_numeric_branch_aware_percent() -> No
     ]
     assert failures == [
         "daylily_tapdb/low.py: 90.00% is below 90.00%",
+        "daylily_tapdb/backup/recovery.py: 86.72% is below 90.00%",
+        "daylily_tapdb/backup/service.py: 89.57% is below 90.00%",
         "admin/no_percent.py: coverage percentage is unavailable",
         "admin/missing.py: absent from coverage report",
     ]

@@ -28,6 +28,7 @@ def _node(service_id: str, euid: str, *, refs=(), identifiers=()):
     return {
         "data": {
             "id": euid,
+            "euid_spec_version": "1.0.1",
             "euid": euid,
             "service_id": service_id,
             "record_type": "instance",
@@ -48,9 +49,12 @@ def _graph(service_id: str, nodes, edges=()):
 def _ref(service_id: str, euid: str, lineage: str):
     return {
         "target_service_id": service_id,
+        "target_euid_spec_version": "1.0.1",
         "target_object_euid": euid,
         "relationship_type": "references",
+        "external_reference_euid_spec_version": "1.0.1",
         "external_reference_euid": f"reference-{lineage}",
+        "lineage_euid_spec_version": "1.0.1",
         "lineage_euid": lineage,
         "assertion_authority": "unit-test",
         "asserted_at": "2026-09-04T00:00:00+00:00",
@@ -95,7 +99,14 @@ class FakeTransport:
 @pytest.fixture(autouse=True)
 def _persisted_euids(monkeypatch):
     # These are labels in an in-memory transport fixture, not minted identities.
-    monkeypatch.setattr(federation, "validate_euid", lambda value: bool(value))
+    from types import SimpleNamespace
+
+    def parse_label(value, *, spec_version):
+        if not value or spec_version != "1.0.1":
+            raise ValueError("missing declared fixture identity")
+        return SimpleNamespace(canonical=value)
+
+    monkeypatch.setattr(federation, "parse_euid", parse_label)
 
 
 def _targets(*service_ids: str):
@@ -138,6 +149,7 @@ async def test_search_is_parallel_deterministic_deduplicated_and_receipted():
             "items": [
                 {
                     "service_id": "atlas",
+                    "euid_spec_version": "1.0.1",
                     "euid": "persisted-atlas-object",
                     "record_type": "instance",
                 }
@@ -148,6 +160,7 @@ async def test_search_is_parallel_deterministic_deduplicated_and_receipted():
             "items": [
                 {
                     "service_id": "bloom",
+                    "euid_spec_version": "1.0.1",
                     "euid": "persisted-bloom-object",
                     "record_type": "instance",
                 }
@@ -192,6 +205,7 @@ async def test_owner_resolution_uses_exact_lookup_and_fails_on_uncertainty():
     euid = "persisted-owned-object"
     transport.objects[("atlas", euid)] = {
         "service_id": "atlas",
+        "euid_spec_version": "1.0.1",
         "euid": euid,
         "external_refs": [],
         "external_identifiers": [],
@@ -206,6 +220,7 @@ async def test_owner_resolution_uses_exact_lookup_and_fails_on_uncertainty():
     transport.fail.clear()
     transport.objects[("bloom", euid)] = {
         "service_id": "bloom",
+        "euid_spec_version": "1.0.1",
         "euid": euid,
         "external_refs": [],
         "external_identifiers": [],
@@ -233,7 +248,9 @@ async def test_graph_namespaces_nodes_bridges_services_and_never_expands_opaque_
                         "value": "10.1000/example",
                         "scope": "public_global",
                         "relationship_type": "identifies",
+                        "external_reference_euid_spec_version": "1.0.1",
                         "external_reference_euid": "persisted-opaque-reference",
+                        "lineage_euid_spec_version": "1.0.1",
                         "lineage_euid": "persisted-opaque-lineage",
                         "assertion_authority": "unit-test",
                         "asserted_at": "2026-09-04T00:00:00+00:00",
@@ -277,7 +294,9 @@ async def test_graph_rejects_reserved_fields_in_remote_opaque_projection():
                         "value": "10.1000/example",
                         "scope": "public_global",
                         "relationship_type": "identifies",
+                        "external_reference_euid_spec_version": "1.0.1",
                         "external_reference_euid": "persisted-opaque-reference",
+                        "lineage_euid_spec_version": "1.0.1",
                         "lineage_euid": "persisted-opaque-lineage",
                         "assertion_authority": "unit-test",
                         "asserted_at": "2026-09-04T00:00:00+00:00",
@@ -388,8 +407,8 @@ def test_value_limits_fleet_and_transport_validation_are_complete():
     with pytest.raises(ValueError, match="alphanumerics"):
         federation._service_id("bad service")
     for invalid in (None, "", " bad", "bad value"):
-        with pytest.raises(ValueError, match="persisted Meridian"):
-            federation._persisted_euid(invalid)
+        with pytest.raises(ValueError, match="CHARACTER"):
+            federation.exact_euid_key(invalid)
 
     for kwargs, field in (
         ({"concurrency": 0}, "concurrency"),
@@ -445,7 +464,13 @@ async def test_manifest_search_and_owner_failure_contracts():
         (
             {
                 "meta": {"contract": "dag:v2", "service_id": "atlas"},
-                "items": [{"service_id": "wrong", "euid": "persisted-object"}],
+                "items": [
+                    {
+                        "service_id": "wrong",
+                        "euid_spec_version": "1.0.1",
+                        "euid": "persisted-object",
+                    }
+                ],
             },
             "service_id mismatch",
         ),
@@ -464,8 +489,18 @@ async def test_manifest_search_and_owner_failure_contracts():
     transport.searches["atlas"] = {
         "meta": {"contract": "dag:v2", "service_id": "atlas"},
         "items": [
-            {"service_id": "atlas", "euid": "persisted-object", "name": "one"},
-            {"service_id": "atlas", "euid": "persisted-object", "name": "two"},
+            {
+                "service_id": "atlas",
+                "euid_spec_version": "1.0.1",
+                "euid": "persisted-object",
+                "name": "one",
+            },
+            {
+                "service_id": "atlas",
+                "euid_spec_version": "1.0.1",
+                "euid": "persisted-object",
+                "name": "two",
+            },
         ],
     }
     with pytest.raises(FederationContractError, match="conflicting duplicate"):
@@ -476,11 +511,43 @@ async def test_manifest_search_and_owner_failure_contracts():
         await client.resolve_owner("persisted-unowned-object")
 
 
+def test_global_cycle_detection_handles_long_paths_and_convergent_branches():
+    from daylily_tapdb import federation
+
+    nodes = {str(i): {} for i in range(2500)}
+    edges = {
+        str(i): {"data": {"source": str(i), "target": str(i + 1)}} for i in range(2499)
+    }
+    edges["shortcut"] = {"data": {"source": "0", "target": "2499"}}
+    federation._assert_global_acyclic(nodes, edges)
+    edges["back"] = {"data": {"source": "2499", "target": "1"}}
+    with pytest.raises(FederationContractError, match="cycle"):
+        federation._assert_global_acyclic(nodes, edges)
+    with pytest.raises(FederationContractError, match="malformed"):
+        federation._assert_global_acyclic(nodes, {"invalid": {}})
+
+
+def test_owner_boundary_must_withhold_properties_and_external_links():
+    from daylily_tapdb.services.graph_errors import stop_node
+
+    client, _ = _client("catalog")
+    data = stop_node(_node("catalog", "boundary")["data"], "invalid_node_contract")
+    client._validate_boundary(data)
+    for changes in (
+        {"properties": {"private": True}},
+        {"expandable": True},
+        {"external_refs": [{}]},
+        {"presentation": {"role": "invalid"}},
+    ):
+        with pytest.raises(FederationContractError, match="node-error"):
+            client._validate_boundary({**data, **changes})
+
+
 def test_object_graph_and_cycle_payload_validation_is_strict():
     client, _ = _client("atlas")
     with pytest.raises(FederationContractError, match="identity"):
         client._validate_object(
-            {"service_id": "atlas", "euid": "other"},
+            {"service_id": "atlas", "euid_spec_version": "1.0.1", "euid": "other"},
             "atlas",
             "persisted-object",
         )
@@ -488,6 +555,7 @@ def test_object_graph_and_cycle_payload_validation_is_strict():
         client._validate_object(
             {
                 "service_id": "atlas",
+                "euid_spec_version": "1.0.1",
                 "euid": "persisted-object",
                 "external_refs": {},
             },
@@ -569,6 +637,7 @@ async def test_graph_input_start_failure_local_edges_and_hard_bounds():
     edge = {
         "data": {
             "id": "persisted-local-edge",
+            "euid_spec_version": "1.0.1",
             "euid": "persisted-local-edge",
             "service_id": "atlas",
             "source": first,
@@ -632,6 +701,9 @@ async def test_graph_input_start_failure_local_edges_and_hard_bounds():
                         "namespace": "doi",
                         "kind": "article",
                         "value": "10.1000/example",
+                        "external_reference_euid": "persisted-opaque-reference",
+                        "external_reference_euid_spec_version": "1.0.1",
+                        "lineage_euid_spec_version": "1.0.1",
                         "lineage_euid": "persisted-opaque-lineage",
                     }
                 ],
@@ -680,6 +752,7 @@ async def test_unsupported_reference_is_reported_while_valid_external_jump_conti
     local_edge = {
         "data": {
             "id": "old-reference-edge-label",
+            "euid_spec_version": "1.0.1",
             "euid": "old-reference-edge-label",
             "service_id": service,
             "source": "root-label",
@@ -717,6 +790,7 @@ def _local_edge(service, label, source, target):
     return {
         "data": {
             "id": label,
+            "euid_spec_version": "1.0.1",
             "euid": label,
             "service_id": service,
             "source": source,
@@ -733,7 +807,11 @@ def _local_edge(service, label, source, target):
         {"external_refs": ["private-malformed-value"]},
         {
             "external_refs": [
-                {"target_service_id": [], "target_object_euid": "private-target"}
+                {
+                    "target_service_id": [],
+                    "target_euid_spec_version": "1.0.1",
+                    "target_object_euid": "private-target",
+                }
             ]
         },
         {"properties": "private-malformed-value"},

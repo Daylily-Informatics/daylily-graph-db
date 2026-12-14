@@ -7,10 +7,7 @@ The non-superuser operator models PostgreSQL privileges, not an Aurora claim.
 
 from __future__ import annotations
 
-import hashlib
-import json
 from contextlib import contextmanager
-from pathlib import Path
 from uuid import uuid4
 
 import psycopg2
@@ -20,54 +17,23 @@ from sqlalchemy import create_engine, event, text
 from sqlalchemy.engine import URL, Engine
 
 from daylily_tapdb import runtime_principal as rp
+from daylily_tapdb.audit_storage import (
+    audit_writer_install_sql,
+    audit_writer_role,
+    grant_audit_sequences,
+)
 from daylily_tapdb.connection import TAPDBConnection
+from daylily_tapdb.issuance import issuance_profile_binding_sql
 from daylily_tapdb.runtime_catalog_contract import security_assets
 from daylily_tapdb.security_context import (
     TapdbTransactionContext,
     apply_transaction_context,
     assert_operator_role,
+    invocation_attribution,
 )
 
 TENANT_A = "00000000-0000-0000-0000-000000000001"
 TENANT_B = "00000000-0000-0000-0000-000000000002"
-ROOT = Path(__file__).resolve().parents[1]
-SNAPSHOT_PATHS = (
-    "daylily_tapdb/runtime_principal.py",
-    "daylily_tapdb/runtime_catalog_contract.py",
-    "daylily_tapdb/security_context.py",
-    "daylily_tapdb/connection.py",
-    "daylily_tapdb/sequences.py",
-    "daylily_tapdb/identity_inventory.py",
-    "schema/tapdb_schema.sql",
-    "schema/rls.sql",
-    "tests/conftest.py",
-    "tests/test_service_readiness_qualification_auth.py",
-    "tests/test_service_readiness_auth_pg.py",
-)
-
-
-def _snapshot():
-    return {
-        path: hashlib.sha256((ROOT / path).read_bytes()).hexdigest()
-        for path in SNAPSHOT_PATHS
-    }
-
-
-@pytest.fixture(scope="module")
-def auth_snapshot(pg_instance, record_testsuite_property):
-    before = _snapshot()
-    record_testsuite_property(
-        "auth_snapshot_before", json.dumps(before, sort_keys=True)
-    )
-    with psycopg2.connect(pg_instance["operator_dsn"]) as connection:
-        with connection.cursor() as cursor:
-            cursor.execute("SHOW server_version")
-            version = cursor.fetchone()[0]
-    record_testsuite_property("auth_exact_server_version", version)
-    yield
-    record_testsuite_property(
-        "auth_snapshot_after", json.dumps(_snapshot(), sort_keys=True)
-    )
 
 
 def _context(cfg, *, operator=False, owner=None, domain=None, tenant=None):
@@ -78,6 +44,7 @@ def _context(cfg, *, operator=False, owner=None, domain=None, tenant=None):
         owner_repo_name=owner or cfg["owner_repo_name"],
         tenant_id=tenant if operator else cfg["tenant_id"] or None,
         actor="qualification:operator" if operator else "qualification:runtime",
+        attribution=invocation_attribution(),
         allow_global_rows=True if operator else cfg["allow_global_claims"],
     )
 
@@ -114,7 +81,7 @@ def _operator(cfg):
 
 
 @pytest.fixture
-def auth_database(pg_instance, auth_snapshot, tmp_path):
+def auth_database(pg_instance, attributed_write, tmp_path):
     suffix = uuid4().hex[:12]
     operator = "qualification_operator_" + suffix
     runtime = "qualification_runtime_" + suffix
@@ -138,6 +105,7 @@ def auth_database(pg_instance, auth_snapshot, tmp_path):
         "database_name": "qualification",
         "domain_code": "Z",
         "owner_repo_name": "daylily-tapdb",
+        "issuance_profile": {"version": 1, "mode": "canonical"},
         "tenant_id": TENANT_A,
         "allow_global_claims": False,
     }
@@ -173,11 +141,18 @@ def auth_database(pg_instance, auth_snapshot, tmp_path):
                 connection.exec_driver_sql(f"CREATE SEQUENCE {prefix}_instance_seq")
             with connection.connection.cursor() as cursor:
                 cursor.execute(assets["rls.sql"])
+                cursor.execute(assets["runtime_identity_authorization.sql"])
+                cursor.execute(assets["object_reference_access.sql"])
+                cursor.execute(
+                    audit_writer_install_sql(database, cfg["schema_name"], operator)
+                )
             for domain, owner in (
                 ("Z", "daylily-tapdb"),
                 ("Z", "other-owner"),
                 ("Y", "daylily-tapdb"),
             ):
+                scope = {**cfg, "domain_code": domain, "owner_repo_name": owner}
+                connection.execute(text(issuance_profile_binding_sql(scope)))
                 for entity, prefix in (
                     ("generic_template", "TPX"),
                     ("generic_instance_lineage", "EDG"),
@@ -189,6 +164,9 @@ def auth_database(pg_instance, auth_snapshot, tmp_path):
                         ),
                         dict(entity=entity, domain=domain, owner=owner, prefix=prefix),
                     )
+            grant_audit_sequences(
+                connection, database=database, schema=cfg["schema_name"]
+            )
             for label, domain, owner, tenant in (
                 ("local", "Z", "daylily-tapdb", TENANT_A),
                 ("other-tenant", "Z", "daylily-tapdb", TENANT_B),
@@ -248,7 +226,12 @@ def auth_database(pg_instance, auth_snapshot, tmp_path):
                     sql.Identifier(database)
                 )
             )
-            for role in (runtime, historical_owner, operator):
+            for role in (
+                runtime,
+                historical_owner,
+                audit_writer_role(database, cfg["schema_name"]),
+                operator,
+            ):
                 cursor.execute(
                     sql.SQL("DROP ROLE IF EXISTS {}").format(sql.Identifier(role))
                 )
@@ -287,8 +270,24 @@ def test_independent_preserved_objects_and_actual_denial(
                     ).format(sql.Identifier(cfg["operator_user"]))
                 )
     before = _bind(cfg, tmp_path)
-    assert len(before["routine_grants"]) == 30
-    assert len(before["triggers"]) == 19
+    public_routines = {row["name"] for row in before["routine_grants"]}
+    assert {
+        "tapdb_assert_runtime_role",
+        "tapdb_current_domain_code",
+        "tapdb_issuance_policy",
+        "meridian_generate_base23",
+    } <= public_routines
+    assert public_routines.isdisjoint({"record_insert", "record_update"})
+    assert {
+        row["relation"]
+        for row in before["triggers"]
+        if row["name"] == "tapdb_immutable_issuance"
+    } == {
+        "generic_template",
+        "generic_instance",
+        "generic_instance_lineage",
+        "audit_log",
+    }
     assert not any(
         grant["name"].startswith("historical_")
         for grant in before["grants"] + before["routine_grants"]
@@ -457,6 +456,7 @@ def test_independent_runtime_startup_issues_no_ddl(auth_database, tmp_path):
         with TAPDBConnection(
             db_url=_runtime_url(cfg).render_as_string(hide_password=False),
             db_user=cfg["user"],
+            issuance_profile=cfg["issuance_profile"],
             engine_type="local",
             app_username="qualification:startup",
             domain_code=cfg["domain_code"],
@@ -500,15 +500,22 @@ def test_independent_temp_sequence_cannot_redirect_persistent_allocation(
 ):
     cfg, _ = auth_database
     _bind(cfg, tmp_path)
-    with _operator(cfg) as connection:
-        allocated = connection.execute(
-            text("SELECT nextval('qualification_scope.msg_instance_seq')")
-        ).scalar_one()
     with _runtime(cfg) as connection:
-        assert connection.execute(
+        assert not connection.execute(
             text(
                 "SELECT has_database_privilege(current_user,current_database(),'TEMP')"
             )
+        ).scalar_one()
+    # Runtime roles are denied TEMP. Verify the allocator also remains
+    # schema-bound for an authorized operator with a temporary sequence.
+    with _operator(cfg) as connection:
+        apply_transaction_context(
+            connection,
+            _context(cfg, operator=True, tenant=TENANT_A),
+            assert_runtime_role=False,
+        )
+        allocated = connection.execute(
+            text("SELECT nextval('qualification_scope.msg_instance_seq')")
         ).scalar_one()
         connection.exec_driver_sql(
             "CREATE TEMP SEQUENCE msg_instance_seq START WITH 1000000"
@@ -529,6 +536,6 @@ def test_independent_temp_sequence_cannot_redirect_persistent_allocation(
             allocated + 1,
             False,
         ), (
-            "Runtime TEMP must not redirect a persisted object's owning allocator",
+            "Operator TEMP must not redirect a persisted object's owning allocator",
             dict(persisted=persisted, durable=durable, temporary_called=temporary),
         )

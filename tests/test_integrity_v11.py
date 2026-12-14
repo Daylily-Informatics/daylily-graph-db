@@ -41,18 +41,25 @@ def connection(pg, attribution=True):
 
 
 @pytest.fixture(scope="module")
-def db(pg_instance):
+def db(pg_instance, tmp_path_factory):
+    from tests.postgres_fences import disposable_postgres_target
+
+    # A restore reviews the entire source, including prior issuers and rows.
+    # Keep its history independent of writes by unrelated fixture modules.
+    target = disposable_postgres_target(
+        pg_instance, tmp_path_factory.mktemp("integrity")
+    )
     clear_cli_context()
     set_cli_context(
         client_id="testclient",
         database_name="testdb",
-        config_path=pg_instance["config_path"],
+        config_path=target["config_path"],
     )
     runner = CliRunner()
     for args in [["db", "schema", "apply"], ["db", "data", "seed"]]:
         result = runner.invoke(app, args)
         assert result.exit_code == 0, result.output + repr(result.exception)
-    yield pg_instance
+    yield target
     from admin.db_metrics import stop_all_writers
 
     stop_all_writers()
@@ -65,6 +72,179 @@ def create(session, name="qualification record"):
         template_code="message/webhook/event/1.0/",
         name=name,
     )
+
+
+def _scope_fixture(db, tmp_path, relationship="derived_from"):
+    import json
+    from dataclasses import asdict
+
+    auth = tmp_path / "attribution.json"
+    auth.write_text(json.dumps(asdict(context("reviewer"))))
+    import yaml
+
+    tenant = str(uuid4())
+    cfg = yaml.safe_load(db["config_path"].read_text())
+    cfg["target"]["tenant_id"] = tenant
+    config = tmp_path / "tapdb-config.yaml"
+    config.write_text(yaml.safe_dump(cfg))
+    config.chmod(0o600)
+    with connection(db) as conn, conn.session_scope(commit=True) as s:
+        parent, child = create(s, "source"), create(s, "other source")
+        edge = InstanceFactory(TemplateManager(), domain_code="Z").link_instances(
+            s, parent, child, relationship
+        )
+        s.flush()
+        sources = [parent.euid, child.euid]
+        edge_key = edge.euid
+    request = {
+        "target": {
+            "database": db["database"],
+            "schema_name": db["schema_name"],
+            "owner_repo_name": "daylily-tapdb",
+            "domain_code": "Z",
+            "config_path": str(config),
+            "operator_user": db["operator_user"],
+        },
+        "actor": "reviewer",
+        "operation_id": str(uuid4()),
+        "reason": "Assign both native endpoints to the approved tenant",
+        "approval_ref": "local-review",
+        "migration_receipt_sha256": "a" * 64,
+        "tenant_authority_sha256": "b" * 64,
+        "tenant_id": tenant,
+        "source_euids": sources,
+        "allowed_templates": ["message/webhook/event/1.0/"],
+        "retire_lineage_euids": [],
+    }
+    return request, edge_key, config, auth
+
+
+def test_reviewed_scope_correction_binds_revision_and_replays_receipt(
+    db, tmp_path, monkeypatch
+):
+    from daylily_tapdb.services.scope_corrections import (
+        load_scope_document,
+        write_scope_document,
+    )
+
+    monkeypatch.setattr("daylily_tapdb.cli.objects._dry_run_requested", lambda: False)
+    request, _, config, auth = _scope_fixture(db, tmp_path)
+    inputs, preview = tmp_path / "request.json", tmp_path / "preview.json"
+    write_scope_document(str(inputs), request)
+    runner = CliRunner()
+
+    def invoke(command, path, *args):
+        result = runner.invoke(
+            app,
+            [
+                "--config",
+                str(config),
+                "--attribution",
+                str(auth),
+                "objects",
+                "scope-correct",
+                command,
+                *args,
+                "--receipt",
+                str(path),
+            ],
+        )
+        if result.exception:
+            raise result.exception
+        return load_scope_document(str(path))
+
+    plan = invoke("preview", preview, "--request", str(inputs))
+    assert len(plan["before"]["lineages"]) == 1
+    args = ["--plan", str(preview), "--expected-plan-sha256", plan["sha256"]]
+    assert invoke("status", tmp_path / "begin.json", *args)["status"] == "not_applied"
+    receipt = invoke("apply", tmp_path / "apply.json", *args)
+    assert receipt["status"] == "committed"
+    assert invoke("status", tmp_path / "status.json", *args) == receipt
+    assert invoke("apply", tmp_path / "retry.json", *args) == receipt
+
+
+def test_scope_retirement_requires_precise_tenant_and_complete_transition(db, tmp_path):
+    from datetime import UTC, datetime
+    from uuid import UUID
+
+    from daylily_tapdb.external_references import (
+        ExternalIdentifierTarget,
+        ExternalLinkSpec,
+        ExternalReferenceService,
+    )
+    from daylily_tapdb.models.instance import generic_instance
+    from daylily_tapdb.services.object_operations import (
+        ObjectSelector,
+        soft_delete_object,
+    )
+    from daylily_tapdb.services.scope_corrections import (
+        apply_scope_correction,
+        get_scope_correction_status,
+        preview_scope_correction,
+        scope_correction_transaction,
+    )
+
+    request, edge, config, _ = _scope_fixture(
+        db, tmp_path, "external_relation:identifies"
+    )
+    request["retire_lineage_euids"] = [edge]
+    tenant = UUID(request["tenant_id"])
+    with TAPDBConnection(
+        db_url=db["operator_dsn"],
+        db_user=db["operator_user"],
+        app_username="reviewer",
+        connection_role="operator",
+        domain_code="Z",
+        owner_repo_name="daylily-tapdb",
+        issuance_profile={"version": 1, "mode": "canonical"},
+        schema_name=db["schema_name"],
+        engine_type="local",
+        allow_global_rows=True,
+        tenant_id=tenant,
+        config_identity=str(config),
+        attribution=context("reviewer"),
+    ) as conn:
+        with conn.session_scope(commit=False) as s:
+            with pytest.raises(PermissionError, match="tenant"):
+                preview_scope_correction(s, {**request, "tenant_id": str(uuid4())})
+            plan = preview_scope_correction(s, request)
+            args = plan, plan["sha256"]
+            with pytest.raises(ValueError, match="requires native XRF"):
+                apply_scope_correction(s, *args)
+            with pytest.raises(RuntimeError, match="retirement was not completed"):
+                with scope_correction_transaction(s, *args):
+                    pass
+            assert get_scope_correction_status(s, *args)["status"] == "not_applied"
+        with (
+            conn.session_scope(commit=True) as s,
+            scope_correction_transaction(s, *args) as receipt,
+        ):
+            source = s.get(generic_instance, plan["before"]["sources"][0]["uid"])
+            target = ExternalIdentifierTarget(
+                "qualification", "order", str(uuid4()), "tenant", tenant
+            )
+            ExternalReferenceService(s).attach(
+                source,
+                ExternalLinkSpec(
+                    target, "identifies", "tapdb-test", datetime.now(UTC), "reviewed"
+                ),
+                expected_source_revision=source.record_revision,
+            )
+            soft_delete_object(
+                s,
+                ObjectSelector(euid=edge, record_type="lineage"),
+                actor=request["actor"],
+                dry_run=False,
+                expected_revision=plan["before"]["lineages"][0]["record_revision"] + 1,
+            )
+        with conn.session_scope(commit=False) as s:
+            assert (
+                get_scope_correction_status(s, *args)["receipt_euid"]
+                == receipt["receipt_euid"]
+            )
+            with pytest.raises(ValueError, match="already committed"):
+                with scope_correction_transaction(s, *args):
+                    pass
 
 
 def test_full_revision_and_attribution(db):
@@ -169,6 +349,11 @@ def test_stale_correction_and_durable_retry(db):
             operation_id=attr.operation_id,
             reason=attr.correction_reason,
         )
+    with connection(db) as conn, conn.session_scope() as s:
+        with pytest.raises(HistoryError, match="attribution"):
+            HistoryService(s).apply_correction(plan)
+        with pytest.raises(HistoryError, match="invalid correction plan"):
+            HistoryService(s).apply_correction({**plan, "reason": "unreviewed"})
     with connection(db, attr) as conn:
         with pytest.raises(HistoryError, match="owner validator"):
             with conn.session_scope(commit=True) as s:
@@ -299,7 +484,7 @@ def test_api_cli_python_read_parity(db):
         ExternalReferenceService,
     )
     from daylily_tapdb.gui.integrity import integrity_router
-    from daylily_tapdb.web.runtime import _bundles
+    from daylily_tapdb.web.runtime import dispose_all_runtime_engines
 
     value = str(uuid4())
     payload = {
@@ -337,8 +522,7 @@ def test_api_cli_python_read_parity(db):
         assert result.json()["reference"]["euid"] == identity
         denied = client.post("/api/integrity/read/register", json=payload)
         assert denied.status_code == 404
-    for bundle in _bundles.values():
-        bundle.engine.dispose()
+    dispose_all_runtime_engines()
     path = db["config_path"].parent / "resolve-reference.json"
     path.write_text(__import__("json").dumps(payload))
     result = CliRunner().invoke(app, ["references", "resolve", "--payload", str(path)])
@@ -457,6 +641,91 @@ def test_historical_graph_keeps_cycle_and_is_local(db):
         assert len(small["nodes"]) == 1 and small["complete"] is False
 
 
+def test_history_frontier_obeys_snapshot_across_retirement_and_missing_seeds(db):
+    from daylily_tapdb.history import HistoryError, HistoryService
+    from daylily_tapdb.services.object_operations import (
+        ObjectSelector,
+        soft_delete_object,
+    )
+
+    with connection(db) as conn:
+        with conn.session_scope(commit=True) as s:
+            parent, child = create(s, "parent"), create(s, "child")
+            edge = InstanceFactory(TemplateManager(), domain_code="Z").link_instances(
+                s, parent, child
+            )
+            s.flush()
+            keys = [parent.euid, child.euid]
+            lineage_key, rev = edge.euid, edge.record_revision
+            with pytest.raises(HistoryError, match="preceding writes"):
+                HistoryService(s).capture_boundary()
+        with conn.session_scope() as s:
+            before = HistoryService(s).capture_boundary()
+        with conn.session_scope(commit=True) as s:
+            soft_delete_object(
+                s,
+                ObjectSelector(euid=lineage_key, record_type="lineage"),
+                actor="qualification",
+                dry_run=False,
+                expected_revision=rev,
+            )
+            later = create(s, "future seed").euid
+        with conn.session_scope() as s:
+            history = HistoryService(s)
+            after = history.capture_boundary()
+            prior = history.graph_at(keys[:1], boundary=before)
+            assert [row["euid"] for row in prior["edges"]] == [lineage_key]
+            graph = history.graph_at(keys[:1], boundary=after)
+            assert (
+                graph["edges"] == [] and len(graph["nodes"]) == 1 and graph["complete"]
+            )
+            partial = history.graph_at(keys[:1], boundary=before, max_nodes=1)
+            assert not partial["complete"] and len(partial["nodes"]) == 1
+            missing = history.graph_at([later], boundary=before)
+            assert missing["missing_seeds"] == [later] and not missing["complete"]
+            assert (
+                history.object_at(later, record_type="instance", boundary=before)[
+                    "state"
+                ]
+                is None
+            )
+            report = history.describe()
+            assert (
+                report["audit_evidence"]
+                and not report["time_filters_are_commit_boundaries"]
+            )
+            for query in (
+                {"revision": True},
+                {"revision": 99999},
+                {"boundary": after, "revision": rev},
+                {"boundary": before, "epoch": str(uuid4())},
+                {"boundary": "!invalid"},
+                {"boundary": 7},
+            ):
+                with pytest.raises(HistoryError):
+                    history.object_at(keys[0], record_type="instance", **query)
+            with pytest.raises(HistoryError, match="node limit"):
+                history.graph_at(keys, boundary=before, max_nodes=1)
+            with pytest.raises(HistoryError, match="bounded"):
+                history.graph_at([], boundary=before)
+            change = {
+                "euid": keys[0],
+                "record_type": "instance",
+                "fields": {"name": "reviewed"},
+            }
+            for invalid in (
+                [],
+                [change, change],
+                [{**change, "fields": {"euid": later}}],
+            ):
+                with pytest.raises(HistoryError):
+                    history.plan_correction(
+                        invalid, operation_id=str(uuid4()), reason="reviewed"
+                    )
+            with pytest.raises(HistoryError, match="invalid correction plan"):
+                history.apply_correction({"changes": [change]})
+
+
 def test_stale_object_write_fails_without_lost_change(db):
     from daylily_tapdb.revisions import RevisionConflict
     from daylily_tapdb.services.object_operations import ObjectSelector, update_object
@@ -490,11 +759,12 @@ def test_stale_object_write_fails_without_lost_change(db):
 
 def test_real_backup_restore_preserves_history_and_changes_epoch(db, tmp_path):
     from daylily_tapdb.backup import service, verify
+    from daylily_tapdb.backup.errors import BackupVerificationError
     from daylily_tapdb.cli.db_config import get_backup_settings, get_db_config
     from daylily_tapdb.runtime_principal import operator_session
 
     cfg = dict(get_db_config(config_path=str(db["config_path"])))
-    settings = dict(get_backup_settings())
+    settings = dict(get_backup_settings(config_path=str(db["config_path"])))
     settings.update(
         config_dir=str(tmp_path), storage_uri=f"file://{tmp_path / 'store'}"
     )
@@ -514,15 +784,19 @@ def test_real_backup_restore_preserves_history_and_changes_epoch(db, tmp_path):
         ).scalar_one()
         old_audit = conn.execute(text("SELECT count(*) FROM audit_log")).scalar_one()
     backup = service.create_backup(cfg, settings)
-    result = verify.restore_backup(
-        cfg,
-        settings,
-        backup_id=backup.backup_id,
-        options=verify.RestoreOptions(
-            target_database="integrity_restore_" + uuid4().hex[:12]
-        ),
-        recovery_source={"purpose": "isolated_rehearsal"},
-    )
+    try:
+        result = verify.restore_backup(
+            cfg,
+            settings,
+            backup_id=backup.backup_id,
+            options=verify.RestoreOptions(
+                target_database="integrity_restore_" + uuid4().hex[:12]
+            ),
+            recovery_source={"purpose": "isolated_rehearsal"},
+        )
+    except BackupVerificationError as exc:
+        exc.add_note(str(exc.detail.get("checks", [])))
+        raise
     assert not any(c.failed for c in result.checks), [
         c.to_payload() for c in result.checks if c.failed
     ]
@@ -1020,7 +1294,11 @@ def test_competing_owner_bindings_are_serialized(db):
                         raise ValueError("consumer permits only one binding")
 
                 spec = ExternalLinkSpec(
-                    TapDBObjectTarget("qualification-owner", target_id),
+                    TapDBObjectTarget(
+                        "qualification-owner",
+                        target_id,
+                        target_euid_spec_version="1.0.1",
+                    ),
                     "verified_same_object",
                     "tapdb-test",
                     datetime.now(UTC),
@@ -1051,7 +1329,7 @@ def test_cli_api_writes_and_read_only_counts(db, tmp_path):
     from fastapi.testclient import TestClient
 
     from daylily_tapdb.gui.integrity import integrity_router
-    from daylily_tapdb.web.runtime import _bundles
+    from daylily_tapdb.web.runtime import dispose_all_runtime_engines
 
     target = {
         "target_type": "opaque",
@@ -1148,8 +1426,7 @@ def test_cli_api_writes_and_read_only_counts(db, tmp_path):
         assert (
             client.post("/api/integrity/write/register", json=target).status_code == 403
         )
-    for bundle in _bundles.values():
-        bundle.engine.dispose()
+    dispose_all_runtime_engines()
 
 
 def test_runtime_cannot_disable_protections_or_truncate_domain(db):
@@ -1414,7 +1691,7 @@ def test_authenticated_api_correction_and_conflict_parity(db):
     from fastapi.testclient import TestClient
 
     from daylily_tapdb.gui.integrity import integrity_router
-    from daylily_tapdb.web.runtime import _bundles
+    from daylily_tapdb.web.runtime import dispose_all_runtime_engines
 
     async def actor():
         return {
@@ -1464,8 +1741,7 @@ def test_authenticated_api_correction_and_conflict_parity(db):
                 len(rows) == 2
                 and rows[-1].attribution["actor_subject"] == "human-corrector"
             )
-    for bundle in _bundles.values():
-        bundle.engine.dispose()
+    dispose_all_runtime_engines()
 
 
 def test_offline_reads_do_not_load_correction_plugins(db, monkeypatch):
@@ -1548,3 +1824,145 @@ def test_lineage_correction_rejects_intervening_endpoint_change(db):
                 HistoryService(
                     s, owner_validators={"daylily-tapdb": lambda *args: None}
                 ).apply_correction(plan)
+
+
+def test_integrity_targets_preserve_the_declared_tenant_and_identity(db):
+    from daylily_tapdb.services.integrity_operations import target_from_payload
+
+    with connection(db) as conn, conn.session_scope(commit=True) as session:
+        euid = create(session).euid
+
+    tenant = uuid4()
+    remote = {
+        "target_type": "tapdb_object",
+        "target_service_id": "tapdb-test",
+        "target_object_euid": euid,
+        "target_euid_spec_version": "1.0.1",
+        "target_tenant_id": str(tenant),
+    }
+    opaque = {
+        "target_type": "opaque",
+        "namespace": "qualification",
+        "kind": "tube",
+        "value": str(uuid4()),
+        "scope": "tenant",
+        "tenant_id": str(tenant),
+    }
+    target = target_from_payload(remote)
+    assert target.target_object_euid == euid
+    assert target.target_tenant_id == tenant
+    assert target_from_payload(opaque).tenant_id == tenant
+    for payload, field in ((remote, "target_tenant_id"), (opaque, "tenant_id")):
+        for invalid in (False, 1, [], {}, "", tenant.hex):
+            with pytest.raises(ValueError, match=f"{field} must be a canonical UUID"):
+                target_from_payload({**payload, field: invalid})
+    with pytest.raises(ValueError, match="target_type"):
+        target_from_payload({**remote, "target_type": "unknown"})
+
+
+def test_integrity_operations_return_reusable_revisions_and_paged_history(db):
+    from datetime import UTC, datetime, timedelta
+
+    from daylily_tapdb.services.integrity_operations import execute_integrity_operation
+
+    target = {
+        "target_type": "opaque",
+        "namespace": "qualification",
+        "kind": "tube",
+        "value": str(uuid4()),
+        "scope": "public_global",
+    }
+    with connection(db) as conn, conn.session_scope(commit=True) as session:
+        source = create(session)
+        ref = execute_integrity_operation(session, "register", target)["reference"]
+        annotation = execute_integrity_operation(
+            session,
+            "annotate",
+            {
+                "source_euid": ref["euid"],
+                "authority": "tapdb-test",
+                "key": "display",
+                "data": {"name": "tube"},
+            },
+        )
+        assert annotation["annotation"]["euid"] != ref["euid"]
+        link = {
+            "source_euid": source.euid,
+            "expected_revision": source.record_revision,
+            "assertion_authority": "tapdb-test",
+        }
+        assertion = {
+            "target": target,
+            "relationship_type": "contains",
+            "asserted_at": datetime.now(UTC).isoformat(),
+            "assertion_provenance": "qualification",
+        }
+        attached = execute_integrity_operation(session, "attach", {**link, **assertion})
+        assert attached["reference"] == ref
+        edge = attached["lineage"]
+        assert attached["status"] == "created" and not edge["is_deleted"]
+    with connection(db) as conn, conn.session_scope() as session:
+        info = execute_integrity_operation(session, "status", {})
+        assert any(epoch["active"] for epoch in info["epochs"])
+        snapshot = execute_integrity_operation(session, "boundary", {})
+    with connection(db) as conn, conn.session_scope(commit=True) as session:
+        retirement = {
+            "deactivated_at": datetime.now(UTC).isoformat(),
+            "deactivation_provenance": "reassign",
+        }
+        detached = execute_integrity_operation(
+            session,
+            "detach",
+            {
+                **link,
+                **retirement,
+                "target": target,
+                "relationship_type": assertion["relationship_type"],
+                "expected_lineage_revision": edge["record_revision"],
+            },
+        )
+        assert detached["status"] == "deactivated"
+        assert detached["lineage"]["record_revision"] == edge["record_revision"] + 1
+        assert detached["lineage"]["is_deleted"]
+        new_target = {**target, "value": str(uuid4())}
+        results = execute_integrity_operation(
+            session,
+            "reconcile",
+            {
+                **link,
+                **retirement,
+                "desired": [{**assertion, "target": new_target}],
+                "expected_lineage_revisions": {},
+            },
+        )["results"]
+        assert [row["status"] for row in results] == ["created"]
+        assert results[0]["reference"]["euid"] != ref["euid"]
+    with connection(db) as conn, conn.session_scope() as session:
+        old = execute_integrity_operation(
+            session,
+            "object-at",
+            {**snapshot, "euid": edge["euid"], "record_type": "lineage"},
+        )
+        assert not old["state"]["is_deleted"]
+        graph = execute_integrity_operation(
+            session, "graph-at", {**snapshot, "seeds": [link["source_euid"]]}
+        )
+        assert edge["euid"] in {item["state"]["euid"] for item in graph["edges"]}
+        page = {"euid": edge["euid"], "limit": 1, "order": "asc"}
+        first = execute_integrity_operation(session, "audit", page)["entries"][0]
+        start = first["changed_at"].isoformat()
+        later = execute_integrity_operation(
+            session,
+            "audit",
+            {
+                **page,
+                "since": start,
+                "until": (datetime.now(UTC) + timedelta(days=1)).isoformat(),
+                "cursor": [start, first["audit_uid"]],
+            },
+        )["entries"]
+        assert [row["revision"] for row in later] == [edge["record_revision"] + 1]
+        with pytest.raises(ValueError, match="audit cursor"):
+            execute_integrity_operation(session, "audit", {**page, "cursor": [start]})
+        with pytest.raises(ValueError, match="unknown integrity operation"):
+            execute_integrity_operation(session, "delete", {})

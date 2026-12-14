@@ -17,8 +17,9 @@ from cli_core_yo import ccyo_out
 from rich.console import Console
 from rich.table import Table
 
+from daylily_tapdb.aurora.cfn_template import DEFAULT_ENGINE_VERSION
 from daylily_tapdb.cli.db_config import get_db_config
-from daylily_tapdb.cli.output import print_renderable
+from daylily_tapdb.cli.output import emit_document, print_renderable
 
 console = Console()
 
@@ -173,7 +174,9 @@ def aurora_create(
         "db.r6g.large", "--instance-class", help="RDS instance class"
     ),
     engine_version: str = typer.Option(
-        "16.6", "--engine-version", help="Aurora PostgreSQL engine version"
+        DEFAULT_ENGINE_VERSION,
+        "--engine-version",
+        help="Aurora PostgreSQL engine version",
     ),
     vpc_id: str = typer.Option("", "--vpc-id", help="VPC ID to deploy into"),
     cidr: Optional[str] = typer.Option(
@@ -412,7 +415,7 @@ def aurora_status(
         raise typer.Exit(1)
 
     if as_json:
-        ccyo_out.emit_json(info)
+        emit_document(info)
         return
 
     status = info["status"]
@@ -525,7 +528,7 @@ def aurora_list(
         raise typer.Exit(1)
 
     if as_json:
-        ccyo_out.emit_json(stacks)
+        emit_document(stacks)
         return
 
     if not stacks:

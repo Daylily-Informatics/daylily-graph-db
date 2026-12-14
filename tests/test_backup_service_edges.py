@@ -126,7 +126,12 @@ def test_a_neighbouring_schema_is_not_captured(env, neighbour_schema):
         "generic_instance",
         "generic_instance_lineage",
         "audit_log",
+        "tapdb_history_baseline",
+        "tapdb_history_epoch",
         "tapdb_identity_prefix_config",
+        "tapdb_issuance_profile",
+        "tapdb_object_reference_access",
+        "tapdb_runtime_identity_access",
         "tapdb_runtime_principal_scope",
         "outbox_event",
         "outbox_event_attempt",
@@ -154,8 +159,9 @@ def test_plan_counts_only_the_configured_schema(env, neighbour_schema):
 
     tables = service.plan_backup(cfg, settings).would_capture["tables"]
 
-    # Eleven TAPDB tables; the neighbour's table must not inflate the list.
-    assert len(tables) == 11
+    # The neighbouring table has this same name. A schema-blind plan
+    # would count both, independently of how many managed tables exist.
+    assert tables.count("generic_instance") == 1
 
 
 # ---------------------------------------------------------------------------

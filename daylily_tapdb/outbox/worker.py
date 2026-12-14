@@ -6,8 +6,7 @@ canonical message payload from the eagerly-loaded ``message`` relationship
 
 ``deliver_fn`` receives an ``outbox_event`` and returns a ``DeliveryResult``.
 The worker uses the result to transition outbox state and record an attempt.
-Legacy ``deliver_fn`` callables that return ``None`` (success) or raise
-(failure) are still supported via automatic wrapping.
+Exceptions represent retryable transport failures. A missing result is an error.
 """
 
 from __future__ import annotations
@@ -44,7 +43,7 @@ def _retry_delay_s(attempt_count: int) -> float:
 
 def run_dispatch_loop(
     session_factory: Callable[[], Session],
-    deliver_fn: Callable[[outbox_event], None],
+    deliver_fn: Callable[[outbox_event], DeliveryResult],
     *,
     batch_size: int = 50,
     poll_interval_s: float = 1.0,
@@ -81,7 +80,7 @@ def run_dispatch_loop(
 
 def dispatch_batch(
     session_factory: Callable[[], Session],
-    deliver_fn: Callable[[outbox_event], None],
+    deliver_fn: Callable[[outbox_event], DeliveryResult],
     *,
     batch_size: int = 50,
     lock_timeout_s: int = 300,
@@ -95,100 +94,106 @@ def dispatch_batch(
     Suitable for use in a scheduler that calls this periodically
     rather than running an infinite loop.
     """
-    claimed: list[outbox_event] = []
-
-    try:
-        with session_factory() as session:
-            with session.begin():
-                claimed = claim_events(
-                    session,
-                    batch_size=batch_size,
-                    lock_timeout_s=lock_timeout_s,
-                    domain_code=domain_code,
-                    issuer_app_code=issuer_app_code,
-                )
-                # Prevent expire-on-commit from forcing lazy DB reads during
-                # delivery.  Expunge both the outbox row and the joined message.
-                for ev in claimed:
-                    if ev.message is not None:
-                        session.expunge(ev.message)
-                    session.expunge(ev)
-    except Exception:
-        logger.exception("Outbox claim failed")
-        return 0
-
-    if not claimed:
-        return 0
+    with session_factory() as session, session.begin():
+        claimed = claim_events(
+            session,
+            batch_size=batch_size,
+            lock_timeout_s=lock_timeout_s,
+            domain_code=domain_code,
+            issuer_app_code=issuer_app_code,
+        )
+        # The session belongs to this claim only. One message may be referenced
+        # by several destinations, so detach each distinct instance once.
+        detached: set[int] = set()
+        for ev in claimed:
+            if ev.message is not None and id(ev.message) not in detached:
+                detached.add(id(ev.message))
+                session.expunge(ev.message)
+            session.expunge(ev)
 
     for ev in claimed:
+        # Capture ownership before invoking application code outside the lock.
+        row_id, token, attempts = int(ev.id), ev.claim_token, int(ev.attempt_count)
+        scope = (ev.tenant_id, ev.domain_code, ev.issuer_app_code)
         result = _invoke_deliver_fn(deliver_fn, ev)
-        attempts = int(ev.attempt_count or 0)
-
-        with session_factory() as session:
-            with session.begin():
-                # Record the attempt
-                record_attempt(
-                    session,
-                    outbox_event_id=int(ev.id),
-                    attempt_no=attempts,
-                    transport_status=result.transport_status,
-                    tenant_id=getattr(ev, "tenant_id", None),
-                    domain_code=getattr(ev, "domain_code", "") or "",
-                    issuer_app_code=getattr(ev, "issuer_app_code", "") or "",
-                    http_status=result.http_status,
-                    transport_error=result.error_message,
-                    response_headers=result.response_headers,
-                    response_body_excerpt=result.response_body_excerpt,
-                    receipt_machine_uuid=result.receipt_machine_uuid,
-                    receipt_status=result.receipt_status,
-                    receipt_received_dt=result.receipt_received_dt,
-                    receipt_processed_dt=result.receipt_processed_dt,
-                )
-
-                # Transition outbox_event state
-                if result.success:
-                    if result.receipt_status == "processed":
-                        mark_processed(
-                            session,
-                            int(ev.id),
-                            receipt_machine_uuid=result.receipt_machine_uuid,
-                        )
-                    else:
-                        mark_received(
-                            session,
-                            int(ev.id),
-                            receipt_machine_uuid=result.receipt_machine_uuid,
-                            receipt_status=result.receipt_status or "received",
-                        )
-                elif result.transport_status == "rejected":
-                    mark_rejected(
+        with session_factory() as session, session.begin():
+            retry_at = None
+            if result.success:
+                if result.receipt_status == "processed":
+                    applied = mark_processed(
                         session,
-                        int(ev.id),
-                        error=result.error_message or "",
-                    )
-                elif attempts >= int(max_attempts) and not result.retryable:
-                    mark_dead_letter(
-                        session,
-                        int(ev.id),
-                        error=result.error_message or "max attempts exceeded",
-                    )
-                elif attempts >= int(max_attempts):
-                    mark_dead_letter(
-                        session,
-                        int(ev.id),
-                        error=result.error_message or "max attempts exceeded",
+                        row_id,
+                        claim_token=token,
+                        attempt_no=attempts,
+                        receipt_machine_uuid=result.receipt_machine_uuid,
                     )
                 else:
-                    next_attempt_at = datetime.now(UTC) + timedelta(
-                        seconds=_retry_delay_s(attempts)
-                    )
-                    mark_failed(
+                    applied = mark_received(
                         session,
-                        int(ev.id),
-                        error=result.error_message or "delivery failed",
-                        next_attempt_at=next_attempt_at,
+                        row_id,
+                        claim_token=token,
+                        attempt_no=attempts,
+                        receipt_machine_uuid=result.receipt_machine_uuid,
+                        receipt_status=result.receipt_status or "received",
                     )
-
+            elif result.transport_status == "rejected":
+                applied = mark_rejected(
+                    session,
+                    row_id,
+                    claim_token=token,
+                    attempt_no=attempts,
+                    error=result.error_message or "",
+                )
+            elif not result.retryable or attempts >= max_attempts:
+                applied = mark_dead_letter(
+                    session,
+                    row_id,
+                    claim_token=token,
+                    attempt_no=attempts,
+                    error=result.error_message
+                    or (
+                        "max attempts exceeded"
+                        if result.retryable
+                        else "non-retryable transport failure"
+                    ),
+                )
+            else:
+                retry_at = datetime.now(UTC) + timedelta(
+                    seconds=_retry_delay_s(attempts)
+                )
+                applied = mark_failed(
+                    session,
+                    row_id,
+                    claim_token=token,
+                    attempt_no=attempts,
+                    error=result.error_message or "delivery failed",
+                    next_attempt_at=retry_at,
+                )
+            if not applied:
+                logger.info(
+                    "Stale outbox completion (id=%s, attempt=%s)", row_id, attempts
+                )
+            # Keep late evidence in this transaction without assigning a retry
+            # that was never scheduled or replacing a newer worker's receipt.
+            record_attempt(
+                session,
+                outbox_event_id=row_id,
+                attempt_no=attempts,
+                claim_token=token,
+                tenant_id=scope[0],
+                domain_code=scope[1],
+                issuer_app_code=scope[2],
+                retry_scheduled_dt=retry_at if applied else None,
+                transport_status=result.transport_status,
+                http_status=result.http_status,
+                transport_error=result.error_message,
+                response_headers=result.response_headers,
+                response_body_excerpt=result.response_body_excerpt,
+                receipt_machine_uuid=result.receipt_machine_uuid,
+                receipt_status=result.receipt_status,
+                receipt_received_dt=result.receipt_received_dt,
+                receipt_processed_dt=result.receipt_processed_dt,
+            )
     return len(claimed)
 
 

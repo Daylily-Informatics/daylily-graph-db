@@ -69,7 +69,7 @@ def security_assets() -> dict[str, str]:
 def expression_tokens(expression: str) -> tuple[str, ...]:
     """Ignore whitespace only outside quoted values; retain every operator/parens."""
     token = re.compile(
-        r"'(?:''|[^'])*'|\"(?:\"\"|[^\"])*\"|[A-Za-z_][A-Za-z0-9_$]*|[0-9]+|::|>=|<=|<>|!=|[().=,+*/<>-]"
+        r"'(?:''|[^'])*'|\"(?:\"\"|[^\"])*\"|[A-Za-z_][A-Za-z0-9_$]*|[0-9]+|::|\[\]|>=|<=|<>|!=|[().=,+*/<>-]"
     )
     result = []
     offset = 0
@@ -114,8 +114,9 @@ def policy_expressions(schema_sql: str) -> dict[str, tuple[str, str]]:
         f"(domain_code = ( SELECT {s}.tapdb_current_domain_code() AS tapdb_current_domain_code))"
         f" AND (issuer_app_code = ( SELECT {s}.tapdb_current_owner_repo_name() AS tapdb_current_owner_repo_name))"
     )
+    read_allowlist = f"((tenant_id IS NULL) OR (tenant_id = ANY (( SELECT {s}.tapdb_allowed_tenant_ids() AS tapdb_allowed_tenant_ids)::uuid[])))"
     for name in ("generic_instance", "generic_instance_lineage"):
-        result[name] = (f"({read_scope} AND {read_tenant})", result[name][1])
+        result[name] = (f"({read_scope} AND {read_allowlist})", result[name][1])
     result["tapdb_history_epoch"] = ("true", "false")
     result["tapdb_identity_prefix_config"] = (f"({scope})", f"({scope})")
     result["tapdb_issuance_profile"] = (f"({scope})", f"({scope})")
@@ -176,6 +177,12 @@ def _validate_allocator_copies(assets: dict[str, str]) -> None:
             "Canonical allocator asset differs from its exact inline base-schema copy"
         )
     signatures = {
+        "tapdb_issuance_policy": "",
+        "tapdb_profile_prefix": "declared_prefix TEXT, policy JSONB",
+        "tapdb_policy_identity_prefix": "entity_name TEXT, policy JSONB",
+        "meridian_generate_base23": "site TEXT, app TEXT, seq_val BIGINT",
+        "meridian_decode_base23": "euid TEXT",
+        "tapdb_immutable_issuance": "",
         "tapdb_resolve_issuance_prefix": "declared_prefix TEXT",
         "tapdb_require_instance_prefix": "declared_prefix TEXT",
         "tapdb_role_instance_prefix": "template_category TEXT, template_type TEXT, template_subtype TEXT, object_properties JSONB, roles JSONB",
@@ -237,7 +244,7 @@ def canonical_security_contract(schema_name: str, schema_sql: str) -> dict[str, 
             raise RuntimeCatalogContractError(
                 "Unsupported packaged function search-path contract"
             )
-        pinned.update(re.findall(r"'([a-z_]+)'", names[1]))
+        pinned.update(re.findall(r"'([a-z0-9_]+)'", names[1]))
     # Allocators are checked byte-for-byte above, then parsed once from the
     # standalone base copy. Do not let last-wins parsing conceal copy drift.
     for source in (

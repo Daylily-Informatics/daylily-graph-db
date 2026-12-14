@@ -1,6 +1,6 @@
 # Consumer Discoverability Guide
 
-This guide explains how a TapDB 10 service becomes discoverable and how a
+This guide explains how a TapDB 15 service becomes discoverable and how a
 fleet consumer performs trustworthy search and DAG traversal. The companion
 [external-reference and federation guide](external-references-and-federation.md)
 covers the full XRF lifecycle and tagged-service migration map.
@@ -188,7 +188,7 @@ transaction.
 
 Do not use removed legacy writer types, generic factory creation, raw XRF
 mutation, copied EUID fields, or URL-bearing graph payloads. Those paths are not
-TapDB 10 contracts.
+TapDB 15 contracts.
 
 ## Canonical GUI and visualizers
 

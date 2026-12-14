@@ -161,6 +161,7 @@ def test_create_success(mock_mgr_cls, tmp_path):
     mock_mgr.create_stack.assert_called_once()
     config = mock_mgr.create_stack.call_args.args[0]
     assert config.cluster_identifier == "dev"
+    assert config.engine_version == "16.13"
     assert config.cidr == _DEFAULT_PRIVATE_INGRESS_CIDR
 
 

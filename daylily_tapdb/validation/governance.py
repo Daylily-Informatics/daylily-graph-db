@@ -10,6 +10,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any, Literal
 
+from daylily_tapdb.euid import EUIDConfig
 from daylily_tapdb.issuance import IssuanceProfile
 
 DEFAULT_VALIDATOR_REF = "UNIVERSAL_PASS@1"
@@ -193,8 +194,8 @@ def ensure_core_governance_objects(
             )
         if template is None:
             continue
-        if template.instance_prefix != issuance_profile.declared_core_prefix(
-            "governance_instance"
+        if not issuance_profile.accepts_stored_core_prefix(
+            template, EUIDConfig().CORE_PREFIXES["governance_instance"]
         ):
             raise ValueError(
                 "Seeded governance template does not match the explicit issuance profile"
@@ -358,8 +359,8 @@ def create_repair_record(
     from daylily_tapdb.models.instance import generic_instance
     from daylily_tapdb.services.object_lookup import find_object_by_euid
 
-    normalized_subject = str(subject_euid or "").strip()
-    if not normalized_subject:
+    normalized_subject = subject_euid
+    if not isinstance(normalized_subject, str) or not normalized_subject.strip():
         raise ValueError("subject_euid is required")
     normalized_reason = str(reason or "").strip()
     if not normalized_reason:

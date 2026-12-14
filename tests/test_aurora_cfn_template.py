@@ -84,7 +84,7 @@ class TestParameters:
         assert template["Parameters"]["InstanceClass"]["Default"] == "db.r6g.large"
 
     def test_engine_version_default(self, template):
-        assert template["Parameters"]["EngineVersion"]["Default"] == "16.6"
+        assert template["Parameters"]["EngineVersion"]["Default"] == "16.13"
 
     def test_vpc_id_type(self, template):
         assert template["Parameters"]["VpcId"]["Type"] == "AWS::EC2::VPC::Id"

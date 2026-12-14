@@ -381,7 +381,11 @@ def _check_prefix_claimability(
     equivalent of an identity mismatch, and not something a row count would
     ever reveal.
     """
-    from daylily_tapdb.governance import resolve_prefix_owner_repo_name
+    from daylily_tapdb.governance import (
+        GovernanceContext,
+        resolve_prefix_owner_repo_name,
+    )
+    from daylily_tapdb.issuance import profile_from_config
 
     prefixes = sorted(
         {
@@ -390,7 +394,37 @@ def _check_prefix_claimability(
             if sample.get("euid_prefix")
         }
     )
-    if not prefixes:
+    profile = profile_from_config(cfg)
+    unresolved: dict[str, str] = {}
+    for sample in manifest.representative_objects:
+        # Historical native manifests did not serialize a version. This
+        # storage contract has never applied to third-party relations.
+        if (
+            profile.version == 1
+            and sample.get("table") in introspect.NATIVE_EUID_TABLES
+            and "euid_spec_version" not in sample
+        ):
+            continue
+        prefix = sample.get("euid_prefix")
+        if not prefix:
+            unresolved["sample"] = "Missing original issuance prefix"
+            continue
+        try:
+            introspect.declared_euid_version(
+                sample.get("euid_spec_version"),
+                sample.get("euid_site"),
+                sample.get("euid_registry_revision"),
+            )
+        except ValueError as exc:
+            unresolved[str(prefix)] = str(exc)
+    if unresolved:
+        return CheckResult(
+            id="governance.prefixes",
+            status=STATUS_FAIL,
+            detail="Unresolved original issuance evidence",
+            data={"prefixes": prefixes, "unclaimable": unresolved},
+        )
+    if not prefixes and profile.version == 1:
         return CheckResult(
             id="governance.prefixes",
             status=STATUS_SKIP,
@@ -398,7 +432,7 @@ def _check_prefix_claimability(
         )
 
     registry_path = cfg.get("prefix_ownership_registry_path")
-    if not registry_path:
+    if not registry_path and profile.version == 1:
         return CheckResult(
             id="governance.prefixes",
             status=STATUS_WARN,
@@ -408,23 +442,45 @@ def _check_prefix_claimability(
     domain_code = str(cfg.get("domain_code") or "")
     owner = str(cfg.get("owner_repo_name") or "")
     unclaimable: dict[str, str] = {}
-    for prefix in prefixes:
+    if profile.version == 2:
+        # Historical bindings survive changes of assignment. Only the active
+        # role policy authorizes new issuance on the restored database.
         try:
-            resolved = resolve_prefix_owner_repo_name(
-                domain_code, prefix, path=registry_path
-            )
-        except Exception as exc:
-            unclaimable[prefix] = str(exc)
-            continue
-        if owner and resolved and resolved != owner:
-            unclaimable[prefix] = f"owned by {resolved}, target is {owner}"
+            if not registry_path or not cfg.get("domain_registry_path"):
+                raise ValueError(
+                    "Versioned issuance requires both explicit registry paths"
+                )
+            governance = GovernanceContext.for_config(cfg, profile)
+            governance.require_profile(profile)
+        except (OSError, ValueError, RuntimeError) as exc:
+            unclaimable["issuance_profile"] = str(exc)
+        if (
+            manifest.governance.get("domain_code") != domain_code
+            or manifest.governance.get("owner_repo_name") != owner
+        ):
+            unclaimable["scope"] = "Stored domain and owner differ from the target"
+    else:
+        for prefix in prefixes:
+            try:
+                resolved = resolve_prefix_owner_repo_name(
+                    domain_code, prefix, path=registry_path
+                )
+            except Exception as exc:
+                unclaimable[prefix] = str(exc)
+                continue
+            if owner and resolved and resolved != owner:
+                unclaimable[prefix] = f"owned by {resolved}, target is {owner}"
 
     return CheckResult(
         id="governance.prefixes",
         status=(
             STATUS_PASS
             if not unclaimable
-            else (STATUS_WARN if allow_unclaimable else STATUS_FAIL)
+            else (
+                STATUS_WARN
+                if profile.version == 1 and allow_unclaimable
+                else STATUS_FAIL
+            )
         ),
         detail=(
             f"all {len(prefixes)} prefix(es) claimable by {domain_code}/{owner}"
@@ -1318,7 +1374,7 @@ def restore_backup(
         sequence_mappings=manifest.sequence_inventory["sequence_mappings"],
     )
     target = service.inventory_target(target_cfg)
-    inventories = [manifest.sequence_inventory]
+    inventories: list[dict[str, Any]] = []
     source_floors: list[dict[str, Any]] = []
     recovery_evidence = dict(recovery_source)
     family = recovery_source.get("recovery_family")
@@ -1442,6 +1498,9 @@ def restore_backup(
         family_state = recovery.recovery_family_state(family)
         source_floors.extend(family_state["floors"])
         inventories.extend(family_state["inventories"])
+    # Retained inventories contribute floors. The archive defines the imported
+    # mappings, including the last inventory used for interrupted reconciliation.
+    inventories.append(manifest.sequence_inventory)
     recovery.require_retained_definitions(
         manifest.sequence_inventory, inventories + retained["inventories"]
     )
@@ -1479,6 +1538,7 @@ def restore_backup(
             result = _restore_isolated(
                 cfg,
                 settings,
+                target_cfg=target_cfg,
                 plan=plan,
                 backup_id=backup_id,
                 writer_fence=writer_fence,
@@ -1491,6 +1551,7 @@ def restore_backup(
             result = _restore_in_place(
                 cfg,
                 settings,
+                target_cfg=target_cfg,
                 plan=plan,
                 backup_id=backup_id,
                 keep_superseded=resolved.keep_superseded,
@@ -1664,6 +1725,7 @@ def _restore_isolated(
     cfg: dict[str, Any],
     settings: dict[str, Any],
     *,
+    target_cfg: dict[str, Any],
     plan: RestorePlan,
     backup_id: str,
     writer_fence: Optional[Mapping[str, Any]],
@@ -1688,12 +1750,6 @@ def _restore_isolated(
             f"GRANT CONNECT ON DATABASE {quote_ident(database)} TO {quote_ident(operator)}",
             database=database,
         )
-    target_cfg = dict(
-        cfg,
-        database=database,
-        schema_name=plan.target_schema,
-        sequence_mappings=journal["inventories"][0]["sequence_mappings"],
-    )
     _validate_isolated_import_gate(target_cfg)
     if not new_database:
         _validate_restore_gate(
@@ -1933,6 +1989,7 @@ def _restore_in_place(
     cfg: dict[str, Any],
     settings: dict[str, Any],
     *,
+    target_cfg: dict[str, Any],
     plan: RestorePlan,
     backup_id: str,
     keep_superseded: bool,
@@ -2004,7 +2061,7 @@ def _restore_in_place(
         # minted after the backup -- and rolled back by this restore -- would
         # be handed out again to a different object.
         checks, advanced = _finalize_restored_target(
-            cfg,
+            target_cfg,
             settings,
             backup_id=backup_id,
             journal=journal,
@@ -2147,6 +2204,28 @@ def _finalize_restored_target(
                 grant_audit_sequences,
             )
 
+            # pg_restore --no-acl creates routines with PostgreSQL's initial
+            # PUBLIC EXECUTE. Reapply the native denials before any rebinding.
+            # Earlier archives may predate either projection.
+            restricted = (
+                connection.execute(
+                    text(
+                        "SELECT oid::regprocedure::text FROM pg_catalog.pg_proc "
+                        "WHERE oid IN (pg_catalog.to_regprocedure(:identity), "
+                        "pg_catalog.to_regprocedure(:reference))"
+                    ),
+                    {
+                        "identity": f"{quote_ident(schema)}.tapdb_resolve_user_authorization(bigint)",
+                        "reference": f"{quote_ident(schema)}.tapdb_can_register_object_reference(jsonb)",
+                    },
+                )
+                .scalars()
+                .all()
+            )
+            for routine in restricted:
+                connection.exec_driver_sql(
+                    f"REVOKE EXECUTE ON FUNCTION {routine} FROM PUBLIC"
+                )
             history_present = connection.execute(
                 text("SELECT to_regclass(:table) IS NOT NULL"),
                 {"table": '"' + schema.replace('"', '""') + '".tapdb_history_epoch'},
@@ -2249,12 +2328,12 @@ def _post_restore_checks(
     This is what the in-place rollback decision reads: any failure here means
     the previous schema is renamed back and the restored one discarded.
     """
-    import json
     import tempfile
 
     from daylily_tapdb.backup import postrestore
     from daylily_tapdb.backup.manifest import sha256_file
     from daylily_tapdb.backup.source_contract import IDENTITY_ASSET
+    from daylily_tapdb.identity_inventory import decode_identity_inventory
     from daylily_tapdb.runtime_principal import operator_connection
 
     storage = service.storage_for(settings)
@@ -2276,7 +2355,7 @@ def _post_restore_checks(
         )
         if sha256_file(path) != asset.sha256:
             raise BackupVerificationError("identity inventory asset checksum mismatch")
-        identity = json.loads(path.read_text(encoding="utf-8"))
+        identity = decode_identity_inventory(path.read_text(encoding="utf-8"))
     if identity.get("sha256") != manifest.source_contract.get(
         "identity_inventory_sha256"
     ):

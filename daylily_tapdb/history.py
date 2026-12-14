@@ -18,6 +18,7 @@ from uuid import UUID
 from sqlalchemy import text
 
 from daylily_tapdb.advisory_locks import acquire_transaction_advisory_lock
+from daylily_tapdb.euid import exact_euid_key
 from daylily_tapdb.external_references import _is_xrf_coordinates
 from daylily_tapdb.factory import IdentityScope, InstanceFactory
 from daylily_tapdb.models.instance import generic_instance
@@ -114,6 +115,8 @@ class HistoryService:
         if (
             not isinstance(value, dict)
             or value.get("format") != "tapdb.history-boundary/v1"
+            or not isinstance(value.get("snapshot"), str)
+            or not value["snapshot"]
             or any(value.get(k) != v for k, v in scope.items())
         ):
             raise HistoryError(
@@ -127,7 +130,7 @@ class HistoryService:
 
     def _states(
         self,
-        boundary: str,
+        token: dict[str, Any],
         *,
         record_table: str,
         euids: list[str] | None = None,
@@ -135,7 +138,6 @@ class HistoryService:
         uids: list[int] | None = None,
         endpoints: list[int] | None = None,
     ) -> list[dict[str, Any]]:
-        token = self._boundary(boundary)
         params = {
             "table": record_table,
             "epoch": token["epoch"],
@@ -149,11 +151,30 @@ class HistoryService:
         outer = []
         if uids is not None:
             params["uids"] = uids
-            outer.append(
-                "(json_addl->'after'->>'uid')::bigint = ANY(CAST(:uids AS bigint[]))"
-            )
+            # UID is immutable. Restrict the candidate set before ranking revisions.
+            # Endpoint state stays outside the rank so an old link cannot reappear.
+            selection += " AND rel_table_uid_fk = ANY(CAST(:uids AS bigint[]))"
         if endpoints is not None:
             params["endpoints"] = endpoints
+            # A lineage can move between endpoints over its history. Find
+            # every identity *ever* adjacent under RLS, rank every visible
+            # revision for those UIDs, then test the selected endpoints
+            # again. Filtering revisions directly would resurrect old edges.
+            params["endpoint_text"] = [str(uid) for uid in endpoints]
+            selection += """
+                AND rel_table_uid_fk = ANY(ARRAY(
+                    SELECT rel_table_uid_fk FROM audit_log
+                    WHERE rel_table_name='generic_instance_lineage'
+                      AND json_addl->>'format' IN ('tapdb.revision/v1','tapdb.adoption/v1')
+                      AND json_addl->>'epoch'=:epoch
+                      AND (lineage_parent_uid = ANY(CAST(:endpoint_text AS text[]))
+                        OR lineage_child_uid = ANY(CAST(:endpoint_text AS text[])))
+                    UNION
+                    SELECT rel_table_uid_fk FROM tapdb_history_baseline
+                    WHERE rel_table_name='generic_instance_lineage' AND epoch=CAST(:epoch AS uuid)
+                      AND (lineage_parent_uid = ANY(CAST(:endpoint_text AS text[]))
+                        OR lineage_child_uid = ANY(CAST(:endpoint_text AS text[])))
+                ))"""
             outer.append(
                 "((json_addl->'after'->>'parent_instance_uid')::bigint = ANY(CAST(:endpoints AS bigint[])) OR (json_addl->'after'->>'child_instance_uid')::bigint = ANY(CAST(:endpoints AS bigint[])))"
             )
@@ -206,11 +227,15 @@ class HistoryService:
             raise HistoryError(
                 "supply a record type and exactly one boundary or revision"
             )
+        euid = exact_euid_key(euid)
         if boundary is not None:
             if epoch is not None:
                 raise HistoryError("boundary already identifies its epoch")
             found = self._states(
-                boundary, record_table=_TABLES[record_type], euids=[euid], limit=2
+                self._boundary(boundary),
+                record_table=_TABLES[record_type],
+                euids=[euid],
+                limit=2,
             )
             if len(found) > 1:
                 raise HistoryError("ambiguous historical object identity")
@@ -275,8 +300,12 @@ class HistoryService:
     ) -> dict[str, Any]:
         if not seeds or not 0 <= max_depth <= 32 or not 1 <= max_nodes <= 10000:
             raise HistoryError("explicit seeds and bounded depth/node limits required")
+        # Validate the declared snapshot once for this call. All frontier
+        # and projection queries still use the same RLS-scoped session.
+        token = self._boundary(boundary)
+        seeds = [exact_euid_key(euid) for euid in seeds]
         initial = self._states(
-            boundary, record_table="generic_instance", euids=seeds, limit=max_nodes + 1
+            token, record_table="generic_instance", euids=seeds, limit=max_nodes + 1
         )
         if len(initial) > max_nodes:
             raise HistoryError("seeds exceed node limit")
@@ -289,12 +318,13 @@ class HistoryService:
             if not frontier:
                 break
             adjacent = self._states(
-                boundary,
+                token,
                 record_table="generic_instance_lineage",
                 endpoints=sorted(frontier),
                 limit=10001,
             )
-            if len(adjacent) > 10000:
+            edges.update({e["euid"]: e for e in adjacent})
+            if len(adjacent) > 10000 or len(edges) > 10000:
                 raise HistoryError("bounded historical edge limit exceeded")
             active = [e for e in adjacent if not e["state"]["is_deleted"]]
             neighbors = {
@@ -310,7 +340,7 @@ class HistoryService:
                 break
             candidates = (
                 self._states(
-                    boundary,
+                    token,
                     record_table="generic_instance",
                     uids=sorted(neighbors),
                     limit=max_nodes + 1,
@@ -326,26 +356,17 @@ class HistoryService:
             )
             if missing_endpoints:
                 complete = False
-            edges.update({e["euid"]: e for e in active})
             frontier = {n["state"]["uid"] for n in candidates}
             nodes.update({n["state"]["uid"]: n for n in candidates})
-        # Include active edges whose endpoints are both included, including cycles.
-        if nodes:
-            adjacent = self._states(
-                boundary,
-                record_table="generic_instance_lineage",
-                endpoints=sorted(nodes),
-                limit=10001,
-            )
-            if len(adjacent) > 10000:
-                raise HistoryError("bounded historical edge limit exceeded")
-            edges = {
-                e["euid"]: e
-                for e in adjacent
-                if not e["state"]["is_deleted"]
-                and e["state"]["parent_instance_uid"] in nodes
-                and e["state"]["child_instance_uid"] in nodes
-            }
+        # Every admitted node was expanded once, including the final
+        # frontier. Reuse those rows for the induced graph and its cycles.
+        edges = {
+            e["euid"]: e
+            for e in edges.values()
+            if not e["state"]["is_deleted"]
+            and e["state"]["parent_instance_uid"] in nodes
+            and e["state"]["child_instance_uid"] in nodes
+        }
         return {
             "boundary": boundary,
             "nodes": sorted(nodes.values(), key=lambda n: n["euid"]),

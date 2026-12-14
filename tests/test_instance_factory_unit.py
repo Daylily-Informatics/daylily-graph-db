@@ -31,9 +31,16 @@ def test_materialize_actions_skips_missing_action_templates():
 
     action_tmpl = SimpleNamespace(
         uid=uuid.uuid4(),
-        euid="XX1",
+        euid="stored action label",
         type="core",
-        json_addl={"action_definition": {"foo": "bar"}},
+        json_addl={
+            "action_definition": {
+                "arguments": {"amount": 4},
+                "action_template_uid": "untrusted",
+                "action_template_euid": "untrusted",
+                "action_template_code": "untrusted",
+            }
+        },
     )
 
     class TM:
@@ -47,7 +54,12 @@ def test_materialize_actions_skips_missing_action_templates():
     assert "core_actions" in groups
     assert "a" in groups["core_actions"]
     assert "b" not in groups["core_actions"]
-    assert groups["core_actions"]["a"]["action_template_euid"] == "XX1"
+    action = groups["core_actions"]["a"]
+    assert action["action_template_euid"] == action_tmpl.euid
+    assert action["action_template_uid"] == action_tmpl.uid
+    assert action["action_template_code"] == "action/core/create-note/1.0"
+    action["arguments"]["amount"] = 0
+    assert action_tmpl.json_addl["action_definition"]["arguments"]["amount"] == 4
 
 
 def test_materialize_actions_skips_templates_without_action_definition(caplog):
@@ -414,7 +426,7 @@ def test_create_children_handles_string_and_object_child_templates_and_creates_l
         "_resolve_template_code_pattern",
         lambda session, template_code: f"{template_code}/",
     )
-    monkeypatch.setattr(f, "create_instance", fake_create_instance)
+    monkeypatch.setattr(f, "_create_instance", fake_create_instance)
 
     f._create_children(sess, parent=parent, template=tmpl, depth=0, visited=set())
 
@@ -428,14 +440,14 @@ def test_create_children_handles_string_and_object_child_templates_and_creates_l
     assert len(lineages) == 3
 
 
-def test_create_children_supports_96_well_plate_layout(monkeypatch):
+def test_create_children_supports_96_well_plate_layout():
     from daylily_tapdb.factory.instance import InstanceFactory
     from daylily_tapdb.models.lineage import generic_instance_lineage
 
     sess = _FakeSession()
     parent = SimpleNamespace(
         uid=uuid.uuid4(),
-        euid="Z-PLT-1Q",
+        euid="parent-row",
         name="codex evidence plate",
         polymorphic_discriminator="generic_instance",
     )
@@ -452,36 +464,61 @@ def test_create_children_supports_96_well_plate_layout(monkeypatch):
             ]
         }
     )
-    created = []
+    from unittest.mock import Mock, call
 
-    def fake_create_instance(*, session, template_code, name, **kwargs):
-        created.append((template_code, name))
-        return SimpleNamespace(
-            uid=uuid.uuid4(),
-            euid=f"Z-WEL-{len(created)}Q",
-            polymorphic_discriminator="generic_instance",
-        )
+    from daylily_tapdb.models.instance import generic_instance
 
-    factory = InstanceFactory(
-        template_manager=SimpleNamespace(get_template=lambda *a, **k: None),
-        domain_code="Z",
+    child_template = SimpleNamespace(
+        uid=uuid.uuid4(),
+        is_singleton=False,
+        instance_polymorphic_identity=None,
+        polymorphic_discriminator="generic_template",
+        category="WEL",
+        type="container",
+        subtype="well",
+        version="1.0",
+        json_addl={
+            "properties": {},
+            "action_imports": {"note": "action/core/create-note/1.0"},
+        },
     )
-    monkeypatch.setattr(
-        factory,
-        "_resolve_template_code_pattern",
-        lambda session, template_code: f"{template_code}/",
+    action_template = SimpleNamespace(
+        uid=uuid.uuid4(),
+        euid="stored action label",
+        type="core",
+        json_addl={"action_definition": {"arguments": {"amount": 4}}},
     )
-    monkeypatch.setattr(factory, "create_instance", fake_create_instance)
-
+    transaction = object()
+    sess.get_transaction = lambda: transaction
+    sess.get_nested_transaction = lambda: None
+    sess.info = {"tapdb.issuance_owner": "fixture-owner"}
+    manager = Mock()
+    manager.get_template.side_effect = [child_template, action_template] * 2
+    factory = InstanceFactory(template_manager=manager, domain_code="Z")
     factory._create_children(sess, parent=parent, template=tmpl, depth=0, visited=set())
 
-    assert len(created) == 96
-    assert created[0] == ("WEL/container/well/1.0/", "codex evidence plate_well_1")
-    assert created[-1] == ("WEL/container/well/1.0/", "codex evidence plate_well_96")
-    lineages = [
-        item for item in sess.added if isinstance(item, generic_instance_lineage)
+    expected = [
+        call(sess, "WEL/container/well/1.0", domain_code="Z"),
+        call(sess, "action/core/create-note/1.0", domain_code="Z"),
     ]
-    assert len(lineages) == 96
+    assert manager.get_template.call_args_list == expected
+    created = [item for item in sess.added if isinstance(item, generic_instance)]
+    assert len(created) == 96
+    assert created[0].name == "codex evidence plate_well_1"
+    assert created[-1].name == "codex evidence plate_well_96"
+    assert all(item.template_uid == child_template.uid for item in created)
+    first = created[0].json_addl["action_groups"]["core_actions"]["note"]
+    second = created[1].json_addl["action_groups"]["core_actions"]["note"]
+    first["arguments"]["amount"] = 0
+    first["executed_datetime"].append("completed")
+    assert second["arguments"] == {"amount": 4}
+    assert second["executed_datetime"] == []
+    assert all(isinstance(item, generic_instance_lineage) for item in sess.added[1::2])
+    assert len(sess.added) == 192
+
+    # A later sibling group must resolve in its own scope.
+    factory._create_children(sess, parent=parent, template=tmpl, depth=0, visited=set())
+    assert manager.get_template.call_args_list == expected * 2
 
 
 def test_create_children_uses_override_name_and_json_payload(monkeypatch):
@@ -532,7 +569,7 @@ def test_create_children_uses_override_name_and_json_payload(monkeypatch):
         template_manager=SimpleNamespace(get_template=lambda *a, **k: None),
         domain_code="Z",
     )
-    monkeypatch.setattr(factory, "create_instance", fake_create_instance)
+    monkeypatch.setattr(factory, "_create_instance", fake_create_instance)
 
     factory._create_children(sess, parent=parent, template=tmpl, depth=0, visited=set())
 
@@ -556,8 +593,9 @@ def test_resolve_template_code_pattern_handles_wildcards_and_errors():
             del conds
             return self
 
-        def order_by(self, *args):
-            del args
+        def limit(self, count):
+            assert count == 2
+            self.matches = self.matches[:count]
             return self
 
         def all(self):
@@ -594,91 +632,206 @@ def test_resolve_template_code_pattern_handles_wildcards_and_errors():
         no_domain._resolve_template_code_pattern(Sess([]), "container/*/*/1.0")
     with pytest.raises(ValueError, match="exactly one"):
         factory._resolve_template_code_pattern(Sess([]), "container/*/*/1.0")
+    with pytest.raises(ValueError, match="multiple matches"):
+        factory._resolve_template_code_pattern(Sess([match] * 3), "*/tube/1.5ml-eppi/*")
     with pytest.raises(ValueError, match="Invalid child template pattern"):
         factory._resolve_template_code_pattern(Sess([]), "container/*/1.0")
 
 
-def test_get_or_create_singleton_instance_existing_is_returned_and_filters_is_deleted():
-    from daylily_tapdb.factory.instance import InstanceFactory
+@pytest.mark.parametrize("tenant", [False, True])
+@pytest.mark.parametrize("outcome", ["created", "concurrent", "existing", "retired"])
+def test_singleton_claim_preserves_lifetime_identity(monkeypatch, tenant, outcome):
+    from unittest.mock import MagicMock
 
-    existing = SimpleNamespace(uid=uuid.uuid4(), is_deleted=False)
+    from sqlalchemy.dialects.postgresql import dialect
 
-    class Q:
-        def __init__(self, result):
-            self.result = result
-            self.filters = []
+    from daylily_tapdb.factory import InstanceFactory, SingletonRetiredError
 
-        def filter(self, *conds):
-            self.filters.extend(conds)
-            return self
-
-        def order_by(self, *a, **k):
-            return self
-
-        def first(self):
-            return self.result
-
-    class Sess:
-        def __init__(self):
-            self.q = Q(existing)
-
-        def query(self, *a, **k):
-            return self.q
-
-    tmpl = SimpleNamespace(uid=uuid.uuid4(), is_singleton=True)
-
-    class TM:
-        def get_template(self, session, template_code, **kwargs):
-            return tmpl
-
-    f = InstanceFactory(TM(), domain_code="T")
-    s = Sess()
-    got = f.get_or_create_singleton_instance(s, "SYS/generic/single/1.0", "n")
-    assert got is existing
-    assert any("is_deleted" in str(c) for c in s.q.filters)
-
-
-def test_get_or_create_singleton_instance_errors_and_creates(monkeypatch):
-    from daylily_tapdb.factory.instance import InstanceFactory
-
-    class Query:
-        def filter(self, *conds):
-            del conds
-            return self
-
-        def order_by(self, *args):
-            del args
-            return self
-
-        def first(self):
-            return None
-
-    class Sess:
-        def query(self, model):
-            del model
-            return Query()
-
-    class TM:
-        def __init__(self, template):
-            self.template = template
-
-        def get_template(self, session, template_code, **kwargs):
-            del session, template_code, kwargs
-            return self.template
-
-    factory = InstanceFactory(TM(None), domain_code="T")
-    with pytest.raises(ValueError, match="Template not found"):
-        factory.get_or_create_singleton_instance(Sess(), "a/b/c/1.0", "n")
-
-    factory = InstanceFactory(
-        TM(SimpleNamespace(uid=uuid.uuid4(), is_singleton=False)), domain_code="T"
+    tenant_id = uuid.uuid4() if tenant else None
+    session = MagicMock()
+    session.get_bind.return_value.dialect.name = "postgresql"
+    manager = MagicMock()
+    manager.get_template.return_value = SimpleNamespace(
+        uid=42,
+        is_singleton=True,
+        category="generic",
+        type="generic",
+        subtype="generic",
+        version="1.0",
+        json_addl={},
+        instance_polymorphic_identity=None,
+        polymorphic_discriminator="generic_template",
     )
-    with pytest.raises(ValueError, match="not singleton"):
-        factory.get_or_create_singleton_instance(Sess(), "a/b/c/1.0", "n")
-
-    created = SimpleNamespace(euid="Z-SYS-1Q")
-    factory = InstanceFactory(
-        TM(SimpleNamespace(uid=uuid.uuid4(), is_singleton=True)), domain_code="T"
+    factory = InstanceFactory(manager, domain_code="T")
+    children = MagicMock()
+    monkeypatch.setattr(factory, "_create_children", children)
+    row = SimpleNamespace(uid=58, is_deleted=outcome == "retired")
+    results = (
+        [row]
+        if outcome in {"existing", "retired"}
+        else [None, row.uid if outcome == "created" else None, row]
     )
-    monkeypatch.setattr(factory, "create_instance", lambda **kwargs: created)
-    assert factory.get_or_create_singleton_instance(Sess(), "a/b/c/1.0", "n") is created
+    session.execute.return_value.scalar_one_or_none.side_effect = results
+
+    def claim():
+        return factory.get_or_create_singleton_instance(
+            session, "generic/generic/generic/1.0/", "singleton", tenant_id=tenant_id
+        )
+
+    if outcome == "retired":
+        with pytest.raises(SingletonRetiredError) as exc:
+            claim()
+        assert exc.value.instance is row
+    else:
+        assert claim() is row
+    if outcome in {"concurrent", "created"}:
+        insert = str(
+            session.execute.call_args_list[1].args[0].compile(dialect=dialect())
+        )
+        assert "ON CONFLICT (domain_code, issuer_app_code, template_uid" in insert
+        assert ("tenant_id IS NOT NULL" if tenant else "tenant_id IS NULL") in insert
+        assert "DO NOTHING" in insert
+    else:
+        assert session.execute.call_count == 1
+    assert children.call_count == (1 if outcome == "created" else 0)
+    session.commit.assert_not_called()
+    session.rollback.assert_not_called()
+
+
+@pytest.mark.parametrize("missing", [True, False])
+def test_singleton_requires_a_singleton_template(missing):
+    from unittest.mock import MagicMock
+
+    from daylily_tapdb.factory import InstanceFactory
+
+    manager = MagicMock()
+    manager.get_template.return_value = (
+        None if missing else SimpleNamespace(is_singleton=False)
+    )
+    factory = InstanceFactory(manager, domain_code="T")
+    with pytest.raises(ValueError, match="not found" if missing else "not singleton"):
+        factory.get_or_create_singleton_instance(MagicMock(), "a/b/c/1.0", "n")
+
+
+@pytest.mark.parametrize("winner_visible", [False, True])
+def test_global_identity_replay_after_concurrent_insert_preserves_transaction(
+    winner_visible,
+):
+    from unittest.mock import MagicMock
+
+    from daylily_tapdb.factory.instance import (
+        IdentityClaimOutcome,
+        IdentityScope,
+        InstanceFactory,
+    )
+
+    session = MagicMock()
+    session.get_bind.return_value.dialect.name = "postgresql"
+    manager = MagicMock()
+    manager.get_template.return_value = SimpleNamespace(
+        uid=73,
+        category="generic",
+        type="container",
+        subtype="rack",
+        version="1.0",
+        is_singleton=False,
+        instance_polymorphic_identity="generic_instance",
+        json_addl={},
+    )
+    winner = SimpleNamespace(uid=91)
+    session.execute.return_value.scalar_one_or_none.side_effect = [
+        None,
+        None,
+        winner if winner_visible else None,
+    ]
+    factory = InstanceFactory(manager, domain_code="T")
+
+    def claim():
+        return factory.claim_instance_by_identity(
+            session,
+            template_code="generic/container/rack/1.0",
+            identity_key="inventory:rack",
+            name="Rack",
+            scope=IdentityScope.GLOBAL,
+        )
+
+    if winner_visible:
+        result = claim()
+        assert result.outcome is IdentityClaimOutcome.EXISTING
+        assert result.instance is winner
+    else:
+        with pytest.raises(RuntimeError, match="winner disappeared"):
+            claim()
+    session.commit.assert_not_called()
+    session.rollback.assert_not_called()
+
+
+def test_unresolved_discriminator_is_rejected_before_any_instance_is_added():
+    from daylily_tapdb.factory import InstanceFactory
+
+    template = SimpleNamespace(
+        category="generic",
+        type="container",
+        subtype="rack",
+        instance_polymorphic_identity="unmapped_instance",
+        json_addl={},
+    )
+    manager = SimpleNamespace(get_template=lambda *_a, **_kw: template)
+    session = _FakeSession()
+    with pytest.raises(
+        ValueError, match="Unknown native instance polymorphic identity"
+    ):
+        InstanceFactory(manager, domain_code="T").create_instance(
+            session, "generic/container/rack/1.0/", "Rack"
+        )
+    assert not session.added
+
+
+def test_child_template_resolution_cannot_cross_nested_transaction_or_owner():
+    from unittest.mock import Mock
+
+    from daylily_tapdb.factory import InstanceFactory
+
+    manager = Mock()
+    session = _FakeSession()
+    scope = {"transaction": object(), "nested": None}
+    session.get_transaction = lambda: scope["transaction"]
+    session.get_nested_transaction = lambda: scope["nested"]
+    session.info = {"tapdb.issuance_owner": "owner-one"}
+    rows = [
+        SimpleNamespace(
+            uid=uid,
+            category="generic",
+            type="container",
+            subtype="well",
+            version="1.0",
+            is_singleton=False,
+            instance_polymorphic_identity="generic_instance",
+            json_addl={},
+        )
+        for uid in range(1, 6)
+    ]
+    manager.get_template.side_effect = rows
+    factory = InstanceFactory(manager, domain_code="Z")
+    siblings = {}
+
+    def child():
+        return factory._create_instance(
+            session=session,
+            name="Well",
+            template_code="generic/container/well/1.0",
+            create_children=False,
+            _depth=1,
+            _visited=set(),
+            tenant_id=None,
+            sibling_templates=siblings,
+        ).template_uid
+
+    assert child() == child() == 1
+    scope["nested"] = object()
+    assert child() == 2
+    session.info["tapdb.issuance_owner"] = "owner-two"
+    assert child() == 3
+    scope.update(transaction=None, nested=None)
+    assert child() == 4
+    assert child() == 5

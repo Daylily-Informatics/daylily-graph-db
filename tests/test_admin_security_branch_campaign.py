@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import base64
 import json
-import sys
 from contextlib import contextmanager
 from types import SimpleNamespace
 
@@ -77,13 +76,14 @@ def test_admin_auth_configuration_and_cookie_rejection_branches(monkeypatch):
     assert auth._disabled_auth_user()["role"] == "user"
 
 
-def test_admin_auth_shared_disabled_and_url_normalization(monkeypatch):
+@pytest.mark.anyio
+async def test_admin_auth_shared_disabled_and_url_normalization(monkeypatch):
+    monkeypatch.setattr(auth, "_auth_disabled", lambda: False)
     monkeypatch.setattr(auth, "_shared_auth_enabled", lambda: False)
-    assert auth._resolve_shared_auth_user(_request()) is None
-
+    assert await auth.get_current_user(_request()) is None
     monkeypatch.setattr(auth, "_shared_auth_enabled", lambda: True)
     monkeypatch.setattr(auth, "_extract_bloom_user", lambda _request: None)
-    assert auth._resolve_shared_auth_user(_request()) is None
+    assert await auth.get_current_user(_request()) is None
 
     request = _request(root_path="/tapdb/")
     assert auth._tapdb_base_path(request) == "/tapdb"
@@ -117,7 +117,7 @@ class _Connection:
         yield self.session
 
 
-def test_admin_auth_user_store_decisions(monkeypatch):
+def test_admin_auth_user_store_decisions(monkeypatch, attributed_write):
     connection = _Connection()
     monkeypatch.setattr(auth, "get_db_connection", lambda: connection)
     assert auth.get_db() is connection
@@ -141,79 +141,77 @@ def test_admin_auth_user_store_decisions(monkeypatch):
         lambda *_args, **_kwargs: (_StoredUser(active=False), False),
     )
     with pytest.raises(RuntimeError, match="is inactive"):
+        auth.get_or_create_user_from_email(
+            "person@example.com", attribution=attributed_write
+        )
+    with pytest.raises(ValueError, match="attribution"):
         auth.get_or_create_user_from_email("person@example.com")
 
     calls = []
     monkeypatch.setattr(
         auth, "set_last_login", lambda session, uid: calls.append((session, uid))
     )
+    connection._bundle = SimpleNamespace(cfg={"client_id": "tests"})
+    monkeypatch.setattr(
+        auth,
+        "get_user_by_uid",
+        lambda uid: {
+            "uid": uid,
+            "actor_issuer": "fixture",
+            "actor_subject": "subject",
+        },
+    )
     auth.update_last_login(29)
     assert calls == [(connection.session, 29)]
 
 
-class _UsernameExistsError(Exception):
-    pass
+def test_self_signup_uses_pool_verification_and_confidential_client(monkeypatch):
+    from unittest.mock import Mock
 
+    from daylily_auth_cognito.admin.client import CognitoAdminClient
 
-class _InvalidPasswordError(Exception):
-    pass
-
-
-class _CognitoExceptions:
-    UsernameExistsException = _UsernameExistsError
-    InvalidPasswordException = _InvalidPasswordError
-
-
-class _CognitoClient:
-    exceptions = _CognitoExceptions
-
-    def __init__(self):
-        self.failure = None
-        self.calls = []
-
-    def admin_create_user(self, **kwargs):
-        self.calls.append(("create", kwargs))
-        if self.failure:
-            raise self.failure
-
-    def admin_set_user_password(self, **kwargs):
-        self.calls.append(("password", kwargs))
-
-
-def test_admin_auth_cognito_account_outcomes(monkeypatch):
-    client = _CognitoClient()
-    adapter = SimpleNamespace(cognito=client, user_pool_id="pool-1")
-    monkeypatch.setattr(auth, "get_cognito_auth", lambda: adapter)
-
+    client = Mock()
+    adapter = CognitoAdminClient(
+        region="us-east-1",
+        app_client_id="client",
+        app_client_secret="fixture",
+        client=client,
+    )
+    monkeypatch.setattr(auth, "get_cognito_admin_client", lambda: adapter)
     with pytest.raises(ValueError, match="Email is required"):
         auth.create_cognito_user_account("", "secret")
-
-    auth.create_cognito_user_account(
+    client.sign_up.return_value = {"UserConfirmed": False}
+    assert not auth.create_cognito_user_account(
         " PERSON@EXAMPLE.COM ", "secret", display_name=" Person "
     )
-    assert client.calls[0][1]["Username"] == "person@example.com"
-    assert {"Name": "name", "Value": "Person"} in client.calls[0][1]["UserAttributes"]
-    auth.create_cognito_user_account("person@example.com", "secret")
-
-    client.failure = client.exceptions.UsernameExistsException()
-    with pytest.raises(ValueError, match="already exists"):
-        auth.create_cognito_user_account("person@example.com", "secret")
-    client.failure = client.exceptions.InvalidPasswordException()
-    with pytest.raises(ValueError, match="policy requirements"):
-        auth.create_cognito_user_account("person@example.com", "secret")
-    client.failure = OSError("offline")
-    with pytest.raises(RuntimeError, match="offline"):
-        auth.create_cognito_user_account("person@example.com", "secret")
+    params = {
+        "Username": "person@example.com",
+        "ClientId": "client",
+        "SecretHash": adapter.compute_secret_hash("person@example.com"),
+    }
+    client.sign_up.assert_called_once_with(
+        **params,
+        Password="secret",
+        UserAttributes=[
+            {"Name": "email", "Value": "person@example.com"},
+            {"Name": "name", "Value": "Person"},
+        ],
+    )
+    auth.confirm_cognito_user_account("person@example.com", "code")
+    client.confirm_sign_up.assert_called_once_with(**params, ConfirmationCode="code")
+    client.admin_create_user.assert_not_called()
+    client.admin_set_user_password.assert_not_called()
 
 
 @pytest.mark.anyio
 async def test_admin_auth_current_user_and_admin_redirect_branches(monkeypatch):
     monkeypatch.setattr(auth, "normalize_host_user", lambda _value: None)
     monkeypatch.setattr(auth, "_auth_disabled", lambda: False)
-    monkeypatch.setattr(auth, "_resolve_shared_auth_user", lambda _request: None)
+    monkeypatch.setattr(auth, "_shared_auth_enabled", lambda: False)
     assert await auth.get_current_user(_request()) is None
 
-    request = _request(session={"user_uid": 10})
+    monkeypatch.setattr(auth, "native_session_target", lambda: "local")
+    request = _request(session={"user_uid": 10, "tapdb_target": "local"})
     monkeypatch.setattr(auth, "get_user_by_uid", lambda _uid: None)
     assert await auth.get_current_user(request) is None
 
@@ -259,22 +257,21 @@ def test_admin_cognito_resolution_constructor_and_cache(monkeypatch):
         def __init__(self, **kwargs):
             created.append(kwargs)
 
-    monkeypatch.setitem(
-        sys.modules, "daylily_cognito", SimpleNamespace(CognitoAuth=_Auth)
-    )
+    monkeypatch.setattr("daylily_auth_cognito.admin.client.CognitoAdminClient", _Auth)
     cognito.clear_cognito_auth_cache()
-    first = cognito.get_cognito_auth("target-a")
-    assert first is cognito.get_cognito_auth("target-a")
+    first = cognito.get_cognito_admin_client("target-a")
+    assert first is cognito.get_cognito_admin_client("target-a")
     assert created == [
         {
             "region": "us-east-2",
             "user_pool_id": "pool-1",
             "app_client_id": "client-1",
-            "profile": "profile-a",
+            "aws_profile": "profile-a",
+            "app_client_secret": None,
         }
     ]
     cognito.clear_cognito_auth_cache()
-    assert cognito.get_cognito_auth("target-a") is not first
+    assert cognito.get_cognito_admin_client("target-a") is not first
 
 
 @pytest.mark.parametrize(
@@ -295,6 +292,7 @@ def test_admin_cognito_resolution_constructor_and_cache(monkeypatch):
             {
                 "cognito_user_pool_id": "pool",
                 "cognito_app_client_id": "",
+                "cognito_client_name": cognito.REQUIRED_COGNITO_CLIENT_NAME,
                 "cognito_region": "us-east-2",
                 "config_path": "/tmp/cfg",
             },
@@ -305,6 +303,7 @@ def test_admin_cognito_resolution_constructor_and_cache(monkeypatch):
                 "cognito_user_pool_id": "pool",
                 "cognito_app_client_id": "client",
                 "cognito_region": "",
+                "cognito_client_name": cognito.REQUIRED_COGNITO_CLIENT_NAME,
                 "config_path": "/tmp/cfg",
             },
             "cognito_region",
@@ -356,3 +355,53 @@ def test_admin_domain_access_rejects_an_unusable_parsed_host(monkeypatch):
         domain_access.is_allowed_origin("https://api.dyly.bio", allow_local=False)
         is False
     )
+
+
+def test_admin_clients_and_verifiers_follow_selected_target_and_credential_rotation(
+    monkeypatch,
+):
+    cfg = {
+        "cognito_user_pool_id": "pool-first",
+        "cognito_app_client_id": "client-first",
+        "cognito_region": "us-west-2",
+        "cognito_client_name": cognito.REQUIRED_COGNITO_CLIENT_NAME,
+        "aws_profile": "first",
+        "config_path": "/tmp/first.yaml",
+    }
+    monkeypatch.setattr(cognito, "get_db_config", lambda: cfg)
+    monkeypatch.setattr(
+        "daylily_auth_cognito.admin.client.CognitoAdminClient", SimpleNamespace
+    )
+    monkeypatch.setattr("daylily_auth_cognito.runtime.CognitoVerifier", SimpleNamespace)
+    try:
+        first = cognito.get_cognito_admin_client()
+        verifier = cognito.get_cognito_token_verifier()
+        assert verifier is cognito.get_cognito_token_verifier()
+        cfg.update(
+            cognito_user_pool_id="pool-second",
+            cognito_app_client_id="client-second",
+            cognito_region="us-east-2",
+            aws_profile="second",
+            config_path="/tmp/second.yaml",
+        )
+        second = cognito.get_cognito_admin_client()
+        second_verifier = cognito.get_cognito_token_verifier()
+        assert first is not second
+        assert verifier is not second_verifier
+        assert second.aws_profile == "second"
+        for item in (second, second_verifier):
+            assert item.region == "us-east-2"
+            assert item.user_pool_id == "pool-second"
+        assert second.app_client_id == "client-second"
+        assert second_verifier.client_id == "client-second"
+        cfg["cognito_app_client_secret"] = "new-fixture-secret"
+        rotated = cognito.get_cognito_admin_client()
+        assert rotated is not second
+        assert rotated.app_client_secret == "new-fixture-secret"
+        cfg.pop("cognito_user_pool_id")
+        with pytest.raises(RuntimeError, match="user_pool_id"):
+            cognito.get_cognito_token_verifier()
+        with pytest.raises(RuntimeError, match="user_pool_id"):
+            cognito.get_cognito_admin_client()
+    finally:
+        cognito.clear_cognito_auth_cache()

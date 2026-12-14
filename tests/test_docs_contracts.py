@@ -19,7 +19,8 @@ def test_readme_exists_and_points_to_examples() -> None:
     assert "tapdb --config <path> ..." in text
     assert "--json info" in text
     assert "lsmc-bio/meridian-registry" in text
-    assert "meridian-euid domain-check Q" in text
+    assert "meridian-euid==2.0.2" in text
+    assert "docs/upgrading-to-15.md" in text
 
 
 def test_examples_contain_the_canonical_commands() -> None:
@@ -274,6 +275,7 @@ def test_every_documented_backup_config_path_actually_takes_effect(tmp_path) -> 
                 # Exactly the shape the runbook prints.
                 "backup": {
                     "storage": {"uri": "file:///tmp/docs-check-store"},
+                    "receipts_directory": str(tmp_path.resolve()),
                     "retention": {"keep_last": 90},
                     "encryption": {"mode": "none"},
                     "signing": {"mode": "none", "kms_key_arn": ""},
@@ -305,6 +307,7 @@ def test_every_documented_backup_config_path_actually_takes_effect(tmp_path) -> 
     # entry here fails, rather than going unchecked.
     expected: dict[str, tuple[str, object]] = {
         "backup.storage.uri": ("storage_uri", "file:///tmp/docs-check-store"),
+        "backup.receipts_directory": ("receipts_directory", str(tmp_path.resolve())),
         "backup.retention.keep_last": ("keep_last", 90),
         "backup.expected_interval_hours": ("expected_interval_hours", 12),
         "backup.expected_rehearsal_interval_days": (

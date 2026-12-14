@@ -1,12 +1,15 @@
 """Read-only census scope and failure classification, without a database deploy."""
 
+import json
 from contextlib import contextmanager
 from types import SimpleNamespace
 
 import pytest
+from cli_core_yo.app import run
 
 from daylily_tapdb import principal_census as census
 from daylily_tapdb.cli import census as cli
+from daylily_tapdb.cli.spec import spec
 from tests.test_identity_inventory import snapshot
 
 
@@ -121,6 +124,30 @@ def test_census_refuses_overflow_and_wrong_authenticated_role(source):
     data["identity"][0]["operator"] = "wrong"
     with pytest.raises(census.PrincipalCensusError, match="authenticated"):
         census.capture_principal_census(cfg)
+
+
+def test_census_cli_reports_destination_and_refuses_receipt_reuse(
+    source, tmp_path, monkeypatch, capsys
+):
+    cfg, _, _ = source
+    monkeypatch.setattr(cli, "get_db_config", lambda: cfg)
+    receipt = tmp_path / "census.json"
+    args = [
+        "--json",
+        "db",
+        "census",
+        "--database",
+        "destination",
+        "--receipt",
+        str(receipt),
+    ]
+    assert run(spec, args) == 0
+    checks = json.loads(capsys.readouterr().out)["database_checks"]
+    assert [item["exists"] for item in checks] == [True, False]
+    assert run(spec, args) == 2
+    failure = capsys.readouterr()
+    assert not failure.out
+    assert json.loads(failure.err)["error"]["code"] == "principal_census_error"
 
 
 def test_census_cli_does_not_publish_absence_on_connection_error(monkeypatch, tmp_path):

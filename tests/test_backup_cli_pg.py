@@ -101,7 +101,7 @@ def _run(pg_instance, *args, json_mode: bool = False):
 
 
 def _payload(result):
-    return json.loads(result.output)
+    return json.loads(result.stdout)
 
 
 # ---------------------------------------------------------------------------
@@ -230,6 +230,8 @@ def test_verify_of_an_unknown_backup_is_a_finding(pg_instance, store):
     )
 
     assert result.exit_code == EXIT_FINDINGS
+    assert result.stdout == ""
+    assert json.loads(result.stderr)["error"]["details"]["error"] == "backup_not_found"
 
 
 # ---------------------------------------------------------------------------
@@ -271,7 +273,11 @@ def test_in_place_restore_without_confirmation_is_a_finding(pg_instance, store):
     )
 
     assert result.exit_code == EXIT_FINDINGS
-    assert "confirm" in result.output.lower()
+    assert result.stdout == ""
+    assert (
+        json.loads(result.stderr)["error"]["details"]["error"]
+        == "confirm_target_mismatch"
+    )
 
 
 def test_a_stale_fingerprint_is_refused(pg_instance, store):
@@ -303,7 +309,8 @@ def test_a_stale_fingerprint_is_refused(pg_instance, store):
     )
 
     assert result.exit_code == EXIT_FINDINGS
-    assert "stale" in result.output.lower()
+    assert result.stdout == ""
+    assert json.loads(result.stderr)["error"]["details"]["error"] == "stale_stage"
 
 
 def test_isolated_restore_round_trips_through_the_cli(pg_instance, store):
@@ -421,7 +428,7 @@ def test_json_mode_emits_only_parseable_json(pg_instance, store, args):
     result = _run(pg_instance, *args, json_mode=True)
 
     # Automation parses stdout; a stray human-readable line would break it.
-    payload = json.loads(result.output)
+    payload = json.loads(result.stdout)
     assert isinstance(payload, dict)
 
 
@@ -478,7 +485,7 @@ def test_human_mode_is_not_json(pg_instance, store):
     result = _run(pg_instance, "backup", "plan")
 
     with pytest.raises(json.JSONDecodeError):
-        json.loads(result.output)
+        json.loads(result.stdout)
 
 
 def test_operations_are_written_to_the_shared_cli_log(pg_instance, store):

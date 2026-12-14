@@ -3,7 +3,6 @@ from __future__ import annotations
 import base64
 import json
 import re
-import sys
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -15,6 +14,7 @@ import admin.auth as auth_mod
 import admin.db_metrics as metrics_mod
 import admin.db_pool as pool_mod
 import admin.domain_access as domain_mod
+import daylily_tapdb.aurora.connection as aurora_mod
 
 
 def _signed_cookie(secret: str, payload: dict) -> str:
@@ -70,9 +70,6 @@ def test_domain_access_helpers_cover_allowed_hosts_and_origins():
 
 
 def test_db_metrics_helpers_cover_parse_extract_tail_and_summary(tmp_path, monkeypatch):
-    assert metrics_mod._parse_bool("yes", default=False) is True
-    assert metrics_mod._parse_bool("off", default=True) is False
-    assert metrics_mod._parse_bool("maybe", default=True) is True
     assert metrics_mod._sanitize_tsv("a\tb\nc") == "a b c"
     assert metrics_mod._extract_op("UPDATE foo SET name='x'") == "UPDATE"
     assert metrics_mod._extract_op("VACUUM") == "OTHER"
@@ -102,22 +99,12 @@ def test_db_metrics_helpers_cover_parse_extract_tail_and_summary(tmp_path, monke
     assert metrics_mod._admin_settings()["metrics_queue_max"] == 7
     assert metrics_mod.metrics_enabled() is False
 
-    modules = dict(sys.modules)
-    modules.pop("pytest", None)
-    monkeypatch.setattr(metrics_mod.sys, "modules", modules)
     monkeypatch.setattr(
         metrics_mod,
         "_admin_settings",
-        lambda **_kwargs: {"metrics_enabled": "true"},
+        lambda **_kwargs: {"metrics_enabled": True},
     )
     assert metrics_mod.metrics_enabled() is True
-
-    monkeypatch.setattr(
-        metrics_mod,
-        "resolve_context",
-        lambda **_kwargs: SimpleNamespace(runtime_dir=lambda: tmp_path / "runtime"),
-    )
-    assert metrics_mod._metrics_root_dir("ignored") == tmp_path / "runtime" / "metrics"
 
     metrics_file = tmp_path / "metrics.tsv"
     metrics_file.write_text(
@@ -149,7 +136,7 @@ def test_db_metrics_helpers_cover_parse_extract_tail_and_summary(tmp_path, monke
     assert summary["by_table"][0]["table_hint"] == "generic_template"
 
     monkeypatch.setattr(metrics_mod, "metrics_enabled", lambda **_kwargs: True)
-    monkeypatch.setattr(metrics_mod, "get_dropped_count", lambda env_name: 3)
+    monkeypatch.setattr(metrics_mod, "get_dropped_count", lambda env_name, **kwargs: 3)
     page = metrics_mod.build_metrics_page_context("dev", limit=99999)
     assert page["limit"] == 20000
     assert page["dropped_count"] == 3
@@ -181,29 +168,32 @@ def test_db_metrics_writer_cache_and_engine_metrics_callbacks(monkeypatch):
         def stop(self):
             self.stopped += 1
 
-    monkeypatch.setattr(metrics_mod, "metrics_enabled", lambda **_kwargs: True)
+    monkeypatch.setattr(
+        metrics_mod, "_admin_settings", lambda **kw: {"metrics_enabled": True}
+    )
+    monkeypatch.setattr(
+        metrics_mod, "_metrics_prefix", lambda *, config_path: Path(config_path)
+    )
     monkeypatch.setattr(
         metrics_mod,
         "TSVMetricsWriter",
-        lambda env_name: created.append(_FakeWriter(env_name)) or created[-1],
+        lambda prefix, **kw: created.append(_FakeWriter(prefix)) or created[-1],
     )
-    writer1 = metrics_mod._get_writer("DEV")
-    writer2 = metrics_mod._get_writer("dev")
+    writer1 = metrics_mod._get_writer(config_path="dev")
+    writer2 = metrics_mod._get_writer(config_path="dev")
     assert writer1 is writer2
-    assert metrics_mod.get_dropped_count("dev") == 11
+    assert metrics_mod.get_dropped_count("target", config_path="dev") == 11
 
+    engine = sa_create_engine("sqlite://")
     listeners = {}
     monkeypatch.setattr(
         metrics_mod.event,
         "listen",
         lambda _engine, name, fn: listeners.setdefault(name, fn),
     )
-    writer = _FakeWriter("dev")
-    monkeypatch.setattr(metrics_mod, "_get_writer", lambda env_name: writer)
-    metrics_mod._installed_engine_ids.clear()
-    engine = object()
-    metrics_mod.maybe_install_engine_metrics(engine, env_name="dev")
-    metrics_mod.maybe_install_engine_metrics(engine, env_name="dev")
+    writer = writer1
+    metrics_mod.maybe_install_engine_metrics(engine, config_path="dev")
+    metrics_mod.maybe_install_engine_metrics(engine, config_path="dev")
     assert set(listeners) == {
         "before_cursor_execute",
         "after_cursor_execute",
@@ -276,33 +266,52 @@ def test_auth_helpers_cover_disabled_and_shared_auth(monkeypatch):
     assert auth_mod._extract_bloom_user(request) == {
         "email": "user@example.com",
         "role": "user",
+        "actor_issuer": None,
+        "actor_subject": None,
+        "tenant_id": None,
+        "require_password_change": False,
     }
 
-    monkeypatch.setattr(auth_mod, "_shared_auth_enabled", lambda: True)
     monkeypatch.setattr(
         auth_mod,
         "_extract_bloom_user",
-        lambda _request: {"email": "shared@example.com", "role": "admin"},
+        lambda _request: {
+            "email": "shared@example.com",
+            "role": "admin",
+            "actor_issuer": "fixture",
+            "actor_subject": "subject",
+        },
     )
     monkeypatch.setattr(auth_mod, "get_user_by_username", lambda _username: None)
     monkeypatch.setattr(
+        "daylily_tapdb.cli.db_config.get_db_config", lambda: {"client_id": "tests"}
+    )
+    monkeypatch.setattr(
         auth_mod,
         "get_or_create_user_from_email",
-        lambda email, *, role: {"uid": 42, "username": email, "role": role},
+        lambda email, *, role, attribution: {
+            "uid": 42,
+            "username": email,
+            "email": email,
+            "role": role,
+        },
     )
     request = SimpleNamespace(session={"cognito_challenge": "NEW_PASSWORD_REQUIRED"})
     user = auth_mod._resolve_shared_auth_user(request)
     assert user["uid"] == 42
-    assert request.session["user_uid"] == 42
-    assert "cognito_challenge" not in request.session
+    assert user["authentication_source"] == "host"
+    assert request.session == {}
 
 
-def test_auth_database_and_cognito_helpers_cover_error_paths(monkeypatch):
+def test_auth_database_and_cognito_helpers_cover_error_paths(
+    monkeypatch, attributed_write
+):
     class _Conn:
         def __init__(self, user_obj=None, uid_obj=None):
             self.app_username = None
             self.user_obj = user_obj
             self.uid_obj = uid_obj
+            self._bundle = SimpleNamespace(cfg={"client_id": "tests"})
 
         def __enter__(self):
             return self
@@ -355,7 +364,9 @@ def test_auth_database_and_cognito_helpers_cover_error_paths(monkeypatch):
         ),
     )
     with pytest.raises(RuntimeError, match="is inactive"):
-        auth_mod.get_or_create_user_from_email("alice@example.com", role="user")
+        auth_mod.get_or_create_user_from_email(
+            "alice@example.com", role="user", attribution=attributed_write
+        )
     with pytest.raises(ValueError, match="email is required"):
         auth_mod.get_or_create_user_from_email("", role="user")
     with pytest.raises(ValueError, match="invalid role"):
@@ -363,67 +374,37 @@ def test_auth_database_and_cognito_helpers_cover_error_paths(monkeypatch):
 
     calls = []
 
-    class UsernameExistsError(Exception):
-        pass
+    from unittest.mock import Mock
 
-    class InvalidPasswordError(Exception):
-        pass
+    from daylily_auth_cognito.admin.client import CognitoAdminClient
 
-    class _Cognito:
-        exceptions = SimpleNamespace(
-            UsernameExistsException=UsernameExistsError,
-            InvalidPasswordException=InvalidPasswordError,
-        )
-
-        def __init__(self):
-            self.calls = calls
-
-        def admin_create_user(self, **kwargs):
-            self.calls.append(("create", kwargs))
-
-        def admin_set_user_password(self, **kwargs):
-            self.calls.append(("set-password", kwargs))
-
-    class _Auth:
-        def __init__(self):
-            self.cognito = _Cognito()
-            self.user_pool_id = "pool-123"
-
-        def authenticate(self, **kwargs):
-            return kwargs
-
-        def respond_to_new_password_challenge(self, **kwargs):
-            return kwargs
-
-        def change_password(self, **kwargs):
-            calls.append(("change-password", kwargs))
-
-    auth_client = _Auth()
-    monkeypatch.setattr(auth_mod, "get_cognito_auth", lambda: auth_client)
-    auth_mod.create_cognito_user_account(
-        "Alice@example.com",
-        "Password1!",
-        display_name="Alice",
+    client = Mock()
+    client.sign_up.return_value = {"UserConfirmed": True}
+    adapter = CognitoAdminClient(
+        region="us-east-1", app_client_id="client", client=client
     )
-    assert calls[0][0] == "create"
-    assert auth_mod.authenticate_with_cognito("alice@example.com", "pw") == {
-        "email": "alice@example.com",
-        "password": "pw",
-    }
-    assert auth_mod.respond_to_new_password_challenge(
-        "alice@example.com", "new", "sess"
-    ) == {
-        "email": "alice@example.com",
-        "new_password": "new",
-        "session": "sess",
-    }
-    auth_mod.change_cognito_password("token", "old", "new")
-    assert calls[-1][0] == "change-password"
+    monkeypatch.setattr(auth_mod, "get_cognito_admin_client", lambda: adapter)
+    assert auth_mod.create_cognito_user_account("Alice@example.com", "Password1!")
+    client.sign_up.assert_called_once_with(
+        ClientId="client",
+        Username="alice@example.com",
+        Password="Password1!",
+        UserAttributes=[{"Name": "email", "Value": "alice@example.com"}],
+    )
 
     monkeypatch.setattr(
         auth_mod,
         "set_last_login",
         lambda _session, user_uid: calls.append(("last-login", user_uid)),
+    )
+    monkeypatch.setattr(
+        auth_mod,
+        "get_user_by_uid",
+        lambda uid: {
+            "uid": uid,
+            "actor_issuer": "fixture",
+            "actor_subject": "subject",
+        },
     )
     auth_mod.update_last_login(11)
     assert calls[-1] == ("last-login", 11)
@@ -438,11 +419,10 @@ def test_auth_database_and_cognito_helpers_cover_error_paths(monkeypatch):
 
 
 def test_db_pool_helpers_cover_engine_build_session_scope_and_dispose(
-    monkeypatch, caplog
+    monkeypatch, caplog, tmp_path
 ):
     assert pool_mod._parse_bool("yes", default=False) is True
     assert pool_mod._parse_bool("wat", default=True) is True
-    assert pool_mod._audit_username_for_session("") == "unknown"
 
     class _Trans:
         def __init__(self):
@@ -478,10 +458,18 @@ def test_db_pool_helpers_cover_engine_build_session_scope_and_dispose(
         env_name="dev",
         engine=sa_create_engine("sqlite://"),
         SessionFactory=lambda: session,
-        cfg={},
+        cfg={
+            "config_path": "/tmp/explicit.yaml",
+            "schema_name": "tapdb_unit",
+            "domain_code": "Z",
+            "owner_repo_name": "daylily-tapdb",
+        },
         schema_name="tapdb_unit",
     )
     conn = pool_mod.AdminDBConnection(bundle)
+    with pytest.raises(ValueError, match="actor"):
+        with conn.session_scope():
+            pytest.fail("Missing actors must not borrow a pooled session")
     conn.app_username = "admin"
     monkeypatch.setattr(
         "admin.db_metrics.db_username_var",
@@ -493,9 +481,13 @@ def test_db_pool_helpers_cover_engine_build_session_scope_and_dispose(
     assert session.trans.commits == 1
     assert session.closed == 1
 
-    caplog.clear()
-    pool_mod._set_audit_username(_Session(explode=True), "admin")
-    assert "Could not set session audit username" in caplog.text
+    session.explode = True
+    session.bind = SimpleNamespace(dialect=SimpleNamespace(name="postgresql"))
+    with pytest.raises(RuntimeError, match="bad set local"):
+        with conn.session_scope(commit=True):
+            pytest.fail("A failed context install must not reach application code")
+    assert session.trans.rollbacks == 1
+    assert session.closed == 2
 
     captured = {}
     monkeypatch.setattr(
@@ -525,12 +517,12 @@ def test_db_pool_helpers_cover_engine_build_session_scope_and_dispose(
 
     listeners = {}
     monkeypatch.setattr(
-        pool_mod.event,
+        aurora_mod.event,
         "listen",
         lambda _engine, name, fn, **_kwargs: listeners.setdefault(name, fn),
     )
     monkeypatch.setattr(
-        pool_mod.AuroraConnectionBuilder,
+        aurora_mod.AuroraConnectionBuilder,
         "get_iam_auth_token",
         lambda **_kwargs: "iam-token",
     )
@@ -558,7 +550,7 @@ def test_db_pool_helpers_cover_engine_build_session_scope_and_dispose(
         ),
     )
     monkeypatch.setattr(
-        pool_mod.AuroraConnectionBuilder,
+        aurora_mod.AuroraConnectionBuilder,
         "ensure_ca_bundle",
         lambda: Path("/tmp/rds-ca.pem"),
     )
@@ -568,9 +560,12 @@ def test_db_pool_helpers_cover_engine_build_session_scope_and_dispose(
         "_attach_aurora_password_provider",
         lambda engine, **kwargs: attach_calls.append(kwargs),
     )
+    ca = tmp_path / "ca.pem"
+    ca.write_text("fixture CA")
     aurora_engine = pool_mod._build_engine_for_cfg(
         {
             "engine_type": "aurora",
+            "sslrootcert": str(ca),
             "host": "db.local",
             "port": "5432",
             "database": "tapdb_dev",
@@ -589,7 +584,10 @@ def test_db_pool_helpers_cover_engine_build_session_scope_and_dispose(
         pool_mod,
         "get_db_config",
         lambda: {
+            "config_path": "/tmp/explicit.yaml",
             "engine_type": "local",
+            "issuance_profile": {"version": 1, "mode": "canonical"},
+            "owner_repo_name": "daylily-tapdb",
             "host": "localhost",
             "port": "5432",
             "database": "tapdb_dev",
@@ -605,12 +603,14 @@ def test_db_pool_helpers_cover_engine_build_session_scope_and_dispose(
     )
     monkeypatch.setattr(
         "admin.db_metrics.maybe_install_engine_metrics",
-        lambda engine, env_name: captured.setdefault("metrics", []).append(env_name),
+        lambda engine, config_path: captured.setdefault("metrics", []).append(
+            config_path
+        ),
     )
     pool_mod._clear_engine_cache_for_tests()
     bundle = pool_mod.get_engine_bundle("DEV")
     assert bundle.env_name == "target"
-    assert captured["metrics"] == ["target"]
+    assert captured["metrics"] == ["/tmp/explicit.yaml"]
     assert isinstance(pool_mod.get_db_connection("dev"), pool_mod.AdminDBConnection)
 
     bad_engine = SimpleNamespace(

@@ -70,6 +70,9 @@ class _Session:
     def add(self, value):
         self.added.append(value)
 
+    def refresh(self, row, *, with_for_update):
+        assert with_for_update and row.record_revision == 1
+
     def flush(self):
         if self.flush_error is not None:
             raise self.flush_error
@@ -79,6 +82,7 @@ class _Conn:
     def __init__(self, session):
         self.session = session
         self.app_username = None
+        self._bundle = SimpleNamespace(cfg={"client_id": "client"})
 
     def __enter__(self):
         return self
@@ -96,6 +100,9 @@ def _instance(uid=1, euid="persisted-object", *, category="content"):
     obj = SimpleNamespace(
         uid=uid,
         euid=euid,
+        __table__=generic_instance.__table__,
+        tenant_id=None,
+        record_revision=1,
         name="Object",
         category=category,
         type="specimen",
@@ -294,12 +301,14 @@ def test_branch_campaign_template_builder_and_validator_cover_malformed_layouts(
     assert (
         router._template_properties_form_json({"json_addl": {"properties": []}}) == "{}"
     )
-    assert router._builder_value(None) == ""
-    assert router._builder_value("plain") == "plain"
+    assert router._builder_value(None) == "null"
+    assert router._builder_value("plain") == '"plain"'
 
     seed = router._builder_seed_from_template(
         {
             "name": "Template",
+            "polymorphic_discriminator": "generic_template",
+            "instance_polymorphic_identity": "generic_instance",
             "json_addl": {
                 "properties": {"count": 2},
                 "instantiation_layouts": [
@@ -318,42 +327,23 @@ def test_branch_campaign_template_builder_and_validator_cover_malformed_layouts(
     )
     assert seed["properties"] == [{"key": "count", "value": "2"}]
     assert seed["children"][0]["count"] == 1
-    assert router._template_editor_context({}, use_default_builder=False)[
-        "builder_seed"
-    ]["name"]
+    assert seed["editable_layouts"] is False
+    with pytest.raises(ValueError, match="nonempty definition pack"):
+        router._template_editor_context({})
 
-    payload = {"templates": ["bad", {}, {}, {"json_addl": []}]}
-    issues = router._validate_template_payload(payload)
-    messages = [item.message for item in issues]
-    assert any("must be a JSON object" in item for item in messages)
-    assert any("missing required field" in item for item in messages)
-    assert any("duplicate template key" in item for item in messages)
-    assert any("json_addl must be" in item for item in messages)
+    invalid = {"templates": ["bad", {}, {"json_addl": []}]}
+    issues = router._validate_template_payload(invalid)
+    assert issues and all(item.level == "error" for item in issues)
+    message = issues[0].message
+    for field in ("templates.0", "templates.1.name", "templates.2.json_addl"):
+        assert field in message
 
-    monkeypatch.setattr(
-        router,
-        "validate_instantiation_layouts",
-        lambda _value: (_ for _ in ()).throw(
-            router.ValidationError.from_exception_data("Layout", [])
-        ),
-    )
-    invalid_layout = router._validate_template_payload(
-        {
-            "templates": [
-                {
-                    "name": "Template",
-                    "polymorphic_discriminator": "generic_template",
-                    "category": "content",
-                    "type": "specimen",
-                    "subtype": "sample",
-                    "version": "1.0",
-                    "instance_prefix": "SMP",
-                    "json_addl": {"instantiation_layouts": [{}]},
-                }
-            ]
-        }
-    )
-    assert invalid_layout[0].message.startswith("Invalid instantiation_layouts")
+    template = router._example_template_pack(instance_prefix="SMP")["templates"][0]
+    duplicate = router._validate_template_payload({"templates": [template, template]})
+    assert "duplicate exact coordinates" in duplicate[0].message
+    template["json_addl"] = {"instantiation_layouts": [{}]}
+    invalid_layout = router._validate_template_payload({"templates": [template]})
+    assert "child_templates" in invalid_layout[0].message
 
 
 def test_branch_campaign_create_helpers_reject_missing_objects(monkeypatch):
@@ -439,6 +429,8 @@ def test_branch_campaign_lineage_direction_and_integrity_error(monkeypatch):
             session,
             euid=current.euid,
             related_euid=related.euid,
+            expected_revision=1,
+            related_expected_revision=1,
             direction="child",
             relationship_type="related",
         )
@@ -451,6 +443,7 @@ def test_branch_campaign_lineage_direction_and_integrity_error(monkeypatch):
 def test_branch_campaign_meridian_payload_reports_prefix_error(monkeypatch):
     governance = SimpleNamespace(
         domain_code="A",
+        registry_revision="fixture-revision",
         public_domain_registry_repository="registry",
         public_domain_registry_version="1",
         public_domain_registry_index_url="https://registry.example/index.json",
@@ -463,19 +456,22 @@ def test_branch_campaign_meridian_payload_reports_prefix_error(monkeypatch):
         "get_db_config",
         lambda **_kwargs: {
             "domain_code": "A",
+            "issuance_profile": {"version": 2},
             "owner_repo_name": "owner",
             "domain_registry_path": "/registry.json",
             "prefix_ownership_registry_path": "/prefixes.json",
         },
     )
     monkeypatch.setattr(router.GovernanceContext, "load", lambda **_kwargs: governance)
-    monkeypatch.setattr(router, "validate_euid", lambda *_args, **_kwargs: True)
     payload = router._meridian_validation_payload(
         config_path="/config.yaml",
         euid="persisted-object",
         prefix="ABC",
+        spec_version="2.0.0",
     )
-    assert payload["euid_valid"] is True
+    assert payload["euid_valid"] is False
+    assert payload["euid_error"] == "CHARACTER"
+    assert payload["public_domain_registry"]["revision"] == "fixture-revision"
     assert payload["prefix_error"] == "unowned prefix"
 
 
@@ -492,6 +488,7 @@ def _client(monkeypatch, session):
         "get_db_config",
         lambda **_kwargs: {
             "client_id": "client",
+            "issuance_profile": {"version": 1, "mode": "canonical"},
             "domain_code": "A",
             "owner_repo_name": "owner-a",
             "domain_registry_path": "/registry.json",
@@ -524,6 +521,8 @@ def _client(monkeypatch, session):
         login_url="/login",
         resolve_user=lambda _request: {
             "username": "operator",
+            "actor_issuer": "host",
+            "actor_subject": "operator",
             "email": "operator@example.test",
             "role": "admin",
         },
@@ -559,24 +558,10 @@ def test_branch_campaign_gui_repository_routes_translate_results_and_errors(
         router, "export_repository_pack", lambda *_a, **_k: {"exported": 1}
     )
     exported = client.post(
-        "/templates/repository/export",
-        content="repository_pack=pack.json",
-        headers={"content-type": "application/x-www-form-urlencoded"},
-        follow_redirects=False,
+        "/api/templates/repository/export", json={"repository_pack": "pack.json"}
     )
-    assert exported.status_code == 303
-    monkeypatch.setattr(
-        router,
-        "export_repository_pack",
-        lambda *_a, **_k: (_ for _ in ()).throw(RuntimeError("export failed")),
-    )
-    failed_page = client.post(
-        "/templates/repository/export",
-        content="repository_pack=pack.json",
-        headers={"content-type": "application/x-www-form-urlencoded"},
-        follow_redirects=False,
-    )
-    assert "repository_error=export+failed" in failed_page.headers["location"]
+    assert exported.status_code == 200
+    assert exported.json() == {"exported": 1}
 
     monkeypatch.setattr(
         router,

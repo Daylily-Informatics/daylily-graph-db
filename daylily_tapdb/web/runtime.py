@@ -10,11 +10,11 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Generator, Optional
 
-from sqlalchemy import create_engine, event, text
+from sqlalchemy import create_engine
 from sqlalchemy.engine import URL, Engine
 from sqlalchemy.orm import Session, sessionmaker
 
-from daylily_tapdb.aurora.connection import AuroraConnectionBuilder
+from daylily_tapdb.aurora.connection import _attach_aurora_password_provider
 from daylily_tapdb.cli.db_config import (
     get_admin_settings,
     get_db_config,
@@ -54,64 +54,11 @@ def _audit_username_for_session(value: Optional[str]) -> str:
     return normalized
 
 
-def _set_audit_username(session: Session, username: Optional[str]) -> None:
-    """Set required audit attribution or fail closed."""
-    session.execute(
-        "SET LOCAL session.current_username = :username",
-        {"username": _audit_username_for_session(username)},
-    )
-
-
 def _require_schema_name(cfg: dict[str, str]) -> str:
     schema_name = str(cfg.get("schema_name") or "").strip()
     if not schema_name:
         raise RuntimeError("TapDB target config is missing required field: schema_name")
     return schema_name
-
-
-def _set_search_path(session: Session, schema_name: str) -> None:
-    """Set per-transaction PostgreSQL search_path for runtime queries."""
-    bind = getattr(session, "bind", None)
-    dialect = getattr(bind, "dialect", None)
-    dialect_name = str(getattr(dialect, "name", "") or "").strip().lower()
-    if dialect_name != "postgresql":
-        return
-    session.execute(
-        text("SELECT set_config('search_path', :schema_name, true)"),
-        {"schema_name": schema_name},
-    )
-
-
-def _set_identity_scope(session: Session, cfg: dict[str, str]) -> None:
-    """Set per-transaction TapDB identity scope required by EUID triggers."""
-    bind = getattr(session, "bind", None)
-    dialect = getattr(bind, "dialect", None)
-    dialect_name = str(getattr(dialect, "name", "") or "").strip().lower()
-    if dialect_name != "postgresql":
-        return
-    domain_code = str(cfg.get("domain_code") or "").strip()
-    owner_repo_name = str(cfg.get("owner_repo_name") or "").strip()
-    missing = [
-        label
-        for label, value in (
-            ("domain_code", domain_code),
-            ("owner_repo_name", owner_repo_name),
-        )
-        if not value
-    ]
-    if missing:
-        raise RuntimeError(
-            "TapDB target config is missing required identity scope field(s): "
-            + ", ".join(missing)
-        )
-    session.execute(
-        text("SET LOCAL session.current_domain_code = :code"),
-        {"code": domain_code},
-    )
-    session.execute(
-        text("SET LOCAL session.current_owner_repo_name = :owner"),
-        {"owner": owner_repo_name},
-    )
 
 
 @dataclass(frozen=True)
@@ -147,8 +94,9 @@ class RuntimeDBConnection:
         read_only: bool = False,
     ) -> Generator[Session, None, None]:
         session = self._bundle.SessionFactory()
-        trans = session.begin()
+        trans = None
         try:
+            trans = session.begin()
             execution_options = {}
             if isolation_level is not None:
                 execution_options["isolation_level"] = isolation_level
@@ -185,14 +133,15 @@ class RuntimeDBConnection:
             else:
                 trans.rollback()
         except Exception:
-            trans.rollback()
+            if trans is not None:
+                trans.rollback()
             raise
         finally:
             session.close()
 
 
 _bundle_lock = threading.Lock()
-_bundles: dict[tuple[str, str], RuntimeBundle] = {}
+_bundles: dict[str, RuntimeBundle] = {}
 
 
 def _create_engine(
@@ -204,10 +153,10 @@ def _create_engine(
     owner_repo_name: str,
 ) -> Engine:
     settings = get_admin_settings(config_path=config_path)
-    pool_size = int(settings.get("db_pool_size") or 5)
-    max_overflow = int(settings.get("db_max_overflow") or 10)
-    pool_timeout = int(settings.get("db_pool_timeout") or 30)
-    pool_recycle = int(settings.get("db_pool_recycle") or 1800)
+    pool_size = int(settings.get("db_pool_size", 5))
+    max_overflow = int(settings.get("db_max_overflow", 10))
+    pool_timeout = int(settings.get("db_pool_timeout", 30))
+    pool_recycle = int(settings.get("db_pool_recycle", 1800))
 
     engine = create_engine(
         url,
@@ -223,48 +172,8 @@ def _create_engine(
     # their queries visible in the canonical operator metrics page.
     from admin.db_metrics import maybe_install_engine_metrics
 
-    maybe_install_engine_metrics(engine, env_name="target")
+    maybe_install_engine_metrics(engine, config_path=config_path)
     return engine
-
-
-def _attach_aurora_password_provider(
-    engine: Engine,
-    *,
-    region: str,
-    host: str,
-    port: int,
-    user: str,
-    aws_profile: Optional[str],
-    iam_auth: bool,
-    secret_arn: Optional[str],
-    password: str,
-) -> None:
-    """Ensure each new pooled Aurora connection gets a fresh credential."""
-
-    def _on_do_connect(dialect, conn_rec, cargs, cparams):
-        _ = dialect, conn_rec, cargs
-        if iam_auth:
-            cparams["password"] = AuroraConnectionBuilder.get_iam_auth_token(
-                region=region,
-                host=host,
-                port=port,
-                user=user,
-                profile=aws_profile,
-            )
-            return
-        if secret_arn:
-            cparams["password"] = AuroraConnectionBuilder.get_secret_password(
-                secret_arn=secret_arn,
-                region=region,
-            )
-            return
-        if not password:
-            raise ValueError(
-                "Aurora connection requires a password or secret_arn when iam_auth is disabled"
-            )
-        cparams["password"] = password
-
-    event.listen(engine, "do_connect", _on_do_connect)
 
 
 def _build_engine_for_cfg(
@@ -326,7 +235,7 @@ def _build_engine_for_cfg(
             engine,
             region=region,
             host=host,
-            port=port,
+            port=int(cfg["server_port"]) if "server_port" in cfg else port,
             user=user,
             aws_profile=aws_profile,
             iam_auth=iam_auth,
@@ -358,11 +267,12 @@ def get_db(config_path: str) -> RuntimeDBConnection:
     cfg = get_db_config(config_path=config_path)
     schema_name = _require_schema_name(cfg)
     resolved_config_path = str(cfg["config_path"]).strip()
-    key = (resolved_config_path, schema_name)
-
+    key = resolved_config_path
+    displaced = None
     with _bundle_lock:
         bundle = _bundles.get(key)
-        if bundle is None:
+        if bundle is None or bundle.cfg != cfg:
+            displaced = bundle
             engine = _build_engine_for_cfg(
                 cfg,
                 config_path=resolved_config_path,
@@ -377,6 +287,8 @@ def get_db(config_path: str) -> RuntimeDBConnection:
             )
             _bundles[key] = bundle
 
+    if displaced is not None:
+        displaced.engine.dispose()
     return RuntimeDBConnection(bundle)
 
 

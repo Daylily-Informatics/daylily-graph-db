@@ -181,37 +181,46 @@ def test_rowcounts_detects_a_missing_row(env, backup, restored):
 
 
 def test_template_references_detects_an_orphan(env, restored):
-    """The check defends against a restore that lost its constraints.
-
-    ``generic_instance.template_uid`` has a foreign key, so an orphan cannot
-    be created while that constraint stands. Dropping it first is exactly the
-    scenario the check exists for: an artifact restored without its
-    constraints would otherwise look healthy on row counts alone.
-    """
+    """A restored subset omitting the governing template must fail."""
     cfg, _ = env
     schema = cfg["schema_name"]
+    from daylily_tapdb.factory import InstanceFactory
+    from daylily_tapdb.templates.manager import TemplateManager
+
+    with _session(cfg, restored.target_database, schema) as conn:
+        with conn.session_scope(commit=True) as session:
+            instance = InstanceFactory(
+                TemplateManager(), domain_code=cfg["domain_code"]
+            ).create_instance(
+                session,
+                "message/webhook/event/1.0/",
+                "Orphaned restore case",
+                create_children=False,
+            )
+            instance_uid = instance.uid
 
     with _session(
         cfg, restored.target_database, schema, connection_role="operator"
     ) as conn:
-        with conn.session_scope(commit=True) as session:
-            session.execute(
-                text(
-                    f'ALTER TABLE "{schema}".generic_instance '
-                    "DROP CONSTRAINT IF EXISTS generic_instance_template_uid_fkey"
-                )
-            )
-            session.execute(
-                text(
-                    f'UPDATE "{schema}".generic_instance '
-                    "SET template_uid = 999999999 "
-                    f'WHERE uid = (SELECT min(uid) FROM "{schema}".generic_instance)'
-                )
-            )
-
-    with _session(cfg, restored.target_database, schema) as conn:
         with conn.session_scope(commit=False) as session:
-            check = postrestore.check_template_references(session, schema)
+            # Model an incomplete archive using its actual instance row.
+            # Mutating template_uid on a live audited row is invalid.
+            partial = "partial_" + uuid4().hex
+            session.execute(text(f'CREATE SCHEMA "{partial}"'))
+            session.execute(
+                text(
+                    f'CREATE TABLE "{partial}".generic_instance AS '
+                    f'SELECT * FROM "{schema}".generic_instance WHERE uid = :uid'
+                ),
+                {"uid": instance_uid},
+            )
+            session.execute(
+                text(
+                    f'CREATE TABLE "{partial}".generic_template AS '
+                    f'SELECT * FROM "{schema}".generic_template WITH NO DATA'
+                )
+            )
+            check = postrestore.check_template_references(session, partial)
 
     assert check.failed
     assert check.data["orphans"] >= 1
@@ -228,25 +237,62 @@ def test_euid_uniqueness_detects_a_cross_table_duplicate(env, restored):
     cfg, _ = env
     schema = cfg["schema_name"]
 
-    with _session(cfg, restored.target_database, schema) as conn:
-        with conn.session_scope(commit=True) as session:
-            template_euid = session.execute(
-                text(f'SELECT euid FROM "{schema}".generic_template LIMIT 1')
-            ).scalar()
+    # Model a restored extension table duplicating one persisted identity.
+    # The native template's immutable issuance evidence must remain intact.
+    with _session(
+        cfg, restored.target_database, schema, connection_role="operator"
+    ) as conn:
+        with conn.session_scope(commit=False) as session:
             session.execute(
                 text(
-                    f'UPDATE "{schema}".generic_instance SET euid = :e '
-                    f'WHERE uid = (SELECT min(uid) FROM "{schema}".generic_instance)'
-                ),
-                {"e": template_euid},
+                    f'CREATE TABLE "{schema}".restored_extension AS '
+                    f'SELECT euid, euid_prefix, euid_seq FROM "{schema}".generic_template LIMIT 1'
+                )
             )
-
-    with _session(cfg, restored.target_database, schema) as conn:
-        with conn.session_scope(commit=False) as session:
             check = postrestore.check_euid_uniqueness(session, schema)
 
     assert check.failed
     assert check.data["duplicates"] >= 1
+
+
+@pytest.mark.parametrize(
+    ("projection", "valid"),
+    [
+        ("", False),
+        (", NULL::text AS euid_spec_version", False),
+        (", 'unknown'::text AS euid_spec_version", False),
+        (", '1.0.1'::text AS euid_spec_version", True),
+    ],
+)
+def test_extension_binding_agrees_at_capture_staging_and_import(env, projection, valid):
+    from types import SimpleNamespace
+
+    cfg, _ = env
+    schema = cfg["schema_name"]
+    # Use a real persisted native object as the extension's sample. Only its
+    # own table can interpret a nullable storage column as historical.
+    with (
+        _session(cfg, cfg["database"], schema, connection_role="operator") as conn,
+        conn.session_scope(commit=False) as session,
+    ):
+        session.execute(
+            text(
+                f'CREATE TABLE "{schema}".restored_extension AS '
+                f"SELECT euid, euid_prefix, euid_seq{projection} "
+                f'FROM "{schema}".generic_template WHERE euid_spec_version IS NULL LIMIT 1'
+            )
+        )
+        samples = introspect.capture_representative_objects(session, schema)
+        sample = next(row for row in samples if row["table"] == "restored_extension")
+        manifest = SimpleNamespace(representative_objects=samples)
+        staged = verify._check_prefix_claimability(
+            cfg, manifest, allow_unclaimable=True
+        )
+        checked = postrestore.check_euid_format(session, schema)
+    assert staged.failed is not valid, staged.to_payload()
+    assert checked.failed is not valid, checked.to_payload()
+    if not valid:
+        assert sample["euid"] in checked.data["invalid"]
 
 
 def test_sequence_high_water_detects_a_regression(env, backup, restored):
@@ -708,7 +754,9 @@ def test_rehearsals_choose_distinct_primary_targets_at_the_same_time(env, backup
     assert second.database.endswith(second.rehearsal_id)
 
 
-def test_a_failing_lookup_reports_the_cause_not_just_the_symptom(env, restored):
+def test_a_failing_lookup_reports_the_cause_not_just_the_symptom(
+    env, restored, monkeypatch
+):
     """ "12 of 12 do not resolve" is true and useless.
 
     When every sample fails it is almost never the data -- it is the lookup
@@ -724,19 +772,15 @@ def test_a_failing_lookup_reports_the_cause_not_just_the_symptom(env, restored):
     prefix = service.find_backup_prefix(cfg, storage, restored.backup_id)
     manifest = service._load_manifest(storage, prefix)
 
-    import daylily_tapdb.services.object_lookup as lookup
+    import daylily_tapdb.services.object_operations as operations
 
-    def _boom(session, euid):
+    def _boom(session, selector, *, include_deleted):
         raise RuntimeError("simulated lookup failure")
 
+    monkeypatch.setattr(operations, "get_object", _boom)
     with _session(cfg, restored.target_database, schema) as conn:
         with conn.session_scope(commit=False) as session:
-            real = lookup.find_object_by_euid
-            lookup.find_object_by_euid = _boom
-            try:
-                check = postrestore.check_representative_objects(session, manifest)
-            finally:
-                lookup.find_object_by_euid = real
+            check = postrestore.check_representative_objects(session, manifest)
 
     assert check.failed
     assert "simulated lookup failure" in check.detail, check.detail

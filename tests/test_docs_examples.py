@@ -62,6 +62,7 @@ def docs_local_runtime(tmp_path_factory: pytest.TempPathFactory) -> dict[str, ob
     workdir = tmp_path_factory.mktemp("tapdb_docs_runtime")
     env = os.environ.copy()
     env["TAPDB_DOCS_WORKDIR"] = str(workdir)
+    env["XDG_STATE_HOME"] = str(workdir / "state")
     env["TAPDB_DOCS_CLIENT_ID"] = "docs"
     env["TAPDB_DOCS_DATABASE_NAME"] = "demo"
     env["TAPDB_DOCS_OWNER_REPO_NAME"] = "daylily-tapdb"

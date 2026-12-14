@@ -9,7 +9,7 @@ import yaml
 from typer.testing import CliRunner
 
 from daylily_tapdb.cli import framework_app
-from daylily_tapdb.cli._registry_v2 import policy_for_command
+from daylily_tapdb.cli._command_policy import policy_for_command
 from daylily_tapdb.cli.context import clear_cli_context
 from daylily_tapdb.cli.db_config import get_db_config
 
@@ -36,7 +36,10 @@ def test_readiness_registration_policies(group, command, mutating):
     policy = policy_for_command(group, command)
     assert policy.supports_json is True
     assert policy.mutates_state is mutating
-    assert policy.supports_dry_run is mutating
+    assert (
+        framework_app.registry.get_command(f"{group}/{command}").supports_dry_run
+        is mutating
+    )
     assert policy.interactive is False
 
 
@@ -165,6 +168,7 @@ def test_registered_principal_bootstrap_is_offline_and_dry_run_vetoes_apply(
             [
                 "--config",
                 str(config_path),
+                "--json",
                 *flags,
                 "db",
                 "runtime-principal",

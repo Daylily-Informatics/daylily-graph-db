@@ -1,7 +1,8 @@
 """Resource-policy regressions without database deployment or migration."""
 
+import hashlib
+import json
 from copy import deepcopy
-from dataclasses import asdict
 from types import SimpleNamespace
 
 import pytest
@@ -29,13 +30,15 @@ def capture(monkeypatch):
     )
     monkeypatch.setattr(inv, "_metadata", lambda *a: deepcopy(table))
 
-    def run(values, limits):
+    def run(values, limits, *, keyed=True, key_columns=("id",), **options):
+        table["primary_key"] = list(key_columns) if keyed else []
+
         class Cursor:
             closed = False
 
             def __iter__(self):
                 for row in values:
-                    yield (inv.canonical_json(row),)
+                    yield (row if isinstance(row, str) else inv.canonical_json(row),)
 
             def close(self):
                 self.closed = True
@@ -45,7 +48,7 @@ def capture(monkeypatch):
         return cursor, lambda: inv._capture_identity_inventory(
             connection,
             schema_name="inventory",
-            target=original["target"],
+            target=dict(original["target"], **options),
             limits=limits,
         )
 
@@ -82,6 +85,41 @@ def test_selected_limit_failure_is_structured_and_closes_cursor(capture, name):
     assert cursor.closed
 
 
+def test_unkeyed_duplicate_rows_account_for_count_growth_at_limit(capture):
+    identical = [{"name": "same"}] * 10
+    _, nine = capture(identical[:9], {}, keyed=False)
+    size = nine()["usage"]["evidence_bytes"]
+    cursor, run = capture(identical, {"max_receipt_bytes": size}, keyed=False)
+    with pytest.raises(inv.InventoryLimitExceededError) as caught:
+        run()
+    assert cursor.closed
+    assert caught.value.diagnostics["processed_rows"] == 9
+    assert caught.value.diagnostics["attempted_bytes"] == size + 1
+    _, ten = capture(identical, {"max_receipt_bytes": size + 1}, keyed=False)
+    result = ten()
+    assert result["usage"]["rows"] == 10
+    assert result["usage"]["evidence_bytes"] == size + 1
+    assert inv.verify_identity_inventory(result, result)["ok"]
+
+
+def test_keyed_duplicate_rows_are_an_error_and_never_collapse(capture):
+    cursor, run = capture([{"id": 7}, {"id": 7}], None)
+    with pytest.raises(inv.IdentityInventoryError, match="Duplicate primary-key"):
+        run()
+    assert cursor.closed
+
+
+def test_unreviewed_evidence_version_and_missing_compact_source_fail(capture):
+    from daylily_tapdb.audit_inventory import MODE
+
+    _, unsupported = capture([], None, inventory_evidence_version="unknown")
+    with pytest.raises(inv.IdentityInventoryError, match="Unsupported identity"):
+        unsupported()
+    _, missing = capture([], None, inventory_mode=MODE)
+    with pytest.raises(inv.IdentityInventoryError, match="requires audit_log"):
+        missing()
+
+
 def test_complete_capture_above_original_128mib_roundtrips(capture, tmp_path):
     # Text primary keys are fixture data, not invented TapDB/Meridian EUIDs.
     rows = ({"id": ("x" * 65536) + str(index)} for index in range(2050))
@@ -92,8 +130,6 @@ def test_complete_capture_above_original_128mib_roundtrips(capture, tmp_path):
     assert inv.verify_identity_inventory(receipt, receipt)["ok"]
     path = tmp_path / "large-inventory.json"
     write_json_receipt(path, receipt)
-    import json
-
     with path.open() as handle:
         restored = json.load(handle)
     assert restored["sha256"] == receipt["sha256"]
@@ -133,26 +169,146 @@ def test_receipt_policy_is_retained_and_conflicting_config_rejected(
     assert cli._resolve()[1]["inventory_limits"] == original["limits"]
 
 
-def test_selected_limits_preserve_default_v1_hash_contract(capture):
+def test_decimal_evidence_is_distinct_from_a_string_in_nested_json(capture):
+    _, numbers = capture([{"id": "one", "evidence": [1.25]}], None)
+    _, strings = capture([{"id": "one", "evidence": ["1.25"]}], None)
+    first, second = numbers(), strings()
+    assert first["schema_version"] == inv.INVENTORY_VERSION
+    assert (
+        first["tables"]["history"]["content_sha256"]
+        != second["tables"]["history"]["content_sha256"]
+    )
+    legacy = dict(first, schema_version=inv.LEGACY_INVENTORY_VERSION)
+    target = inv.with_inventory_limits(first["target"], legacy)
+    assert target["inventory_evidence_version"] == inv.LEGACY_INVENTORY_VERSION
+    _, historic = capture(
+        [{"id": "one", "evidence": [1.25]}],
+        None,
+        inventory_evidence_version=target["inventory_evidence_version"],
+    )
+    assert (
+        historic()["tables"]["history"]["content_sha256"]
+        == (second["tables"]["history"]["content_sha256"])
+    )
+    with pytest.raises(inv.IdentityInventoryError, match="receipt format"):
+        inv.verify_identity_inventory(first, legacy)
+
+
+def test_streamed_row_and_column_hashes_retain_canonical_json_types(capture):
+    rows = [
+        {"id": index, 'quoted"key': [value], "category": "α", "deleted": None}
+        for index, value in enumerate((1.25, 1.25, "1.25", True, 1))
+    ]
+    _, run = capture(rows, None)
+    evidence = run()["tables"]["history"]["rows"]
+    for values in rows:
+        row = evidence[inv.content_hash([values["id"]])]
+        assert row["sha256"] == inv.content_hash(values)
+        assert row["columns"] == {
+            column: inv.content_hash(value) for column, value in values.items()
+        }
+        assert row["identity"] == {"id": values["id"], "category": "α"}
+
+
+def test_canonical_inventory_bytes_and_digests_match_the_wire_format(capture):
+    def digest(token):
+        return hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+    def canonical(value):
+        return json.dumps(
+            value,
+            sort_keys=True,
+            separators=(",", ":"),
+            ensure_ascii=False,
+            allow_nan=False,
+        )
+
+    # Preserve numeric scale and distinguish adjacent equal-looking JSON
+    # scalars, including the composite primary key in its declared order.
+    tokens = ("1.200", '"1.200"', "true", "1", "false", "0", "null")
+    raw = [
+        '{"id": ' + token + ', "category": "α", "é": [{"v": ' + token + "}]} "
+        for token in tokens
+    ]
+    _, run = capture(raw, {}, key_columns=("id", "category"))
+    inventory = run()
+    expected = {}
+    for token in tokens:
+        key = digest("[" + token + ',"α"]')
+        nested = '[{"v":' + token + "}]"
+        expected[key] = {
+            "sha256": digest('{"category":"α","id":' + token + ',"é":' + nested + "}"),
+            "count": 1,
+            "columns": {
+                "category": digest('"α"'),
+                "id": digest(token),
+                "é": digest(nested),
+            },
+            "identity": {"category": "α", "id": json.loads(token, parse_float=str)},
+        }
+    table = inventory["tables"]["history"]
+    assert table["rows"] == expected
+    assert table["content_sha256"] == digest(canonical(expected))
+    unsigned = {key: value for key, value in inventory.items() if key != "sha256"}
+    assert inventory["sha256"] == digest(canonical(unsigned))
+    contract = {"identity_inventory": inventory, "source_version": "15.0.0"}
+    assert inv.content_hash(contract) == digest(canonical(contract))
+    assert inventory["usage"] == {
+        "rows": len(tokens),
+        "largest_source_row_bytes": max(len(row.encode("utf-8")) for row in raw),
+        "evidence_bytes": sum(
+            len(key) + len(canonical(row).encode("utf-8"))
+            for key, row in expected.items()
+        ),
+    }
+
+
+def test_loaded_rows_share_repeated_text_but_remain_independent(capture):
+    _, run = capture(
+        [
+            {"id": index, "category": "retained category", "type": ["object"]}
+            for index in (1, 2)
+        ],
+        {},
+    )
+    inventory = run()
+    restored = inv.decode_identity_inventory(json.dumps(inventory, sort_keys=True))
+    assert restored == inventory
+    first, second = restored["tables"]["history"]["rows"].values()
+    assert first["columns"]["category"] is second["columns"]["category"]
+    assert first["identity"]["category"] is second["identity"]["category"]
+    first["identity"]["type"].append("edited")
+    assert second["identity"]["type"] == ["object"]
+    with pytest.raises(inv.IdentityInventoryError, match="checksum mismatch"):
+        inv.verify_identity_inventory(inventory, restored)
+    with pytest.raises(inv.IdentityInventoryError, match="checksum mismatch"):
+        inv.verify_identity_inventory(restored, restored)
+
+
+def test_default_inventory_limits_remain_unchanged(capture):
     _, run = capture([{"id": "one"}], None)
     receipt = run()
     assert "limits" not in receipt
     assert inv.with_inventory_limits(receipt["target"], receipt) == receipt["target"]
-    assert asdict(inv.InventoryLimits.parse()) == {
+    defaults = inv.InventoryLimits.parse()
+    assert defaults.max_audit_source_bytes == 16 * 1024**3
+    assert defaults.as_mapping() == {
         "max_rows": 250000,
         "max_row_bytes": 8388608,
         "max_receipt_bytes": 134217728,
     }
 
 
-def test_native_config_update_sets_validated_inventory_policy(tmp_path):
+def test_native_config_update_sets_validated_inventory_policy(tmp_path, monkeypatch):
     from typer.testing import CliRunner
 
-    from daylily_tapdb.cli import framework_app
+    from daylily_tapdb.cli import context, framework_app
     from daylily_tapdb.cli.db_config import get_db_config
-    from tests.test_cli_registry_v2 import _write_config
+    from tests.test_cli_registry import _write_config
 
-    config = _write_config(tmp_path / "tapdb.yaml")
+    parent = _write_config(tmp_path / "parent" / "tapdb.yaml")
+    config = _write_config(tmp_path / "child" / "tapdb.yaml")
+    monkeypatch.setattr(context, "_ACTIVE_CONFIG_PATH", parent)
     args = [
         "--config",
         str(config),
@@ -171,9 +327,39 @@ def test_native_config_update_sets_validated_inventory_policy(tmp_path):
         "max_row_bytes": 8388608,
         "max_receipt_bytes": 536870912,
     }
+    assert "inventory_limits" not in get_db_config(config_path=parent)
+    assert context.active_config_path() == parent
     before = config.read_bytes()
     invalid = CliRunner().invoke(framework_app, args[:-1] + ["0"])
     assert invalid.exit_code == 2 and config.read_bytes() == before
+
+
+def test_embedded_invocation_returns_to_parent_target_on_success_and_failure(
+    tmp_path, monkeypatch
+):
+    from cli_core_yo import runtime
+    from typer.testing import CliRunner
+
+    from daylily_tapdb.cli import app, context, framework_app
+    from tests.test_cli_registry import _write_config
+
+    parent = _write_config(tmp_path / "parent" / "tapdb.yaml")
+    child = _write_config(tmp_path / "child" / "tapdb.yaml")
+    monkeypatch.setattr(context, "_ACTIVE_CONFIG_PATH", parent)
+    runner = CliRunner()
+    outer = runner.invoke(framework_app, ["--config", str(parent), "--json", "version"])
+    assert outer.exit_code == 0, outer.output
+    with pytest.raises(runtime.ContextNotInitializedError):
+        runtime.get_context()
+    for command, success in (
+        (["version"], True),
+        (["config", "update", "--clear", "invalid"], False),
+    ):
+        inner = runner.invoke(app, ["--config", str(child), *command])
+        assert (inner.exit_code == 0) is success
+        assert context.active_config_path() == parent
+        with pytest.raises(runtime.ContextNotInitializedError):
+            runtime.get_context()
 
 
 def test_source_contract_accepts_exact_prerelease_version(monkeypatch):

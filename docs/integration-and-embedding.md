@@ -1,6 +1,6 @@
 # Integration and Embedding
 
-TapDB 10 has one web implementation, `daylily_tapdb.gui`. The same factory
+TapDB 15 has one web implementation, `daylily_tapdb.gui`. The same factory
 powers the standalone `tapdb ui` process and a GUI mounted inside a FastAPI
 service. There is no separate `admin.main` application.
 
@@ -39,13 +39,17 @@ from daylily_tapdb.web import (
 
 def resolve_operator(request: Request) -> dict | None:
     operator = request.session.get("operator")
-    if not operator:
+    if not operator or operator["is_active"] is not True:
         return None
     return {
         "username": operator["email"],
         "email": operator["email"],
         "display_name": operator.get("name") or operator["email"],
-        "role": operator.get("role", "user"),
+        "role": operator["role"],
+        "actor_issuer": operator["actor_issuer"],
+        "actor_subject": operator["actor_subject"],
+        "tenant_id": operator["tenant_id"],
+        "is_active": operator["is_active"],
     }
 
 
@@ -149,6 +153,19 @@ already owns browser auth. The bridge resolves and normalizes the current user,
 gates every mounted route, redirects anonymous HTML, returns JSON `401` for
 anonymous API requests, and injects only the normalized identity into TapDB.
 
+For governed operations the host must supply the stable `actor_issuer` and
+`actor_subject` from its authenticated principal. Display names and email
+addresses cannot supply a missing subject. Use the tenant assigned by the
+host identity within the configured database scope. A nonempty tenant
+outside that scope is denied before opening the session. An inactive host
+account cannot sign in with a retained native cookie.
+
+After the [TapDB 15 upgrade](upgrading-to-15.md#embedded-applications),
+native users sign in again. The Meridian validation API accepts a declared
+`spec_version` query parameter. Its response excludes the target database
+configuration. Pass the configured target directly to the supported API
+when embedding the library.
+
 The host can add navigation, stylesheets, template override directories, and
 request-local display context. Those features do not grant storage or
 authorization authority.
@@ -206,7 +223,7 @@ work.
 
 ## Removed integration paths
 
-TapDB 10 deliberately omits:
+These retired paths remain unavailable in TapDB 15.
 
 - `admin.main` and its templates/static application;
 - `create_tapdb_web_app`;

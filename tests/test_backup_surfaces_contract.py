@@ -49,6 +49,7 @@ CFG = {
     "database": "tapdb_shared",
     "domain_code": "Z",
     "owner_repo_name": "daylily-tapdb",
+    "issuance_profile": {"version": 1, "mode": "canonical"},
     "domain_registry_path": "daylily_tapdb/etc/domain_code_registry.json",
     "prefix_ownership_registry_path": (
         "daylily_tapdb/etc/prefix_ownership_registry.json"
@@ -122,6 +123,8 @@ def gui_client(monkeypatch):
             "username": "admin@example.com",
             "email": "admin@example.com",
             "role": "admin",
+            "actor_issuer": "pytest-host",
+            "actor_subject": "admin",
         },
     )
     return TestClient(
@@ -157,7 +160,7 @@ def test_create_converges_on_one_service_function(spy, gui_client):
         )
     )
     _swallow(
-        lambda: gui_client.post("/admin/backups/create", data={"backup_class": "full"})
+        lambda: gui_client.post("/api/admin/backups", json={"backup_class": "full"})
     )
 
     assert len(calls) == 3, (
@@ -174,7 +177,7 @@ def test_verify_converges_on_one_service_function(spy, gui_client):
             dict(CFG), dict(SETTINGS), ref=BACKUP_ID, actor=_api_actor()
         )
     )
-    _swallow(lambda: gui_client.post(f"/admin/backups/{BACKUP_ID}/verify"))
+    _swallow(lambda: gui_client.post(f"/api/admin/backups/{BACKUP_ID}/verify", json={}))
 
     assert len(calls) == 3, f"service.verify_backup reached {len(calls)}/3 times"
 
@@ -233,8 +236,8 @@ def test_restore_apply_converges_on_one_service_function(spy, gui_client):
     )
     _swallow(
         lambda: gui_client.post(
-            f"/admin/backups/{BACKUP_ID}/restore",
-            data={"plan_fingerprint": "f", "mode": "isolated"},
+            f"/api/admin/backups/{BACKUP_ID}/restore/apply",
+            json={"plan_fingerprint": "f", "mode": "isolated"},
         )
     )
 
@@ -291,11 +294,10 @@ def test_recovery_evidence_reaches_same_stage_and_apply_engine(
                 dict(CFG), dict(SETTINGS), ref=BACKUP_ID, body=body
             )
         )
-    form = {**body, **{key: json.dumps(value) for key, value in evidence.items()}}
-    suffix = "" if apply else "/stage"
+    suffix = "/apply" if apply else "/stage"
     _swallow(
         lambda: gui_client.post(
-            f"/admin/backups/{BACKUP_ID}/restore{suffix}", data=form
+            f"/api/admin/backups/{BACKUP_ID}/restore{suffix}", json=body
         )
     )
     assert len(calls) == 3
@@ -326,8 +328,8 @@ def test_source_and_family_evidence_reaches_create_on_every_surface(
     )
     _swallow(
         lambda: gui_client.post(
-            "/admin/backups/create",
-            data={key: json.dumps(value) for key, value in evidence.items()},
+            "/api/admin/backups",
+            json=evidence,
         )
     )
     assert len(calls) == 3
@@ -388,7 +390,9 @@ def test_rehearse_converges_on_one_service_function(spy, gui_client):
             dict(CFG), dict(SETTINGS), ref=BACKUP_ID, body={}, actor=_api_actor()
         )
     )
-    _swallow(lambda: gui_client.post(f"/admin/backups/{BACKUP_ID}/rehearse"))
+    _swallow(
+        lambda: gui_client.post(f"/api/admin/backups/{BACKUP_ID}/rehearse", json={})
+    )
 
     assert len(calls) == 3, f"verify.rehearse_restore reached {len(calls)}/3 times"
 

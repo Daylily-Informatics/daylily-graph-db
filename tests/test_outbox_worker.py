@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import uuid
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -29,6 +29,10 @@ class _FakeEvent:
     destination: str
     attempt_count: int
     message: _FakeMessage = None
+    claim_token: uuid.UUID = field(default_factory=uuid.uuid4)
+    tenant_id: uuid.UUID | None = None
+    domain_code: str = "Z"
+    issuer_app_code: str = "daylily-tapdb"
 
     def __post_init__(self):
         if self.message is None:
@@ -93,7 +97,7 @@ def test_retry_delay_exponential_and_capped():
 
 def test_run_dispatch_loop_marks_delivered_on_success(monkeypatch: pytest.MonkeyPatch):
     session_factory = _SessionFactory()
-    event = _FakeEvent(id=7, destination="atlas", attempt_count=0)
+    event = _FakeEvent(id=7, destination="atlas", attempt_count=1)
     claimed_returns = [[event], []]
     claim_calls: list[tuple[int, int]] = []
     received_ids: list[int] = []
@@ -109,7 +113,9 @@ def test_run_dispatch_loop_marks_delivered_on_success(monkeypatch: pytest.Monkey
     def _mark_received(_session, event_id: int, **kwargs):
         received_ids.append(event_id)
 
-    def _mark_failed(_session, event_id: int, *, error: str, next_attempt_at: datetime):
+    def _mark_failed(
+        _session, event_id: int, *, error: str, next_attempt_at: datetime, **claim
+    ):
         failed_calls.append(
             {"event_id": event_id, "error": error, "next_attempt_at": next_attempt_at}
         )
@@ -173,7 +179,9 @@ def test_run_dispatch_loop_marks_failed_and_schedules_retry(
         _ = (batch_size, lock_timeout_s)
         return claimed_returns.pop(0)
 
-    def _mark_failed(_session, event_id: int, *, error: str, next_attempt_at: datetime):
+    def _mark_failed(
+        _session, event_id: int, *, error: str, next_attempt_at: datetime, **claim
+    ):
         failed_calls.append(
             {"event_id": event_id, "error": error, "next_attempt_at": next_attempt_at}
         )
@@ -224,7 +232,7 @@ def test_run_dispatch_loop_max_attempts_dead_letters(
         _ = (batch_size, lock_timeout_s)
         return claimed_returns.pop(0)
 
-    def _mark_dead_letter(_session, event_id: int, *, error: str = ""):
+    def _mark_dead_letter(_session, event_id: int, *, error: str = "", **claim):
         dead_letter_calls.append({"event_id": event_id, "error": error})
 
     def _record_attempt(_session, **kwargs):
@@ -251,3 +259,27 @@ def test_run_dispatch_loop_max_attempts_dead_letters(
 
     assert len(dead_letter_calls) == 1
     assert dead_letter_calls[0]["event_id"] == 11
+
+
+def test_shared_message_and_late_retry_evidence(monkeypatch):
+    factory = _SessionFactory()
+    message = _FakeMessage()
+    events = [_FakeEvent(i, str(i), 1, message) for i in (1, 2)]
+    monkeypatch.setattr(worker, "claim_events", lambda *a, **kw: events)
+    attempts = []
+    monkeypatch.setattr(
+        worker, "mark_failed", lambda session, row_id, **kw: row_id == 2
+    )
+    monkeypatch.setattr(
+        worker, "record_attempt", lambda session, **kw: attempts.append(kw)
+    )
+    assert (
+        worker.dispatch_batch(
+            factory, lambda ev: DeliveryResult.transport_failed("offline")
+        )
+        == 2
+    )
+    assert factory.sessions[0].expunge_calls.count(message) == 1
+    assert [a["claim_token"] for a in attempts] == [e.claim_token for e in events]
+    assert attempts[0]["retry_scheduled_dt"] is None
+    assert attempts[1]["retry_scheduled_dt"] is not None

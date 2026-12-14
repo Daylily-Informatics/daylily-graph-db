@@ -43,7 +43,11 @@ def command(monkeypatch, tmp_path):
 def test_inventory_reads_without_current_runtime_and_emits_receipt(command, tmp_path):
     payload, events, output, files = command
     cli.inventory(
-        receipt=tmp_path / "out.json", source_version=None, sequence_mappings=None
+        prefix=None,
+        receipt_only=False,
+        receipt=tmp_path / "out.json",
+        source_version=None,
+        sequence_mappings=None,
     )
     assert output == [payload] and files[tmp_path / "out.json"] == payload
     assert events == [{"isolation_level": "REPEATABLE READ", "read_only": True}]
@@ -61,7 +65,13 @@ def test_explicit_source_version_routes_to_source_contract(command, monkeypatch)
             seen.append(kwargs) or {"schema_version": "tapdb-source-contract/v1"}
         ),
     )
-    cli.inventory(receipt=None, source_version="9.0.9", sequence_mappings=None)
+    cli.inventory(
+        prefix=None,
+        receipt_only=False,
+        receipt=None,
+        source_version="9.0.9",
+        sequence_mappings=None,
+    )
     assert seen[0]["source_version"] == "9.0.9"
     assert output[0]["schema_version"] == "tapdb-source-contract/v1"
 
@@ -106,7 +116,13 @@ def test_inventory_error_sanitizes_driver_exception(command, monkeypatch):
 
     monkeypatch.setattr(cli, "capture_identity_inventory", fail)
     with pytest.raises(SystemExit):
-        cli.inventory(receipt=None, source_version=None, sequence_mappings=None)
+        cli.inventory(
+            prefix=None,
+            receipt_only=False,
+            receipt=None,
+            source_version=None,
+            sequence_mappings=None,
+        )
     assert events[-1][1] == "RuntimeError"
 
 

@@ -5,7 +5,13 @@ from __future__ import annotations
 from collections import defaultdict
 from typing import Any
 
+from meridian_euid.base23 import CodecError
+
+from daylily_tapdb.euid import EXTERNAL_REFERENCE_PREFIX
 from daylily_tapdb.external_references import (
+    _BASE23_COORDS,
+    _OPAQUE_COORDS,
+    _TAPDB_COORDS,
     ExternalIdentifierTarget,
     ExternalReferenceContractError,
     TapDBObjectTarget,
@@ -18,13 +24,16 @@ from daylily_tapdb.models.lineage import generic_instance_lineage
 from daylily_tapdb.models.template import generic_template
 
 _EXPECTED_TEMPLATES = {
-    "tapdb_object": {
+    _TAPDB_COORDS: {
         "target_service_id",
         "target_object_euid",
         "target_tenant_id",
         "target_object_kind",
     },
-    "opaque": {"namespace", "kind", "value", "scope", "canonical_uri"},
+    _OPAQUE_COORDS: {"namespace", "kind", "value", "scope", "canonical_uri"},
+}
+_EXPECTED_TEMPLATES[_BASE23_COORDS] = _EXPECTED_TEMPLATES[_TAPDB_COORDS] | {
+    "target_euid_spec_version"
 }
 
 
@@ -36,6 +45,9 @@ def _properties(payload: Any) -> dict[str, Any] | None:
 
 
 def _template_state(session: Any) -> tuple[list[dict[str, Any]], int]:
+    from daylily_tapdb.issuance import profile_for_session
+
+    profile = profile_for_session(session)
     rows = (
         session.query(generic_template)
         .filter(_canonical_xrf_filter(generic_template))
@@ -44,8 +56,11 @@ def _template_state(session: Any) -> tuple[list[dict[str, Any]], int]:
     )
     result: list[dict[str, Any]] = []
     violations = 0
-    for subtype, expected_fields in _EXPECTED_TEMPLATES.items():
-        matches = [row for row in rows if row.subtype == subtype]
+    for coords, expected_fields in _EXPECTED_TEMPLATES.items():
+        subtype, version = coords[2:]
+        matches = [
+            row for row in rows if row.subtype == subtype and row.version == version
+        ]
         valid = False
         diagnostics: list[str] = []
         if len(matches) != 1:
@@ -74,13 +89,17 @@ def _template_state(session: Any) -> tuple[list[dict[str, Any]], int]:
             )
             if fields != expected_fields or additional is not False:
                 diagnostics.append("template schema is not the exact canonical shape")
-            from daylily_tapdb.issuance import profile_for_session
-
-            if row.instance_prefix != profile_for_session(session).declared_core_prefix(
-                "external_reference_instance"
-            ):
+            # A profile transition only changes future issuance. The template
+            # keeps its original declaration and allocation provenance.
+            try:
+                accepted = profile.accepts_stored_core_prefix(
+                    row, EXTERNAL_REFERENCE_PREFIX
+                )
+            except CodecError:
+                accepted = False
+            if not accepted:
                 diagnostics.append(
-                    "template instance_prefix does not match the explicit issuance profile"
+                    "template allocation prefix or stored declaration is invalid"
                 )
             if row.is_deleted or row.bstatus != "active":
                 diagnostics.append("template is not active")
@@ -90,6 +109,7 @@ def _template_state(session: Any) -> tuple[list[dict[str, Any]], int]:
         result.append(
             {
                 "subtype": subtype,
+                "version": version,
                 "status": "valid" if valid else "invalid",
                 "template_euids": [str(row.euid) for row in matches],
                 "diagnostics": diagnostics,

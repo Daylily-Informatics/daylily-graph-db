@@ -12,6 +12,7 @@ import pytest
 from fastapi import FastAPI
 from sqlalchemy.engine import URL
 
+import daylily_tapdb.aurora.connection as aurora_mod
 import daylily_tapdb.cli.admin_server as admin_server_mod
 import daylily_tapdb.web.runtime as runtime_mod
 from daylily_tapdb.cli.context import clear_cli_context, set_cli_context
@@ -100,9 +101,18 @@ def test_admin_server_parser_has_no_env_argument(tmp_path: Path):
     assert not hasattr(args, "env")
 
 
-def test_admin_server_context_file_helpers_round_trip(tmp_path: Path) -> None:
-    cfg_path = _write_config(tmp_path / "tapdb-config.yaml")
-    set_cli_context(config_path=cfg_path)
+@pytest.mark.parametrize("use_state_home", [False, True])
+def test_admin_server_context_file_helpers_round_trip(
+    _explicit_target: Path, monkeypatch: pytest.MonkeyPatch, use_state_home: bool
+) -> None:
+    cfg_path = _explicit_target
+    if use_state_home:
+        state_home = cfg_path.parent / "state"
+        monkeypatch.setenv("XDG_STATE_HOME", str(state_home))
+        base = state_home / "tapdb" / "testclient" / "testdb"
+    else:
+        monkeypatch.delenv("XDG_STATE_HOME", raising=False)
+        base = cfg_path.parent
 
     written = admin_server_mod._write_context_file(
         config_path=str(cfg_path),
@@ -111,7 +121,7 @@ def test_admin_server_context_file_helpers_round_trip(tmp_path: Path) -> None:
         tls_mode="https",
     )
 
-    assert written.parent == cfg_path.parent / "runtime" / "ui"
+    assert written.parent == base / "runtime" / "ui"
     payload = json.loads(written.read_text(encoding="utf-8"))
     assert payload["target"] == "explicit"
     assert payload["tls_mode"] == "https"
@@ -171,11 +181,7 @@ def test_runtime_db_connection_session_scope_sets_search_path_and_audit_username
         pass
 
     assert ("commit", None) in events
-    settings = {
-        params["name"]: params["value"]
-        for event, params in events
-        if event == "execute" and isinstance(params, dict) and "name" in params
-    }
+    settings = dict(json.loads(events[0][1]["settings"]))
     assert settings["search_path"] == "tapdb_testdb"
     assert settings["session.current_domain_code"] == "Z"
     assert settings["session.current_owner_repo_name"] == "lsmc-atlas"
@@ -270,12 +276,26 @@ def test_runtime_helpers_handle_non_postgres_and_rollback_paths(caplog):
         bind = SimpleNamespace(dialect=SimpleNamespace(name="postgresql"))
 
         def execute(self, stmt, params=None):
-            if params and "username" in params:
-                raise RuntimeError("audit unavailable")
-            events.append("execute")
+            settings = dict(json.loads(params["settings"]))
+            assert settings["session.current_username"] == "user@example.com"
+            raise RuntimeError("audit unavailable")
 
+    events.clear()
+    db = runtime_mod.RuntimeDBConnection(
+        runtime_mod.RuntimeBundle(
+            config_path=bundle.config_path,
+            target_name=bundle.target_name,
+            engine=bundle.engine,
+            SessionFactory=AuditFailSession,
+            cfg={"domain_code": "Z", "owner_repo_name": "test-owner"},
+            schema_name=bundle.schema_name,
+        )
+    )
+    db.app_username = "user@example.com"
     with pytest.raises(RuntimeError, match="audit unavailable"):
-        runtime_mod._set_audit_username(AuditFailSession(), "user@example.com")
+        with db.session_scope(commit=True):
+            pytest.fail("A failed context install must not reach application code")
+    assert events == ["rollback", "close"]
 
 
 def test_runtime_engine_cache_key_includes_schema(monkeypatch):
@@ -320,7 +340,7 @@ def test_runtime_create_engine_uses_admin_pool_settings(monkeypatch):
         "get_admin_settings",
         lambda config_path: {
             "db_pool_size": "7",
-            "db_max_overflow": "8",
+            "db_max_overflow": 0,
             "db_pool_timeout": "9",
             "db_pool_recycle": "10",
         },
@@ -332,39 +352,42 @@ def test_runtime_create_engine_uses_admin_pool_settings(monkeypatch):
     )
     monkeypatch.setattr(
         "admin.db_metrics.maybe_install_engine_metrics",
-        lambda engine, *, env_name: metrics.append((engine, env_name)),
+        lambda engine, *, config_path: metrics.append((engine, config_path)),
     )
 
+    monkeypatch.setattr(runtime_mod, "install_engine_profile", mock.Mock())
     engine = runtime_mod._create_engine(
         URL.create("postgresql+psycopg2", host="localhost", database="tapdb"),
         config_path="/tmp/tapdb-config.yaml",
         echo_sql=True,
+        issuance_profile=runtime_mod.IssuanceProfile(1, "canonical"),
+        owner_repo_name="daylily-tapdb",
     )
 
     assert engine == "engine"
     assert captured["pool_size"] == 7
-    assert captured["max_overflow"] == 8
+    assert captured["max_overflow"] == 0
     assert captured["pool_timeout"] == 9
     assert captured["pool_recycle"] == 10
     assert captured["pool_pre_ping"] is True
     assert captured["echo"] is True
-    assert metrics == [("engine", "target")]
+    assert metrics == [("engine", "/tmp/tapdb-config.yaml")]
 
 
 def test_runtime_aurora_password_provider_paths(monkeypatch):
     listeners = []
     monkeypatch.setattr(
-        runtime_mod.event,
+        aurora_mod.event,
         "listen",
         lambda engine, name, callback: listeners.append((engine, name, callback)),
     )
     monkeypatch.setattr(
-        runtime_mod.AuroraConnectionBuilder,
+        aurora_mod.AuroraConnectionBuilder,
         "get_iam_auth_token",
         lambda **kwargs: f"iam:{kwargs['user']}@{kwargs['host']}",
     )
     monkeypatch.setattr(
-        runtime_mod.AuroraConnectionBuilder,
+        aurora_mod.AuroraConnectionBuilder,
         "get_secret_password",
         lambda **kwargs: f"secret:{kwargs['secret_arn']}",
     )
@@ -436,20 +459,27 @@ def test_runtime_build_engine_for_local_and_aurora(monkeypatch, tmp_path: Path):
     monkeypatch.setattr(
         runtime_mod,
         "_create_engine",
-        lambda url, *, config_path, echo_sql: (
-            calls.append((url, config_path, echo_sql)) or SimpleNamespace(url=url)
+        lambda url, *, config_path, echo_sql, issuance_profile, owner_repo_name: (
+            calls.append(
+                (url, config_path, echo_sql, issuance_profile, owner_repo_name)
+            )
+            or SimpleNamespace(url=url)
         ),
     )
     monkeypatch.setattr(runtime_mod, "_attach_aurora_password_provider", mock.Mock())
     monkeypatch.setattr(
-        runtime_mod.AuroraConnectionBuilder,
+        aurora_mod.AuroraConnectionBuilder,
         "ensure_ca_bundle",
         lambda: tmp_path / "ca.pem",
     )
 
+    ca = tmp_path / "ca.pem"
+    ca.write_text("fixture CA")
     local = runtime_mod._build_engine_for_cfg(
         {
             "schema_name": "tapdb_s",
+            "owner_repo_name": "example-owner",
+            "issuance_profile": {"version": 1, "mode": "canonical"},
             "engine_type": "local",
             "host": "localhost",
             "port": "5432",
@@ -462,6 +492,8 @@ def test_runtime_build_engine_for_local_and_aurora(monkeypatch, tmp_path: Path):
     aurora = runtime_mod._build_engine_for_cfg(
         {
             "schema_name": "tapdb_s",
+            "owner_repo_name": "example-owner",
+            "issuance_profile": {"version": 1, "mode": "canonical"},
             "engine_type": "aurora",
             "host": "db.example",
             "hostaddr": "10.0.0.1",
@@ -472,6 +504,7 @@ def test_runtime_build_engine_for_local_and_aurora(monkeypatch, tmp_path: Path):
             "region": "us-west-2",
             "iam_auth": "yes",
             "aws_profile": "dev",
+            "sslrootcert": str(ca),
         },
         config_path="/tmp/aurora.yaml",
     )
@@ -487,7 +520,7 @@ def test_runtime_clear_cache_logs_dispose_errors(caplog):
         def dispose(self):
             raise RuntimeError("dispose failed")
 
-    runtime_mod._bundles[("/tmp/cfg.yaml", "tapdb_s")] = runtime_mod.RuntimeBundle(
+    runtime_mod._bundles["/tmp/cfg.yaml"] = runtime_mod.RuntimeBundle(
         config_path="/tmp/cfg.yaml",
         target_name="target",
         engine=BadEngine(),

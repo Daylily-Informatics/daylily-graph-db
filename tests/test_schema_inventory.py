@@ -16,7 +16,7 @@ from daylily_tapdb.schema_inventory import (
     load_live_schema_inventory,
     schema_asset_files,
 )
-from tests.test_integration import _drop_schema, _install_bound_schema
+from tests.test_integration import _drop_schema, _install_bound_schema, _install_schema
 
 
 def _repo_schema_root() -> Path:
@@ -57,6 +57,45 @@ def test_build_expected_schema_inventory_parses_repo_assets():
         "tapdb_identity_prefix_config_pkey"
         in inventory.indexes["tapdb_identity_prefix_config"]
     )
+
+
+def test_inventory_splits_table_entries_without_inventing_constraint_columns(tmp_path):
+    asset = tmp_path / "schema.sql"
+    asset.write_text(
+        """
+        CREATE TABLE allocation (
+            version INTEGER, label TEXT DEFAULT 'x,y''s',
+            counter NUMERIC(20, 0),
+            CONSTRAINT check_shape CHECK (
+                version IN (1, 2)
+                AND counter > 0
+                OR label IS NULL
+            ),
+            CONSTRAINT unique_counter
+                UNIQUE (version, counter)
+        );
+        ALTER TABLE allocation
+            ADD COLUMN IF NOT EXISTS parent TEXT GENERATED ALWAYS AS (
+                CASE WHEN version IN (1, 2) THEN label END
+            ) STORED,
+            ADD COLUMN IF NOT EXISTS child NUMERIC(20, 0) UNIQUE,
+            ADD CONSTRAINT unique_pair UNIQUE (parent, child);
+        """,
+        encoding="utf-8",
+    )
+    inventory = load_expected_schema_inventory([asset], dynamic_sequence_name="")
+    assert inventory.columns["allocation"] == {
+        "version",
+        "label",
+        "counter",
+        "parent",
+        "child",
+    }
+    assert inventory.indexes["allocation"] == {
+        "unique_counter",
+        "allocation_child_key",
+        "unique_pair",
+    }
 
 
 def test_diff_schema_inventory_strict_mode_flags_only_tapdb_owned_extras():
@@ -114,15 +153,16 @@ def test_diff_schema_inventory_strict_mode_flags_only_tapdb_owned_extras():
     assert strict.unexpected["tables"] == []
 
 
-def test_live_inventory_and_diff_against_real_postgres(pytestconfig):
+def test_live_inventory_and_diff_against_real_postgres(pg_instance):
     schema_root = _repo_schema_root()
     schema_sql_path = schema_root / "tapdb_schema.sql"
     schema_name = f"tapdb_drift_{int(time.time())}_{random.randint(1, 1_000_000)}"
-    operator_dsn, runtime_dsn, _config_identity = _install_bound_schema(
-        pytestconfig,
+    operator_dsn = pg_instance["operator_dsn"]
+    _install_schema(
+        operator_dsn,
         schema_name,
         schema_sql_path,
-        domain_code="T",
+        config_identity=str(pg_instance["config_path"]),
     )
 
     engine = create_engine(operator_dsn)
@@ -148,7 +188,7 @@ def test_live_inventory_and_diff_against_real_postgres(pytestconfig):
             database="tapdb_test",
             strict=True,
         )
-        assert clean.has_drift is False
+        assert clean.has_drift is False, (clean.missing, clean.unexpected)
 
         with engine.begin() as conn:
             conn.execute(
@@ -174,7 +214,7 @@ def test_live_inventory_and_diff_against_real_postgres(pytestconfig):
         )
     finally:
         engine.dispose()
-        _drop_schema(operator_dsn, schema_name, runtime_dsns=(runtime_dsn,))
+        _drop_schema(operator_dsn, schema_name)
 
 
 def test_explicit_live_inventory_schema_bypasses_multi_schema_discovery(

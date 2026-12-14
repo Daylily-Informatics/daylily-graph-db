@@ -33,19 +33,23 @@ def authenticated_attribution(
     cfg = conn._bundle.cfg
     if user.get("actor_issuer") and user.get("actor_subject"):
         issuer, subject = user["actor_issuer"], user["actor_subject"]
-    elif user.get("authentication_source") == "host":
+    elif (
+        user.get("authentication_source") == "host"
+        or "actor_issuer" in user
+        or "actor_subject" in user
+    ):
         raise ValueError(
-            "host-authenticated writes require explicit actor_issuer and actor_subject"
+            "authenticated requests require explicit actor_issuer and actor_subject"
         )
     elif user.get("euid"):
         issuer = f"tapdb:{cfg['domain_code']}:{cfg['owner_repo_name']}"
         subject = user["euid"]
-    elif isinstance(user.get("uid"), int) and user["uid"] > 0:
+    elif type(user.get("uid")) is int and user["uid"] > 0:
         issuer = f"tapdb:{cfg['database']}:{cfg['schema_name']}:{cfg['domain_code']}:{cfg['owner_repo_name']}"
         subject = str(user["uid"])
     else:
         raise ValueError(
-            "authenticated stable actor issuer/subject is required for TapDB 11 writes"
+            "authenticated stable actor issuer/subject is required for TapDB writes"
         )
     return Attribution(
         user.get("actor_kind", "human"),
@@ -53,7 +57,7 @@ def authenticated_attribution(
         subject,
         str(cfg["client_id"]),
         str(uuid4()),
-        operation_id or str(uuid4()),
+        str(uuid4()) if operation_id is None else operation_id,
         reason,
     )
 
@@ -67,7 +71,7 @@ def integrity_router(
 ) -> APIRouter:
     router = APIRouter()
 
-    async def execute(operation, payload, user, writing):
+    def execute(operation, payload, user, writing):
         allowed = WRITE_OPERATIONS if writing else READ_OPERATIONS
         if operation not in allowed:
             raise HTTPException(404, "unknown operation for this read/write surface")
@@ -95,22 +99,20 @@ def integrity_router(
                 return jsonable_encoder(result)
         except RevisionConflict as exc:
             raise HTTPException(409, str(exc)) from exc
+        except (ValueError, TypeError, KeyError) as exc:
+            raise HTTPException(422, str(exc)) from exc
         except LookupError as exc:
             raise HTTPException(404, str(exc)) from exc
         except PermissionError as exc:
             raise HTTPException(403, str(exc)) from exc
-        except (ValueError, TypeError, KeyError) as exc:
-            raise HTTPException(422, str(exc)) from exc
 
     @router.post("/api/integrity/read/{operation}")
-    async def read(operation: str, payload: dict[str, Any], user=Depends(require_user)):
+    def read(operation: str, payload: dict[str, Any], user=Depends(require_user)):
         # POST carries bounded query specifications; this endpoint never writes.
-        return await execute(operation, payload, user, False)
+        return execute(operation, payload, user, False)
 
     @router.post("/api/integrity/write/{operation}")
-    async def write(
-        operation: str, payload: dict[str, Any], user=Depends(require_admin)
-    ):
-        return await execute(operation, payload, user, True)
+    def write(operation: str, payload: dict[str, Any], user=Depends(require_admin)):
+        return execute(operation, payload, user, True)
 
     return router

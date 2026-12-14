@@ -548,8 +548,9 @@ CREATE POLICY generic_template_scope_isolation ON generic_template
         )
     );
 
--- Resolve immutable domain/owner bindings once per statement, not per row.
--- Tenant checks and write authority remain unchanged.
+-- Resolve immutable read scope once per statement. Cast the scalar subquery
+-- to a UUID array so ANY compares each row to the same tenant allowlist.
+-- Write predicates continue to check the proposed row.
 ALTER TABLE generic_instance ENABLE ROW LEVEL SECURITY;
 ALTER TABLE generic_instance FORCE ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS generic_instance_tenant_isolation ON generic_instance;
@@ -559,7 +560,7 @@ CREATE POLICY generic_instance_scope_isolation ON generic_instance
     USING (
         domain_code = (SELECT tapdb_current_domain_code())
         AND issuer_app_code = (SELECT tapdb_current_owner_repo_name())
-        AND (tenant_id IS NULL OR tenant_id = ANY(tapdb_allowed_tenant_ids()))
+        AND (tenant_id IS NULL OR tenant_id = ANY((SELECT tapdb_allowed_tenant_ids())::uuid[]))
     )
     WITH CHECK (
         domain_code = tapdb_current_domain_code()
@@ -581,7 +582,7 @@ CREATE POLICY generic_instance_lineage_scope_isolation ON generic_instance_linea
     USING (
         domain_code = (SELECT tapdb_current_domain_code())
         AND issuer_app_code = (SELECT tapdb_current_owner_repo_name())
-        AND (tenant_id IS NULL OR tenant_id = ANY(tapdb_allowed_tenant_ids()))
+        AND (tenant_id IS NULL OR tenant_id = ANY((SELECT tapdb_allowed_tenant_ids())::uuid[]))
     )
     WITH CHECK (
         domain_code = tapdb_current_domain_code()
@@ -695,8 +696,9 @@ BEGIN
            OR scope_transition->>'child_euid' IS DISTINCT FROM child_euid
            OR scope_transition->>'parent_tenant' IS DISTINCT FROM parent_tenant::text
            OR scope_transition->>'child_tenant' IS DISTINCT FROM child_tenant::text
+           OR scope_transition->>'record_revision' IS DISTINCT FROM OLD.record_revision::text
            OR scope_transition->>'protected_sha256' IS DISTINCT FROM
-              encode(sha256(convert_to((to_jsonb(OLD) - ARRAY['tenant_id','modified_dt'])::text, 'UTF8')), 'hex')
+              encode(sha256(convert_to((to_jsonb(OLD) - ARRAY['tenant_id','modified_dt','record_revision'])::text, 'UTF8')), 'hex')
            OR (to_jsonb(OLD) - ARRAY['tenant_id','modified_dt','is_deleted']) IS DISTINCT FROM
               (to_jsonb(NEW) - ARRAY['tenant_id','modified_dt','is_deleted'])
            OR jsonb_typeof(scope_transition->'retire') IS DISTINCT FROM 'boolean'

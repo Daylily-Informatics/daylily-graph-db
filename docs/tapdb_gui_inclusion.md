@@ -1,6 +1,6 @@
 # TapDB GUI Inclusion Guide
 
-TapDB 10 exposes one complete web stack from `daylily_tapdb.gui`. It can run
+TapDB 15 exposes one complete web stack from `daylily_tapdb.gui`. It can run
 standalone or be mounted by a host; both forms contain the same features.
 
 ## Install
@@ -11,7 +11,8 @@ python -m pip install "daylily-tapdb[gui]"
 
 The `gui` extra includes FastAPI, Uvicorn, Jinja, form/session support,
 TapDB-native Cognito auth, and password hashing. There is no separate
-`daylily-tapdb[admin]` extra.
+`daylily-tapdb[admin]` extra. Follow the [native Cognito guide](cognito-native-admin.md)
+for Cognito 4 configuration and the session lifecycle.
 
 ## Mount under a host
 
@@ -68,7 +69,7 @@ waves, neighborhoods, administrator lineage creation and soft deletion,
 details, JSON download, and Mermaid output.
 
 DAG v1 proxy/merge and the duplicate external-link writer are not features of
-TapDB 10.
+TapDB 15.
 
 ## Authentication
 
@@ -76,7 +77,9 @@ TapDB 10.
 
 `TapdbHostBridge` calls the host's `resolve_user(request)`. Return at least
 `username` or `email` and optionally display name, role, active state, and
-password-change state. Roles normalize to `admin` or `user`.
+password-change state. Roles normalize to `admin` or `user`. Pass the authorized
+`tenant_id` and stable `actor_issuer` and `actor_subject` for governed operations.
+See the [host session example](integration-and-embedding.md).
 
 Anonymous HTML redirects to the host login. Anonymous JSON returns `401`.
 Administrative pages and mutations return `403` for a non-admin. Health and

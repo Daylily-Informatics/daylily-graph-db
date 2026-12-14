@@ -7,8 +7,14 @@ import pytest
 from typer.testing import CliRunner
 
 import daylily_tapdb.cli.user as user_mod
+from daylily_tapdb.cli import app
 
 runner = CliRunner()
+
+
+def _invoke_users(args: list[str]):
+    """Enter through the embedded root, which scopes the caller's output mode."""
+    return runner.invoke(app, ["users", *args])
 
 
 def _raise(error: Exception):
@@ -38,7 +44,7 @@ def test_user_list_shows_no_users(monkeypatch: pytest.MonkeyPatch):
         user_mod, "list_users", lambda _session, include_inactive=False: []
     )
 
-    result = runner.invoke(user_mod.user_app, ["list"])
+    result = _invoke_users(["list"])
 
     assert result.exit_code == 0
     assert "No users found" in result.output
@@ -62,7 +68,7 @@ def test_user_list_renders_table(monkeypatch: pytest.MonkeyPatch):
         ],
     )
 
-    result = runner.invoke(user_mod.user_app, ["list"])
+    result = _invoke_users(["list"])
 
     assert result.exit_code == 0
     assert "TAPDB Users (explicit target)" in result.output
@@ -81,8 +87,7 @@ def test_user_add_success(monkeypatch: pytest.MonkeyPatch):
 
     monkeypatch.setattr(user_mod, "create_or_get", _fake_create_or_get)
 
-    result = runner.invoke(
-        user_mod.user_app,
+    result = _invoke_users(
         [
             "add",
             "--username",
@@ -116,8 +121,7 @@ def test_user_add_duplicate_exits_nonzero(monkeypatch: pytest.MonkeyPatch):
         ),
     )
 
-    result = runner.invoke(
-        user_mod.user_app,
+    result = _invoke_users(
         ["add", "--username", "alice@example.com"],
     )
 
@@ -129,8 +133,7 @@ def test_user_set_role_success(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(user_mod, "_open_connection", lambda *_a, **_k: _FakeConn())
     monkeypatch.setattr(user_mod, "set_role", lambda _session, _username, _role: True)
 
-    result = runner.invoke(
-        user_mod.user_app,
+    result = _invoke_users(
         ["set-role", "alice@example.com", "admin"],
     )
 
@@ -148,8 +151,8 @@ def test_user_activate_and_deactivate_success(monkeypatch: pytest.MonkeyPatch):
 
     monkeypatch.setattr(user_mod, "set_active", _fake_set_active)
 
-    deactivate = runner.invoke(user_mod.user_app, ["deactivate", "alice"])
-    activate = runner.invoke(user_mod.user_app, ["activate", "alice"])
+    deactivate = _invoke_users(["deactivate", "alice"])
+    activate = _invoke_users(["activate", "alice"])
 
     assert deactivate.exit_code == 0
     assert activate.exit_code == 0
@@ -171,8 +174,7 @@ def test_user_set_password_success(monkeypatch: pytest.MonkeyPatch):
 
     monkeypatch.setattr(user_mod, "set_password_hash", _fake_set_password_hash)
 
-    result = runner.invoke(
-        user_mod.user_app,
+    result = _invoke_users(
         ["set-password", "alice", "--password", "secret"],
     )
 
@@ -188,7 +190,7 @@ def test_user_set_password_success(monkeypatch: pytest.MonkeyPatch):
 def test_user_delete_cancelled_without_force(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(user_mod.typer, "confirm", lambda _msg: False)
 
-    result = runner.invoke(user_mod.user_app, ["delete", "alice"])
+    result = _invoke_users(["delete", "alice"])
 
     assert result.exit_code == 0
     assert "Cancelled" in result.output
@@ -199,7 +201,7 @@ def test_user_delete_success(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(user_mod, "_open_connection", lambda *_a, **_k: _FakeConn())
     monkeypatch.setattr(user_mod, "soft_delete", lambda _session, _username: True)
 
-    result = runner.invoke(user_mod.user_app, ["delete", "alice"])
+    result = _invoke_users(["delete", "alice"])
 
     assert result.exit_code == 0
     assert "Deleted user" in result.output
@@ -232,7 +234,7 @@ def test_user_commands_report_connection_failures(
     )
     monkeypatch.setattr(user_mod, "_hash_password", lambda _value: "hashed")
 
-    result = runner.invoke(user_mod.user_app, args)
+    result = _invoke_users(args)
 
     assert result.exit_code == 1
     assert expected in result.output
@@ -256,7 +258,7 @@ def test_user_password_commands_report_hashing_dependency_failure(
         lambda _value: _raise(RuntimeError("password hashing unavailable")),
     )
 
-    result = runner.invoke(user_mod.user_app, args)
+    result = _invoke_users(args)
 
     assert result.exit_code == 1
     assert "password hashing unavailable" in result.output

@@ -5,6 +5,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from daylily_tapdb.issuance import IssuanceProfile
 from daylily_tapdb.models.audit import audit_log
 from daylily_tapdb.models.instance import generic_instance
 from daylily_tapdb.models.lineage import generic_instance_lineage
@@ -68,7 +69,7 @@ class _Session:
             if getattr(obj, "uid", None) is None:
                 obj.uid = index
             if getattr(obj, "euid", None) is None:
-                obj.euid = f"Z-GVR-{index}Q"
+                obj.euid = f"stored-row-{index}"
 
     @property
     def no_autoflush(self):
@@ -78,7 +79,7 @@ class _Session:
 def _template(
     *,
     uid=1,
-    euid="Z-TPX-1Q",
+    euid="stored-template",
     category="container",
     type_name="plate",
     subtype="96well-generic",
@@ -93,7 +94,7 @@ def _template(
         type=type_name,
         subtype=subtype,
         version="1.0",
-        instance_prefix="SMP",
+        instance_prefix="GVR" if category == "governance" else "SMP",
         instance_polymorphic_identity="generic_instance",
         validator_ref=validator_ref,
         is_deleted=False,
@@ -103,7 +104,7 @@ def _template(
 def _instance():
     return SimpleNamespace(
         uid=10,
-        euid="Z-SMP-1Q",
+        euid="stored-subject",
         name="Sample",
         template_uid=1,
         tenant_id=None,
@@ -116,7 +117,7 @@ def _instance():
     )
 
 
-def test_assess_object_uses_template_validator_without_mutating_subject():
+def test_assess_object_uses_template_validator_without_mutating_subject(monkeypatch):
     subject = _instance()
     session = _Session(
         {
@@ -127,7 +128,13 @@ def test_assess_object_uses_template_validator_without_mutating_subject():
         }
     )
 
-    assessment = assess_object(session, "Z-SMP-1Q")
+    monkeypatch.setattr(
+        "daylily_tapdb.services.object_lookup.find_object_by_euid",
+        lambda _session, euid: (
+            (subject, "instance") if euid == subject.euid else (None, None)
+        ),
+    )
+    assessment = assess_object(session, "stored-subject")
 
     assert assessment.validator_ref == "CUSTOM_VALIDATOR@1"
     assert assessment.state == "not_evaluated_current"
@@ -157,7 +164,7 @@ def test_governance_helpers_cover_defaults_and_editor_data(monkeypatch):
     )
 
     payload = editor_data(
-        subject_ref="Z-SMP-1Q",
+        subject_ref="stored-subject",
         validator_ref="CUSTOM@1",
         evidence={"bad": "shape"},
         context={"source": "unit"},
@@ -171,14 +178,16 @@ def test_governance_helpers_cover_defaults_and_editor_data(monkeypatch):
     monkeypatch.setattr(
         "daylily_tapdb.services.object_lookup.find_object_by_euid",
         lambda _session, euid: (
-            (subject, "instance") if euid == "Z-SMP-1Q" else (None, None)
+            (subject, "instance") if euid == "stored-subject" else (None, None)
         ),
     )
-    object_payload = editor_data_for_object(session, "Z-SMP-1Q", context={"ui": "test"})
+    object_payload = editor_data_for_object(
+        session, "stored-subject", context={"ui": "test"}
+    )
     assert object_payload["assessment"]["context"]["ui"] == "test"
 
     with pytest.raises(LookupError, match="Object not found"):
-        assess_object(session, "Z-NOT-FOUND")
+        assess_object(session, "missing-subject")
 
 
 def test_ensure_core_governance_objects_inserts_and_skips_existing_refs():
@@ -196,7 +205,12 @@ def test_ensure_core_governance_objects_inserts_and_skips_existing_refs():
         }
     )
 
-    inserted = ensure_core_governance_objects(session, domain_code="Z")
+    inserted = ensure_core_governance_objects(
+        session,
+        domain_code="Z",
+        owner_repo_name="daylily-tapdb",
+        issuance_profile=IssuanceProfile(1, "canonical"),
+    )
 
     assert inserted == 3
     assert len(session.added) == 3
@@ -211,14 +225,22 @@ def test_ensure_core_governance_objects_skips_non_postgres_sessions():
     session = _Session({})
     session.bind = SimpleNamespace(dialect=SimpleNamespace(name="sqlite"))
 
-    assert ensure_core_governance_objects(session, domain_code="Z") == 0
+    assert (
+        ensure_core_governance_objects(
+            session,
+            domain_code="Z",
+            owner_repo_name="daylily-tapdb",
+            issuance_profile=IssuanceProfile(1, "canonical"),
+        )
+        == 0
+    )
 
 
-def test_create_repair_record_creates_evidence_without_mutating_subject():
+def test_create_repair_record_creates_evidence_without_mutating_subject(monkeypatch):
     subject = _instance()
     repair_template = _template(
         uid=99,
-        euid="Z-TPX-99Q",
+        euid="repair-template",
         category="evidence",
         type_name="repair",
         subtype="record",
@@ -232,16 +254,22 @@ def test_create_repair_record_creates_evidence_without_mutating_subject():
         }
     )
 
+    monkeypatch.setattr(
+        "daylily_tapdb.services.object_lookup.find_object_by_euid",
+        lambda _session, euid: (
+            (subject, "instance") if euid == subject.euid else (None, None)
+        ),
+    )
     result = create_repair_record(
         session,
         domain_code="Z",
-        subject_euid="Z-SMP-1Q",
+        subject_euid="stored-subject",
         actor="tester",
         reason="correct color",
         repair_payload={"properties": {"color": "red"}},
     )
 
-    assert result["subject_euid"] == "Z-SMP-1Q"
+    assert result["subject_euid"] == "stored-subject"
     assert result["subject_mutated"] is False
     assert result["template_code"] == "evidence/repair/record/1.0/"
     assert session.added[0].json_addl["properties"]["repair_payload"] == {
@@ -272,7 +300,7 @@ def test_create_repair_record_rejects_invalid_inputs(monkeypatch):
         create_repair_record(
             session,
             domain_code="Z",
-            subject_euid="Z-SMP-1Q",
+            subject_euid="stored-subject",
             actor="tester",
             reason=" ",
             repair_payload={},
@@ -281,7 +309,7 @@ def test_create_repair_record_rejects_invalid_inputs(monkeypatch):
         create_repair_record(
             session,
             domain_code="Z",
-            subject_euid="Z-SMP-1Q",
+            subject_euid="stored-subject",
             actor="tester",
             reason="fix",
             repair_payload=[],  # type: ignore[arg-type]
@@ -295,7 +323,7 @@ def test_create_repair_record_rejects_invalid_inputs(monkeypatch):
         create_repair_record(
             session,
             domain_code="Z",
-            subject_euid="Z-SMP-1Q",
+            subject_euid="stored-subject",
             actor="tester",
             reason="fix",
             repair_payload={},
@@ -314,7 +342,7 @@ def test_create_repair_record_requires_seeded_repair_template(monkeypatch):
         create_repair_record(
             session,
             domain_code="Z",
-            subject_euid="Z-SMP-1Q",
+            subject_euid="stored-subject",
             actor="tester",
             reason="fix",
             repair_payload={},

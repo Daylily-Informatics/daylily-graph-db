@@ -10,6 +10,11 @@ from pathlib import Path
 import psycopg2
 import pytest
 
+from daylily_tapdb.audit_storage import audit_writer_install_sql, audit_writer_role
+from daylily_tapdb.issuance import issuance_profile_binding_sql
+from daylily_tapdb.runtime_principal import runtime_schema_grants_sql
+from daylily_tapdb.security_context import invocation_attribution
+
 ROOT = Path(__file__).resolve().parents[1]
 TENANT_A = uuid.UUID("00000000-0000-0000-0000-00000000000a")
 TENANT_B = uuid.UUID("00000000-0000-0000-0000-00000000000b")
@@ -39,6 +44,7 @@ def _set_context(
 ) -> None:
     values = (
         ("search_path", schema_name),
+        ("session.tapdb_attribution", invocation_attribution().to_json()),
         ("session.current_config_identity", f"pytest:{schema_name}"),
         ("session.current_schema_name", schema_name),
         ("session.current_domain_code", "Z"),
@@ -87,7 +93,7 @@ def _transaction(
 
 
 @pytest.fixture
-def dag_rls_schema(pg_instance):
+def dag_rls_schema(pg_instance, attributed_write):
     schema_name = f"tapdb_dag_rls_{uuid.uuid4().hex[:12]}"
     runtime_bindings = (
         (None, True),
@@ -103,6 +109,16 @@ def dag_rls_schema(pg_instance):
             for prefix in ("adt", "edg", "tpx", "xrf"):
                 cursor.execute(f"CREATE SEQUENCE IF NOT EXISTS {prefix}_instance_seq")
             for owner in (OWNER, OTHER_OWNER):
+                cursor.execute(
+                    issuance_profile_binding_sql(
+                        {
+                            "schema_name": schema_name,
+                            "domain_code": "Z",
+                            "owner_repo_name": owner,
+                            "issuance_profile": {"version": 1, "mode": "canonical"},
+                        }
+                    )
+                )
                 cursor.executemany(
                     """
                     INSERT INTO tapdb_identity_prefix_config (
@@ -115,7 +131,21 @@ def dag_rls_schema(pg_instance):
                         ("audit_log", owner, "ADT"),
                     ),
                 )
-            cursor.execute((ROOT / "schema" / "rls.sql").read_text())
+            for asset in (
+                "rls.sql",
+                "runtime_identity_authorization.sql",
+                "object_reference_access.sql",
+            ):
+                cursor.execute((ROOT / "schema" / asset).read_text())
+            cursor.execute(
+                audit_writer_install_sql(
+                    pg_instance["database"], schema_name, pg_instance["operator_user"]
+                )
+            )
+            writer = audit_writer_role(pg_instance["database"], schema_name)
+            cursor.execute(
+                f'GRANT USAGE, SELECT ON SEQUENCE adt_instance_seq TO "{writer}"'
+            )
             for tenant_id, allow_global_rows in runtime_bindings:
                 role = _runtime_role(schema_name, tenant_id)
                 cursor.execute(
@@ -125,14 +155,13 @@ def dag_rls_schema(pg_instance):
                 cursor.execute(
                     f'GRANT CONNECT ON DATABASE "{pg_instance["database"]}" TO "{role}"'
                 )
-                cursor.execute(f'GRANT USAGE ON SCHEMA "{schema_name}" TO "{role}"')
                 cursor.execute(
-                    "GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA "
-                    f'"{schema_name}" TO "{role}"'
+                    runtime_schema_grants_sql(
+                        schema_name, role, operator_user=pg_instance["operator_user"]
+                    )
                 )
                 cursor.execute(
-                    "GRANT USAGE, SELECT, UPDATE ON ALL SEQUENCES IN SCHEMA "
-                    f'"{schema_name}" TO "{role}"'
+                    f'GRANT USAGE,SELECT ON SEQUENCE msg_instance_seq, tpx_instance_seq, edg_instance_seq, xrf_instance_seq TO "{role}"'
                 )
                 cursor.execute(
                     "INSERT INTO tapdb_runtime_principal_scope ("
@@ -158,6 +187,9 @@ def dag_rls_schema(pg_instance):
         connection.rollback()
         with connection.cursor() as cursor:
             cursor.execute(f'DROP SCHEMA IF EXISTS "{schema_name}" CASCADE')
+            cursor.execute(
+                f'DROP ROLE IF EXISTS "{audit_writer_role(pg_instance["database"], schema_name)}"'
+            )
             for tenant_id, _allow_global_rows in runtime_bindings:
                 role = _runtime_role(schema_name, tenant_id)
                 cursor.execute(
@@ -441,6 +473,16 @@ def test_dag_rls_pg_scopes_and_freezes_legacy_outbox_mapping(
     ) as cursor:
         message_template = _insert_template(cursor)
 
+    # Exercise the migration policy as a restricted grant holder so that
+    # isolation and immutability are tested even with table-level DML.
+    with psycopg2.connect(pg_instance["operator_dsn"]) as operator:
+        with operator.cursor() as cursor:
+            for tenant in (TENANT_A, TENANT_B):
+                role = _runtime_role(dag_rls_schema, tenant)
+                cursor.execute(
+                    f'GRANT SELECT, INSERT, UPDATE, DELETE ON "{dag_rls_schema}".tapdb_legacy_outbox_mapping TO "{role}"'
+                )
+    operator.close()
     mapping_ids = {}
     for tenant_id, label in ((TENANT_A, "a"), (TENANT_B, "b")):
         with _transaction(pg_instance, dag_rls_schema, tenant_id=tenant_id) as cursor:

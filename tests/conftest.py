@@ -54,10 +54,8 @@ def resolve_tapdb_test_dsn(pytestconfig) -> str:
     if not config_path:
         pytest.skip("Set --tapdb-config to run Postgres integration tests")
 
-    from daylily_tapdb.cli.context import set_cli_context
     from daylily_tapdb.cli.db_config import get_db_config
 
-    set_cli_context(config_path=config_path)
     cfg = get_db_config(config_path=config_path)
     user = str(cfg.get("user") or "postgres")
     password = str(cfg.get("password") or "")
@@ -100,6 +98,56 @@ def _wait_for_pg(port: int, timeout: float = 15.0) -> bool:
             pass
         time.sleep(0.3)
     return False
+
+
+@pytest.fixture
+def versioned_issuance_config(tmp_path):
+    """A private, offline holder export with no production grants or minted labels."""
+    profile = {
+        "version": 2,
+        "mode": "canonical",
+        "site": "LAB",
+        "spec_version": "2.0.0",
+        "registry_revision": "approved-revision",
+        "role_prefixes": {
+            "generic": "GX",
+            "template": "TX",
+            "lineage": "LX",
+            "instances": {
+                "specimen": "SP",
+                "specimen/sample": "SA",
+                "specimen/sample/tube": {
+                    "property": "kind",
+                    "values": {"frozen": "FR"},
+                },
+            },
+        },
+    }
+    domains = tmp_path / "policy.json"
+    domains.write_text(json.dumps({"domains": {"LAB": {"status": "assigned"}}}))
+    ownership = tmp_path / "assigned.json"
+    ownership.write_text(
+        json.dumps(
+            {
+                "version": "1",
+                "ownership": {
+                    "LAB": {
+                        app: {"issuer_app_code": "lab-owner"}
+                        for app in ("GX", "TX", "LX", "SP", "SA", "FR")
+                    }
+                },
+            }
+        )
+    )
+    return {
+        "issuance_profile": profile,
+        "owner_repo_name": "lab-owner",
+        "domain_code": "Z",
+        "domain_registry_path": str(domains),
+        "prefix_ownership_registry_path": str(ownership),
+        "governance_authorization": {"deployment_environment": "development"},
+        "schema_name": "offline",
+    }
 
 
 @pytest.fixture
@@ -177,17 +225,12 @@ def pg_instance(tmp_path_factory, pytestconfig):
     )
 
     # --- start ---
-    # These disposable fixtures exercise exclusive maintenance sessions.
-    # Background vacuum races are tested by the explicit census cases, not by
-    # nondeterministic launcher timing across unrelated tests. Production and
-    # Aurora settings are unchanged; live competing workers still fail fencing.
     options = (
         f"-p {port} "
         f"-k {socket_dir} "
         f"-c listen_addresses=localhost "
         f"-c unix_socket_directories='{socket_dir}' "
-        f"-c logging_collector=off "
-        f"-c autovacuum=off"
+        f"-c logging_collector=off"
     )
     subprocess.run(
         [pg_ctl, "start", "-D", str(data_dir), "-l", str(log_file), "-o", options],
