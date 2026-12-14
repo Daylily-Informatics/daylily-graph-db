@@ -1000,11 +1000,7 @@ def build_app():
         if not config_path:
             raise RuntimeError(
                 "TapDB config commands require --config. "
-                "Example: tapdb --config ~/.config/tapdb/atlas/app/tapdb-config.yaml "
-                "config init --client-id atlas --database-name app "
-                "--owner-repo-name lsmc-atlas --domain-code Z "
-                "--engine-type local --host localhost --port 5533 --ui-port 8911 "
-                "--database tapdb_atlas --schema-name tapdb_atlas"
+                "See `tapdb --config CONFIG db-config init --help` for required options."
             )
         return Path(config_path)
 
@@ -1286,7 +1282,7 @@ def build_app():
             return config_path
         raise RuntimeError(
             "Aurora bootstrap requires an explicit TapDB v4 config with a target "
-            "section. Run `tapdb --config <path> config init ...` first."
+            "section. See `tapdb --config CONFIG db-config init --help`."
         )
 
     @config_root_app.command("init")
@@ -1303,7 +1299,11 @@ def build_app():
         issuance_profile_json: str = typer.Option(
             ...,
             "--issuance-profile-json",
-            help="Required version 1 JSON profile: canonical, single_prefix with prefix, or template_split with prefix and template_prefix",
+            help=(
+                "Explicit issuance profile JSON. Version 1 supports canonical, "
+                "single_prefix or template_split. Version 2 requires canonical, "
+                "spec_version, site, registry_revision and role_prefixes."
+            ),
         ),
         domain_code: str = typer.Option(
             ...,
@@ -1855,14 +1855,14 @@ def build_app():
         if not root:
             raise RuntimeError(
                 f"No TAPDB config found at {config_path}. "
-                "Run: tapdb config init --client-id <id> --database-name <name>"
+                "See `tapdb --config CONFIG db-config init --help`."
             )
 
         meta = root.get("meta") if isinstance(root, dict) else None
         if not isinstance(meta, dict):
             raise RuntimeError(
                 "Config metadata is required. "
-                f"Run: tapdb config init --client-id {ctx.client_id} --database-name {ctx.database_name}"
+                "See `tapdb --config CONFIG db-config init --help`."
             )
 
         def _required_mapping(

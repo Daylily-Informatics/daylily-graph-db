@@ -1242,11 +1242,26 @@ def test_oauth_denies_mismatched_identity_state_and_unavailable_exchange(native,
         native.http.assert_not_called()
 
 
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("domain", "http://wrong-origin.example"),
+        ("callback_url", "http://example.com/auth/callback"),
+        ("callback_url", "file:///tmp/local"),
+    ],
+)
+def test_native_oauth_rejects_unsafe_endpoints_before_redirect(native, field, value):
+    setattr(native.pool, field, value)
+    response = native.browser.get("/auth/login")
+    assert "OAuth login is unavailable" in response.text
+    assert "location" not in response.headers
+    native.http.assert_not_called()
+    native.provision.assert_not_called()
+
+
 def test_auth_pages_and_oauth_failure_decisions(native):
     assert "Email or username" in native.browser.get("/login").text
     assert "Create account" in native.browser.get("/signup").text
-    native.pool.domain = "http://wrong-origin.example"
-    assert "OAuth login is unavailable" in native.browser.get("/auth/login").text
     response = native.browser.get(
         "/auth/callback?error=denied&error_description=private"
     )

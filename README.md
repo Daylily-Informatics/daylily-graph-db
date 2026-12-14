@@ -410,7 +410,7 @@ python -m build
 
 [Release CI](.github/workflows/ci.yml) runs the full suite on PostgreSQL
 16.13 with the documentation examples and branch coverage enabled. Isolated
-Aurora 16.13 acceptance is a separate operation. The shared release gates also run Ruff, mypy, Bandit,
+Aurora PostgreSQL 16.13 acceptance is a separate operation. The shared release gates also run Ruff, mypy, Bandit,
 detect-secrets, wheel build, schema/migration asset verification, and
 installed-wheel smoke checks. CI does not hide integration tests with
 deselects. These configured gates are not a success claim until one frozen,

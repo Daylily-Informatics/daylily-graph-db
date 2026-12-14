@@ -242,6 +242,7 @@ class TestConfigCLI:
 
         assert result.exit_code != 0
         assert "TapDB config commands require --config" in str(result.exception)
+        assert "tapdb --config CONFIG db-config init --help" in str(result.exception)
 
     def test_config_init_writes_single_target_and_removes_legacy_environments(
         self, tmp_path: Path
