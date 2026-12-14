@@ -106,6 +106,20 @@ def test_find_secret_paths_flags_secret_shaped_keys(payload, expected):
     assert find_secret_paths(payload) == expected
 
 
+def test_manifest_accepts_token_table_counts_without_exempting_credentials():
+    manifest = _manifest()
+    manifest.row_counts["agent_tokens"] = 0
+    assert manifest.to_payload()["row_counts"]["agent_tokens"] == 0
+    assert find_secret_paths({"nested": {"row_counts": {"api_token": 1}}}) == [
+        "nested.row_counts.api_token"
+    ]
+    for value in ("123", True, None, -1, 2**63, {"token": 1}):
+        with pytest.raises(ValueError, match="row_counts.agent_tokens"):
+            assert_no_secrets({"row_counts": {"agent_tokens": value}})
+    with pytest.raises(ValueError, match="password"):
+        assert_no_secrets({"row_counts": {"password=invalid": 1}})
+
+
 def test_key_matching_ignores_values():
     # A hostname or ARN as a *value* is legitimate manifest content.
     payload = {"host": "db.internal", "kms_key_arn": "arn:aws:kms:...:key/abc"}

@@ -108,9 +108,9 @@ def signable_payload(payload: dict[str, Any]) -> dict[str, Any]:
 def find_secret_paths(payload: Any) -> list[str]:
     """Return dotted paths of any key that looks like it carries a secret.
 
-    Values are not inspected -- a manifest legitimately contains hostnames and
-    ARNs. Only key names are matched, which is what keeps this check free of
-    false positives on data.
+    The root row_counts map is keyed by table name. A relation such as
+    agent_tokens can have a count without exposing a token. Only ordinary
+    identifiers paired with exact PostgreSQL count values qualify.
     """
     found: list[str] = []
 
@@ -119,6 +119,14 @@ def find_secret_paths(payload: Any) -> list[str]:
             for key, value in node.items():
                 key_text = str(key).lower()
                 child = f"{path}.{key}" if path else str(key)
+                if (
+                    path == "row_counts"
+                    and isinstance(key, str)
+                    and re.fullmatch(r"[A-Za-z_][A-Za-z_0-9]{0,62}", key)
+                    and type(value) is int
+                    and 0 <= value < 2**63
+                ):
+                    continue
                 if any(frag in key_text for frag in _FORBIDDEN_KEY_FRAGMENTS):
                     found.append(child)
                 _walk(value, child)
