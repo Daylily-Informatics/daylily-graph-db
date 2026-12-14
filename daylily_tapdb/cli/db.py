@@ -27,7 +27,7 @@ from daylily_tapdb.backup.engine import sanitized_libpq_environment
 from daylily_tapdb.cli.census import census
 from daylily_tapdb.cli.db_config import get_config_path, get_db_config
 from daylily_tapdb.cli.identity import identity_app
-from daylily_tapdb.cli.issuance import issuance_app
+from daylily_tapdb.cli.issuance import announce_issuance, issuance_app
 from daylily_tapdb.cli.migration_run import archive_app, migration_run_app
 from daylily_tapdb.cli.output import dry_run_requested, emit_document, json_requested
 from daylily_tapdb.cli.runtime_principal import runtime_principal_app
@@ -1869,6 +1869,7 @@ def db_migrate(
         ccyo_out.error("--apply requires an explicit writer fence and --receipts-dir")
         raise SystemExit(2)
 
+    announce_issuance(cfg)
     # Find migration files
     default_migrations_dir = _schema_root_candidates()[0] / "migrations"
     try:

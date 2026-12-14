@@ -20,6 +20,13 @@ The config file must carry `meta.client_id` and `meta.database_name`. The runtim
 
 Config initialization requires `--config` and writes the single target that later runtime commands use directly.
 
+### Check the configured EUID format
+
+`tapdb --config "$TARGET_CONFIG" info --json` reports the Meridian library
+version separately from `meridian.configured_issuance`. Schema migration
+reports the selected profile and warns when future issuance remains historical.
+For a format-changing apply review [the acceptance procedure](identity-and-scoping.md#review-an-euid-format-change).
+
 ### Runtime read settings
 
 Use [scoped timing](debug-timing.md) to distinguish pre-ping, transaction

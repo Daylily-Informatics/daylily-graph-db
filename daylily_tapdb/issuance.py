@@ -187,6 +187,27 @@ class IssuanceProfile:
             result["role_prefixes"] = self.role_prefixes.to_dict()
         return result
 
+    def euid_format(self) -> dict[str, Any]:
+        """Describe future allocation only. Persisted rows retain their own binding."""
+        from daylily_tapdb.euid import HISTORICAL_SPEC_VERSION
+
+        historical = self.version == 1
+        return {
+            "profile_version": self.version,
+            "spec_version": HISTORICAL_SPEC_VERSION
+            if historical
+            else self.spec_version,
+            "hyphens": 3 if historical else 2,
+            "check_character": "separate" if historical else "attached",
+            "warning": (
+                "Historical issuance remains active for this profile. New EUIDs "
+                "use three hyphens. Schema and package upgrades do not switch "
+                "issuance. Use db issuance-profile transition to review a change."
+                if historical
+                else None
+            ),
+        }
+
     def native_fields(self) -> dict[str, Any]:
         """The complete installed policy, including explicitly unused columns."""
         return {

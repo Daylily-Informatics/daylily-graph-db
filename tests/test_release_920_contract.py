@@ -159,6 +159,7 @@ def test_ci_runs_the_complete_release_matrix() -> None:
         "verify_wheel_assets.py --expected-version",
         "python -m setuptools_scm",
         "python -m build",
+        "bash scripts/check_installed_issuance.sh",
         "python -m twine check dist/*",
         '"${wheels[0]}[gui]"',
         "from daylily_tapdb.external_references import ExternalReferenceService",

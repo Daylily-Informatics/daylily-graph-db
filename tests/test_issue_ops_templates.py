@@ -1353,6 +1353,13 @@ def test_runtime_payload_is_shared_shape_and_never_exposes_secrets(tmp_path: Pat
     assert payload["package"]["version"]
     assert payload["python"]["version"]
     assert payload["meridian"]["version"] == "2.1.0"
+    fmt = payload["meridian"]["configured_issuance"]
+    assert (fmt["profile_version"], fmt["spec_version"], fmt["hyphens"]) == (
+        1,
+        "1.0.1",
+        3,
+    )
+    assert "three hyphens" in fmt["warning"]
     assert set(payload) == {
         "format",
         "package",

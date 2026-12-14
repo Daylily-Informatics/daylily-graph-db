@@ -127,6 +127,7 @@ def test_cli_install_and_apply(installed, tmp_path, output_failure, monkeypatch)
         assert res.exit_code == 2, res.output
     review = runner.invoke(framework_app, [*args, "--dry-run", "--receipt", pre])
     assert review.exit_code == 0, (review.output, review.exception)
+    assert "three hyphens" in review.stderr
     assert json.loads(Path(pre).read_text())["row_verification_passes"] == 0
     if output_failure:
 
@@ -153,7 +154,7 @@ def test_cli_install_and_apply(installed, tmp_path, output_failure, monkeypatch)
     )
     if output_failure:
         assert run.exit_code == 2
-        error = json.loads(run.output)["error"]
+        error = json.loads(run.stderr)["error"]
         assert error["code"] == "typed_migration_committed_output_error"
         assert error["details"]["status"] == "committed"
         assert error["details"]["recovery_receipt_id"]

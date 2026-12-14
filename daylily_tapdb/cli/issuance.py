@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from typing import Any
+from typing import Annotated, Any
 
 import typer
 from cli_core_yo import ccyo_out
@@ -58,6 +58,21 @@ def claim_external_reference_prefix(
         raise SystemExit(2) from None
 
 
+def announce_issuance(cfg: dict[str, Any]) -> None:
+    """Keep diagnostics separate from the machine-readable result on stdout."""
+    from daylily_tapdb.issuance import profile_from_config
+
+    fmt = profile_from_config(cfg).euid_format()
+    message = (
+        f"Configured EUID issuance: profile {fmt['profile_version']}, "
+        f"spec {fmt['spec_version']}, {fmt['hyphens']} hyphens. "
+        "This operation preserves the issuance format."
+    )
+    if fmt["warning"]:
+        message += " Warning: " + fmt["warning"]
+    typer.echo(message, err=True)
+
+
 @issuance_app.command("transition")
 def transition(
     expected_profile_json: str = typer.Option(
@@ -76,6 +91,13 @@ def transition(
     apply: bool = typer.Option(
         False, "--apply", help="Apply the reviewed prospective allocator transition"
     ),
+    accept_euid_format_change: Annotated[
+        str | None,
+        typer.Option(
+            "--accept-euid-format-change",
+            help="On format-changing apply only, supply the exact reviewed target specification.",
+        ),
+    ] = None,
 ) -> dict[str, Any] | None:
     """Change future role, template or external-reference allocation while retaining persisted identities.
 
@@ -96,6 +118,7 @@ def transition(
             receipt_path=receipt,
             apply=apply and not dry_run_requested(),
             preview_only=dry_run_requested(),
+            accept_euid_format_change=accept_euid_format_change,
         )
     except Exception as exc:
         message = (

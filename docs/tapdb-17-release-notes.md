@@ -26,6 +26,11 @@ The console is optional. Core usage has no private login dependency.
   Keep its existing compatible pin until it has an approved destination.
   Meridian EUID 2.1.0 retains specification 2.0.0. Preserve existing holder
   assignments, issuer scopes, reservations and inactive holds.
+- **Breaking operator change.** A v1-to-v2 issuance transition requires
+  `--apply --accept-euid-format-change 2.0.0` or the equivalent Python
+  argument. Existing plan receipts need a new review. Package and schema
+  updates retain historical issuance until an authorized transition.
+  [Review the two formats and cutover procedure](identity-and-scoping.md#review-an-euid-format-change).
 - The new typed command requires a versioned descriptor. Unsupported operations,
   incomplete evidence and stale plans stop before execution. M-2 adds one
   eligible nullable column and a marker. Include the typed asset digest as a

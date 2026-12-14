@@ -40,6 +40,13 @@ actor, scope and revision that created it.
 
 ## TapDB 17.0.0
 
+**Check future EUIDs before upgrading.** A package or schema upgrade preserves
+the selected issuer. Profile 1 still issues three-hyphen keys, including in
+canonical mode. Profile 2 issues Meridian 2.0.0 keys with two hyphens. See
+[format decisions and consent](docs/identity-and-scoping.md#review-an-euid-format-change)
+before changing a writer. The installed-wheel test exercises both v2 issuance
+and historical reads on PostgreSQL 18.6.
+
 **Does your service actually need a migration?** Start with a
 [typed compatibility decision](docs/typed-migrations.md). Compatible services
 can skip apply. A reviewed nullable-column addition can skip full migration

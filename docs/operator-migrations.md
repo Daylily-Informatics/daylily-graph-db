@@ -7,6 +7,10 @@ The existing `db schema migrate` command keeps its original evidence contract.
 Use [debug timing](debug-timing.md) to distinguish writer exclusion, transfer,
 local evidence preparation, comparison and recording the outcome.
 
+A schema upgrade retains the issuer. Review the [configured EUID format](identity-and-scoping.md#review-an-euid-format-change)
+before changing the writer. An M-1 schema decision conveys no permission
+to switch issuance. A v1 to v2 transition needs separate, explicit consent.
+
 For a private Compose server with a separate database owner and administrator,
 use the [community migration observer](community-migration-observer.md) with
 the native schema migration and sequence commands.

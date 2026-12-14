@@ -297,6 +297,7 @@ def test_operator_transition_cli_preserves_explicit_input(
                 "receipt_path": receipt,
                 "apply": apply and not dry_run,
                 "preview_only": dry_run,
+                "accept_euid_format_change": None,
                 "attribution": attributed_write,
             },
         )
@@ -452,3 +453,42 @@ def test_legacy_cli_claim_is_attributed_and_assigned_only_exports_cannot_be_modi
     assert rejected.value.code == 2
     assert errors[0][0] == "issuance_claim_error"
     assert "canonical mode" in errors[0][1]
+
+
+def test_format_change_option_reaches_native_service(
+    tmp_path, monkeypatch, attributed_write, versioned_issuance_config, capsys
+):
+    from typer.testing import CliRunner
+
+    config = dict(versioned_issuance_config, issuance_profile=CANONICAL)
+    requests = []
+
+    def capture(cfg, **kwargs):
+        requests.append(kwargs)
+        return {"status": "applied"}
+
+    monkeypatch.setattr(commands, "invocation_attribution", lambda: attributed_write)
+    monkeypatch.setattr(commands, "get_db_config", lambda: config)
+    monkeypatch.setattr(commands, "transition_issuance_profile", capture)
+    monkeypatch.setattr(commands, "dry_run_requested", lambda: False)
+    monkeypatch.setattr(commands, "preview_or_emit", lambda result: result)
+    result = CliRunner().invoke(
+        commands.issuance_app,
+        [
+            "transition",
+            "--expected-profile-json",
+            json.dumps(CANONICAL),
+            "--new-profile-json",
+            json.dumps(versioned_issuance_config["issuance_profile"]),
+            "--receipt",
+            str(tmp_path / "transition.json"),
+            "--apply",
+            "--accept-euid-format-change",
+            "2.0.0",
+        ],
+    )
+    assert result.exit_code == 0, result.output
+    assert requests[0]["accept_euid_format_change"] == "2.0.0"
+    commands.announce_issuance(versioned_issuance_config)
+    message = capsys.readouterr().err
+    assert "spec 2.0.0, 2 hyphens" in message and "Warning" not in message

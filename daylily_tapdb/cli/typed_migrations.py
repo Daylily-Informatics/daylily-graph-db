@@ -10,6 +10,7 @@ from cli_core_yo import ccyo_out
 from daylily_tapdb.backup.service import target_label
 from daylily_tapdb.cli.db_config import get_db_config
 from daylily_tapdb.cli.identity import _fail, _read, _resolve
+from daylily_tapdb.cli.issuance import announce_issuance
 from daylily_tapdb.cli.output import dry_run_requested, emit_document
 from daylily_tapdb.cli.sequences import _observer_scope, _validate_observer_options
 from daylily_tapdb.migration_identity import write_json_receipt
@@ -96,6 +97,8 @@ def typed_migration(
         try:
             write_json_receipt(receipt, result)
             emit_document(result)
+            if not apply:
+                announce_issuance(cfg)
         except Exception as exc:
             if apply:
                 ccyo_out.emit_error_json(
