@@ -1,6 +1,6 @@
 # TapDB 15 documentation
 
-[Quick start](../README.md) · [Release notes](tapdb-15-release-notes.md) · [Upgrade from 14.x](upgrading-to-15.md)
+[Quick start](../README.md) · [15.0.1 patch](tapdb-15.0.1-release-notes.md) · [15.0.0 release](tapdb-15-release-notes.md) · [Upgrade from 14.x](upgrading-to-15.md)
 
 Start with your use case. The Python library, command line and web console
 share one typed persistence model and one explicit database target.

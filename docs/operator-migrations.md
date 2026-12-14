@@ -19,7 +19,7 @@ The operator publication records the pushed image and its digest.
 - PostgreSQL 16.15 clients and their Debian Bookworm runtime dependencies come
   from one digest-pinned official PostgreSQL image.
 - Digest-pinned uv 0.11.16 installs Python 3.12.12 and the frozen TapDB lock file.
-- For TapDB 15.0.0 select the `15.0.0` source tag and set `TAPDB_VERSION=15.0.0`.
+- For TapDB 15.0.1 select the `15.0.1` source tag and set `TAPDB_VERSION=15.0.1`.
   The lock file selects `meridian-euid==2.0.2`. The older 14.0.0 operator
   belongs to its historical release.
 - The image records installed OS package versions in `/opt/operator-os-packages.txt`.

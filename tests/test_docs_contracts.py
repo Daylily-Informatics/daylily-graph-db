@@ -67,8 +67,11 @@ def test_embeddable_gui_docs_expose_the_only_web_stack_with_full_parity() -> Non
     assert "create_tapdb_gui_app" in combined
     assert 'app.mount(\n    "/tapdb"' in combined
     assert 'config_path="/abs/path/to/tapdb-config.yaml"' in combined
-    assert "Dayhoff-Style Host Example" in integration
-    assert "does not require mutating a Dayhoff repo" in integration
+    assert 'auth_mode="host_session"' in integration
+    assert "resolve_user=resolve_operator" in integration
+    assert "auth_dependency=require_session_or_service_user" in integration
+    for field in ("actor_issuer", "actor_subject", "tenant_id", "role"):
+        assert f'"{field}": operator["{field}"]' in integration
     assert "/tapdb/api/create/{template_euid}" in combined
     assert "/tapdb/api/object/{euid}/lineage" in combined
     assert "/tapdb/api/admin/readiness" in combined

@@ -25,6 +25,12 @@ and host-embedding dependencies. There is no `admin` extra.
 
 ## Canonical mount
 
+This example shows the integration points. Use your application's session
+middleware and authenticated `require_session_or_service_user` dependency.
+The host verifies its session and supplies the actor, role and authorized
+tenant. A private login service is not required. Root DAG routes use their
+own authentication dependency independently of the mounted GUI.
+
 ~~~python
 from fastapi import FastAPI, Request
 
@@ -56,8 +62,8 @@ def resolve_operator(request: Request) -> dict | None:
 app = FastAPI()
 bridge = TapdbHostBridge(
     auth_mode="host_session",
-    service_name="dewey",
-    app_name="Dewey",
+    service_name="catalog-api",
+    app_name="Catalog API",
     home_url="/ui",
     login_url="/login",
     logout_url="/auth/logout",
@@ -78,8 +84,8 @@ app.mount(
 dag_mount = mount_tapdb_dag_surfaces(
     app,
     config_path="/abs/path/to/tapdb-config.yaml",
-    service_id="dewey",
-    display_name="Dewey",
+    service_id="catalog-api",
+    display_name="Catalog API",
     auth_dependency=require_session_or_service_user,
     limits=DagV2Limits(max_depth=6, max_nodes=500, max_search_page_size=100),
 )
@@ -214,12 +220,17 @@ different recovery rules. See [backup and recovery](backup-and-recovery.md).
 `create_tapdb_gui_app(...)` factory with explicit config context. Status, logs,
 restart, and stop remain under `tapdb ui`.
 
-## Dayhoff-Style Host Example
+## Host and origin configuration
 
-The canonical mount above is the Dayhoff-style pattern: host-owned session,
-host shell integration, TapDB under `/tapdb`, and root authenticated DAG v2.
-It does not require mutating a Dayhoff repo; each consumer migration is separate
-work.
+The GUI currently checks incoming hostnames against a built-in domain
+list in [the domain policy](../admin/domain_access.py). It allows local
+hosts outside production mode. The `admin.cors.allowed_origins` setting
+can narrow cross-origin access within that list. It cannot admit a new
+hostname. Check the intended hostname before adopting the GUI.
+
+Set `admin.security.production_like: true` explicitly for production web
+targets. The GUI also recognizes certain production target names. The
+database safety tier alone does not enable the GUI setting.
 
 ## Removed integration paths
 

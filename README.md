@@ -38,10 +38,14 @@ actor, scope and revision that created it.
 **First visit** · [Install](#install) → [Run the example](#quick-start) → [Design a template](docs/template-authoring.md)  
 **Existing service** · [Breaking changes](docs/tapdb-15-release-notes.md) → [Migration](docs/upgrading-to-15.md) → [Service acceptance](docs/service-readiness.md)
 
-## TapDB 15.0.0
+## TapDB 15.0.1
 
-Read [Upgrading to TapDB 15](docs/upgrading-to-15.md) before changing a dependency.
-This breaking release separates Meridian issuance policy from database ownership
+This patch adds runnable examples, regression coverage and a separately
+invoked [benchmark kit](tools/db_loadtest/README.md). It requires no schema
+or issuer change from 15.0.0. See the [patch notes](docs/tapdb-15.0.1-release-notes.md).
+
+Moving from 14.x? Read [Upgrading to TapDB 15](docs/upgrading-to-15.md).
+Version 15 separates Meridian issuance policy from database ownership
 and tenant access. Read exact stored keys under their original declarations.
 TapDB pins `meridian-euid==2.0.2` with wire specification `2.0.0`.
 Existing allocation profiles remain explicit. Installing the package never
@@ -54,7 +58,9 @@ pins `daylily-auth-cognito[web,cli]==4.0.0`.
 
 Choose [native Cognito sign-in](docs/cognito-native-admin.md) for a
 standalone console or [host sessions](docs/integration-and-embedding.md)
-when the embedding service already authenticates users. See the
+when the embedding service already authenticates users. The base library
+requires no login service. The optional GUI works without any private
+repository or shared sign-in broker. See the
 [15.0.0 release notes](docs/tapdb-15-release-notes.md) for upgrade order,
 session changes and compatibility limits.
 
@@ -121,16 +127,16 @@ but never becomes the relationship authority.
 Use Python 3.12 or newer. The base distribution includes the database CLI.
 
 ```bash
-python -m pip install "daylily-tapdb==15.0.0"
+python -m pip install "daylily-tapdb==15.0.1"
 tapdb --help
 ```
 
 | Optional capability | Package selector |
 | --- | --- |
-| Cognito management without the GUI | `daylily-tapdb[cli]==15.0.0` |
-| Reusable FastAPI routes | `daylily-tapdb[api]==15.0.0` |
-| Standalone or embedded console | `daylily-tapdb[gui]==15.0.0` |
-| Aurora management with web support | `daylily-tapdb[aurora,gui]==15.0.0` |
+| Cognito management without the GUI | `daylily-tapdb[cli]==15.0.1` |
+| Reusable FastAPI routes | `daylily-tapdb[api]==15.0.1` |
+| Standalone or embedded console | `daylily-tapdb[gui]==15.0.1` |
+| Aurora management with web support | `daylily-tapdb[aurora,gui]==15.0.1` |
 
 Use a distinct config for each database and credential policy. The
 [operator guide](docs/operator-migrations.md) covers schema changes and
@@ -450,7 +456,7 @@ python -m build
 **PostgreSQL 16.13** with local documentation examples and branch coverage.
 The server image and the temporary fixture clusters use that same version.
 TapDB also defaults new Aurora clusters to 16.13. Existing databases are
-unchanged. TapDB 15.0.0 has no live Aurora PostgreSQL 16.13 qualification.
+unchanged. TapDB 15.0.1 has no live Aurora PostgreSQL 16.13 qualification.
 Isolated acceptance for that backend is deferred to TapDB 16.0.0.
 
 Release checks include Ruff, mypy, Bandit, detect-secrets, package metadata,
