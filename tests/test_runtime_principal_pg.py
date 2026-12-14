@@ -1446,10 +1446,20 @@ def test_native_profile_cutover_retains_rows_and_retires_old_grants(
 @pytest.fixture
 def governed_tenant(principal_database, versioned_issuance_config, tmp_path):
     """One v2 tenant, a distinct canonical user issuer and two reference contracts."""
+    return provision_governed_tenant(
+        principal_database, versioned_issuance_config, tmp_path
+    )
+
+
+def provision_governed_tenant(principal_database, versioned_issuance_config, tmp_path):
     from dataclasses import replace
 
+    from sqlalchemy import insert
+
     from daylily_tapdb.audit_storage import grant_audit_sequences
+    from daylily_tapdb.external_references import _canonical_template_definition
     from daylily_tapdb.issuance import profile_from_config
+    from daylily_tapdb.models.template import generic_template
 
     cfg = {
         **principal_database,
@@ -1517,20 +1527,18 @@ def governed_tenant(principal_database, versioned_issuance_config, tmp_path):
         grant_audit_sequences(
             connection, database=cfg["database"], schema=cfg["schema_name"]
         )
-        references = {
-            version: connection.execute(
-                text("""
-                    INSERT INTO generic_template
-                        (name, category, type, subtype, version,
-                         polymorphic_discriminator, instance_prefix, bstatus)
-                    VALUES ('Object reference', 'reference', 'external_identifier',
-                            'tapdb_object', :version, 'generic_template', 'GX', 'active')
-                    RETURNING uid, euid
-                """),
-                {"version": version},
+        # A real reference reader checks the entire immutable definition.
+        references = {}
+        for version in ("2.0", "3.0"):
+            definition = profile.project_core_template(
+                _canonical_template_definition("tapdb_object", version)
+            )
+            del definition["_source_file"]
+            references[version] = connection.execute(
+                insert(generic_template.__table__)
+                .values(definition)
+                .returning(generic_template.uid, generic_template.euid)
             ).one()
-            for version in ("2.0", "3.0")
-        }
     binding = tmp_path / "runtime.json"
     rp.bind_runtime_principal(cfg, receipt_path=binding)
     rp.bind_runtime_principal(cfg, receipt_path=binding, apply=True)

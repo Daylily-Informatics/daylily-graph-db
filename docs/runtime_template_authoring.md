@@ -17,8 +17,8 @@ flowchart LR
 ## Explicit identity and scope
 
 The normalized configuration must contain `issuance_profile`. Its source is
-`meta.issuance_profile`, with either `{"version":1,"mode":"canonical"}` or
-`{"version":1,"mode":"single_prefix","prefix":"BG"}`. A new application
+`meta.issuance_profile`. Follow the [issuance guide](identity-and-scoping.md)
+for version 1 profiles and version 2 site and role assignments. A new application
 template explicitly declares its effective `instance_prefix`; the runtime never
 rewrites it. Semantic four-part coordinates and polymorphic classes are
 independent of this allocation prefix.
@@ -29,6 +29,23 @@ The connection's existing tenant, global-row, domain and owner controls remain
 in force. Template definitions use native global template scope; the runtime
 must already have permission to create them. Instance creation uses the
 configured native tenant.
+
+### When validation succeeds but Save fails
+
+Validation checks the JSON shape. Save uses the authenticated actor and the
+configured database login. A tenant-only login can read a visible definition
+and still lack permission to create a global definition. A host admin role
+does not grant that permission.
+
+| Response from `POST /api/templates` | What to do |
+|---|---|
+| 403 | Check host admin access and the approved database scope. If PostgreSQL denied the write, ask the operator to provision the definition through the owning workflow. Keep operator credentials out of the host. |
+| 409 | The coordinates already exist or conflict with a native constraint. Use a new version for a changed definition. |
+| 422 | Correct the definition, issuance assignment or prefix provisioning reported by the API. |
+
+The same PostgreSQL permission denial during an applied runtime repository
+import returns 403. A refused insertion rolls back the pack. The database
+retains its existing grants and row-level policies.
 
 Reserved operational prefixes and installed native core template coordinates
 remain operator-provisioned. A shared application prefix does not authorize

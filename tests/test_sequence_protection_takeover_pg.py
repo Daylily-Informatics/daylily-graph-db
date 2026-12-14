@@ -91,7 +91,7 @@ def kill_owner(engine, target, control_connection, directory, phase):
 def test_reconcile_original_acl_requires_an_observed_open_gate_and_stable_review(
     allocator, control_connection, tmp_path
 ):
-    from daylily_tapdb.audit_inventory import MODE
+    from daylily_tapdb.audit_inventory import MODE, validate_summary
     from daylily_tapdb.backup.recovery import build_recovery_family
     from daylily_tapdb.identity_inventory import InventoryLimits
     from daylily_tapdb.sequence_fence import (
@@ -114,6 +114,13 @@ def test_reconcile_original_acl_requires_an_observed_open_gate_and_stable_review
                     "issuer_app_code text, is_deleted boolean)"
                 )
             )
+            owner.execute(
+                text(
+                    f'INSERT INTO "{target["schema_name"]}".audit_log VALUES '
+                    "(2, 'archivist', 'Z', 'daylily-tapdb', true), "
+                    "(1, 'author', 'Z', 'daylily-tapdb', false)"
+                )
+            )
             original = capture(owner, target)
         family = build_recovery_family(
             family_id="a184b484-9263-4b93-a21f-8076c9dc9117",
@@ -133,7 +140,12 @@ def test_reconcile_original_acl_requires_an_observed_open_gate_and_stable_review
         target,
         sequence_mappings=original["sequence_mappings"],
         inventory_mode=MODE,
-        inventory_limits=InventoryLimits(max_rows=450_000).as_mapping(),
+        inventory_limits=InventoryLimits(
+            max_rows=100,
+            max_row_bytes=4096,
+            max_receipt_bytes=1024 * 1024,
+            max_audit_source_bytes=8192,
+        ).as_mapping(),
     )
     plan = build_writer_fence_takeover_plan(
         control_connection,
@@ -150,6 +162,30 @@ def test_reconcile_original_acl_requires_an_observed_open_gate_and_stable_review
         target_connection_factory=engine.connect,
         receipts_dir=tmp_path,
     )
+
+    # This is the evidence the next operator receives after losing both sessions.
+    inventory = quarantine["identity_inventory"]
+    assert quarantine["inventory_mode"] == inventory["inventory_mode"] == MODE
+    assert inventory["limits"] == target["inventory_limits"]
+    audit = inventory["tables"]["audit_log"]
+    assert audit["primary_key"] == ["uid"]
+    assert "rows" not in audit
+    validate_summary(
+        audit, max_source_bytes=inventory["limits"]["max_audit_source_bytes"]
+    )
+    digest = audit["audit_digest"]
+    assert digest["row_count"] == 2
+    assert digest["active_count"] == digest["soft_deleted_count"] == 1
+    assert quarantine["old_operation_outcome"] == "unresolved_observed_only"
+    assert quarantine["origin_fence_intent_receipt_id"] == acquired["intent_receipt_id"]
+    assert quarantine["recovery_family"] == family
+    assert quarantine["retained_floors"] == plan["retained_floors"]
+    (entry,) = (
+        item
+        for item in read_receipts(tmp_path)
+        if item.detail.get("phase") == "quarantined"
+    )
+    assert entry.detail["receipt"] == quarantine
 
     def review(**changes):
         options = {

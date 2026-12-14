@@ -1484,6 +1484,23 @@ def test_gui_template_repository_api_and_visible_status(monkeypatch, tmp_path):
     assert exported.json()["format"] == "tapdb.repository-template-receipt/v1"
 
 
+def test_repository_import_reports_a_scoped_template_write_denial(
+    monkeypatch, tmp_path
+):
+    from daylily_tapdb.templates.runtime import TemplatePermissionError
+
+    def denied(*args, **kwargs):
+        raise TemplatePermissionError("Global template creation denied")
+
+    monkeypatch.setattr("daylily_tapdb.gui.router.import_repository_pack", denied)
+    response = _client(monkeypatch).post(
+        "/api/templates/repository/import",
+        json={"repository_pack": str(tmp_path / "templates.json"), "apply": True},
+    )
+    assert response.status_code == 403
+    assert response.json()["detail"] == "Global template creation denied"
+
+
 def test_gui_extra_and_package_data_contracts_are_declared():
     pyproject = tomllib.loads(Path("pyproject.toml").read_text(encoding="utf-8"))
 
