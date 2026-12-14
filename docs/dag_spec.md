@@ -56,7 +56,8 @@ candidates and do not prove ownership.
 
 External target filtering accepts exactly one complete group:
 
-- `external_service_id` plus `external_object_euid`; or
+- `external_service_id`, `external_object_euid` and the owning system’s
+  `external_euid_spec_version` (`1.0.1` or `2.0.0`), or
 - `external_namespace`, `external_kind`, plus `external_value`.
 
 `external_relationship_type` is optional. External filters require

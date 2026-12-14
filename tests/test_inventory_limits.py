@@ -181,10 +181,12 @@ def test_decimal_evidence_is_distinct_from_a_string_in_nested_json(capture):
     legacy = dict(first, schema_version=inv.LEGACY_INVENTORY_VERSION)
     target = inv.with_inventory_limits(first["target"], legacy)
     assert target["inventory_evidence_version"] == inv.LEGACY_INVENTORY_VERSION
+    resolved = inventory_target(dict(target, config_path=target["config_identity"]))
+    assert resolved["inventory_evidence_version"] == inv.LEGACY_INVENTORY_VERSION
     _, historic = capture(
         [{"id": "one", "evidence": [1.25]}],
         None,
-        inventory_evidence_version=target["inventory_evidence_version"],
+        inventory_evidence_version=resolved["inventory_evidence_version"],
     )
     assert (
         historic()["tables"]["history"]["content_sha256"]

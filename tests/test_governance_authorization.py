@@ -19,6 +19,8 @@ from daylily_tapdb.governance import (
     GovernanceAuthorization,
     GovernanceContext,
     assert_registered_domain,
+    load_domain_registry,
+    load_prefix_ownership_registry,
 )
 from daylily_tapdb.issuance import IssuanceProfile
 from daylily_tapdb.templates import loader, repository
@@ -44,6 +46,32 @@ def _isolated_context():
     clear_cli_context()
     yield
     clear_cli_context()
+
+
+def test_discovery_does_not_make_an_inactive_domain_issuable(tmp_path):
+    path = tmp_path / "domains.json"
+    path.write_text(json.dumps({"domains": {"Z": {"status": "inactive"}}}))
+    assert load_domain_registry(path) == frozenset({"Z"})
+    with pytest.raises(EUIDGovernanceError, match="Inactive domain policy"):
+        assert_registered_domain("Z", path=path)
+    path.write_text(json.dumps({"domains": {"Z": "inactive"}}))
+    with pytest.raises(EUIDGovernanceError, match="policy mapping"):
+        load_domain_registry(path)
+
+
+@pytest.mark.parametrize(
+    ("ownership", "message"),
+    [
+        ([], "ownership mapping"),
+        ({"Z": []}, "Invalid prefix ownership"),
+        ({"Z": {"LAB": {}}}, "issuer_app_code"),
+    ],
+)
+def test_incomplete_prefix_grants_are_never_inferred(tmp_path, ownership, message):
+    path = tmp_path / "owners.json"
+    path.write_text(json.dumps({"ownership": ownership}))
+    with pytest.raises(EUIDGovernanceError, match=message):
+        load_prefix_ownership_registry(path)
 
 
 def _registries(tmp_path: Path) -> tuple[Path, Path]:

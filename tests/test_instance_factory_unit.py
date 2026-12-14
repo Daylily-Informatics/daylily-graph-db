@@ -639,7 +639,9 @@ def test_resolve_template_code_pattern_handles_wildcards_and_errors():
 
 
 @pytest.mark.parametrize("tenant", [False, True])
-@pytest.mark.parametrize("outcome", ["created", "concurrent", "existing", "retired"])
+@pytest.mark.parametrize(
+    "outcome", ["created", "concurrent", "existing", "retired", "invisible"]
+)
 def test_singleton_claim_preserves_lifetime_identity(monkeypatch, tenant, outcome):
     from unittest.mock import MagicMock
 
@@ -669,7 +671,11 @@ def test_singleton_claim_preserves_lifetime_identity(monkeypatch, tenant, outcom
     results = (
         [row]
         if outcome in {"existing", "retired"}
-        else [None, row.uid if outcome == "created" else None, row]
+        else [
+            None,
+            row.uid if outcome == "created" else None,
+            None if outcome == "invisible" else row,
+        ]
     )
     session.execute.return_value.scalar_one_or_none.side_effect = results
 
@@ -678,13 +684,16 @@ def test_singleton_claim_preserves_lifetime_identity(monkeypatch, tenant, outcom
             session, "generic/generic/generic/1.0/", "singleton", tenant_id=tenant_id
         )
 
-    if outcome == "retired":
+    if outcome == "invisible":
+        with pytest.raises(RuntimeError, match="not visible in this transaction"):
+            claim()
+    elif outcome == "retired":
         with pytest.raises(SingletonRetiredError) as exc:
             claim()
         assert exc.value.instance is row
     else:
         assert claim() is row
-    if outcome in {"concurrent", "created"}:
+    if outcome in {"concurrent", "created", "invisible"}:
         insert = str(
             session.execute.call_args_list[1].args[0].compile(dialect=dialect())
         )

@@ -20,20 +20,22 @@ for tool in initdb pg_ctl createdb psql pg_isready; do
     fi
 done
 
-WORKDIR="${TAPDB_DOCS_WORKDIR:-$HOME/.tapdb-docs}"
-CLIENT_ID="${TAPDB_DOCS_CLIENT_ID:-docs}"
-DATABASE_NAME="${TAPDB_DOCS_DATABASE_NAME:-demo}"
-OWNER_REPO_NAME="${TAPDB_DOCS_OWNER_REPO_NAME:-daylily-tapdb}"
-DOMAIN_CODE="${TAPDB_DOCS_DOMAIN_CODE:-Z}"
-PHYSICAL_DATABASE="${TAPDB_DOCS_PHYSICAL_DATABASE:-tapdb_docs_demo}"
-SCHEMA_NAME="${TAPDB_DOCS_SCHEMA_NAME:-tapdb_docs_demo}"
-DB_PORT="${TAPDB_DOCS_DB_PORT:-15533}"
-UI_PORT="${TAPDB_DOCS_UI_PORT:-18911}"
-OPERATOR_DB_USER="${TAPDB_DOCS_OPERATOR_DB_USER:-tapdb_docs_operator}"
-RUNTIME_DB_USER="${TAPDB_DOCS_RUNTIME_DB_USER:-tapdb_docs_runtime}"
-CONFIG_PATH="${TAPDB_DOCS_CONFIG:-$WORKDIR/.config/tapdb/$CLIENT_ID/$DATABASE_NAME/tapdb-config.yaml}"
-DOMAIN_REGISTRY_PATH="${TAPDB_DOCS_DOMAIN_REGISTRY_PATH:-$WORKDIR/.config/tapdb/domain_code_registry.json}"
-PREFIX_OWNERSHIP_REGISTRY_PATH="${TAPDB_DOCS_PREFIX_OWNERSHIP_REGISTRY_PATH:-$WORKDIR/.config/tapdb/prefix_ownership_registry.json}"
+WORKDIR="${TAPDB_DOCS_WORKDIR:?Set TAPDB_DOCS_WORKDIR to a new temporary directory}"
+CONFIG_PATH="${TAPDB_DOCS_CONFIG:?Set TAPDB_DOCS_CONFIG to the example config path}"
+DB_PORT="${TAPDB_DOCS_DB_PORT:?Choose a free local PostgreSQL port}"
+UI_PORT="${TAPDB_DOCS_UI_PORT:?Choose a free local UI port}"
+
+# Fixed identities belong only to this standalone local example.
+CLIENT_ID="docs"
+DATABASE_NAME="demo"
+OWNER_REPO_NAME="daylily-tapdb"
+DOMAIN_CODE="Z"
+PHYSICAL_DATABASE="tapdb_docs_demo"
+SCHEMA_NAME="tapdb_docs_demo"
+OPERATOR_DB_USER="tapdb_docs_operator"
+RUNTIME_DB_USER="tapdb_docs_runtime"
+DOMAIN_REGISTRY_PATH="$WORKDIR/.config/tapdb/domain_code_registry.json"
+PREFIX_OWNERSHIP_REGISTRY_PATH="$WORKDIR/.config/tapdb/prefix_ownership_registry.json"
 
 mkdir -p "$(dirname "$CONFIG_PATH")" "$(dirname "$DOMAIN_REGISTRY_PATH")" "$(dirname "$PREFIX_OWNERSHIP_REGISTRY_PATH")"
 
@@ -104,8 +106,7 @@ tapdb --config "$CONFIG_PATH" db-config init \
     --user "$RUNTIME_DB_USER" \
     --operator-user "$OPERATOR_DB_USER" \
     --database "$PHYSICAL_DATABASE" \
-    --schema-name "$SCHEMA_NAME" \
-    --force
+    --schema-name "$SCHEMA_NAME"
 
 tapdb --config "$CONFIG_PATH" pg init
 tapdb --config "$CONFIG_PATH" pg start-local
@@ -115,4 +116,4 @@ tapdb --config "$CONFIG_PATH" bootstrap local --no-gui
 printf '\nBootstrap example completed.\n'
 printf 'Config: %s\n' "$CONFIG_PATH"
 printf 'Runtime root: %s\n' "$(dirname "$CONFIG_PATH")/runtime"
-printf 'Next: TAPDB_DOCS_WORKDIR=%s python examples/readme/20_python_api.py\n' "$WORKDIR"
+printf 'Next: TAPDB_DOCS_CONFIG=%q python examples/readme/20_python_api.py\n' "$CONFIG_PATH"

@@ -1,5 +1,7 @@
 # Meridian 0.4.1 Hard-Cut Branch Plan
 
+> Historical record of Meridian 0.4.1. Use the [current documentation](README.md) and [TapDB 15 upgrade guide](upgrading-to-15.md) for new work.
+
 ## Summary
 - Create feature branch `codex/meridian-euid-0-4-1-hard-cut`.
 - Make TapDB a hard cut to canonical Meridian `DOMAIN-PREFIX-BODYCHECKSUM`.

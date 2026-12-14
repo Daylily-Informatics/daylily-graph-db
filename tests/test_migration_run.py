@@ -65,7 +65,20 @@ def test_completed_command_resumes_publication_without_relaunch(
     assert launches[0]["attempt"] == 1
 
 
-@pytest.mark.parametrize("invalid", ["attempt", "target", "unbound", "retryable", None])
+@pytest.mark.parametrize(
+    "invalid",
+    [
+        "attempt",
+        "target",
+        "unbound",
+        "retryable",
+        "other-database",
+        "non-object",
+        "missing-native-result",
+        "missing-attempt",
+        None,
+    ],
+)
 def test_uncertain_reconciliation_requires_the_owning_attempt(run, tmp_path, invalid):
     plan, kwargs = run
     stdout = tmp_path / "resume_000_002.stdout"
@@ -106,13 +119,18 @@ def test_uncertain_reconciliation_requires_the_owning_attempt(run, tmp_path, inv
         native["target"] = dict(plan["target"], database="other")
     if invalid == "retryable":
         result["disposition"] = "retryable"
-    evidence.write_text(
-        json.dumps(
-            native
-            if invalid == "unbound"
-            else {"migration_attempt": binding, "result": native}
-        )
-    )
+    record = {"migration_attempt": binding, "result": native}
+    if invalid == "unbound":
+        record = native
+    elif invalid == "non-object":
+        record = []
+    elif invalid == "missing-native-result":
+        del record["result"]
+    elif invalid == "missing-attempt":
+        del result["attempt"]
+    elif invalid == "other-database":
+        kwargs["target"] = dict(plan["target"], database="other")
+    evidence.write_text(json.dumps(record))
     result_path = tmp_path / "result"
     result_path.write_text(json.dumps(result))
     if invalid:

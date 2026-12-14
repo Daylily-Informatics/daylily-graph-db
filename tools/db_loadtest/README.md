@@ -1,243 +1,93 @@
-# TAPDB DB Load Test Harness
+# TapDB benchmark kit
 
-This toolkit provides repeatable local DB load tests for TAPDB hot paths, with emphasis on:
+**Find the point where extra demand starts building a queue.** Run real TapDB transactions against your dedicated PostgreSQL target, separate database time from time spent waiting for a worker or connection, and share the measurements without sending the database.
 
-- `generic_instance_lineage` write/read pressure
-- `audit_log` latest-change read pressure
+[Prepare a target](SETUP.md) · [Read diagnostics](READS.md) · [Write diagnostics](WRITES.md) · [Outbox and recovery](OPERATIONS.md) · [Reproduce the study](STUDY.md) · [Share results](PUBLISHING.md)
 
-It includes:
-
-- Synthetic data generator: `generate_synthetic_data.py`
-- Custom `pgbench` scripts in `pgbench/`
-- App-shaped mixed workload runner: `pgbench/run_app_shaped.sh`
-
-## Prerequisites
-
-1. Local PostgreSQL is running and reachable.
-2. TAPDB schema is already applied and seeded.
-3. `pgbench` is installed.
-4. Python environment includes `psycopg2` (`daylily-tapdb` dependency already includes `psycopg2-binary`).
-
-Quick checks:
-
-```bash
-pgbench --version
-python tools/db_loadtest/generate_synthetic_data.py --help
+```mermaid
+flowchart LR
+  C["Your private v4 configuration"] --> R["Runtime principal<br/>tenant and actor"]
+  S["Seed pack and typed data"] --> DB[("Dedicated PostgreSQL")]
+  R --> DB
+  A["Clients or independent clock"] --> R
+  R --> E["Private operation events"]
+  E --> M["Window statistics"]
+  M --> G["Public JSON"]
+  G --> H["Offline report and CSV"]
+  DB --> B["Native full backup"]
+  B --> D[("Separate rehearsal database")]
 ```
 
-If you need a fresh local TAPDB first:
+Use an isolated, non-production database with its own runtime and operator roles. Population, write tests, mixed runs, outbox and some diagnostics **commit real changes**. A restore creates a separate database. The kit never cleans up your database. There is no bundled database, registry grant, network discovery or unscoped administrator session.
 
-```bash
-mkdir -p "$HOME/.config/tapdb/tapdb/tapdb"
-tapdb --config "$HOME/.config/tapdb/tapdb/tapdb/tapdb-config.yaml" db-config init \
-  --client-id tapdb \
-  --database-name tapdb \
-  --owner-repo-name daylily-tapdb \
-  --env dev \
-  --domain-code dev=Z \
-  --domain-registry-path "$PWD/daylily_tapdb/etc/domain_code_registry.json" \
-  --prefix-ownership-registry-path "$PWD/daylily_tapdb/etc/prefix_ownership_registry.json" \
-  --db-port dev=5533 \
-  --ui-port dev=8911
-tapdb --config "$HOME/.config/tapdb/tapdb/tapdb/tapdb-config.yaml" --env dev bootstrap local --no-gui
-```
+## Start with one read
 
-## 1) Generate Synthetic Data
+This is an opt-in workload, outside the test suite and CI. The supplied commands run only when you invoke them. Use PostgreSQL 16.13 for comparison with the original local series. Managed database results belong in a separate series.
 
-Default connection target is `localhost:5533`, DB `tapdb_tapdb_dev`.
+1. From the checkout, enter `tools/db_loadtest`. Use Python 3.12 and the pinned TapDB 15.0.0 client. Record the exact database backend, server patch and schema revision separately from the client version. Platform and transitive dependencies may vary.
 
-```bash
-python tools/db_loadtest/generate_synthetic_data.py \
-  --host localhost \
-  --port 5533 \
-  --dbname tapdb_tapdb_dev \
-  --user "$USER" \
-  --tenants 2 \
-  --instances-per-tenant 1000 \
-  --lineage-edges 2000 \
-  --write-vars tools/db_loadtest/.loadtest.vars
-```
+   ```sh
+   python3.12 -m venv .venv
+   . .venv/bin/activate
+   python -m pip install -r requirements.txt
+   export REVISION=15.0.0
+   ```
 
-Optional revision chains:
+2. Set `TARGET_CONFIG`, `PRIVATE_STATE`, `RESULTS`, `PACK_DIR` and `INSTANCE_PREFIX` for your installation. Follow [setup](SETUP.md) to provision and seed a dedicated target and populate **1,000** objects. Use only the assigned prefix for the benchmark templates. Start Python in the kit directory for each command.
 
-```bash
-python tools/db_loadtest/generate_synthetic_data.py \
-  --tenants 2 \
-  --instances-per-tenant 1000 \
-  --lineage-edges 2000 \
-  --revision-chain-count 10 \
-  --revision-chain-length 8
-```
+3. Define the following shell function. Each call names the public experiment and pool size. Global options go before the subcommand.
 
-Notes:
+   ```sh
+   run_tapdb_benchmark() {
+     local experiment="$1" connections="$2"
+     shift 2
+     python -m tapdb_benchmark \
+       --config "$TARGET_CONFIG" --state "$PRIVATE_STATE" --out "$RESULTS" \
+       --label "$experiment" --revision "$REVISION" --pool "$connections" "$@"
+   }
 
-- `--truncate-first` issues `DELETE` for prior loadtest rows. In TAPDB this becomes soft-delete (`is_deleted=true`) because of triggers.
-- The generator inserts its own synthetic `generic/generic/loadtest_node/1.0` template row directly for benchmark purposes.
-- Generator stores tenant markers in `json_addl.tenant_id` for compatibility; it does not currently populate native `tenant_id` UUID columns.
-- Generator prints `template_uid`, `tenant_count`, `min_instance_uid`, `max_instance_uid` for use with `pgbench -D`.
-- If you see many sequence-exists `NOTICE` lines from audit triggers, run with `PGOPTIONS='-c client_min_messages=warning'`.
+   run_tapdb_benchmark first-read 8 probe --size 1000 \
+     --work W-1/scope W-1/typed W-2/exact --repeat 3 --telemetry client
+   ```
 
-## 2) Run Focused pgbench Workloads
+4. To profile concurrency on the same target, keep the pool fixed and change the number of waiting clients. This deliberately short example is useful for orientation. Use [the study schedule](STUDY.md) to measure sustained behavior.
 
-If you wrote vars to file:
+   ```sh
+   run_tapdb_benchmark first-sweep 8 closed --size 1000 --work W-1/typed \
+     --clients 1 4 8 16 --warm 5 --seconds 20 --telemetry client
+   ```
 
-```bash
-source tools/db_loadtest/.loadtest.vars
-```
+5. Set `REPORT_DIR` to a new output directory. Use a directory of only kit aggregate JSON files as input. [Publishing](PUBLISHING.md) explains which files to distribute.
 
-Common variable block:
+   ```sh
+   python -m tapdb_benchmark report --inputs "$RESULTS"/*.json \
+     --dest "$REPORT_DIR" --title "TapDB typed reads"
+   ```
 
-```bash
-VARS=(
-  -D template_uid="$template_uid"
-  -D tenant_count="$tenant_count"
-  -D min_instance_uid="$min_instance_uid"
-  -D max_instance_uid="$max_instance_uid"
-  -D max_depth="${max_depth:-4}"
-  -D latest_limit="${latest_limit:-50}"
-)
-```
+## Select a workload
 
-### Insert instance
+| Work | Accepted examples | What changes |
+| --- | --- | --- |
+| W-1 · Runtime | `W-1/scope`, `W-1/typed`, `W-1/untyped`, `W-1/skew`, `W-1/cold` | Scope only, typed and untyped exact resolution, 80% of lookups in the first 1%, or a fresh engine per operation |
+| W-2 · Search | `W-2/exact`, `W-2/untyped`, `W-2/common`, `W-2/rare`, `W-2/absent` | Exact and text search with a 50-item limit |
+| W-3 · Graph | `W-3/8/1`, `W-3/128/2`, `W-3/1024/1`, `W-3/8192/1`, `W-3/chain/8` | Current graph from a hub or chain, final number is depth. Large hubs need 10,000 records |
+| W-4 · History | `W-4/8/1`, `W-4/chain/8` | Same root grammar as W-3 at the captured population boundary |
+| W-5 · Identity | `W-5/new`, `W-5/replay` | Commit fresh tenant claims or repeatedly claim one identity, including its first creation |
+| W-6 · Creation | `W-6/0`, `W-6/8`, `W-6/96/4096`, `W-6/link`, `W-6/one-prefix`, `W-6/two-prefixes` | Create a root with 0, 8 or 96 children, optionally choose payload bytes, add lineage or alternate with the native generic set template |
+| W-7 · Revision | `W-7/hot`, `W-7/disjoint` | Commit guarded changes to one object or rotating objects. Conflicts are reported independently |
+| W-8 · References | `W-8/same/8`, `W-8/distinct/1000` | Attach typed external references with lineage, one target or distinct targets per batch, up to 1,000 sources |
+| W-9 · Outbox | `outbox`, `turnover` | Separate local delivery and lease commands in [Operations](OPERATIONS.md) |
 
-```bash
-pgbench -h localhost -p 5533 -U "$USER" \
-  -n -c 8 -j 4 -T 60 "${VARS[@]}" \
-  -f tools/db_loadtest/pgbench/insert_instance.sql \
-  tapdb_tapdb_dev
-```
+W-6 two-prefix runs require the native `set/generic/generic/1.0` template and a distinct assigned prefix. W-8 needs TapDB's external-reference templates. The read and write guides cover extended cases with separate commands.
 
-### Insert lineage edge
+**Mixed traffic writes data.** `mixed` repeats a fixed 20-operation cycle. It uses 40% typed reads, 15% exact searches, 15% current graphs, 5% historical graphs, 10% fresh claims, and 5% each of eight-child layouts, rotating updates and single external links. `mixed-complete` substitutes depth-eight chains for depth-one hubs. `maintenance` is 80% typed reads and 20% rotating updates. Start with the individual families so one expensive operation cannot hide in a mixed average.
 
-```bash
-pgbench -h localhost -p 5533 -U "$USER" \
-  -n -c 8 -j 4 -T 60 "${VARS[@]}" \
-  -f tools/db_loadtest/pgbench/insert_lineage_edge.sql \
-  tapdb_tapdb_dev
-```
+## Driver behavior
 
-### Read graph (recursive CTE)
+- `probe` measures a specified number of serial calls. `closed` keeps a fixed number of clients issuing work. `open` schedules requests independently of completion. `curve` uses the highest useful rate from its closed sweep as Q for each workload.
+- `--telemetry client` requires only normal runtime access. `--telemetry postgres` adds a separate observer connection, half-second active-session samples, and PostgreSQL counter deltas. It needs permission to read the documented PostgreSQL statistics and WAL location. Some counters cover the whole database or cluster. Compare identical observation settings.
+- `--pool` is the maximum size of the shared worker pool with zero overflow. The observer is separate. Cold calls use a new connection per active call. The driver uses the supplied target's role and tenant. `--schema-revision` can record a known schema source separately from the client revision.
+- A nonzero status means the invocation encountered an error or could not complete the specified operation. Read the recorded disposition. Partial graphs and expected revision conflicts are distinct from unexpected errors. They do not count as complete useful operations. A successful command makes no claim about an acceptable rate.
+- Open-loop tests continue to enqueue arrivals under overload. Memory, disk use, and time to drain can increase significantly. Run only on resources dedicated to the experiment. Reset through the owner's normal lifecycle outside this kit.
 
-```bash
-pgbench -h localhost -p 5533 -U "$USER" \
-  -n -c 16 -j 4 -T 60 "${VARS[@]}" \
-  -f tools/db_loadtest/pgbench/read_graph_recursive.sql \
-  tapdb_tapdb_dev
-```
-
-### List latest revisions (from audit)
-
-```bash
-pgbench -h localhost -p 5533 -U "$USER" \
-  -n -c 8 -j 4 -T 60 "${VARS[@]}" \
-  -f tools/db_loadtest/pgbench/list_latest_revisions.sql \
-  tapdb_tapdb_dev
-```
-
-## 3) Run App-Shaped Mixed Workload
-
-Default weighted mix:
-
-- `read_graph_recursive`: 50
-- `list_latest_revisions`: 20
-- `insert_lineage_edge`: 20
-- `insert_instance`: 10
-
-Run:
-
-```bash
-DB_HOST=localhost \
-DB_PORT=5533 \
-DB_NAME=tapdb_tapdb_dev \
-DB_USER="$USER" \
-TEMPLATE_UID="$template_uid" \
-TENANT_COUNT="$tenant_count" \
-MIN_INSTANCE_UID="$min_instance_uid" \
-MAX_INSTANCE_UID="$max_instance_uid" \
-MAX_DEPTH="${max_depth:-4}" \
-LATEST_LIMIT="${latest_limit:-50}" \
-CLIENTS=16 JOBS=4 DURATION=120 \
-tools/db_loadtest/pgbench/run_app_shaped.sh
-```
-
-## 4) Recommended Scale Ramps
-
-### Ramp 0 (smoke)
-
-- `--tenants 2`
-- `--instances-per-tenant 1000`
-- `--lineage-edges 2000`
-- `pgbench -T 60`
-
-### Ramp 1 (dev laptop)
-
-- `--tenants 5`
-- `--instances-per-tenant 10000`
-- `--lineage-edges 100000`
-- `pgbench -T 180`
-
-### Ramp 2 (stress)
-
-- `--tenants 10`
-- `--instances-per-tenant 50000`
-- `--lineage-edges 1000000`
-- `pgbench -T 300`
-
-### Ramp 3 (soak)
-
-- Same data size as Ramp 2
-- Mixed workload for `20-30` minutes
-
-## 5) Interpreting pgbench Output
-
-`pgbench` outputs the key metrics needed for this harness:
-
-- `latency average` (ms)
-- `tps` excluding and including connect overhead
-
-Track these across ramps to identify inflection points in:
-
-- lineage insert throughput (`insert_lineage_edge.sql`)
-- recursive graph traversal latency (`read_graph_recursive.sql`)
-- audit lookup latency (`list_latest_revisions.sql`)
-
-## 6) Inspect pg_stat_statements
-
-Enable extension (requires proper DB privileges and often restart for preload setting):
-
-```sql
-ALTER SYSTEM SET shared_preload_libraries = 'pg_stat_statements';
--- restart postgres if needed
-CREATE EXTENSION IF NOT EXISTS pg_stat_statements;
-```
-
-Reset stats before a run:
-
-```sql
-SELECT pg_stat_statements_reset();
-```
-
-Inspect top TAPDB-related statements after a run:
-
-```sql
-SELECT
-  calls,
-  total_exec_time,
-  mean_exec_time,
-  rows,
-  LEFT(query, 200) AS query_prefix
-FROM pg_stat_statements
-WHERE query ILIKE '%generic_instance_lineage%'
-   OR query ILIKE '%audit_log%'
-ORDER BY total_exec_time DESC
-LIMIT 25;
-```
-
-Useful companion checks:
-
-```sql
-SELECT relname, n_live_tup, n_dead_tup
-FROM pg_stat_user_tables
-WHERE relname IN ('generic_instance', 'generic_instance_lineage', 'audit_log')
-ORDER BY relname;
-```
+The report command uses only Python's standard library and local files. All other commands use the TapDB API at the selected revision. [Study notes](STUDY.md) distinguish the early experiments and the portable runner.

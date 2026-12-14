@@ -339,6 +339,38 @@ def test_explicit_profile_constructor_rejects_unvalidated_or_mixed_authority():
         )
 
 
+def test_failed_group_publication_retains_the_original_prefixes(tmp_path, monkeypatch):
+    from daylily_tapdb.issuance import claim_issuer_prefixes
+
+    domain = tmp_path / "domains.json"
+    owners = tmp_path / "claims.json"
+    domain.write_text(json.dumps({"domains": {"Z": {"name": "local"}}}))
+    claims = {"XA": {"issuer_app_code": "lab-owner"}}
+    owners.write_text(json.dumps({"version": "0.4.8", "ownership": {"Z": claims}}))
+    cfg = {
+        "domain_code": "Z",
+        "owner_repo_name": "lab-owner",
+        "issuance_profile": CANONICAL,
+        "domain_registry_path": str(domain),
+        "prefix_ownership_registry_path": str(owners),
+    }
+    staged = []
+
+    def interrupted(path, target):
+        assert target == owners
+        staged.append(path)
+        raise OSError("publication interrupted")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(type(owners), "replace", interrupted)
+        with pytest.raises(OSError, match="publication interrupted"):
+            claim_issuer_prefixes(cfg, ["XB", "XC"])
+    assert not staged[0].exists()
+    assert json.loads(owners.read_text())["ownership"]["Z"] == claims
+    claim_issuer_prefixes(cfg, ["XB", "XC"])
+    assert set(json.loads(owners.read_text())["ownership"]["Z"]) == {"XA", "XB", "XC"}
+
+
 def test_existing_role_claims_cannot_be_delegated_or_made_grantable():
     from unittest.mock import MagicMock
 

@@ -63,24 +63,13 @@ def docs_local_runtime(tmp_path_factory: pytest.TempPathFactory) -> dict[str, ob
     env = os.environ.copy()
     env["TAPDB_DOCS_WORKDIR"] = str(workdir)
     env["XDG_STATE_HOME"] = str(workdir / "state")
-    env["TAPDB_DOCS_CLIENT_ID"] = "docs"
-    env["TAPDB_DOCS_DATABASE_NAME"] = "demo"
-    env["TAPDB_DOCS_OWNER_REPO_NAME"] = "daylily-tapdb"
-    env["TAPDB_DOCS_DOMAIN_CODE"] = "Z"
+    config_path = workdir / ".config" / "tapdb" / "docs" / "demo" / "tapdb-config.yaml"
+    env["TAPDB_DOCS_CONFIG"] = str(config_path)
     env["TAPDB_DOCS_DB_PORT"] = str(_free_port())
     env["TAPDB_DOCS_UI_PORT"] = str(_free_port())
 
     result = _run_bash(EXAMPLES_DIR / "10_bootstrap_local.sh", env=env)
     assert result.returncode == 0, result.stderr or result.stdout
-
-    config_path = (
-        Path(env["TAPDB_DOCS_WORKDIR"])
-        / ".config"
-        / "tapdb"
-        / env["TAPDB_DOCS_CLIENT_ID"]
-        / env["TAPDB_DOCS_DATABASE_NAME"]
-        / "tapdb-config.yaml"
-    )
 
     yield {
         "env": env,
@@ -88,17 +77,16 @@ def docs_local_runtime(tmp_path_factory: pytest.TempPathFactory) -> dict[str, ob
         "stdout": result.stdout,
     }
 
-    stop_cmd = (
-        "source ./activate >/dev/null 2>&1 && "
-        f"tapdb --config '{config_path}' pg stop-local"
-    )
     subprocess.run(
-        ["bash", "-lc", stop_cmd],
+        [
+            "bash",
+            "-c",
+            'source ./activate >/dev/null && tapdb --config "$TAPDB_DOCS_CONFIG" pg stop-local',
+        ],
         cwd=REPO_ROOT,
         env=env,
         text=True,
-        capture_output=True,
-        check=False,
+        check=True,
     )
 
 
@@ -128,6 +116,7 @@ def test_readme_python_api_example_runs(docs_local_runtime: dict[str, object]) -
 
     payload = json.loads(result.stdout)
     assert payload["template_code"] == "message/webhook/event/1.0/"
+    assert Path(payload["config_path"]) == Path(env["TAPDB_DOCS_CONFIG"]).resolve()
     assert payload["instance_euid"]
     assert payload["domain_code"] == "Z"
     assert payload["owner_repo_name"] == "daylily-tapdb"

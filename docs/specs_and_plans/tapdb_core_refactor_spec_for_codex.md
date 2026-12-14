@@ -1,5 +1,7 @@
 # TapDB Core Refactor Spec for Codex IDE
 
+> Historical record of the earlier core refactor proposal. Use the [current documentation](../README.md) and [TapDB 15 upgrade guide](../upgrading-to-15.md) for new work.
+
 ## Goal
 
 Refactor `daylily-tapdb` into a cleaner internal architecture without splitting it into multiple repos or fully separate products.

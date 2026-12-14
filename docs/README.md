@@ -7,6 +7,7 @@ share one typed persistence model and one explicit database target.
 
 | I want to… | Start here | Then read |
 | --- | --- | --- |
+| Install and create a record | [Choose a package](../README.md#install) | [Complete first transaction](../examples/readme/20_python_api.py) |
 | Understand a write | [Architecture](architecture.md) | [Identity and scoping](identity-and-scoping.md) |
 | Model a domain | [Template packs](template-authoring.md) | [Runtime template authoring](runtime_template_authoring.md) |
 | Assess or repair records | [Evidence and governance](architecture/evidence_vs_governance.md) | [Scope correction](reviewed_scope_correction.md) |
@@ -16,6 +17,13 @@ share one typed persistence model and one explicit database target.
 | Enable standalone sign-in | [Native Cognito](cognito-native-admin.md) | [Daycog operations](daycog.md) |
 | Publish a discoverable graph | [Service discovery](consumer-discoverability-guide.md) | [DAG v2](dag_spec.md) |
 | Reference a remote record | [Typed references and federation](external-references-and-federation.md) | [Saved queries and views](saved_queries.md) |
+| Measure a dedicated backend | [Opt-in benchmark kit](../tools/db_loadtest/README.md) | [Publish aggregates](../tools/db_loadtest/PUBLISHING.md) |
+
+## Reader, writer and operator boundaries
+
+1. Read the stored key and its original specification together.
+2. Make writes with a verified actor, explicit tenant scope and approved issuer.
+3. Plan schema changes, recovery and new issuance independently. A client install changes none of them.
 
 Earlier release notes and repository reviews describe the versions named
 in their titles. Use the [15.0.0 upgrade procedure](upgrading-to-15.md)

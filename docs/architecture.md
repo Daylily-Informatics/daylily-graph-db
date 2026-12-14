@@ -1,4 +1,4 @@
-# TAPDB Architecture
+# TapDB architecture
 
 This document describes the `daylily-tapdb` repository. The Python import package is `daylily_tapdb`.
 
@@ -33,32 +33,65 @@ The current architecture centers on these principles:
 
 The ORM maps typed subclasses onto those tables with polymorphic identities. The type hierarchy lives in the model layer; the data stays in the core schema.
 
-## Write Path
+## Write path
 
-The typical write path looks like this:
+A service imports an event, claims a natural identity and schedules a
+notification. Keep the domain changes and outbox row in one transaction.
+Initiate the external delivery only after that transaction commits.
 
 ```mermaid
 sequenceDiagram
-    autonumber
-    participant App as CLI or Python code
-    participant TM as TemplateManager
-    participant IF as InstanceFactory
-    participant DB as PostgreSQL / TAPDB schema
-
-    App->>TM: resolve template code
-    TM->>DB: SELECT generic_template
-    App->>IF: create_instance(...)
-    IF->>DB: INSERT generic_instance
-    DB-->>IF: uid, euid, timestamps, scoping columns
-    IF->>DB: INSERT generic_instance_lineage (when relationships are created)
-    DB-->>DB: audit_log trigger records change history
-    App->>DB: enqueue_event(...) when a message is needed
-    DB-->>DB: outbox_event / outbox_event_attempt record delivery state
-    App->>DB: receive_message(...) when an inbound message arrives
-    DB-->>DB: inbox_message records receipt and processing state
+  autonumber
+  participant A as Application
+  participant T as TapDB
+  participant D as PostgreSQL
+  participant W as Outbox worker
+  participant R as Receiver
+  A->>T: Begin with actor, owner, issuer policy and tenant
+  T->>D: Apply transaction-local context and check the role
+  T->>D: Select live template within the allowed scope
+  alt New natural identity
+    T->>D: Insert typed instance and optional lineage
+    D->>D: Allocate key and append attributed history
+    T->>D: Enqueue the delivery
+  else Identity already claimed
+    D-->>T: Return the stored winner
+    T-->>A: Return the claim for payload comparison
+  end
+  A->>D: Commit the transaction
+  W->>D: Claim pending delivery and commit
+  W->>R: Send using a stable deduplication key
+  R-->>W: Return delivery outcome
+  W->>D: Complete only the matching claim and attempt
 ```
 
-That path is intentionally explicit. TAPDB does not hide relationships inside JSON blobs, and it does not silently promote app-specific semantics into the substrate.
+If the initial write rolls back, the outbox row rolls back with it. A
+receiver can accept a request before the worker records completion.
+Deduplicate at the receiver and treat a stale completion as lost ownership.
+For worker migration see [delivery ownership](upgrading-to-15.md#outbox-workers).
+
+## Read path
+
+Search narrows candidates. Exact lookup resolves the stored identifier
+under the same visibility rules. A graph page follows authoritative lineage
+and projects only the public fields. Use the response's effective limits
+and boundary information when interpreting missing neighbors.
+
+```mermaid
+flowchart LR
+    Q[Authenticated search] --> E[Scoped exact lookup]
+    E --> P[Bounded adjacency page]
+    P --> L[Visible local records]
+    P --> X[Typed external reference]
+    X -->|Opaque identifier| S[Leaf]
+    X -->|Owner and declared version| F[Caller-owned federation]
+    F -->|Explicit service and credentials| R[Remote exact lookup]
+    P -->|Truncation or invalid record| B[Visible boundary]
+```
+
+A TapDB-owned graph read uses one read-only snapshot. A caller supplying a
+transaction owns its isolation. The [DAG contract](dag_spec.md) describes
+invalid records and partial results. A copied identifier cannot create an edge.
 
 ## Identity Layers
 
@@ -122,14 +155,23 @@ runtime status, backup/recovery, bounded search, and the rich graph explorer.
 The removed DAG-v1 proxy and duplicate external-link writer are not supported
 capabilities and have no compatibility route.
 
-## What TAPDB Is Not
+## Operator boundary
 
-TAPDB is not:
+Use a separate operator connection for schema changes and reviewed access
+grants. The runtime cannot perform schema maintenance. An upgrade preserves
+existing keys and their declarations. Changing future issuance is a separate
+operator decision.
 
-- a domain-specific workflow engine
-- a generic event bus
-- a replacement for application business logic
-- a UUID system
-- a place to encode domain meaning into EUID strings
+For a planned change, retain the source evidence and recovery family. For an
+interrupted command, reconcile the original attempt before resuming. See
+[operator migrations](operator-migrations.md) and [staged recovery](backup-and-recovery.md).
 
-That separation is what makes the substrate reusable. Bloom, or any other client repo, can build a rich domain model on top without forcing TAPDB to become the domain itself.
+## Capacity and limits
+
+A small graph response and a small database workload are different things.
+Inspect results for truncation, account for shared-target lock waits and size
+the complete recovery evidence, including history. The default full inventory
+limits are 250,000 rows and 128 MiB. An object count alone cannot predict
+restore capacity. Use [the opt-in kit](../tools/db_loadtest/README.md) on a
+dedicated target to compare workloads. Keep client revisions, pool settings,
+dataset shape and server version with the results.

@@ -6,7 +6,7 @@ standalone or be mounted by a host; both forms contain the same features.
 ## Install
 
 ~~~bash
-python -m pip install "daylily-tapdb[gui]"
+python -m pip install "daylily-tapdb[gui]==15.0.0"
 ~~~
 
 The `gui` extra includes FastAPI, Uvicorn, Jinja, form/session support,
@@ -15,6 +15,10 @@ TapDB-native Cognito auth, and password hashing. There is no separate
 for Cognito 4 configuration and the session lifecycle.
 
 ## Mount under a host
+
+This integration snippet expects your authenticated `my_host_user_resolver`
+and an absolute path to an existing configuration. The resolver must supply
+the verified actor and authorized tenant. See [the complete host mapping](integration-and-embedding.md).
 
 ~~~python
 from fastapi import FastAPI

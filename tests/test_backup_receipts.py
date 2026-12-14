@@ -50,6 +50,31 @@ def test_receipts_dir_sits_under_the_config_dir(tmp_path: Path):
     assert receipts_dir(tmp_path) == tmp_path / "backups" / "receipts"
 
 
+def test_head_publication_interruption_does_not_repeat_the_backup(
+    tmp_path, monkeypatch
+):
+    from daylily_tapdb.backup.receipts import HEAD_FILENAME, read_head
+
+    replace = os.replace
+
+    def interrupted(src, dst):
+        if Path(dst).name == HEAD_FILENAME:
+            raise OSError("head update interrupted")
+        return replace(src, dst)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "replace", interrupted)
+        first = _create(tmp_path)
+    assert first.status == STATUS_SUCCEEDED
+    assert read_head(tmp_path) is None
+
+    # The next writer finishes the original publication before appending.
+    second = _create(tmp_path, offset_hours=1)
+    assert [r.backup_id for r in read_receipts(tmp_path)] == ["full-0", "full-1"]
+    assert second.sequence == first.sequence + 1
+    assert read_head(tmp_path)["receipt_id"] == second.receipt_id
+
+
 def test_receipt_is_written_read_only(tmp_path: Path):
     receipt = _create(tmp_path)
 
