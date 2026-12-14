@@ -239,8 +239,26 @@ lineage intact. Review the service conversion from historical template
 coordinates to the `marvain` category, with typed external-reference objects
 and lineage. Never derive a new identifier from a historical prefix. Existing
 processed inbox messages that may be redelivered need an explicit conversion
-of their committed results through the owning ORM. Resolve missing or
-conflicting operational projections before allowing retries.
+of their committed results through the owning ORM.
+
+The [Marvain 4.2.1 operator](https://github.com/Daylily-Informatics/marvain/tree/4.2.1)
+adds a read-only plan for this conversion. Using the source operator config,
+it matched 4,121 processed writer messages to the exact agent, command key
+and previously written result. No result was changed. This command runs
+independently of the 4.2.0 application images.
+
+```bash
+marvain --json --config "$APP_CONFIG" --env "$ENVIRONMENT" \
+  --profile "$OPERATOR_PROFILE" --region "$REGION" deployment adopt-writer-results \
+  --operator-config "$SOURCE_CONFIG" --cluster "$CLUSTER" --attribution "$PLAN_ACTOR"
+```
+
+During approved maintenance, select the preserved target operator config,
+the same cluster and the attribution for the write. Add `--apply` only at
+the service conversion step. The command preserves previously adopted
+results, rejects missing or conflicting projections and commits all changes
+in one operator transaction. It does not migrate template coordinates,
+issue keys or create relationships.
 
 Use the Linux hosted config identity for runtime binding. In Marvain, the
 Hub and writer resolve `/tmp/marvain-tapdb.json`. Stage a protected operator
