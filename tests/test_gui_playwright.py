@@ -1,13 +1,9 @@
 from __future__ import annotations
 
-import socket
-import threading
-import time
 from contextlib import contextmanager
 from types import SimpleNamespace
 
 import pytest
-import uvicorn
 from fastapi import FastAPI
 from fastapi.responses import RedirectResponse
 
@@ -17,6 +13,8 @@ from daylily_tapdb.models.instance import generic_instance
 from daylily_tapdb.models.lineage import generic_instance_lineage
 from daylily_tapdb.models.template import generic_template
 from daylily_tapdb.web import TapdbHostBridge, TapdbHostNavLink
+from tests.gui_browser import browser as browser
+from tests.gui_browser import serve_gui, set_json_editor
 
 sync_api = pytest.importorskip("playwright.sync_api")
 
@@ -355,23 +353,6 @@ def _object_context(state, euid):
     }
 
 
-def _free_port():
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        return sock.getsockname()[1]
-
-
-@pytest.fixture(scope="module")
-def browser():
-    with sync_api.sync_playwright() as playwright:
-        try:
-            browser = playwright.chromium.launch(headless=True)
-        except sync_api.Error as exc:
-            pytest.skip(f"Playwright Chromium is not installed or launchable: {exc}")
-        yield browser
-        browser.close()
-
-
 @pytest.fixture()
 def gui_server(monkeypatch):
     import daylily_tapdb.gui.router as router_mod
@@ -626,36 +607,14 @@ def gui_server(monkeypatch):
         create_tapdb_gui_app(config_path="/tmp/tapdb.yaml", host_bridge=bridge),
     )
 
-    port = _free_port()
-    server = uvicorn.Server(
-        uvicorn.Config(host, host="127.0.0.1", port=port, log_level="warning")
-    )
-    thread = threading.Thread(target=server.run, daemon=True)
-    thread.start()
-    deadline = time.time() + 10
-    while not server.started and time.time() < deadline:
-        time.sleep(0.05)
-    if not server.started:
-        raise RuntimeError("Playwright TapDB test server did not start")
-    yield SimpleNamespace(base_url=f"http://127.0.0.1:{port}/tapdb", state=state)
-    server.should_exit = True
-    thread.join(timeout=5)
+    with serve_gui(host) as base_url:
+        yield SimpleNamespace(base_url=base_url, state=state)
 
 
 def _page(browser):
     page = browser.new_page()
     page.set_default_timeout(15000)
     return page
-
-
-def _set_json_editor(page, selector, payload):
-    page.evaluate(
-        """([selector, payload]) => {
-            const textarea = document.querySelector(selector);
-            window.TapdbJsonEditor.setValue(textarea, JSON.stringify(payload, null, 2));
-        }""",
-        [selector, payload],
-    )
 
 
 def test_playwright_template_editor_keeps_focus_and_saves(browser, gui_server):
@@ -671,7 +630,7 @@ def test_playwright_template_editor_keeps_focus_and_saves(browser, gui_server):
     )
     assert page.locator("#template-json").input_value() == '{"templates": []}'
 
-    _set_json_editor(
+    set_json_editor(
         page,
         "#template-json",
         {
@@ -708,7 +667,7 @@ def test_playwright_create_detail_graph_and_object_mutations(browser, gui_server
     page.get_by_role("link", name="Create").nth(1).click()
     sync_api.expect(page.get_by_text("Plate Template")).to_be_visible()
     page.get_by_label("Name").fill("Browser Plate")
-    _set_json_editor(page, "textarea[name='properties_json']", {"plate_type": "2-well"})
+    set_json_editor(page, "textarea[name='properties_json']", {"plate_type": "2-well"})
     page.get_by_role("button", name="Create").click()
     sync_api.expect(page.get_by_text("Browser Plate_well_1")).to_be_visible()
     plate_url = page.url
@@ -731,7 +690,7 @@ def test_playwright_create_detail_graph_and_object_mutations(browser, gui_server
     page.get_by_role("button", name="Save status").click()
     sync_api.expect(page.get_by_role("cell", name="reviewed")).to_be_visible()
 
-    _set_json_editor(
+    set_json_editor(
         page,
         "textarea[name='json_addl']",
         {"properties": {"edited": True, "plate_type": "2-well"}},

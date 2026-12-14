@@ -9,8 +9,10 @@ from __future__ import annotations
 from copy import deepcopy
 from typing import Any
 
+from psycopg2.errors import InsufficientPrivilege
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from sqlalchemy import select
+from sqlalchemy.exc import ProgrammingError
 from sqlalchemy.orm import Session
 
 from daylily_tapdb.euid import EUIDConfig
@@ -40,6 +42,10 @@ from daylily_tapdb.validation.instantiation_layouts import (
 
 class TemplateExistsError(ValueError):
     """An immutable template coordinate is already occupied, including retirement."""
+
+
+class TemplatePermissionError(PermissionError):
+    """PostgreSQL refused a runtime template insertion under the bound login."""
 
 
 class RuntimeTemplateDefinition(BaseModel):
@@ -141,7 +147,7 @@ def author_templates(
 
     Runtime RLS, native identity triggers and audit remain authoritative. The
     caller installs its existing authenticated transaction context and commits.
-    Global template visibility requires the runtime's existing global-row grant.
+    Creating a global definition requires write access to global rows.
     """
     pack = RuntimeTemplatePack.model_validate(payload)
     if issuance_profile.version == 2:
@@ -214,7 +220,15 @@ def author_templates(
             )
             session.add(row)
             created.append(row)
-        session.flush()
+        try:
+            session.flush()
+        except ProgrammingError as exc:
+            # PostgreSQL owns the scope decision. Keep unrelated SQL errors intact.
+            if not isinstance(exc.orig, InsufficientPrivilege):
+                raise
+            raise TemplatePermissionError(
+                "PostgreSQL denied global template creation for this runtime login."
+            ) from exc
 
     return {
         "contract": "tapdb.runtime-template-authoring/v1",

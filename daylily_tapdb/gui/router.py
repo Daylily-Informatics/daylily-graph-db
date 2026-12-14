@@ -90,6 +90,7 @@ from daylily_tapdb.templates.repository import (
 from daylily_tapdb.templates.runtime import (
     RuntimeTemplatePack,
     TemplateExistsError,
+    TemplatePermissionError,
     author_templates,
 )
 from daylily_tapdb.validation.governance import (
@@ -1697,6 +1698,8 @@ def create_tapdb_gui_router(
                             dry_run=not apply,
                         )
                     )
+                except TemplatePermissionError as exc:
+                    raise HTTPException(status_code=403, detail=str(exc)) from exc
                 except Exception as exc:
                     raise HTTPException(status_code=400, detail=str(exc)) from exc
 

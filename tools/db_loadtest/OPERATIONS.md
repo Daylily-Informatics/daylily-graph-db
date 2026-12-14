@@ -14,7 +14,7 @@ run_tapdb_auxiliary() {
     --config /srv/tapdb-study/private/tapdb-config.yaml \
     --state /srv/tapdb-study/private/state \
     --out /srv/tapdb-study/results \
-    --label local-study --revision 15.0.1 --pool 8 "$@"
+    --label local-study --revision 15.0.2 --pool 8 "$@"
 }
 ```
 

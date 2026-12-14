@@ -7,6 +7,7 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
+from sqlalchemy.exc import ProgrammingError
 
 from daylily_tapdb.governance import GovernanceContext
 from daylily_tapdb.issuance import IssuanceProfile, profile_from_config
@@ -91,6 +92,15 @@ def test_operator_preprovisioned_routes_are_used_once_per_pack(author):
     assert created.json_addl["properties"] == {"kind": "frozen"}
     session.flush.assert_called_once_with()
     session.commit.assert_not_called()
+
+
+def test_non_permission_sql_error_is_not_a_template_denial(author):
+    publish, session, _, _ = author
+    failure = ProgrammingError(None, None, RuntimeError("invalid statement"))
+    session.flush.side_effect = failure
+    with pytest.raises(ProgrammingError) as caught:
+        publish(tube())
+    assert caught.value is failure
 
 
 def test_duplicate_or_occupied_coordinates_never_publish_a_partial_pack(author):
