@@ -18,6 +18,8 @@ from sqlalchemy import text
 from sqlalchemy.engine import Connection
 from sqlalchemy.exc import DBAPIError
 
+from daylily_tapdb.inventory_execution import current_execution
+
 LEGACY_INVENTORY_VERSION = "tapdb-identity-inventory/v1"
 INVENTORY_VERSION = "tapdb-identity-inventory/v2"
 CONVERSION_VERSION = "tapdb-identity-conversion/v1"
@@ -390,6 +392,27 @@ class _TableRowEvidence:
             empty = canonical_json(dict(row, identity={})).encode("utf-8")
             self._fixed_bytes = len(empty) - len(b"{}")
         return self._fixed_bytes + len(canonical_json(row["identity"]).encode("utf-8"))
+
+
+def _prepare_table_rows(
+    inputs: list[tuple], primary_key: list[str], legacy: bool
+) -> Iterator[tuple[str, dict[str, Any], int]]:
+    """CPU-only preparation. The owner still decides duplication and receipt size."""
+    decimal_tokens = False
+
+    def decimal_token(token: str) -> _DecimalToken:
+        nonlocal decimal_tokens
+        decimal_tokens = True
+        return _DecimalToken(token)
+
+    decoder = json.JSONDecoder(parse_float=str if legacy else decimal_token)
+    evidence = _TableRowEvidence()
+    for (raw,) in inputs:
+        decimal_tokens = False
+        values = decoder.decode(raw)
+        row = evidence.encode(values, decimal_tokens=decimal_tokens)
+        key = evidence.primary_key_hash(primary_key) if primary_key else row["sha256"]
+        yield key, row, evidence.initial_row_bytes(row)
 
 
 def decode_identity_inventory(raw: str) -> dict[str, Any]:
@@ -850,11 +873,26 @@ def _capture_identity_inventory(
         statement = text(
             f"SELECT to_jsonb(t)::text FROM ONLY {quote_identifier(schema_name)}.{quote_identifier(name)} t"
         )
+        execution = current_execution()
+        fetch = execution.rows_per_fetch if execution else 256
         cursor = connection.execute(
-            statement, execution_options={"stream_results": True, "yield_per": 256}
+            statement, execution_options={"stream_results": True, "yield_per": fetch}
         )
         try:
-            for (raw,) in cursor:
+            records = (
+                execution.ordered(
+                    cursor,
+                    _prepare_table_rows,
+                    entry["primary_key"],
+                    legacy,
+                    limits=policy,
+                    processed_rows=total_rows,
+                )
+                if execution and execution.pool
+                else cursor
+            )
+            for record in records:
+                raw = record[0]
                 raw_bytes = len(raw) if raw.isascii() else len(raw.encode("utf-8"))
                 for limit_name, attempted in (
                     ("max_rows", total_rows + 1),
@@ -872,14 +910,17 @@ def _capture_identity_inventory(
                         )
                 total_rows += 1
                 largest_source_row_bytes = max(largest_source_row_bytes, raw_bytes)
-                decimal_tokens = False
-                values = decoder.decode(raw)
-                row = evidence.encode(values, decimal_tokens=decimal_tokens)
-                key = (
-                    evidence.primary_key_hash(entry["primary_key"])
-                    if entry["primary_key"]
-                    else row["sha256"]
-                )
+                if execution and execution.pool:
+                    key, row, encoded_bytes = record[1]
+                else:
+                    decimal_tokens = False
+                    values = decoder.decode(raw)
+                    row = evidence.encode(values, decimal_tokens=decimal_tokens)
+                    key = (
+                        evidence.primary_key_hash(entry["primary_key"])
+                        if entry["primary_key"]
+                        else row["sha256"]
+                    )
                 if key in rows:
                     if entry["primary_key"]:
                         raise IdentityInventoryError(
@@ -900,9 +941,9 @@ def _capture_identity_inventory(
                     receipt_bytes += extra
                     rows[key]["count"] = previous + 1
                     continue
-                attempted_bytes = (
-                    receipt_bytes + evidence.initial_row_bytes(row) + len(key)
-                )
+                if not (execution and execution.pool):
+                    encoded_bytes = evidence.initial_row_bytes(row)
+                attempted_bytes = receipt_bytes + encoded_bytes + len(key)
                 if attempted_bytes > policy.max_receipt_bytes:
                     raise InventoryLimitExceededError(
                         table=name,
