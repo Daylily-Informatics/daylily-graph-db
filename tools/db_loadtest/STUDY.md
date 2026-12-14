@@ -1,5 +1,30 @@
 # Reproduce a capacity curve
 
+For a size sweep, use the [growth driver](growth.sh) with a dedicated
+seeded target and private state from [setup](SETUP.md). It writes permanent
+synthetic objects, twice as many lineage links, and native audit history.
+The largest run can take weeks and incur significant storage and I/O charges.
+It never runs in CI. Set the following variables explicitly in the kit shell.
+
+```bash
+export TARGET_CONFIG ENVIRONMENT PRIVATE_STATE RESULTS REVISION SCHEMA_REVISION KIT_REVISION
+export POPULATION_WORKERS=8 STUDY_LABEL=growth
+# For a tagged client also export RELEASE_RECORD with its absolute release JSON path.
+bash growth.sh populate 10000 100000000
+```
+
+Use `measure` instead of `populate` only when the first requested tier is
+already complete. The last argument selects the last tier. Both endpoints
+must be powers of ten from 10,000 through 100,000,000. Each completed tier
+records typed reads, exact search, the original eight-child graph at depth
+32, and rare-text search in separate processes. Each uses 16 clients,
+16 pool slots, offset 765, 60 seconds of warm-up and 300 seconds measured.
+Compare each workload to its own baseline and retain partial responses and
+errors. A failure stops the driver. Preserve a pending dataset for recovery.
+Do not replay an interrupted load.
+
+## Historical study
+
 Use the [installation and shell function](README.md) and [native setup](SETUP.md). Each operator brings a private configuration with assigned registry inputs. Keep the client, schema, tenant policy, seed shape, worker placement and sampling mode fixed across comparable points. Run on a dedicated backend. Use a fresh target for each independent write or recovery condition. Repeat read-only measurements on a known dataset if that matches the question.
 
 ## Reference experiment

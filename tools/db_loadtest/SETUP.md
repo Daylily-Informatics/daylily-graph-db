@@ -146,8 +146,9 @@ python -m tapdb_benchmark \
 ```
 
 - For **tiered** data, run workloads at the current size, then repeat population with
-  a larger size and a new label. The tiers are 1,000, 10,000, 100,000, and
-  1,000,000. The first two add hubs of degree 8, 128, 1,024, and 8,192.
+  a larger size and a new label. The tiers are 1,000, 10,000, 100,000,
+  1,000,000, 10,000,000 and 100,000,000. The first two add hubs of degree
+  8, 128, 1,024, and 8,192.
   Later growth adds 16-record components with 32 directed links each.
 - For **recovery**, use a fresh target and state. Choose `--shape recovery` and
   a positive multiple of 16. The study used 7,904 records and then 7,920.
@@ -156,9 +157,14 @@ python -m tapdb_benchmark \
   tiered index and reject recovery state even when the record counts match.
 
 Each record carries a 1 KiB payload. Both shapes contain two business links
-per record on average. The portable loader uses one writer, including when
-the pool permits more connections. The original study used parallel writers
-for growth, so compare workload timings separately from setup duration.
+per record on average. The loader uses one writer unless you specify
+`populate --population-workers N` with enough pool slots. This option
+parallelizes independent tiered components beyond 10,000 records. Each
+worker owns its transaction. A single writer publishes the private index
+in deterministic selector order. From 100,000 records the client maps the
+index read-only with one 8-byte offset per record. Allow local space for
+the old index, the new rows and their replacement file during population.
+Keep setup time separate from workload timing.
 
 Population replaces the private index only after all batches commit and a
 fresh history boundary is captured. Use the exact current size for workloads.

@@ -144,6 +144,12 @@ def main():
     )
     seed.add_argument("--shape", choices=("tiered", "recovery"), required=True)
     seed.add_argument("--size", type=positive, required=True)
+    seed.add_argument(
+        "--population-workers",
+        type=positive,
+        default=1,
+        help="Independent growth transactions beyond 10,000 tiered objects",
+    )
     for mode, detail in (
         ("probe", "Sequential samples"),
         ("closed", "Fixed active client counts"),
@@ -260,6 +266,7 @@ def main():
             in {
                 "size",
                 "shape",
+                "population_workers",
                 "work",
                 "offset",
                 "telemetry",
@@ -298,10 +305,10 @@ def main():
     provenance.attribute(header, args)
     start = perf_counter()
     if args.command == "populate":
-        records, _ = dataset.populate(rt, args.size, args.shape, pool=args.pool)
-        result = dict(
-            objects=len(records), links=2 * len(records), shape=args.shape, exit_code=0
+        count, _ = dataset.populate(
+            rt, args.size, args.shape, pool=args.pool, workers=args.population_workers
         )
+        result = dict(objects=count, links=2 * count, shape=args.shape, exit_code=0)
     else:
         result = args.func(rt, args)
     header.update(elapsed_s=round(perf_counter() - start, 5), result=result)

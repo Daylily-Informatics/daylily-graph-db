@@ -96,7 +96,7 @@ class PayloadReads:
     def __init__(self, rt, conn, rows, offset):
         self.rt = rt
         self.conn = conn
-        self.keys = [euid for _, euid in rows]
+        self.rows = rows
         self.offset = offset
         self.sequence = count()
 
@@ -108,7 +108,7 @@ class PayloadReads:
     def operation(self, work, intended):
         begun = now()
         i = next(self.sequence)
-        key = self.keys[(i * 1009 + self.offset) % len(self.keys)]
+        key = self.rows[(i * 1009 + self.offset) % len(self.rows)][1]
         state = "ok"
         try:
             with self.rt.actor(work):
@@ -139,7 +139,6 @@ class Operations:
         self.rt = rt
         self.conn = conn
         self.rows = rows
-        self.keys = [euid for uid, euid in rows]
         self.boundary = boundary
         self.pool = pool
         self.offset = offset
@@ -195,7 +194,7 @@ class Operations:
         tls.checkout = begun
         i = next(self.sequence)
         op = select_op(work, i)
-        n = len(self.keys)
+        n = len(self.rows)
         index = (i * 1009 + self.offset) % n
         if op == "W-1/skew":
             top = n // 100
@@ -204,7 +203,7 @@ class Operations:
                 if i % 5
                 else top + (i * 1009 + self.offset) % (n - top)
             )
-        key = self.keys[index]
+        key = self.rows[index][1]
         cold = op == "W-1/cold"
         writes = op[:3] in ("W-5", "W-6", "W-7", "W-8")
         conn = self.conn
@@ -255,8 +254,8 @@ class Operations:
         )
 
     def execute(self, s, op, key, i, rec):
-        rt, keys = self.rt, self.keys
-        n = len(keys)
+        rt = self.rt
+        n = len(self.rows)
         family, mode, *params = op.split("/")
         factory = rt.factory()
         if family == "W-1":
@@ -281,9 +280,9 @@ class Operations:
             rec["items"] = len(doc["items"])
             rec["bytes"] = len(json.dumps(doc, default=str))
         elif family in ("W-3", "W-4"):
-            key = keys[
+            key = self.rows[
                 {"8": 0, "128": 1, "1024": 1000, "8192": 1001, "chain": n - 8}[mode]
-            ]
+            ][1]
             depth = int(params[0])
             if family == "W-3":
                 doc = build_graph_v2_payload(
@@ -323,8 +322,8 @@ class Operations:
             if mode == "link":
                 factory.link_instances(
                     s,
-                    lookup(s, keys[55]),
-                    lookup(s, keys[87 + i % 256]),
+                    lookup(s, self.rows[55][1]),
+                    lookup(s, self.rows[87 + i % 256][1]),
                     relationship_type=f"study_{self.run}_{i}",
                 )
                 rec["edges"] = 1
@@ -347,7 +346,7 @@ class Operations:
                 rec["nodes"] = 1 + children
         elif family == "W-7":
             start = 1500 if n >= 10000 else 16
-            key = keys[301 if mode == "hot" else start + i % (n - start - 16)]
+            key = self.rows[301 if mode == "hot" else start + i % (n - start - 16)][1]
             old = lookup(s, key)
             update_object(
                 s,
