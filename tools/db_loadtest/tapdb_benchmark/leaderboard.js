@@ -76,8 +76,8 @@ let active = [];
 let series = [];
 const charts = el("charts");
 const svgNS = "http://www.w3.org/2000/svg";
-function draw(parent, data, current, xlabels, ykey, unit, color) {
-  const w = Math.max(210, parent.clientWidth), h = 209;
+function draw(parent, data, current, xlabels, ykey, unit, color, title, xaxis, yaxis) {
+  const w = Math.max(210, parent.clientWidth), h = 270;
   const svg = document.createElementNS(svgNS,"svg");
   function paint(tag, attributes, text, owner=svg) {
     const part = document.createElementNS(svgNS,tag);
@@ -89,14 +89,19 @@ function draw(parent, data, current, xlabels, ykey, unit, color) {
   svg.setAttribute("height",h);
   svg.setAttribute("viewBox", [0,0,w,h].join(" "));
   svg.setAttribute("role","group");
-  svg.setAttribute("aria-label",unit + ". Select a point for its configuration.");
+  svg.setAttribute("aria-label",join(title, xaxis, yaxis)+". Select a point for its configuration.");
+  paint("title",{},join(title,xaxis,yaxis));
   const vals = data.map(r => r[ykey]).filter(Number.isFinite);
   if (!vals.length) { parent.textContent = "No complete sample"; return; }
   const max = Math.max(0,...vals);
   const magnitude = 10 ** Math.floor(Math.log10((max || 1)/4));
   const step = Math.ceil(max/4/magnitude || 1)*magnitude;
-  const left = 17 + fmt(4*step,4).length*7;
-  const right = w-23, top = 25, bottom = h-32;
+  const left = 36 + fmt(4*step,4).length*7;
+  const right = w-23, top = 26, bottom = h-59;
+  const axisStyle = {"text-anchor":"middle",fill:"#273f4b","font-size":13,"font-weight":550};
+  paint("text",{...axisStyle,x:w/2,y:h-9},xaxis);
+  paint("text",{...axisStyle,transform:"translate(13 "+((top+bottom)/2)+") rotate(-90)"},yaxis);
+  paint("path",{d:"M"+left+","+top+" V"+bottom+" H"+right,stroke:"#b1c1c8",fill:"none"});
   const x = i => data.length === 1 ? (left+right)/2 : left+(right-left)*i/(data.length-1);
   const y = n => bottom-(bottom-top)*n/(step*4);
   const label = (xx,yy,v,side="middle",bold=false) =>
@@ -168,21 +173,22 @@ function plot() {
   if (r.mode === "probe") return probes();
   if (!["open","closed"].includes(r.mode) || !series.length) return;
   const scheduled = r.mode === "open";
-  const axis = scheduled ? "Phase in arrival order" : "Active clients in test order";
+  const axis = scheduled ? "Arrival phase (sequence number)" : "Active clients (count)";
   const values = scheduled ? series.map(p => p.phase) : series.map(p => p.clients);
   const panels = [
-    ["Useful throughput","useful_s","complete operations/s","#006d63"],
-    ["End-to-end p95","total_p95","ms","#6842a4"],
-    scheduled ? ["Unfinished at phase end","unfinished","requests","#a54810"]
-              : ["Connection checkout p95","checkout_p95","ms","#a54810"]
+    ["Useful throughput","useful_s","complete operations/s","#006d63","Useful operations (ops/s)"],
+    ["End-to-end latency","total_p95","ms","#6842a4","Response time, p95 (ms)"],
+    scheduled ? ["Unfinished at phase end","unfinished","requests","#a54810","Pending requests (count)"]
+              : ["Connection checkout latency","checkout_p95","ms","#a54810","Checkout time, p95 (ms)"]
   ];
-  for (const [title,,unit] of panels) {
+  for (const [title] of panels) {
     const fig = node("figure");
     const canvas = node("div");
-    fig.append(node("h3",join(title,unit)),node("figcaption",axis),canvas);
+    fig.append(node("h3",title),canvas);
     charts.append(fig);
   }
-  panels.forEach(([,key,unit,color], i)=>draw(charts.children[i].lastChild,series,idOf(r),values,key,unit,color));
+  panels.forEach(([title,key,unit,color,yaxis], i)=>
+    draw(charts.children[i].lastChild,series,idOf(r),values,key,unit,color,title,axis,yaxis));
 }
 function runName(d) {
   return join(alias(d),d.environment.database_region ?? d.environment.database_provider,
@@ -371,6 +377,10 @@ function leaderboard(r) {
       const fig = node("div",null,"metric");
       fig.append(node("h3",label));
       const largest = Math.max(...peers.map(p=>p[metric]));
+      const head = node("div",null,"line");
+      head.append(node("small","Configuration"),node("small",
+        metric==="useful_s" ? "Useful reads (reads/s)" : "Response time, p95 (ms)"),node("small","Value"));
+      fig.append(head);
       for (const entry of peers) {
         const row = node("div",null,"line");
         const name = join("#"+entry.rank,entry.database_region,entry.contributor,entry.label,"pool "+entry.pool);

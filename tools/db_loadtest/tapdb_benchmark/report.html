@@ -62,17 +62,18 @@ if(table){
     const node=el(target);
     if(!points.length){node.textContent="No measurements";return;}
     const max=Math.max(...points.map(p=>p[1]),0);
-    const x=i=>48+264*(series.length===1 ? .5 :i/(series.length-1));
-    const y=v=>109-86*v/(max||1);
+    const x=i=>77+245*(series.length===1 ? .5 :i/(series.length-1));
+    const y=v=>161-136*v/(max||1);
     const labels=[0,Math.floor((series.length-1)/2),series.length-1];
-    const title=byMinute?"Window from start":series.length===1?"one interval":value(series[0],2)==="closed"?"Active clients":"Phase";
+    const title=byMinute?"Window from start (minute number)":value(series[0],2)==="closed"?"Active clients (count)":"Arrival phase (sequence number)";
+    const vertical={throughput:"Useful operations (ops/s)",latency:"Response time, p95 (ms)",backlog:"Pending requests (count)"}[target];
     const compact=v=>Intl.NumberFormat("en",{notation:"compact",maximumSignificantDigits:3}).format(v);
     const horizontal=series.map((r,i)=>byMinute?i+1:value(r,2)==="closed"?num(r,4):num(r,19));
-    let svg='<svg viewBox="0 0 345 158" aria-hidden="true"><path d="M48 23H312M48 66H312M48 109H312" stroke="#d3dfdb" fill="none"/>';
-    svg+='<g fill="#425f65" font-size="11" text-anchor="end"><text x="41" y="27">'+compact(max)+'</text><text x="41" y="113">0</text></g>';
-    svg+='<g fill="#425f65" font-size="11" text-anchor="middle">';
-    for(const i of new Set(labels))svg+='<text x="'+x(i)+'" y="126">'+horizontal[i]+'</text>';
-    svg+='<text x="180" y="148">'+title+'</text></g>';
+    let svg='<svg viewBox="0 0 345 219" role="img"><title>'+vertical+' by '+title+'</title><path d="M77 25H322M77 93H322M77 161H322M77 25V161" stroke="#b4c7c6" fill="none"/>';
+    svg+='<g fill="#425f65" font-size="14" text-anchor="end"><text x="67" y="30">'+compact(max||1)+'</text><text x="67" y="166">0</text></g>';
+    svg+='<g fill="#253f48" font-size="14" text-anchor="middle">';
+    for(const i of new Set(labels))svg+='<text x="'+x(i)+'" y="182">'+horizontal[i]+'</text>';
+    svg+='<text x="189" y="210">'+title+'</text><text transform="translate(15 94) rotate(-90)">'+vertical+'</text></g>';
     svg+='<polyline fill="none" stroke="'+color+'" stroke-width="2.5" points="'+points.map(([i,n])=>x(i)+','+y(n)).join(' ')+'"/>';
     for(const [i,n] of points)svg+='<circle cx="'+x(i)+'" cy="'+y(n)+'" r="4" fill="'+color+'"><title>'+title+' '+horizontal[i]+' · '+n+'</title></circle>';
     node.innerHTML=svg+'</svg>';

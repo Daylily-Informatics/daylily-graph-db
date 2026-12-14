@@ -77,6 +77,13 @@ The driver records the installed Python package independently of the client and 
 
 The kit never posts data to an external service. Publish through the selected project channel only after deciding which public artifacts belong there.
 
+## Plot labeling
+
+Give every plot and each panel a descriptive title. Label each axis with its
+quantity and units directly on the plot. Include secondary axes and color
+scales. Use the category name for a categorical axis. Identify counts, ratios
+and percentages explicitly. These rules apply to interactive views and exports.
+
 ## Write the result in context
 
 Include `environment.csv` and `aggregates.json` with the offline report.

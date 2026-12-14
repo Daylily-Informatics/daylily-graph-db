@@ -199,7 +199,7 @@ def document(title, docs, rows, minutes, other, annotations):
         Scheduled latency starts when a request was due. Useful work counts complete successes in the completion window.</p>
         <div class="filter"><label>Experiment <select id="label"></select></label>
         <label>Workload <select id="work"></select></label>
-        <label>Mode <select id="mode"></select></label><label id="timeunit">Charts <select id="detail"><option value="phases">Measured intervals</option><option value="minutes">Minute windows</option></select></label><output id="visible" aria-live="polite"></output></div><div class="figures" id="figures"><div><b>Useful operations / s</b><div id="throughput"></div></div><div><b>Scheduled p95 · ms</b><div id="latency"></div></div><div><b>Pending at phase end</b><div id="backlog"></div></div></div>
+        <label>Mode <select id="mode"></select></label><label id="timeunit">Charts <select id="detail"><option value="phases">Measured intervals</option><option value="minutes">Minute windows</option></select></label><output id="visible" aria-live="polite"></output></div><div class="figures" id="figures"><div><b>Useful throughput</b><div id="throughput"></div></div><div><b>End-to-end latency</b><div id="latency"></div></div><div><b>Unfinished work at window end</b><div id="backlog"></div></div></div>
         <p class="note" id="chart-note" aria-live="polite"></p>""")
         body = []
         for row in rows:
