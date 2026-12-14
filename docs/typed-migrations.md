@@ -120,6 +120,8 @@ tapdb --config "$TARGET_CONFIG" db schema typed-migration --apply \
 
 A stale review, unsupported capability or need for allocator advancement blocks M-2. After a failure under the fence, keep the original journal and gate. Distinguish `uncommitted`, `commit uncertain` and `committed` before following [operator recovery](operator-migrations.md). Do not replay a committed or uncertain operation. The typed result links the reviewed plan, recovery receipt and fence release. An interrupted client or missing output file alone cannot determine the transaction outcome.
 
+If publishing the final output fails after the writer fence was released, the CLI exits with code 2 and reports `typed_migration_committed_output_error`. The database change committed. Use the recovery receipt ID and release digest in the error details to locate the original journal entries. Repair the output destination without replaying the migration.
+
 ## Python callers
 
 Use `MigrationRequest`, `plan_typed_migration` and `apply_typed_migration` from `daylily_tapdb.typed_migrations`. Plan inside an operator-owned, read-only repeatable-read transaction. Pass the verified allocator mappings on the target, and use `daylily_tapdb.backup.service.target_label(cfg)` as `service_label` for logical backups. Apply owns transaction boundaries on two transaction-free repeatable-read operator sessions. Keep both sessions and any required observer scope alive through release. The CLI delegates to these same functions.

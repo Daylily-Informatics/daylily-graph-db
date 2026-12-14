@@ -83,6 +83,7 @@ class TimingTrace:
     trace_id: str = field(default_factory=lambda: uuid4().hex)
     events: list[dict[str, Any]] = field(default_factory=list)
     sink: Callable | None = None
+    retain_events: bool = True
 
     def report(self):
         groups = defaultdict(list)
@@ -103,7 +104,8 @@ class TimingTrace:
 
     def emit(self, record):
         record["trace_id"] = self.trace_id
-        self.events.append(record)
+        if self.retain_events:
+            self.events.append(record)
         try:
             if self.sink is not None:
                 self.sink(dict(record))
@@ -151,12 +153,15 @@ _parent: ContextVar[_Span | None] = ContextVar("tapdb_span", default=None)
 
 @contextmanager
 def debug_timing(
-    *, sink: Callable | None = None, sample_rate: float = 1.0
+    *,
+    sink: Callable | None = None,
+    sample_rate: float = 1.0,
+    retain_events: bool = True,
 ) -> Iterator[TimingTrace]:
     """Enable tracing in the current execution context. Only use trusted local sinks."""
     if not 0 <= sample_rate <= 1:
         raise ValueError("sample_rate must be between zero and one")
-    trace = TimingTrace(sink=sink)
+    trace = TimingTrace(sink=sink, retain_events=retain_events)
     selected = sample_rate == 1 or randbelow(1000000) < sample_rate * 1000000
     token = _trace.set(trace if selected else None)
     parent = _parent.set(None)
@@ -182,7 +187,10 @@ def enabled():
 def cli_timing(active):
     if not active:
         return _OFF
-    return debug_timing(sink=lambda record: print(json.dumps(record), file=sys.stderr))
+    return debug_timing(
+        sink=lambda record: print(json.dumps(record), file=sys.stderr),
+        retain_events=False,
+    )
 
 
 @contextmanager

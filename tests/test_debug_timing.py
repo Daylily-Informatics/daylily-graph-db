@@ -25,8 +25,9 @@ def test_timing_scopes(capsys):
             with debug_timing(sample_rate=0) as skipped, timing.phase("test.skip"):
                 assert not timing.enabled()
             assert not skipped.events
-            with timing.cli_timing(True), timing.phase("search.objects"):
+            with timing.cli_timing(True) as streamed, timing.phase("search.objects"):
                 pass
+            assert not streamed.events
             with (
                 pytest.raises(ValueError, match="private"),
                 timing.phase("object.resolve"),

@@ -1,7 +1,8 @@
 from datetime import UTC, datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
 
 import pytest
-from sqlalchemy import DateTime, column, select, table, text
+from sqlalchemy import DateTime, Integer, column, select, table, text, values
 
 from daylily_tapdb import QueryWindow
 from daylily_tapdb.audit import query_audit_page, query_audit_trail
@@ -10,6 +11,46 @@ from tests.test_integrity_v11 import connection, create
 from tests.test_integrity_v11 import db as db
 
 END = datetime(2026, 12, 14, 12, tzinfo=UTC)
+
+
+def test_repeated_wall_hour_and_tenant_join(db):
+    # The two occurrences of 01:30 are one elapsed hour apart.
+    zone = ZoneInfo("America/Los_Angeles")
+    end = datetime(2026, 11, 1, 1, 30, tzinfo=zone, fold=1)
+    bounds = QueryWindow.resolve(until=end, window="1h")
+    assert bounds.since == end.replace(fold=0).astimezone(UTC)
+    changes = values(
+        column("tenant", Integer),
+        column("stamp", DateTime(timezone=True)),
+        column("seq", Integer),
+        name="events",
+    ).data(
+        [
+            (1, bounds.since, 1),
+            (1, bounds.since, 2),
+            (2, bounds.since, 3),
+            (1, bounds.until, 4),
+            (1, bounds.since - timedelta(seconds=1), 5),
+        ]
+    )
+    grants = values(column("tenant", Integer), name="allowed").data([(1,)])
+    stmt = (
+        select(changes.c.seq)
+        .select_from(changes.join(grants, changes.c.tenant == grants.c.tenant))
+        .order_by(changes.c.seq)
+    )
+    with connection(db) as conn, conn.session_scope() as session:
+        assert session.scalars(stmt.where(bounds.predicate(changes.c.stamp))).all() == [
+            1,
+            2,
+        ]
+        deep = QueryWindow.resolve(deep=True, default_window="1h")
+        assert session.scalars(stmt.where(deep.predicate(changes.c.stamp))).all() == [
+            1,
+            2,
+            4,
+            5,
+        ]
 
 
 def test_window():

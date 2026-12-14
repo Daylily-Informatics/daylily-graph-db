@@ -531,7 +531,10 @@ class TAPDBConnection:
                 # Auto-commits on success, rolls back on exception
         """
         if self._debug_timing and not timing.enabled():
-            with timing.debug_timing(), self._session(commit, tuning) as active:
+            with (
+                timing.debug_timing(retain_events=False),
+                self._session(commit, tuning) as active,
+            ):
                 yield active
         else:
             with self._session(commit, tuning) as active:

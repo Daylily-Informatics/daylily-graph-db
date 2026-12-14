@@ -28,6 +28,10 @@ scheduled work. See [pool and worker allocation](runtime-and-cli.md).
   with a probability of 5%. Supply a list named `events` or another trusted
   callable. With no sink the logger `daylily_tapdb.timing` emits at INFO.
   A failed sink does not change the operation result.
+- For a long operation pass `retain_events=False` and stream to a sink or
+  logger. This avoids retaining one record per event in memory. Report
+  percentiles from the destination in that mode. The CLI and automatic
+  runtime session tracing use this streaming mode.
 - `TAPDBConnection(debug_timing=True)` or `target.debug_timing: true` enables
   scoped runtime session diagnostics. Disable that setting when sampling a
   Python scope. Child processes own separate contexts. A parent dispatch

@@ -88,7 +88,8 @@ def installed(observer_target):
     )
 
 
-def test_cli_install_and_apply(installed, tmp_path):
+@pytest.mark.parametrize("output_failure", [False, True])
+def test_cli_install_and_apply(installed, tmp_path, output_failure, monkeypatch):
     case, req = installed
     runner = CliRunner()
 
@@ -127,6 +128,14 @@ def test_cli_install_and_apply(installed, tmp_path):
     review = runner.invoke(framework_app, [*args, "--dry-run", "--receipt", pre])
     assert review.exit_code == 0, (review.output, review.exception)
     assert json.loads(Path(pre).read_text())["row_verification_passes"] == 0
+    if output_failure:
+
+        def unavailable(*_):
+            raise OSError("unavailable output")
+
+        monkeypatch.setattr(
+            "daylily_tapdb.cli.typed_migrations.write_json_receipt", unavailable
+        )
     run = runner.invoke(
         framework_app,
         [
@@ -142,6 +151,16 @@ def test_cli_install_and_apply(installed, tmp_path):
             str(case.observer_path),
         ],
     )
+    if output_failure:
+        assert run.exit_code == 2
+        error = json.loads(run.output)["error"]
+        assert error["code"] == "typed_migration_committed_output_error"
+        assert error["details"]["status"] == "committed"
+        assert error["details"]["recovery_receipt_id"]
+        assert "unavailable output" not in run.output
+        assert "committed and writer fence released" in run.output
+        assert "Do not replay apply" in run.output
+        return
     assert run.exit_code == 0, (run.output, run.exception)
     assert json.loads(Path(output).read_text())["status"] == "committed"
     compatible = {

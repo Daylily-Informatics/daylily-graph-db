@@ -5,6 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import typer
+from cli_core_yo import ccyo_out
 
 from daylily_tapdb.backup.service import target_label
 from daylily_tapdb.cli.db_config import get_db_config
@@ -92,7 +93,24 @@ def typed_migration(
                 result = apply_typed_migration(
                     conn, request, _read(preflight_receipt), control_connection=control
                 )
-        write_json_receipt(receipt, result)
-        emit_document(result)
+        try:
+            write_json_receipt(receipt, result)
+            emit_document(result)
+        except Exception as exc:
+            if apply:
+                ccyo_out.emit_error_json(
+                    "typed_migration_committed_output_error",
+                    "Typed migration committed and writer fence released. "
+                    "Could not publish the result. Use the original recovery journal. "
+                    "Do not replay apply.",
+                    details={
+                        "status": result["status"],
+                        "recovery_receipt_id": result["recovery_receipt_id"],
+                        "release_sha256": result["release_sha256"],
+                        "error_type": type(exc).__name__,
+                    },
+                )
+                raise SystemExit(2) from exc
+            raise
     except Exception as exc:
         _fail(exc)
