@@ -5,9 +5,9 @@ identifiers and must keep its history. It covers discovery, access preparation
 and inventory from a real Aurora PostgreSQL 17.9 installation running
 TapDB 7.0.13. The quiesced provider snapshot and logical backup both
 succeeded. RDS completed the in-place 17.9 to 18.6 upgrade after a
-temporary capacity change. The first 16 schema changes and explicit history
-adoption succeeded. The remaining schema changes, runtime binding and
-application cutover are **pending**.
+temporary capacity change. All 24 schema changes, history adoption and
+template seeding succeeded in place. See the cutover record below for
+application activation and acceptance.
 
 [Marvain source at 4.2.6](https://github.com/Daylily-Informatics/marvain/tree/4.2.6)
 contains the service commands and writer changes. See the
@@ -526,6 +526,12 @@ tapdb --config "$SOURCE_CONFIG" --attribution "$MIGRATION_ACTOR" \
   --provider-contract "$PROVIDER_CONTRACT" --receipt "$EVIDENCE/final16.result.json"
 ```
 
+The second migration committed eight changes through
+`20261213_150000_versioned_meridian_issuance.sql`. The migration runner
+completed recovery bookkeeping and released the writer fence. At this
+point the database had the target schema, but Marvain still needed new
+template definitions, a bound login and conversion of old writer results.
+
 ### Convert the application and bind the hosted identity
 
 The immutable columns include category, type, subtype, version, template
@@ -547,7 +553,7 @@ The [Marvain 4.2.1 operator](https://github.com/Daylily-Informatics/marvain/tree
 adds a read-only plan for this conversion. Using the source operator config,
 it matched 4,121 processed writer messages to the exact agent, command key
 and previously written result. No result was changed. This command runs
-independently of the 4.2.0 application images.
+independently of the deployed application images.
 
 ```bash
 marvain --json --config "$APP_CONFIG" --env "$ENVIRONMENT" \
@@ -591,12 +597,51 @@ tapdb --config "$TARGET_CONFIG" --json db runtime-principal bind \
   --receipt "$EVIDENCE/runtime16.plan.json" --apply
 ```
 
+In the Marvain cutover, seeding inserted 46 definitions, skipped the two
+already present and ensured seven prefixes. The bind plan selected domain
+`V`, issuer `marvain`, schema `public`, global rows and no tenant. For
+this installation, it removes the database TEMPORARY privilege from
+PUBLIC and the runtime login. Review that effect on any other applications
+sharing your database before applying your own plan.
+
+The reviewed plan applied 32 grants and TapDB reported that the hosted
+login could no longer use TEMP. This scope uses the global installation
+without a Dot tenant. Select your own installation's explicit tenancy.
+
+After binding, carry the original command results forward using the
+application operator. Keep application producers and consumers paused.
+
+```bash
+"${operator[@]}" adopt-writer-results --operator-config "$TARGET_CONFIG" \
+  --cluster "$CLUSTER" --attribution "$MIGRATION_ACTOR" --apply
+```
+
+The Marvain operator committed 4,121 prior results in one transaction.
+It added the committed result to each processed message’s metadata,
+preserving each original object and its identifier. This completed the
+in-place database conversion. No application traffic was open at this point.
+
 Stop the native runner at `runtime_bind` when activation belongs to the
 application team. Keep the bind result, migration receipt, operator journals,
 service conversion record and deployment record separate. Apply the reviewed
 release with matching Hub, writer and responder artifacts. Use the same
-LiveKit dispatch name on both ends. Use the original maintenance record to
-restore consumers and then ingress after the deployment is ready.
+LiveKit dispatch name on both ends. Set `RELEASE_CONFIG` to the staged
+service configuration for the tagged release, including the two runtime
+secret references and image digests. Select the SAM template built for
+that release on the designated builder. The deployment profile passes
+the approved execution role to CloudFormation.
+
+```bash
+marvain --config "$RELEASE_CONFIG" --env "$ENVIRONMENT" \
+  --profile "$DEPLOYER_PROFILE" --region "$REGION" deploy --no-guided \
+  --prebuilt-template "$BUILT_TEMPLATE" --execution-role-arn "$CFN_ROLE_ARN"
+```
+
+On a deployment failure, keep traffic paused and use the change set and
+stack events to resolve the first failing resource. A rollback to the
+previous application template does not reverse the database migration.
+Use the original maintenance record to restore consumers and then ingress
+after CloudFormation completes the update.
 
 ```bash
 "${operator[@]}" maintenance-traffic --record "$RECORD" --phase resume-consumers
