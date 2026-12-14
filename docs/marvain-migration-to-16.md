@@ -4,10 +4,10 @@ Use this example when a service shares PostgreSQL with TapDB, holds issued
 identifiers and must keep its history. It covers discovery, access preparation
 and inventory from a real Aurora PostgreSQL 17.9 installation running
 TapDB 7.0.13. The engine change, historical conversion, runtime binding and
-application cutover below are **pending**. The inventory was taken while the
-source could still change. It is not a backup or a final writer fence.
+application cutover below are **pending**. The live preflight captured 16 pending migrations to the
+pre-adoption boundary. A live receipt cannot authorize a later apply.
 
-[Marvain source at 4.2.0](https://github.com/Daylily-Informatics/marvain/tree/4.2.0)
+[Marvain source at 4.2.4](https://github.com/Daylily-Informatics/marvain/tree/4.2.4)
 contains the service commands and writer changes. See the
 [16.0.0 release notes](tapdb-16-release-notes.md) and
 [operator migration contract](operator-migrations.md) for the native operations.
@@ -49,13 +49,17 @@ the output and resolve each failure before continuing.
 ```bash
 marvain --json --config "$APP_CONFIG" --env "$ENVIRONMENT" \
   --profile "$OPERATOR_PROFILE" --region "$REGION" deployment migration-inputs \
-  --execution-role-name "$CFN_ROLE_NAME" --target-version 18.6
+  --deployer-profile "$DEPLOYER_PROFILE" --execution-role-name "$CFN_ROLE_NAME" --target-version 18.6
 ```
 
-The provider offered a direct major version change. The selected operator
-could read the database and could not read the requested IAM role. An IAM
-denial does not establish whether the role exists. Keep deployment delegation
-with the administrator. The image builder needs no database passwords.
+The provider offered a direct major version change. The database operator
+was denied IAM role lookup. This left the role's existence unresolved.
+In 4.2.3 the operator reads Aurora and the stack, and a separate personal
+deployment profile reads the exact execution role. This returned both the
+upgrade path and the role. Give the deployer permission to pass only this
+role to CloudFormation. The administrator manages role policies, the
+permissions boundary and the assignment. The image builder needs no
+database passwords.
 
 ### 2. Bootstrap the two login identities
 
@@ -158,24 +162,49 @@ the database administrator. Do not run owner changes at application startup.
 
 ### 4. Capture the bounded source contract
 
-The first full-row capture exceeded the 128 MiB native evidence limit in the
-audit log. Select the supported ordered audit digest and retain that choice
-for the migration. This still covers every audit row. It does not replace a
-full backup of the row contents.
+The first full-row capture exceeded the default 128 MiB evidence limit.
+The ordered audit digest worked for discovery, covering 66 tables,
+138,447 rows including 76,130 audit records and 18 sequences. TapDB then
+refused compact mode for this source’s exact pending migration set. A
+successful inventory alone does not demonstrate migration support.
+
+Select full mode for this case. The operator used a 512 MiB limit for
+serialized row evidence. This setting is distinct from the final size of
+the receipt on disk. Keep the same evidence mode and limits for all stages
+bound to the resulting contract.
+
+The next failure was `Unknown allocator mapping: ay_instance_seq`.
+Four unused optional generators had no rows or live template bindings.
+The [7.0.13 schema](https://github.com/Daylily-Informatics/daylily-tapdb/blob/7.0.13/schema/tapdb_schema.sql#L10-L13)
+declares their exact names and prefixes. The
+[packaged binding migration](https://github.com/Daylily-Informatics/daylily-tapdb/blob/16.0.0/schema/migrations/20260910_220000_sequence_prefix_bindings.sql)
+also names them. Supply this evidence only when it applies to the source.
+Never derive ownership from a name alone or advance an unused generator
+to make it appear mapped.
+
+```json
+{
+  "wx_instance_seq": {"kind":"prefix","prefix":"WX","evidence":"https://github.com/Daylily-Informatics/daylily-tapdb/blob/7.0.13/schema/tapdb_schema.sql#L10"},
+  "wsx_instance_seq": {"kind":"prefix","prefix":"WSX","evidence":"https://github.com/Daylily-Informatics/daylily-tapdb/blob/7.0.13/schema/tapdb_schema.sql#L11"},
+  "xx_instance_seq": {"kind":"prefix","prefix":"XX","evidence":"https://github.com/Daylily-Informatics/daylily-tapdb/blob/7.0.13/schema/tapdb_schema.sql#L12"},
+  "ay_instance_seq": {"kind":"prefix","prefix":"AY","evidence":"https://github.com/Daylily-Informatics/daylily-tapdb/blob/7.0.13/schema/tapdb_schema.sql#L13"}
+}
+```
+
+Save the reviewed declarations as `MAPPINGS`. The schema command has its
+own `--dry-run` option and writes the named receipt. It rejects global
+JSON mode. Use the operator’s original external journal.
 
 ```bash
 tapdb --config "$SOURCE_CONFIG" db-config update \
-  --inventory-mode audit_log_ordered_digest/v1
-tapdb --config "$SOURCE_CONFIG" --json db identity inventory \
-  --source-version 7.0.13 --receipt "$EVIDENCE/source-contract.json" --receipt-only
+  --inventory-mode full --inventory-max-receipt-bytes 536870912
+tapdb --config "$SOURCE_CONFIG" db schema migrate --dry-run \
+  --sequence-mappings "$MAPPINGS" --receipts-dir "$JOURNAL" \
+  --receipt "$EVIDENCE/live-preflight.json"
 ```
 
-The resulting source contract covered 66 tables, 138,447 rows including
-76,130 audit records, and 18 sequences. The service was still live. The
-receipt used 132,742,669 evidence bytes, close to the existing limit.
-If later growth exceeds native capacity, stop on that error and resolve the
-supported capture method with TapDB. Do not omit history or raise the limit
-as part of an application deploy.
+This captured 16 pending changes through 10.1.11. Keep the live result
+separate from the post-upgrade preflight against the eligible writer.
 
 ### 5. Prepare provider recovery while the application is running
 
@@ -225,7 +254,52 @@ point. Restore creates a separate cluster, so retain the original connection
 and authorization information and keep both writers closed during recovery.
 See [Aurora backup and restore](https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/Aurora.Managing.Backups.html).
 
-## What still requires an approved maintenance window
+## Close writes and capture the preserved source
+
+The [4.2.4 operator](https://github.com/Daylily-Informatics/marvain/releases/tag/4.2.4)
+reads the saved maintenance record. Use an approved window. Save the
+original record only once. Replacing it during the outage would lose the
+pre-maintenance settings.
+
+```bash
+operator=(marvain --json --config "$APP_CONFIG" --env "$ENVIRONMENT"
+          --profile "$OPERATOR_PROFILE" --region "$REGION" deployment)
+"${operator[@]}" maintenance-traffic --record "$RECORD" --phase close-ingress
+"${operator[@]}" migration-backlog
+```
+
+The 4,121 published deliveries in this case all had a written result.
+The dispatcher stays enabled during drain. Resolve outstanding deliveries
+with the original release before stopping consumers. Approximate queue
+counts alone cannot establish completion.
+
+```bash
+"${operator[@]}" maintenance-traffic --record "$RECORD" --phase pause-consumers
+```
+
+Allow outstanding invocations to finish. Preserve the independent journal
+and capture a new provider snapshot with the procedure above. The provider
+reported the encrypted, quiesced 17.9 snapshot available. Include every
+original receipt directory in a recovery family. Use an existing family
+unchanged when one exists. The following command starts a new family for a
+source with one journal. Supply a new operator-selected UUID as FAMILY_ID.
+
+```bash
+tapdb --config "$SOURCE_CONFIG" --json db identity inventory \
+  --source-version 7.0.13 --sequence-mappings "$MAPPINGS" \
+  --new-recovery-family-id "$FAMILY_ID" --family-receipts-dir "$JOURNAL" \
+  --family-receipt "$FAMILY" --receipt "$EVIDENCE/final-contract.json" --receipt-only
+tapdb --config "$SOURCE_CONFIG" --json backup create --class full \
+  --source-contract "$EVIDENCE/final-contract.json" --recovery-family "$FAMILY" \
+  > "$EVIDENCE/native-backup.json"
+```
+
+Keep the provider snapshot, logical backup and journal together. The
+pre-upgrade source contract belongs to the original catalog. The engine
+change can alter how PostgreSQL represents constraints. Never modify or
+reuse an earlier live preflight as authorization for the new catalog.
+
+## Provider maintenance and native migration
 
 ### Establish the engine path before stopping service
 
@@ -236,7 +310,7 @@ The TapDB 16 writer fence requires the supported writer build. Do not use
 a 17.9 inventory as that fence, falsify the version, or run schema apply to
 initialize over history.
 
-The proposed route preserves the same cluster. Resolve the 17.9 source
+The approved route preserves the same cluster. Resolve the 17.9 source
 recovery and allocation controls with the provider and TapDB owner first.
 Use the [Aurora major upgrade procedure](https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/USER_UpgradeDBInstance.PostgreSQL.MajorVersion.html)
 for the selected writer, parameter group and extensions. If a new cluster
@@ -282,12 +356,21 @@ tapdb --config "$TARGET_CONFIG" integrity-adopt apply \
 
 ### Convert the application and bind the hosted identity
 
-Keep existing keys, prefix ownership, audit entries, external mappings and
-lineage intact. Review the service conversion from historical template
-coordinates to the `marvain` category, with typed external-reference objects
-and lineage. Never derive a new identifier from a historical prefix. Existing
-processed inbox messages that may be redelivered need an explicit conversion
-of their committed results through the owning ORM.
+The immutable columns include category, type, subtype, version, template
+UID and lineage endpoints. A conversion manifest cannot approve rewriting
+them. [Marvain 4.2.3](https://github.com/Daylily-Informatics/marvain/blob/4.2.3/layers/shared/python/agent_hub/semantic_tapdb.py)
+keeps the original 32 MVN definitions and projects those exact coordinates
+into the application’s read model. The source contained 4,396 application
+objects and 7,881 XRF instances. Of their original edges, 7,878 were
+`has_external_reference` and three were `HAS_PROCESSING_EXECUTION`.
+Use the persisted links under the original authorization policy. Never
+recreate them from a name, a prefix or a copied ID.
+
+Seed the current application and core definitions separately with native
+tools. Current writes use the semantic `marvain` category, the approved
+`MVN` allocator and typed identifier service. Existing operational receipts
+keep their original command keys. An old completed delivery that is
+redelivered must return its committed outcome without issuing another ID.
 
 The [Marvain 4.2.1 operator](https://github.com/Daylily-Informatics/marvain/tree/4.2.1)
 adds a read-only plan for this conversion. Using the source operator config,
@@ -329,7 +412,15 @@ Stop the native runner at `runtime_bind` when activation belongs to the
 application team. Keep the bind result, migration receipt, operator journals,
 service conversion record and deployment record separate. Apply the reviewed
 release with matching Hub, writer and responder artifacts. Use the same
-LiveKit dispatch name on both ends. Record deployment and user acceptance
+LiveKit dispatch name on both ends. Use the original maintenance record to
+restore consumers and then ingress after the deployment is ready.
+
+```bash
+"${operator[@]}" maintenance-traffic --record "$RECORD" --phase resume-consumers
+"${operator[@]}" maintenance-traffic --record "$RECORD" --phase open-ingress
+```
+
+Record deployment and user acceptance
 independently. If migration stops, follow the native reconciliation step
 for the failed stage. Once the new writer has issued any identifiers,
 reconcile those allocations before considering any earlier recovery point.
