@@ -125,12 +125,18 @@ and 96-child plates. Generation refuses to overwrite the definitions.
 Use two separate absolute directories. `PRIVATE_STATE` holds the actual
 database identifiers and history boundary. `RESULTS` holds aggregate
 reports and must be outside both the state and configuration directories.
-Set `REVISION` to the client tag or commit that you installed.
+Set `REVISION` to the client tag or commit that you installed. Set
+`SCHEMA_REVISION` to the source revision used to provision this schema.
+For the released client, the supplied [release record](releases/16.0.0.json)
+identifies [16.0.0](https://github.com/Daylily-Informatics/daylily-tapdb/releases/tag/16.0.0)
+and its Git commit. For development snapshots omit the release option.
+Add `--kit-revision` with the full Git commit of the measurement kit when known.
 
 ```sh
 python -m tapdb_benchmark \
   --config "$TARGET_CONFIG" --environment "$ENVIRONMENT" --state "$PRIVATE_STATE" --out "$RESULTS" \
-  --label tiered-1000 --revision "$REVISION" --pool 1 \
+  --label tiered-1000 --revision "$REVISION" --schema-revision "$SCHEMA_REVISION" \
+  --release releases/16.0.0.json --pool 1 \
   populate --shape tiered --size 1000
 ```
 

@@ -6,6 +6,8 @@ from html import escape
 import json
 from pathlib import Path
 
+from . import leaderboard, provenance
+
 METRICS = (
     "total",
     "service",
@@ -129,6 +131,8 @@ def document(title, docs, rows, minutes, other, annotations):
     )
     sections = []
     links = [
+        "<a href='leaderboard.html'>Plots and leaderboard</a>",
+        "<a href='configurations.json'>Run configurations</a>",
         "<a href='aggregates.json'>All aggregates</a>",
         "<a href='environment.csv'>Compute and database</a>",
     ]
@@ -476,14 +480,28 @@ def export(docs, dest, title):
                         },
                     )
                 )
+    configs, entries = leaderboard.prepare(docs, rows)
     dest.mkdir(parents=True, exist_ok=False)
+    leaderboard.render(dest, title, configs, entries, docs)
+    csv_file(
+        dest / "leaderboard.csv",
+        sorted(
+            (r for r in entries if r.get("is_peak")),
+            key=lambda r: (r["protocol"], r["rank"], r["run"]),
+        ),
+    )
+    csv_file(dest / "measurements.csv", entries)
     csv_file(
         dest / "environment.csv",
         [
             {
                 **head(d),
+                "contributor": d.get("contributor"),
                 "started_utc": d["started_utc"],
                 "driver_version": d["tool_version"],
+                "release_tag": d.get("release_tag"),
+                "release_commit": d.get("release_commit"),
+                "kit_revision": d.get("kit_revision"),
                 "schema_revision": d["schema_revision"],
                 "python": d["python"],
                 **d["environment"],
@@ -513,11 +531,25 @@ def report_cli(argv):
     parser.add_argument("--inputs", nargs="+", type=Path, required=True)
     parser.add_argument("--dest", type=Path, required=True)
     parser.add_argument("--title", required=True)
+    parser.add_argument(
+        "--contributor",
+        help="Public alias for these inputs. Omit when combining attributed submissions.",
+    )
+    provenance.options(parser)
     opts = parser.parse_args(argv)
     docs = []
     for path in opts.inputs:
         data = json.loads(path.read_text(encoding="utf-8"))
         docs.extend(data if isinstance(data, list) else [data])
+    for doc in docs:
+        provenance.attribute(doc, opts)
+    if opts.contributor:
+        from .__main__ import public_name
+
+        name = public_name(opts.contributor)
+        for doc in docs:
+            if doc.setdefault("contributor", name) != name:
+                parser.error("Cannot reassign a submission to another contributor")
     export(docs, opts.dest, opts.title)
     print("Report", opts.dest.resolve() / "index.html")
     return 0

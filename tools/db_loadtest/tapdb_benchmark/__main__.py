@@ -13,7 +13,7 @@ import platform
 import re
 import sys
 
-from . import __version__
+from . import __version__, provenance
 
 
 def absolute(value):
@@ -122,6 +122,7 @@ def main():
         type=positive,
         help="Maximum worker pool, zero overflow",
     )
+    provenance.options(parser)
     subs = parser.add_subparsers(required=True, dest="command")
     seed = subs.add_parser(
         "populate", help="Write native objects, links and a history boundary"
@@ -238,6 +239,7 @@ def main():
             for k in ("daylily-tapdb", "meridian-euid", "SQLAlchemy", "psycopg2-binary")
         },
     )
+    provenance.attribute(header, args)
     start = perf_counter()
     if args.command == "populate":
         records, _ = dataset.populate(rt, args.size, args.shape, pool=args.pool)

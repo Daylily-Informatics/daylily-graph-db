@@ -13,7 +13,8 @@ flowchart LR
   R --> E["Private operation events"]
   E --> M["Window statistics"]
   M --> G["Public JSON"]
-  G --> H["Offline report and CSV"]
+  G --> H["Offline plots, configurations and CSV"]
+  G --> I["Matched leaderboard and rank badges"]
   DB --> B["Native full backup"]
   B --> D[("Separate rehearsal database")]
 ```
@@ -35,7 +36,7 @@ This is an opt-in workload, outside the test suite and CI. The supplied commands
 
 2. Set `ENVIRONMENT` to the absolute path of the [public deployment descriptor](SETUP.md#deployment-descriptor). Set `TARGET_CONFIG`, `PRIVATE_STATE`, `RESULTS`, `PACK_DIR` and `INSTANCE_PREFIX` for your installation. Follow [setup](SETUP.md) to provision and seed a dedicated target and populate **1,000** objects. Use only the assigned prefix for the benchmark templates. Start Python in the kit directory for each command.
 
-3. Define the following shell function. Each call names the public experiment and pool size. Global options go before the subcommand.
+3. The example uses the 16.0.0 release record shipped with this kit. Set `REVISION` and `SCHEMA_REVISION` to the actual installed client and provisioned schema revisions. For an untagged development build remove the release option and record its exact source commit instead. Define the following shell function. Each call names the public experiment and pool size. Global options go before the subcommand.
 
    ```sh
    run_tapdb_benchmark() {
@@ -43,7 +44,8 @@ This is an opt-in workload, outside the test suite and CI. The supplied commands
      shift 2
      python -m tapdb_benchmark \
        --config "$TARGET_CONFIG" --environment "$ENVIRONMENT" --state "$PRIVATE_STATE" --out "$RESULTS" \
-       --label "$experiment" --revision "$REVISION" --pool "$connections" "$@"
+       --label "$experiment" --revision "$REVISION" --schema-revision "$SCHEMA_REVISION" \
+       --release releases/16.0.0.json --pool "$connections" "$@"
    }
 
    run_tapdb_benchmark first-read 8 probe --size 1000 \
@@ -63,6 +65,18 @@ This is an opt-in workload, outside the test suite and CI. The supplied commands
    python -m tapdb_benchmark report --inputs "$RESULTS"/*.json \
      --dest "$REPORT_DIR" --title "TapDB typed reads"
    ```
+
+## Contribute a result
+
+Open `leaderboard.html` in your report directory. Select a point to see the
+exact hardware, software, workload and phase. A measurement download includes
+its public configuration. The short first sweep above is useful for diagnosis
+and gets no rank.
+
+For a comparable entry, follow the [fixed-client study](STUDY.md) and the
+[submission instructions](PUBLISHING.md#contribute-and-rank-a-configuration).
+The organizer can combine results without database access. The generated SVG
+badge shows a configuration’s rank and the number of entries in its group.
 
 ## Offline report tests
 
