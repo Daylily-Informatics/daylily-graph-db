@@ -9,10 +9,12 @@ import pytest
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.testclient import TestClient
 
+from daylily_tapdb.external_references import _canonical_template_definition
 from daylily_tapdb.models.instance import generic_instance
 from daylily_tapdb.services.graph_payloads import (
     DagV2GraphContractError,
     build_graph_v2_payload,
+    build_object_detail_v2_payload,
 )
 from daylily_tapdb.web.dag_v2 import (
     DAG_V2_CONTRACT,
@@ -543,11 +545,7 @@ class _Connection:
         yield self.session
 
 
-def test_v2_routes_are_authenticated_and_dispatch_exact_external_search(
-    monkeypatch, tmp_path
-) -> None:
-    root = _instance(1, "persisted-root")
-
+def _single_instance_client(monkeypatch, tmp_path, root):
     def parse_bound_label(value, *, spec_version):
         assert value == root.euid and spec_version == "1.0.1"
         return SimpleNamespace(canonical=value)
@@ -576,6 +574,160 @@ def test_v2_routes_are_authenticated_and_dispatch_exact_external_search(
             outgoing={root.uid: []},
         ),
     )
+    result = mount_tapdb_dag_surfaces(
+        app,
+        config_path=str(_config(tmp_path)),
+        service_id="example-service",
+        display_name="Example Service",
+        auth_dependency=authenticated,
+        limits=DagV2Limits(max_depth=2, max_nodes=20, max_search_page_size=5),
+    )
+    assert result.mounted is True
+    return TestClient(app)
+
+
+@pytest.mark.parametrize(
+    ("metadata", "error"),
+    [
+        ({}, None),
+        ({"private_note": "local-only", "graph_presentation": "local-only"}, None),
+        ({"properties": None}, "invalid_node_contract"),
+        ({"properties": []}, "invalid_node_contract"),
+        ({"properties": False}, "invalid_node_contract"),
+        ({"properties": "local-only"}, "invalid_node_contract"),
+        ({"object_euid": "local-only"}, "invalid_external_reference"),
+    ],
+)
+def test_search_links_resolve_the_same_flat_record_in_detail_and_graph(
+    monkeypatch, tmp_path, metadata, error
+):
+    root = _instance(1, "persisted-root")
+    root.json_addl = metadata
+    client = _single_instance_client(monkeypatch, tmp_path, root)
+    headers = {"authorization": "Bearer test-token"}
+    page = client.get("/api/dag/v2/search?record_type=instance", headers=headers)
+    assert page.status_code == 200
+    (hit,) = page.json()["items"]
+    detail = client.get(hit["href"], headers=headers)
+    graph = client.get(hit["graph_href"], headers=headers)
+    assert detail.status_code == graph.status_code == 200
+    node = detail.json()
+    result = graph.json()
+    assert result["elements"] == {"nodes": [{"data": node}], "edges": []}
+    for key in ("euid", "euid_spec_version", "record_type", "service_id", "tenant_id"):
+        assert node[key] == hit[key]
+    assert node["properties"] == node["presentation"] == {}
+    assert node["external_refs"] == node["external_identifiers"] == []
+    assert "local-only" not in page.text + detail.text + graph.text
+    if error is None:
+        assert node["display_label"] == hit["display_label"] == root.name
+        assert "traversal_boundary" not in node
+        assert result["meta"]["partial"] is False
+        assert result["warnings"] == []
+    else:
+        assert node["traversal_boundary"]["code"] == error
+        assert node["expandable"] is False
+        assert result["meta"]["node_errors"] == 1
+
+
+def test_flat_nodes_keep_persisted_lineage_and_its_scope_rules():
+    root = _instance(1, "persisted-root")
+    child = _instance(2, "persisted-child")
+    root.json_addl = {"note": "flat source"}
+    child.json_addl = {}
+    edge = _lineage(3, "persisted-edge", root, child)
+    options = dict(record_type="instance", service_id="catalog", depth=1, max_nodes=2)
+    graph = build_graph_v2_payload(root, **options)
+    assert graph["meta"]["partial"] is False
+    assert {n["data"]["euid"] for n in graph["elements"]["nodes"]} == {
+        root.euid,
+        child.euid,
+    }
+    assert [e["data"]["id"] for e in graph["elements"]["edges"]] == [edge.euid]
+    child.tenant_id = None
+    with pytest.raises(DagV2GraphContractError, match="Cross-tenant"):
+        build_graph_v2_payload(root, **options)
+
+    edge.json_addl = {}
+    detail = build_object_detail_v2_payload(
+        edge, record_type="lineage", service_id="catalog"
+    )
+    assert detail["traversal_boundary"]["code"] == "invalid_node_contract"
+
+
+def test_ordinary_flat_template_exposes_no_public_metadata():
+    template = SimpleNamespace(
+        euid="persisted-template",
+        euid_spec_version=None,
+        name="Ordinary template",
+        category="content",
+        type="specimen",
+        subtype="sample",
+        version="1.0",
+        json_addl={"description": "local-only"},
+    )
+    options = dict(record_type="template", service_id="catalog")
+    detail = build_object_detail_v2_payload(template, **options)
+    assert "traversal_boundary" not in detail
+    assert detail["properties"] == {}
+    graph = build_graph_v2_payload(template, **options, depth=0, max_nodes=1)
+    assert graph["elements"] == {"nodes": [{"data": detail}], "edges": []}
+    assert "local-only" not in json.dumps(graph)
+
+
+@pytest.mark.parametrize(
+    ("subtype", "version"),
+    [("tapdb_object", "2.0"), ("tapdb_object", "3.0"), ("opaque", "1.0")],
+)
+def test_xrf_template_declarations_are_not_target_instances(subtype, version):
+    template = SimpleNamespace(
+        euid="persisted-template",
+        euid_spec_version=None,
+        **_canonical_template_definition(subtype, version),
+    )
+    options = dict(record_type="template", service_id="catalog")
+    detail = build_object_detail_v2_payload(template, **options)
+    assert "traversal_boundary" not in detail
+    assert detail["external_refs"] == detail["external_identifiers"] == []
+    if subtype == "tapdb_object":
+        assert detail["properties"]["target_object_euid"] is None
+
+    template.json_addl = {**template.json_addl, "target_object_euid": "local-only"}
+    bad = build_object_detail_v2_payload(template, **options)
+    assert bad["traversal_boundary"]["code"] == "invalid_external_reference"
+
+
+@pytest.mark.parametrize(
+    "pseudo_edge",
+    [
+        {"object_euid": None},
+        {"target_object_euid": "local-only"},
+        {"copied_object_euid": "local-only"},
+        {"external_payload": {"tapdb_graph": {}}},
+    ],
+)
+@pytest.mark.parametrize("layer", ["flat", "mixed", "nested"])
+def test_pseudo_edges_stop_projection_at_both_metadata_layers(pseudo_edge, layer):
+    root = _instance(1, "persisted-root")
+    _lineage(3, "persisted-edge", root, _instance(2, "persisted-child"))
+    root.json_addl = {
+        "flat": pseudo_edge,
+        "mixed": {**pseudo_edge, "properties": {"name": "local-only"}},
+        "nested": {"properties": pseudo_edge},
+    }[layer]
+    options = dict(record_type="instance", service_id="catalog")
+    node = build_object_detail_v2_payload(root, **options)
+    assert node["traversal_boundary"]["code"] == "invalid_external_reference"
+    graph = build_graph_v2_payload(root, **options, depth=1, max_nodes=2)
+    assert graph["elements"] == {"nodes": [{"data": node}], "edges": []}
+    assert "local-only" not in json.dumps(graph)
+
+
+def test_v2_routes_are_authenticated_and_dispatch_exact_external_search(
+    monkeypatch, tmp_path
+) -> None:
+    root = _instance(1, "persisted-root")
+    client = _single_instance_client(monkeypatch, tmp_path, root)
     generic_calls = []
     external_calls = []
 
@@ -612,16 +764,6 @@ def test_v2_routes_are_authenticated_and_dispatch_exact_external_search(
         "daylily_tapdb.web.dag_v2.search_external_reference_sources",
         fake_external_search,
     )
-    result = mount_tapdb_dag_surfaces(
-        app,
-        config_path=str(_config(tmp_path)),
-        service_id="example-service",
-        display_name="Example Service",
-        auth_dependency=authenticated,
-        limits=DagV2Limits(max_depth=2, max_nodes=20, max_search_page_size=5),
-    )
-    assert result.mounted is True
-    client = TestClient(app)
     headers = {"authorization": "Bearer test-token"}
 
     assert client.get("/api/dag/manifest").status_code == 401
@@ -686,8 +828,6 @@ def test_v2_routes_are_authenticated_and_dispatch_exact_external_search(
 @pytest.mark.parametrize("version", ["1.0", "0.9"])
 @pytest.mark.parametrize("service", ["ursa", "dewey", "bloom"])
 def test_unsupported_reference_is_a_leaf_and_valid_branches_continue(version, service):
-    from daylily_tapdb.services.graph_payloads import build_object_detail_v2_payload
-
     root = _instance(1, "root-label")
     valid = _instance(2, "valid-label")
     descendant = _instance(3, "descendant-label")

@@ -32,6 +32,17 @@ A conflicting direct pin in the application must be reconciled before installati
 
 ## Operational changes
 
+- **PostgreSQL 16.13.** This is the only release test version and the
+  default for new Aurora clusters. The default replaces 16.6. Installing
+  the package does not upgrade an existing cluster.
+
+- **Graph reads.** An ordinary record with flat metadata can be returned
+  by search, exact detail and graph traversal without a `properties` member.
+  Flat fields remain private. Malformed properties and copied relationship
+  fields still produce a traversal boundary. Persist relationships as lineage.
+- **Template selection.** An unavailable template now produces a scope
+  diagnostic. A missing prefix error identifies a visible template with
+  an incomplete definition. See [template allocation diagnostics](upgrading-to-15.md#template-allocation-diagnostics).
 - **Prepare recovery first.** Use the supported migration and writer-fence procedure.
   Allow time, WAL and disk space for changes to populated audit and history
   tables. Review runtime privileges and reconnect clients after binding.

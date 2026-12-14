@@ -288,11 +288,15 @@ def _parse_timestamp(value: Any, field: str) -> str:
     return _require_timezone_aware(parsed, field).isoformat()
 
 
-def _json_properties(obj: Any) -> dict[str, Any]:
+def _json_payload(obj: Any) -> dict[str, Any]:
     payload = getattr(obj, "json_addl", None)
     if not isinstance(payload, dict):
         raise ExternalReferenceContractError("json_addl must be an object")
-    properties = payload.get("properties")
+    return payload
+
+
+def _json_properties(obj: Any) -> dict[str, Any]:
+    properties = _json_payload(obj).get("properties")
     if not isinstance(properties, dict):
         raise ExternalReferenceContractError("json_addl.properties must be an object")
     return dict(properties)
@@ -584,17 +588,26 @@ def _lineage_assertion(lineage: generic_instance_lineage) -> dict[str, Any]:
 
 
 def _reject_metadata_pseudo_edges(obj: Any) -> None:
-    if _is_xrf_coordinates(obj):
-        return
-    properties = _json_properties(obj)
-    external_payload = properties.get("external_payload")
-    violations = {
-        key
-        for key in properties
-        if key in {"object_euid", "target_object_euid"} or key.endswith("_object_euid")
-    }
-    if isinstance(external_payload, dict) and external_payload.get("tapdb_graph"):
-        violations.add("external_payload.tapdb_graph")
+    # Ordinary objects may store flat metadata. Never promote it to public
+    # properties, and check both locations when a properties map is present.
+    payload = _json_payload(obj)
+    layers = [(payload, False)]
+    if "properties" in payload:
+        # Only these two templates declare a nested target_object_euid.
+        # The instance target and its assertion are validated separately.
+        declares_target = _coordinates(obj) in (_TAPDB_COORDS, _BASE23_COORDS)
+        layers.append((_json_properties(obj), declares_target))
+    violations: set[str] = set()
+    for metadata, allows_target in layers:
+        violations.update(
+            key
+            for key in metadata
+            if (key == "object_euid" or key.endswith("_object_euid"))
+            and not (allows_target and key == "target_object_euid")
+        )
+        external_payload = metadata.get("external_payload")
+        if isinstance(external_payload, dict) and "tapdb_graph" in external_payload:
+            violations.add("external_payload.tapdb_graph")
     if violations:
         raise ExternalReferenceContractError(
             "DAG v2 accepts relationships only from canonical XRF lineage; "
@@ -606,6 +619,7 @@ def _projection(
     lineage: generic_instance_lineage, reference: generic_instance
 ) -> tuple[Literal["tapdb_object", "opaque"], dict[str, Any]]:
     target = _target_from_reference(reference)
+    _reject_metadata_pseudo_edges(reference)
     assertion = _lineage_assertion(lineage)
     relationship = _require_exact_text(
         getattr(lineage, "relationship_type", None),

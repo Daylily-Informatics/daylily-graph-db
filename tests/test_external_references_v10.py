@@ -925,6 +925,36 @@ def test_lineage_and_metadata_projection_fail_closed(monkeypatch):
     assert projected["external_refs"][0]["target_service_id"] == "atlas"
 
 
+def test_flat_source_still_requires_typed_target_and_assertion_properties(monkeypatch):
+    _mock_reference_scope(monkeypatch)
+    source = SimpleNamespace(json_addl={"note": "flat source"})
+    reference = _reference_row(
+        TapDBObjectTarget("atlas", "persisted-target", target_euid_spec_version="1.0.1")
+    )
+    lineage = _lineage_row(reference)
+
+    def project():
+        return external_references._project_outbound_external_references(
+            source, lineages=[lineage]
+        )
+
+    (projected,) = project()["external_refs"]
+    assert projected["target_object_euid"] == "persisted-target"
+    assert projected["target_euid_spec_version"] == "1.0.1"
+    assert projected["lineage_euid"] == lineage.euid
+    with monkeypatch.context() as patch:
+        patch.setitem(reference.json_addl, "object_euid", "copied")
+        with pytest.raises(ExternalReferenceContractError, match="non-authoritative"):
+            project()
+    for row in (reference, lineage):
+        with monkeypatch.context() as patch:
+            patch.setattr(row, "json_addl", row.json_addl["properties"])
+            with pytest.raises(
+                ExternalReferenceContractError, match=r"json_addl\.properties"
+            ):
+                project()
+
+
 def test_lifecycle_input_guards_do_not_require_a_database(monkeypatch):
     _mock_reference_scope(monkeypatch)
     service = ExternalReferenceService(None)

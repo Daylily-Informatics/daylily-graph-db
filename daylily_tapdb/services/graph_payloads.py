@@ -463,12 +463,9 @@ def _v2_node(
     # Only documented, attributable data errors become a boundary. Database,
     # authorization and programming failures are not caught here.
     raw = getattr(obj, "json_addl", None)
-    if raw is not None and (
-        not isinstance(raw, dict)
-        or (
-            raw.get("properties") is not None
-            and not isinstance(raw["properties"], dict)
-        )
+    if not isinstance(raw, dict) or (
+        ("properties" in raw or record_type == "lineage")
+        and not isinstance(raw.get("properties"), dict)
     ):
         return {"data": stop_node(data, "invalid_node_contract")}
     try:
