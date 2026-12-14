@@ -71,7 +71,7 @@ Use the [installation and shell function](README.md) and [native setup](SETUP.md
 | Full timed series | W-1 typed resolution at D-2. The earlier driver ran [b8c2887](https://github.com/Daylily-Informatics/daylily-tapdb/commit/b8c28874833aca84813ba1c0e66b35ea6c409b55). The portable pool comparison used [21c740a](https://github.com/Daylily-Informatics/daylily-tapdb/commit/21c740afc18f9714c6641bd4893a58f3d9f1974a). |
 | Timing | 60 seconds warm-up, 300 seconds measured per point. The hold measured 2,700 seconds after warm-up. Offset 765 except where specified. |
 | Other workloads | Short probes, focused sweeps and diagnostics on different snapshots. Duration, size and revision are recorded per observation. Only compare matched cases. |
-| Historical sources | Baseline 14.2.9 used Meridian 1.0.1. The earlier development series used Meridian 2.0.1. This kit uses TapDB 16.0.0 and Meridian 2.1.0. Report new runs separately. Do not apply the setup commands to a 14.x database. |
+| Historical sources | Baseline 14.2.9 used Meridian 1.0.1. The earlier development series used Meridian 2.0.1. The Virginia control used TapDB 16.0.0. This kit uses TapDB 17.0.0 and Meridian 2.1.0. Report new runs separately. Do not apply the setup commands to a 14.x database. |
 
 A rerun reproduces the workload and measurement method. It cannot replay historical operating-system scheduling, cache contents or unrelated host traffic. The portable runner compresses events during the closed-client run. The earlier fixed-client measurements compressed them after each step. The portable population path uses one writer. Treat the local numbers as reference observations.
 

@@ -1135,7 +1135,9 @@ class _SearchSession:
         self.calls = []
         self.models = []
 
-    def query(self, model):
+    def query(self, uid, *columns):
+        model = uid.class_
+        assert all(field.class_ is model for field in columns)
         self.models.append(model)
         return _Query(self.mapping.get(model, []), self.calls)
 

@@ -149,6 +149,16 @@ def main():
     seed.add_argument("--shape", choices=("tiered", "recovery"), required=True)
     seed.add_argument("--size", type=positive, required=True)
     seed.add_argument(
+        "--bulk-growth",
+        action="store_true",
+        help="Use TapDB 17 batch creation for 16-object growth components",
+    )
+    seed.add_argument(
+        "--population-timing",
+        action="store_true",
+        help="Record TapDB 17 worker and coordinator timing during growth",
+    )
+    seed.add_argument(
         "--population-workers",
         type=positive,
         default=1,
@@ -271,6 +281,8 @@ def main():
                 "size",
                 "shape",
                 "population_workers",
+                "bulk_growth",
+                "population_timing",
                 "work",
                 "offset",
                 "telemetry",
@@ -311,10 +323,19 @@ def main():
     provenance.attribute(header, args)
     start = perf_counter()
     if args.command == "populate":
+        intervals = [] if args.population_timing else None
         count, _ = dataset.populate(
-            rt, args.size, args.shape, pool=args.pool, workers=args.population_workers
+            rt,
+            args.size,
+            args.shape,
+            pool=args.pool,
+            workers=args.population_workers,
+            bulk_growth=args.bulk_growth,
+            timing=intervals,
         )
         result = dict(objects=count, links=2 * count, shape=args.shape, exit_code=0)
+        if intervals is not None:
+            result["growth_intervals"] = intervals
     else:
         result = args.func(rt, args)
     header.update(elapsed_s=round(perf_counter() - start, 5), result=result)

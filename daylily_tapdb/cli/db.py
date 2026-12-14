@@ -31,11 +31,13 @@ from daylily_tapdb.cli.issuance import issuance_app
 from daylily_tapdb.cli.migration_run import archive_app, migration_run_app
 from daylily_tapdb.cli.output import dry_run_requested, emit_document, json_requested
 from daylily_tapdb.cli.runtime_principal import runtime_principal_app
+from daylily_tapdb.cli.search_index import search_index
 from daylily_tapdb.cli.sequences import (
     _observer_scope,
     _validate_observer_options,
     sequences_app,
 )
+from daylily_tapdb.cli.typed_migrations import typed_migration
 from daylily_tapdb.governance import GovernanceContext
 from daylily_tapdb.migration_identity import (
     CommittedMigrationMismatchError,
@@ -972,6 +974,8 @@ def _run_schema_drift_check(
 
 db_app = typer.Typer(help="Database lifecycle commands")
 schema_app = typer.Typer(help="Schema lifecycle commands")
+schema_app.command("typed-migration")(typed_migration)
+schema_app.command("search-index")(search_index)
 data_app = typer.Typer(help="Data operations")
 config_app = typer.Typer(help="Configuration validation commands")
 
@@ -1771,6 +1775,10 @@ def db_migrate(
             help="Ordered audit digest rows per fetch (default 64).",
         ),
     ] = None,
+    debug_timing: Annotated[
+        bool,
+        typer.Option("--debug-timing", help="Write value-free timing events to stderr"),
+    ] = False,
 ):
     """Preflight or transactionally apply identity-preserving migrations."""
     from daylily_tapdb.inventory_execution import (
@@ -1779,6 +1787,7 @@ def db_migrate(
         current_execution,
         inventory_execution,
     )
+    from daylily_tapdb.timing import cli_timing, phase
 
     started = previous = perf_counter()
 
@@ -1928,23 +1937,25 @@ def db_migrate(
         historical = _load_evidence_object(source_contract) if source_contract else None
         family = _load_evidence_object(recovery_family) if recovery_family else None
         if not effective_apply:
-            with (
-                execution,
-                operator_connection(
-                    cfg, isolation_level="REPEATABLE READ", read_only=True
-                ) as connection,
-            ):
-                payload = build_migration_preflight(
-                    connection,
-                    migrations_dir=migrations_dir,
-                    target=target,
-                    source_contract=historical,
-                    receipts_dir=receipts_dir,
-                    recovery_family=family,
-                    progress=progress,
-                )
-            progress("Writing preflight receipt")
-            write_json_receipt(receipt, payload)
+            with cli_timing(debug_timing):
+                with (
+                    execution,
+                    operator_connection(
+                        cfg, isolation_level="REPEATABLE READ", read_only=True
+                    ) as connection,
+                    phase("migration.preflight"),
+                ):
+                    payload = build_migration_preflight(
+                        connection,
+                        migrations_dir=migrations_dir,
+                        target=target,
+                        source_contract=historical,
+                        receipts_dir=receipts_dir,
+                        recovery_family=family,
+                        progress=progress,
+                    )
+                progress("Writing preflight receipt")
+                write_json_receipt(receipt, payload)
             progress("Preflight receipt written")
             ccyo_out.success(
                 f"Preflight captured: {len(payload['pending_migrations'])} pending"
@@ -1974,113 +1985,116 @@ def db_migrate(
 
         # Retain the physical session while its database connection gate is
         # closed, with separate apply and post-commit reconciliation transactions.
-        with execution, ExitStack() as session_stack:
-            connection = session_stack.enter_context(
-                operator_session(cfg, isolation_level="REPEATABLE READ")
-            )
-            control_connection = None
-            if establish_writer_fence:
-                if control_config is None:
-                    raise MigrationPreflightError("Control config must be explicit")
-                control_cfg = get_db_config(config_path=control_config)
-                control_connection = session_stack.enter_context(
-                    operator_session(control_cfg, isolation_level="REPEATABLE READ")
+        with cli_timing(debug_timing):
+            with execution, ExitStack() as session_stack:
+                connection = session_stack.enter_context(
+                    operator_session(cfg, isolation_level="REPEATABLE READ")
                 )
-                provider = (
-                    _load_evidence_object(provider_contract)
-                    if provider_contract is not None
-                    else None
-                )
-                session_stack.enter_context(
-                    _observer_scope(observer_config, cfg, control_cfg, provider)
-                )
-                progress("Acquiring the native database writer fence")
-                gate = acquire_database_writer_fence(
-                    connection,
-                    control_connection=control_connection,
-                    inventory=approved["sequence_inventory"],
-                    receipts_dir=receipts_dir,
-                    provider_contract=provider,
-                    quarantine_receipt=_load_evidence_object(quarantine_receipt)
-                    if quarantine_receipt
-                    else None,
-                    recovery_family=family,
-                )
-                fence = gate["fence"]
-            if fence is None:
-                raise MigrationPreflightError("Apply requires an explicit writer fence")
-            apply_returned = False
-            try:
-                with connection.begin():
-                    result = apply_migration_preflight(
+                control_connection = None
+                if establish_writer_fence:
+                    if control_config is None:
+                        raise MigrationPreflightError("Control config must be explicit")
+                    control_cfg = get_db_config(config_path=control_config)
+                    control_connection = session_stack.enter_context(
+                        operator_session(control_cfg, isolation_level="REPEATABLE READ")
+                    )
+                    provider = (
+                        _load_evidence_object(provider_contract)
+                        if provider_contract is not None
+                        else None
+                    )
+                    session_stack.enter_context(
+                        _observer_scope(observer_config, cfg, control_cfg, provider)
+                    )
+                    progress("Acquiring the native database writer fence")
+                    gate = acquire_database_writer_fence(
                         connection,
-                        migrations_dir=migrations_dir,
-                        preflight=approved,
-                        target=target,
-                        writer_fence=fence,
+                        control_connection=control_connection,
+                        inventory=approved["sequence_inventory"],
                         receipts_dir=receipts_dir,
+                        provider_contract=provider,
+                        quarantine_receipt=_load_evidence_object(quarantine_receipt)
+                        if quarantine_receipt
+                        else None,
+                        recovery_family=family,
+                    )
+                    fence = gate["fence"]
+                if fence is None:
+                    raise MigrationPreflightError(
+                        "Apply requires an explicit writer fence"
+                    )
+                apply_returned = False
+                try:
+                    with phase("migration.apply"), connection.begin():
+                        result = apply_migration_preflight(
+                            connection,
+                            migrations_dir=migrations_dir,
+                            preflight=approved,
+                            target=target,
+                            writer_fence=fence,
+                            receipts_dir=receipts_dir,
+                            progress=progress,
+                        )
+                        progress("Committing migration transaction")
+                        apply_returned = True
+                except Exception as apply_error:
+                    intent = getattr(apply_error, "recovery_intent", None)
+                    if not apply_returned and intent is not None:
+                        with connection.begin():
+                            aborted = finalize_migration_abort(
+                                connection,
+                                recovery_intent=intent,
+                                receipts_dir=receipts_dir,
+                                writer_fence=fence,
+                                sequence_result=getattr(
+                                    apply_error, "sequence_result", None
+                                ),
+                            )
+                        write_json_receipt(
+                            receipt,
+                            {
+                                "status": "aborted",
+                                "recovery_completion": aborted,
+                                "writer_fence": gate,
+                                "database_may_remain_closed": gate is not None,
+                            },
+                        )
+                    # Commit exceptions are ambiguous, never labelled aborted.
+                    raise
+                # Recovery uses the apply result and its postflight evidence.
+                del approved
+                progress(
+                    "Migration committed. Finalizing native committed recovery evidence"
+                )
+                with phase("migration.reconcile"), connection.begin():
+                    completion = finalize_migration_recovery(
+                        connection,
+                        result,
+                        receipts_dir=receipts_dir,
+                        writer_fence=fence,
                         progress=progress,
                     )
-                    progress("Committing migration transaction")
-                    apply_returned = True
-            except Exception as apply_error:
-                intent = getattr(apply_error, "recovery_intent", None)
-                if not apply_returned and intent is not None:
-                    with connection.begin():
-                        aborted = finalize_migration_abort(
-                            connection,
-                            recovery_intent=intent,
-                            receipts_dir=receipts_dir,
-                            writer_fence=fence,
-                            sequence_result=getattr(
-                                apply_error, "sequence_result", None
-                            ),
-                        )
-                    write_json_receipt(
-                        receipt,
-                        {
-                            "status": "aborted",
-                            "recovery_completion": aborted,
-                            "writer_fence": gate,
-                            "database_may_remain_closed": gate is not None,
-                        },
+                if gate is not None:
+                    progress("Releasing the native writer fence")
+                    gate_release = release_database_writer_fence(
+                        connection,
+                        gate,
+                        result=completion["allocator_result"],
+                        receipts_dir=receipts_dir,
+                        control_connection=control_connection,
                     )
-                # Commit exceptions are ambiguous, never labelled aborted.
-                raise
-            # Recovery uses the apply result and its postflight evidence.
-            del approved
-            progress(
-                "Migration committed. Finalizing native committed recovery evidence"
+                    progress("Native writer fence released")
+            progress("Writing committed migration receipt")
+            write_json_receipt(
+                receipt,
+                {
+                    "migration_result": result.receipt,
+                    "recovery_completion": completion,
+                    "principal_binding_required": True,
+                    "writer_fence_release": gate_release,
+                },
             )
-            with connection.begin():
-                completion = finalize_migration_recovery(
-                    connection,
-                    result,
-                    receipts_dir=receipts_dir,
-                    writer_fence=fence,
-                    progress=progress,
-                )
-            if gate is not None:
-                progress("Releasing the native writer fence")
-                gate_release = release_database_writer_fence(
-                    connection,
-                    gate,
-                    result=completion["allocator_result"],
-                    receipts_dir=receipts_dir,
-                    control_connection=control_connection,
-                )
-                progress("Native writer fence released")
-        progress("Writing committed migration receipt")
-        write_json_receipt(
-            receipt,
-            {
-                "migration_result": result.receipt,
-                "recovery_completion": completion,
-                "principal_binding_required": True,
-                "writer_fence_release": gate_release,
-            },
-        )
-        progress("Committed migration receipt written")
+            progress("Committed migration receipt written")
     except CommittedMigrationMismatchError as exc:
         message = str(exc)
         if gate is not None:

@@ -22,6 +22,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from daylily_tapdb.advisory_locks import derive_advisory_lock_key
 from daylily_tapdb.identity_inventory import is_lineage_endpoint_projection
 from daylily_tapdb.security_context import assert_operator_role
+from daylily_tapdb.timing import timed
 
 RECEIPT_VERSION = "tapdb-migration-receipt/v1"
 _TRACKING_TABLE = "_tapdb_migrations"
@@ -535,6 +536,7 @@ def _apply_operator_context(connection: Connection, target: Mapping[str, Any]) -
         ) from exc
 
 
+@timed("migration.adapt")
 def _migration_tables(identity: Mapping[str, Any]) -> dict[str, Any]:
     """Adapt shared evidence for the existing exact transformation validators."""
     tables: dict[str, Any] = {}
@@ -899,6 +901,7 @@ def _verify_legacy_outbox_message_uid_transition(
         )
 
 
+@timed("migration.compare")
 def _verify_preservation(
     preflight: Mapping[str, Any],
     postflight: Mapping[str, Any],
@@ -1770,6 +1773,7 @@ def finalize_migration_abort(
     }
 
 
+@timed("migration.write_receipt")
 def write_json_receipt(path: Path, receipt: Mapping[str, Any]) -> None:
     """Atomically publish one immutable deterministic receipt without overwrite."""
     if not path.is_absolute():

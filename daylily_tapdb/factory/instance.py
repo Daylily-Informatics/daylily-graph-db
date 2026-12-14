@@ -5,6 +5,7 @@ import logging
 import re
 import unicodedata
 import uuid
+from collections.abc import Sequence
 from contextlib import nullcontext
 from dataclasses import dataclass
 from enum import Enum
@@ -19,6 +20,7 @@ from daylily_tapdb.issuance import owner_for_session
 from daylily_tapdb.models.instance import generic_instance
 from daylily_tapdb.models.lineage import generic_instance_lineage
 from daylily_tapdb.models.template import generic_template
+from daylily_tapdb.timing import phase, timed
 from daylily_tapdb.validation.instantiation_layouts import (
     format_validation_error,
     normalize_template_code_str,
@@ -86,6 +88,25 @@ class InstanceIdentityClaim:
     outcome: IdentityClaimOutcome
 
 
+@dataclass(frozen=True, slots=True)
+class BatchInstance:
+    """One explicit object. Batch creation does not expand child layouts."""
+
+    template_code: str
+    name: str
+    properties: dict[str, Any] | None = None
+    tenant_id: uuid.UUID | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class BatchLink:
+    """Zero-based positions in this batch, never database identifiers."""
+
+    parent_index: int
+    child_index: int
+    relationship_type: str = "contains"
+
+
 def validate_identity_key(identity_key: str) -> str:
     """Validate an identity key without trimming, case-folding, or inference."""
     if not isinstance(identity_key, str):
@@ -104,13 +125,15 @@ def validate_identity_key(identity_key: str) -> str:
     return identity_key
 
 
-def _require_active_postgresql_transaction(session: Session) -> None:
+def _require_active_postgresql_transaction(
+    session: Session, operation: str = "natural identity claims"
+) -> None:
     bind = session.get_bind()
     dialect = str(getattr(getattr(bind, "dialect", None), "name", "") or "")
     if dialect != "postgresql":
-        raise RuntimeError("natural identity claims require PostgreSQL")
+        raise RuntimeError(f"{operation} require PostgreSQL")
     if not session.in_transaction():
-        raise RuntimeError("natural identity claims require an active transaction")
+        raise RuntimeError(f"{operation} require an active transaction")
 
 
 def _external_reference_writer_token() -> object:
@@ -337,6 +360,63 @@ class InstanceFactory:
             sibling_templates=None,
         )
 
+    @timed("factory.create_batch")
+    def create_batch(
+        self,
+        session: Session,
+        instances: Sequence[BatchInstance],
+        links: Sequence[BatchLink] = (),
+    ) -> tuple[list[generic_instance], list[generic_instance_lineage]]:
+        """Create explicit objects and their links in input order in one savepoint.
+
+        The caller owns the transaction. As with any SQLAlchemy savepoint,
+        unrelated pending work is flushed before entering the savepoint.
+        Template reuse lasts only for this call and its authorization scope.
+        """
+        _require_active_postgresql_transaction(session, "batch writes")
+        nodes, edges = tuple(instances), tuple(links)
+        if not nodes or any(not isinstance(item, BatchInstance) for item in nodes):
+            raise ValueError("instances must contain one or more BatchInstance objects")
+        for edge in edges:
+            if not isinstance(edge, BatchLink):
+                raise ValueError("links must contain BatchLink objects")
+            for index in (edge.parent_index, edge.child_index):
+                if type(index) is not int or not 0 <= index < len(nodes):
+                    raise ValueError("BatchLink endpoint must index this batch")
+        resolved: dict[tuple, generic_template] = {}
+        with session.begin_nested(), session.no_autoflush:
+            created = [
+                self._create_instance(
+                    session=session,
+                    template_code=item.template_code,
+                    name=item.name,
+                    properties=item.properties,
+                    create_children=False,
+                    _depth=0,
+                    _visited=None,
+                    tenant_id=item.tenant_id,
+                    sibling_templates=resolved,
+                    defer_flush=True,
+                )
+                for item in nodes
+            ]
+            with phase("factory.flush_instances", batch_size=len(created)):
+                session.flush()
+            relations = [
+                self._create_lineage(
+                    session,
+                    created[link.parent_index],
+                    created[link.child_index],
+                    link.relationship_type,
+                    defer_flush=True,
+                )
+                for link in edges
+            ]
+            if relations:
+                with phase("factory.flush_links", batch_size=len(relations)):
+                    session.flush()
+        return created, relations
+
     def _create_instance(
         self,
         *,
@@ -349,6 +429,7 @@ class InstanceFactory:
         tenant_id: Optional[uuid.UUID],
         sibling_templates: dict[tuple, generic_template] | None,
         properties: Optional[Dict[str, Any]] = None,
+        defer_flush: bool = False,
     ) -> generic_instance:
         template_code = normalize_template_code_str(template_code)
 
@@ -378,7 +459,10 @@ class InstanceFactory:
         manager = self.template_manager
         if sibling_templates is not None:
             manager = _SiblingTemplates(manager, tenant_id, sibling_templates)
-        template = manager.get_template(session, template_code, **self._scope_kwargs)
+        with phase("factory.resolve_template"):
+            template = manager.get_template(
+                session, template_code, **self._scope_kwargs
+            )
         if not template:
             raise ValueError(f"Template not found: {template_code}")
         _require_generic_template_write_allowed(template)
@@ -401,7 +485,9 @@ class InstanceFactory:
         )
 
         session.add(instance)
-        session.flush()  # Get ID/EUID assigned
+        if not defer_flush:
+            with phase("factory.flush_instances", batch_size=1):
+                session.flush()  # Get ID/EUID assigned
 
         # Create children if requested
         if create_children and "instantiation_layouts" in template.json_addl:
@@ -785,6 +871,8 @@ class InstanceFactory:
         parent: generic_instance,
         child: generic_instance,
         relationship_type: str = "contains",
+        *,
+        defer_flush: bool = False,
     ) -> generic_instance_lineage:
         """
         Create a lineage relationship between two instances.
@@ -822,7 +910,9 @@ class InstanceFactory:
         )
 
         session.add(lineage)
-        session.flush()
+        if not defer_flush:
+            with phase("factory.flush_links", batch_size=1):
+                session.flush()
 
         return lineage
 

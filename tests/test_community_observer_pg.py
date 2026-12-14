@@ -71,7 +71,9 @@ class ObserverTarget:
 
 
 @pytest.fixture
-def observer_target(pg_instance, tmp_path):
+def observer_target(observer_cluster, tmp_path):
+    pg_instance = observer_cluster
+
     # Both control logins use the same TCP endpoint as the owner on the target.
     # The fixture's initdb role remains the only administrator.
     def control_config(name, login):

@@ -22,6 +22,10 @@ Config initialization requires `--config` and writes the single target that late
 
 ### Runtime read settings
 
+Use [scoped timing](debug-timing.md) to distinguish pre-ping, transaction
+setup and query time. Use [query windows](query-windows.md) for explicit
+operation-specific bounds. No runtime-wide lookback is applied.
+
 Merge the following optional fields into the existing v4 `target` mapping.
 Keep the target's connection, identity and authorization fields in place.
 These numbers illustrate allocation and carry no throughput recommendation.
@@ -269,7 +273,7 @@ under [`daylily_tapdb/etc`](../daylily_tapdb/etc). They are useful for docs
 examples, tests, and isolated TapDB-only bootstrap flows.
 
 This example uses the historical canonical issuance policy explicitly.
-TapDB 16 pins `meridian-euid==2.1.0`. The new Base23 contract has
+TapDB 17 pins `meridian-euid==2.1.0`. The new Base23 contract has
 specification version `2.0.0`. A package install does not change the active
 issuer. See [Upgrading to TapDB 15](upgrading-to-15.md) for the policy inputs,
 registry revision, role assignments and the reviewed transition.

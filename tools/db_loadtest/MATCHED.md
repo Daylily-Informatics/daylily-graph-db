@@ -14,8 +14,8 @@ Use a dedicated, non-production [tiered dataset](SETUP.md) of 10,000 objects.
 Keep the server, schema, issuer, tenant, role, data, placement and telemetry
 unchanged. Use the same runner with two isolated Python environments. Install
 the 16.0.0 release in A and an exact candidate wheel in B. Use the same Python
-version and dependency pins. The kit's requirements include 16.0.0 for A.
-Install the candidate with those dependencies in B. Run both from the same kit
+version and dependency pins. For A, change only the client requirement in a private copy of the kit requirements from 17.0.0 to 16.0.0.
+Use the pinned 17.0.0 requirements in B or replace that client line with the exact candidate wheel. Run both from the same kit
 checkout.
 
 The Virginia reference used `W-1/typed`, release 16.0.0 at

@@ -78,6 +78,10 @@ def target_options(cfg: Mapping[str, Any]) -> dict[str, Any]:
 def runtime_options(cfg: Mapping[str, Any]) -> dict[str, Any]:
     """Read the named target's optional native execution and session settings."""
     args = target_options(cfg)
+    if "debug_timing" in cfg:
+        if type(cfg["debug_timing"]) is not bool:
+            raise ValueError("debug_timing must be a boolean")
+        args["debug_timing"] = cfg["debug_timing"]
     if "execution" in cfg:
         from daylily_tapdb.execution import ExecutionConfig
 

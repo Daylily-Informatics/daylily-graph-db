@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import socket
 import subprocess
 import time
 from pathlib import Path
@@ -176,6 +177,25 @@ def attributed_write(request):
 
 @pytest.fixture(scope="session")
 def pg_instance(tmp_path_factory, pytestconfig):
+    yield from _postgres_cluster(
+        tmp_path_factory, pytestconfig.getoption("--tapdb-test-pg-port")
+    )
+
+
+@pytest.fixture(scope="session")
+def observer_cluster(tmp_path_factory):
+    """The observer must have no memberships, including in unrelated databases.
+
+    Installing an audit writer grants the operator a cluster-wide role. Separate
+    databases on pg_instance therefore cannot isolate this security contract.
+    """
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        port = listener.getsockname()[1]
+    yield from _postgres_cluster(tmp_path_factory, port)
+
+
+def _postgres_cluster(tmp_path_factory, port):
     """Start a new isolated PostgreSQL cluster on the explicitly selected port.
 
     Yields a dict:
@@ -195,14 +215,13 @@ def pg_instance(tmp_path_factory, pytestconfig):
     if not all([pg_ctl, initdb_bin, createdb_bin, psql_bin]):
         pytest.skip("PostgreSQL binaries (pg_ctl, initdb, createdb, psql) not on PATH")
 
-    port = pytestconfig.getoption("--tapdb-test-pg-port")
     if not 1024 <= port <= 65535:
         raise ValueError("--tapdb-test-pg-port must be between 1024 and 65535")
     operator_user = "tapdb_operator"
     base = tmp_path_factory.mktemp("tapdb_pg")
     data_dir = base / "data"
     # macOS limits Unix socket paths to 104 chars — use /tmp for short path
-    socket_dir = Path(f"/tmp/tapdb_test_pg_{os.getpid()}")
+    socket_dir = Path(f"/tmp/tapdb_test_pg_{os.getpid()}_{port}")
     socket_dir.mkdir(exist_ok=True)
     log_file = base / "postgresql.log"
 

@@ -46,6 +46,7 @@ from multiprocessing.context import BaseContext
 from threading import Lock
 from typing import TYPE_CHECKING, Any, Generator, Optional
 
+from daylily_tapdb import timing
 from daylily_tapdb.execution import ExecutionConfig, IndependentReader
 from daylily_tapdb.performance import PostgreSQLTuning, engine_options
 
@@ -117,6 +118,7 @@ class TAPDBConnection:
         mp_context: BaseContext | None = None,
         tuning: PostgreSQLTuning | None = None,
         query_cache_size: int | None = None,
+        debug_timing: bool = False,
     ):
         """
         Initialize database connection.
@@ -269,6 +271,9 @@ class TAPDBConnection:
             execution is not None or tuning is not None
         ):
             raise ValueError("Execution and tuning require a runtime connection")
+        if type(debug_timing) is not bool:
+            raise ValueError("debug_timing must be a boolean")
+        self._debug_timing = debug_timing
         self._reader: IndependentReader | None = None
         self._allocation_lock = Lock()
         self._active_scopes = 0
@@ -311,6 +316,7 @@ class TAPDBConnection:
                 issuance_profile=self.issuance_profile.to_dict(),
                 tuning=tuning,
                 query_cache_size=query_cache_size,
+                debug_timing=debug_timing,
             )
             if connection_role == "runtime"
             else {}
@@ -362,6 +368,14 @@ class TAPDBConnection:
         install_engine_profile(
             engine, self.issuance_profile, owner_repo_name=self.owner_repo_name
         )
+        # The dialect belongs to this engine. Preserve the original ping and
+        # SQLAlchemy disconnect handling including reconnect and retry behavior.
+        from sqlalchemy.engine import Engine
+
+        if isinstance(engine, Engine):
+            engine.dialect.do_ping = timing.timed("session.pre_ping")(
+                engine.dialect.do_ping
+            )
         self.engine = engine
         self._Session = sessionmaker(bind=engine)
 
@@ -424,6 +438,7 @@ class TAPDBConnection:
             }
         return self._reader.metadata
 
+    @timing.timed("reader.dispatch")
     def read_object(
         self,
         selector: "ObjectSelector",
@@ -435,6 +450,25 @@ class TAPDBConnection:
         return self._independent_reader().read_object(
             selector, include_deleted=include_deleted, tuning=tuning
         )
+
+    def read_objects(
+        self,
+        selectors: list["ObjectSelector"],
+        *,
+        include_deleted: bool = False,
+        tuning: PostgreSQLTuning | None = None,
+    ) -> list[dict[str, Any]]:
+        """One caller and one read transaction, preserving order and duplicate selectors."""
+        from daylily_tapdb.services.object_operations import get_object
+
+        if not selectors:
+            return []
+        with self.session_scope(tuning=tuning) as session:
+            with timing.phase("reader.group", batch_size=len(selectors)):
+                return [
+                    get_object(session, selector, include_deleted=include_deleted)
+                    for selector in selectors
+                ]
 
     @staticmethod
     def _is_postgresql_session(session: Session) -> bool:
@@ -496,30 +530,53 @@ class TAPDBConnection:
                 session.add(obj)
                 # Auto-commits on success, rolls back on exception
         """
-        with self._allocation_lock:
-            session = self._Session()
+        if self._debug_timing and not timing.enabled():
+            with timing.debug_timing(), self._session(commit, tuning) as active:
+                yield active
+        else:
+            with self._session(commit, tuning) as active:
+                yield active
+
+    @contextmanager
+    def _session(self, commit, tuning):
+        # Reserve the pool generation under the lock. Construct the ORM session
+        # outside it so one caller's constructor cannot serialize all readers.
+        with timing.phase("session.reserve"), self._allocation_lock:
+            factory = self._Session
             self._active_scopes += 1
-        trans = None
+        session = trans = None
         try:
-            trans = session.begin()
+            with timing.phase("session.construct"):
+                session = factory()
+            with timing.phase("session.begin"):
+                trans = session.begin()
             if self._is_postgresql_session(session):
                 if not self.schema_name:
                     raise ValueError(
                         "schema_name is required for PostgreSQL TAPDB sessions."
                     )
-                self.install_transaction_context(session, tuning=tuning)
+                if timing.enabled():
+                    with timing.phase("session.checkout"):
+                        timing.instrument(session.connection())
+                with timing.phase("session.context"):
+                    self.install_transaction_context(session, tuning=tuning)
             yield session
             if commit:
-                trans.commit()
+                with timing.phase("session.commit"):
+                    trans.commit()
             else:
-                trans.rollback()
+                with timing.phase("session.rollback"):
+                    trans.rollback()
         except Exception:
             if trans is not None:
-                trans.rollback()
+                with timing.phase("session.rollback"):
+                    trans.rollback()
             raise
         finally:
             try:
-                session.close()
+                if session is not None:
+                    with timing.phase("session.close"):
+                        session.close()
             finally:
                 with self._allocation_lock:
                     self._active_scopes -= 1

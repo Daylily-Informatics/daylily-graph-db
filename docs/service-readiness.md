@@ -3,9 +3,9 @@
 This is the operator contract for preparing an existing TapDB-backed service
 for inventory, recovery, schema migration, and service acceptance.
 
-Read [the TapDB 16 migration guide](tapdb-16-release-notes.md) before changing a service
+Read [the TapDB 17 upgrade guide](tapdb-17-release-notes.md) before changing a service
 pin. A historical copy is for operator inspection only. Skip principal binding
-and application startup for that copy. TapDB 16 targets community PostgreSQL 18.6 and Aurora PostgreSQL
+and application startup for that copy. TapDB 17 targets community PostgreSQL 18.6 and Aurora PostgreSQL
 18.6.2. Keep the ordinary suite, empty Aurora installation and isolated
 restore from PostgreSQL 16.13 as separate results. A successful restore
 demonstrates a logical transfer. Each service still owns acceptance of

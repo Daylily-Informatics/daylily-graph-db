@@ -99,7 +99,9 @@ class _Session:
         self.rows = rows
         self.added = []
 
-    def query(self, model):
+    def query(self, model, *columns):
+        if columns:
+            model = model.class_
         return _Query(self.rows.get(model, []))
 
     def add(self, obj):

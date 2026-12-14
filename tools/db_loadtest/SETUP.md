@@ -1,6 +1,6 @@
 # Prepare a dedicated TapDB benchmark target
 
-Use Python 3.12 or later with this kit and the TapDB 16.0.0 release in the
+Use Python 3.12 or later with this kit and the TapDB 17.0.0 release in the
 same environment. Install TapDB's `aurora` extra if the target uses Aurora.
 Use one dedicated, non-production database per comparison or dataset shape.
 Population commits real TapDB objects, lineage, and audit history. The kit
@@ -68,7 +68,7 @@ benchmark accepts no separate DSN or administrator override.
 
 For an existing target, use its approved configuration and skip initialization.
 For a new local study, the following example uses the same native bootstrap
-as the [local example](https://github.com/Daylily-Informatics/daylily-tapdb/blob/16.0.0/examples/readme/10_bootstrap_local.sh)
+as the [local example](../../examples/readme/10_bootstrap_local.sh)
 and binds an explicit tenant. Supply your own absolute config and registry
 paths, assigned profile JSON, owner, primary tenant UUID, role names and
 unused local ports. Local PostgreSQL tools must be on your PATH. This example
@@ -132,16 +132,17 @@ database identifiers and history boundary. `RESULTS` holds aggregate
 reports and must be outside both the state and configuration directories.
 Set `REVISION` to the client tag or commit that you installed. Set
 `SCHEMA_REVISION` to the source revision used to provision this schema.
-For the released client, the supplied [release record](releases/16.0.0.json)
-identifies [16.0.0](https://github.com/Daylily-Informatics/daylily-tapdb/releases/tag/16.0.0)
-and its Git commit. For development snapshots omit the release option.
+For a tagged client, add `--release "$RELEASE_RECORD"` with the corresponding
+numeric tag and full Git commit in the [release record format](releases/16.0.0.json).
+The bundled 16.0.0 record identifies only that historical control.
+For development snapshots omit the release option.
 Add `--kit-revision` with the full Git commit of the measurement kit when known.
 
 ```sh
 python -m tapdb_benchmark \
   --config "$TARGET_CONFIG" --environment "$ENVIRONMENT" --state "$PRIVATE_STATE" --out "$RESULTS" \
   --label tiered-1000 --revision "$REVISION" --schema-revision "$SCHEMA_REVISION" \
-  --release releases/16.0.0.json --pool 1 \
+  --pool 1 \
   populate --shape tiered --size 1000
 ```
 
@@ -174,3 +175,42 @@ lifetime. Replacing a database behind the same endpoint requires new state.
 If population stops with a pending marker, earlier batches may already be
 committed. Keep that state for diagnosis. Use a fresh dedicated target and
 state for a clean restart. The kit never retries or removes committed data.
+
+## Compare growth writers
+
+The default writer creates one object or link at a time. With TapDB 17,
+`populate --bulk-growth` selects [native batch creation](../../docs/bulk-creation.md)
+for the regular 16-object components. Both writers use one transaction per
+160 objects and 320 links, or the remaining whole components at the tail.
+The two initial tiered populations through 10,000 keep their hub layout
+and original writer. Both growth flags require a larger tier or the
+recovery shape. No benchmark runs automatically.
+
+For a comparison, start with two equivalent, dedicated 10,000-object
+targets. Run one command per target using the [README helper](README.md),
+switching the configuration, deployment descriptor and private state between
+them. Hold the client version, schema, worker count, pool, hardware and
+database configuration fixed.
+
+```sh
+run_tapdb_benchmark ordinary-growth 8 populate --shape tiered --size 100000 \
+  --population-workers 8 --population-timing
+# Select the independent second target and its private state before continuing.
+run_tapdb_benchmark bulk-growth 8 populate --shape tiered --size 100000 \
+  --population-workers 8 --population-timing --bulk-growth
+```
+
+The aggregate records both flags. With `--population-timing`,
+`result.growth_intervals` reports net additions and wall throughput in
+objects/s, at the first complete worker group after each 10,000 additions
+and at each tier end. Per-batch summaries include mean, p50, p95 and p99
+for transaction time, SQL execution, flushes, connection reservation and
+commit. Durations are in milliseconds and call counts are per transaction.
+Group wait measures the coordinator from last submission to all results
+ready. It overlaps worker activity and is absent for a single writer. Phase
+totals can overlap too. Database-side audit and ID issuance are included
+in native statement times. These client measurements cannot isolate
+individual trigger costs. Tracing adds overhead, so use separate untraced
+runs for headline throughput. Keep the framework, flags and target versions
+with each report. No object values, selectors or raw trace events are added
+to the aggregate.

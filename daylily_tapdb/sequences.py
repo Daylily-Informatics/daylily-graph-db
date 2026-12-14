@@ -388,7 +388,9 @@ def _capture_sequence_inventory(
         # source contracts and allocator floors. A migration can request it in
         # the same position read to plan a transactional refresh.
         position_fields = (
-            "last_value,is_called" if prelogged is None else "last_value,is_called,log_cnt"
+            "last_value,is_called"
+            if prelogged is None
+            else "last_value,is_called,log_cnt"
         )
         position = (
             connection.execute(text(f"SELECT {position_fields} FROM {qualified}"))

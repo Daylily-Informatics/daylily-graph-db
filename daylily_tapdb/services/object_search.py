@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import base64
 import json
+import re
+from functools import lru_cache
 from typing import Any
 
-from sqlalchemy import String, case, cast, func, or_
-from sqlalchemy.orm import aliased, load_only
+from sqlalchemy import String, Text, cast, literal_column, or_
+from sqlalchemy.orm import aliased
 
 from daylily_tapdb.euid import binding_spec_version, exact_euid_key
 from daylily_tapdb.external_references import (
@@ -27,6 +29,7 @@ from daylily_tapdb.external_references import (
 from daylily_tapdb.models.instance import generic_instance
 from daylily_tapdb.models.lineage import generic_instance_lineage
 from daylily_tapdb.models.template import generic_template
+from daylily_tapdb.timing import phase, timed
 
 SEARCH_RECORD_TYPES = {"all", "template", "instance", "lineage"}
 _KINDS = ("template", "instance", "lineage")
@@ -104,6 +107,61 @@ def _to_search_result(
     }
 
 
+@lru_cache(maxsize=3)
+def _result_columns(model: Any) -> tuple[Any, ...]:
+    """Only immutable mapper columns are shared across calls."""
+    columns = [
+        getattr(model, name)
+        for name in (
+            "uid",
+            "euid",
+            "euid_spec_version",
+            "name",
+            "category",
+            "type",
+            "subtype",
+            "version",
+            "bstatus",
+            "tenant_id",
+            "created_dt",
+            "modified_dt",
+        )
+    ]
+    if model is generic_instance_lineage:
+        columns.append(model.relationship_type)
+    return tuple(columns)
+
+
+def _search_fields(model: Any) -> tuple[Any, ...]:
+    fields = (
+        model.euid,
+        model.name,
+        model.category,
+        model.type,
+        model.subtype,
+        model.version,
+        model.bstatus,
+    )
+    if model is generic_instance_lineage:
+        return (*fields, model.relationship_type)
+    return fields
+
+
+@lru_cache(maxsize=3)
+def _candidate_expression(model: Any) -> Any:
+    """Immutable expression shared by the GIN index and its query predicate.
+
+    Every component is a non-null text column. The fixed field delimiter is
+    SQL syntax so the expression also matches under generic prepared plans.
+    """
+    first, *others = _search_fields(model)
+    separator = literal_column(r"E'\x1f'", Text)
+    candidate = first
+    for field in others:
+        candidate = candidate.concat(separator).concat(field)
+    return candidate
+
+
 def _apply_filters(
     query: Any,
     model: Any,
@@ -137,32 +195,23 @@ def _apply_filters(
         query = query.filter(model.relationship_type == relationship_type)
     if q:
         pattern = f"%{q}%"
-        columns = [
-            model.euid,
-            model.name,
-            model.category,
-            model.type,
-            model.subtype,
-            model.version,
-            model.bstatus,
-        ]
-        if model is generic_instance_lineage:
-            columns.append(model.relationship_type)
-        field_match = or_(*(cast(column, String).ilike(pattern) for column in columns))
-        # PostgreSQL can reject a literal miss with one ILIKE before evaluating
-        # each field. concat_ws skips NULLs. A non-word control separator keeps
-        # case conversion local to each field and cannot occur in this pattern.
-        # Leave escapes, wildcards and Unicode patterns to the original search.
-        if q.isascii() and q.isprintable() and not any(c in q for c in "%_\\"):
-            candidate = func.concat_ws("\x1f", *columns, type_=String)
-            # Keep the related checks in a single predicate. Independent AND
-            # clauses multiply selectivity estimates and can turn a short
-            # ordered page of common hits into a full scan before LIMIT.
-            field_match = case((candidate.ilike(pattern), field_match), else_=False)
-        query = query.filter(field_match)
+        # Only literal terms with a usable trigram can prune candidates.
+        # Keep the predicate visible to the planner, outside any CASE.
+        if (
+            q.isascii()
+            and q.isprintable()
+            and not any(c in q for c in "%_\\")
+            and re.search(r"[a-zA-Z0-9]{3}", q)
+        ):
+            query = query.filter(_candidate_expression(model).ilike(pattern))
+        # Retain PostgreSQL's original field, collation and escape semantics.
+        query = query.filter(
+            or_(*(field.ilike(pattern) for field in _search_fields(model)))
+        )
     return query
 
 
+@timed("search.objects")
 def search_objects(
     session: Any,
     *,
@@ -223,49 +272,33 @@ def search_objects(
         model = _MODELS[kind]
         # Search returns only this projection; avoid reading potentially large
         # operational JSON payloads that are neither searched nor returned.
-        columns = [
-            getattr(model, name)
-            for name in (
-                "uid",
-                "euid",
-                "euid_spec_version",
-                "name",
-                "category",
-                "type",
-                "subtype",
-                "version",
-                "bstatus",
-                "tenant_id",
-                "created_dt",
-                "modified_dt",
+        with phase("search.candidate"):
+            query = _apply_filters(
+                session.query(*_result_columns(model)),
+                model,
+                q=filters["q"],
+                euid=filters["euid"],
+                name_like=filters["name_like"],
+                euid_like=filters["euid_like"],
+                category=filters["category"],
+                type_name=filters["type"],
+                subtype=filters["subtype"],
+                tenant_id=filters["tenant_id"],
+                relationship_type=filters["relationship_type"],
             )
-        ]
-        if model is generic_instance_lineage:
-            columns.append(model.relationship_type)
-        query = _apply_filters(
-            session.query(model).options(load_only(*columns)),
-            model,
-            q=filters["q"],
-            euid=filters["euid"],
-            name_like=filters["name_like"],
-            euid_like=filters["euid_like"],
-            category=filters["category"],
-            type_name=filters["type"],
-            subtype=filters["subtype"],
-            tenant_id=filters["tenant_id"],
-            relationship_type=filters["relationship_type"],
-        )
-        if decoded and kind_index == cursor_kind_index:
-            query = query.filter(model.uid > cursor_uid)
-        rows = query.order_by(model.uid.asc()).limit(remaining).all()
+            if decoded and kind_index == cursor_kind_index:
+                query = query.filter(model.uid > cursor_uid)
+        with phase("search.load"):
+            rows = query.order_by(model.uid.asc()).limit(remaining).all()
         found.extend((kind, row) for row in rows)
 
     has_more = len(found) > normalized_limit
     page_rows = found[:normalized_limit]
-    items = [
-        _to_search_result(row, record_type=kind, service_name=service_name)
-        for kind, row in page_rows
-    ]
+    with phase("search.format"):
+        items = [
+            _to_search_result(row, record_type=kind, service_name=service_name)
+            for kind, row in page_rows
+        ]
     next_cursor = None
     if has_more and page_rows:
         last_kind, last_row = page_rows[-1]
@@ -281,6 +314,7 @@ def search_objects(
     }
 
 
+@timed("search.external")
 def search_external_reference_sources(
     session: Any,
     *,

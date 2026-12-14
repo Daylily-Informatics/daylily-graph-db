@@ -167,6 +167,8 @@ def compare(docs):
                     "lineage_query_rows_p50": row.get("edge_rows_p50"),
                     "nodes_p50": row.get("nodes_p50"),
                     "edges_p50": row.get("edges_p50"),
+                    "serialization_p50_ms": row.get("serialization_ms_p50"),
+                    "serialization_p95_ms": row.get("serialization_ms_p95"),
                     "response_p50_bytes": row.get("bytes_p50"),
                     "blocks_read": stats.get("blocks_read"),
                     "temp_bytes": stats.get("temp_bytes"),

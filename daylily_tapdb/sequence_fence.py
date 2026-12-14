@@ -29,6 +29,7 @@ from daylily_tapdb.postgres_versions import (
     POSTGRES_VERSION,
     POSTGRES_VERSION_NUM,
 )
+from daylily_tapdb.timing import timed
 
 TAKEOVER_VERSION = "tapdb-writer-fence-takeover/v1"
 FENCE_VERSION = "tapdb-writer-fence/v1"
@@ -1202,6 +1203,7 @@ def apply_writer_fence_takeover(
     return receipt
 
 
+@timed("migration.acquire_fence")
 def acquire_database_writer_fence(
     connection: Any,
     *,
@@ -1506,6 +1508,7 @@ def validate_writer_quarantine(
     )
 
 
+@timed("migration.release_fence")
 def release_database_writer_fence(
     connection: Any,
     fence_receipt: Mapping[str, Any],

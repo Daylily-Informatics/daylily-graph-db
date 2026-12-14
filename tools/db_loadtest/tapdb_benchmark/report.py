@@ -26,6 +26,7 @@ METRICS = (
     "nodes",
     "edges",
     "bytes",
+    "serialization_ms",
     "items",
     "targets",
     "nonuseful_ms",

@@ -1,4 +1,11 @@
-# Native operator migrations for TapDB 16
+# Native operator migrations for TapDB 17
+
+For in-place work, start with [typed migration eligibility](typed-migrations.md).
+A compatible service can stop at M-1. M-2 handles one eligible metadata change.
+For historical SQL and identity-sensitive changes, use the full procedure here.
+The existing `db schema migrate` command keeps its original evidence contract.
+Use [debug timing](debug-timing.md) to distinguish writer exclusion, transfer,
+local evidence preparation, comparison and recording the outcome.
 
 For a private Compose server with a separate database owner and administrator,
 use the [community migration observer](community-migration-observer.md) with

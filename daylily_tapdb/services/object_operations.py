@@ -16,6 +16,7 @@ from daylily_tapdb.models.instance import generic_instance
 from daylily_tapdb.models.lineage import generic_instance_lineage
 from daylily_tapdb.models.template import generic_template
 from daylily_tapdb.revisions import apply_guarded_fields, lock_records, require_revision
+from daylily_tapdb.timing import timed
 from daylily_tapdb.validation.governance import create_repair_record
 
 RECORD_MODELS = {
@@ -110,6 +111,7 @@ def _iso(value: Any) -> str | None:
     return value.isoformat() if hasattr(value, "isoformat") else str(value)
 
 
+@timed("object.serialize")
 def object_payload(obj: Any, record_type: str) -> dict[str, Any]:
     """Return a scripting-safe object view without ORM internals."""
 
@@ -166,6 +168,7 @@ def object_payload(obj: Any, record_type: str) -> dict[str, Any]:
     return payload
 
 
+@timed("object.resolve")
 def resolve_object(session: Any, selector: ObjectSelector) -> tuple[Any, str]:
     """Resolve exactly one object or raise a clear missing/ambiguous error."""
 

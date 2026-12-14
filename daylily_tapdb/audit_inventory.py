@@ -178,10 +178,15 @@ def capture(
     cursor = connection.execute(
         sql, execution_options={"stream_results": True, "yield_per": fetch}
     )
+    from daylily_tapdb.timing import inventory_records
+
+    source = inventory_records(
+        cursor, fetch, parallel=bool(execution and execution.pool)
+    )
     try:
         records = (
             execution.ordered(
-                cursor,
+                source,
                 _prepare_audit_rows,
                 legacy,
                 limits=limits,
@@ -189,7 +194,7 @@ def capture(
                 audit=True,
             )
             if execution and execution.pool
-            else cursor
+            else source
         )
         for record in records:
             raw, replace = record[0], record[1]

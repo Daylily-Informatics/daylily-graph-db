@@ -12,6 +12,20 @@ from tapdb_benchmark import dataset
 
 
 class GrowthTests(unittest.TestCase):
+    def test_wire_time_is_separate_from_graph_revision(self):
+        from tapdb_benchmark.analysis import Window
+        from tapdb_benchmark.workloads import measure_response
+
+        rec = {"result": "ok"}
+        doc = {"label": "café"}
+        with patch("tapdb_benchmark.workloads.now", side_effect=[2, 2.125]):
+            measure_response(doc, rec)
+        self.assertEqual(rec["bytes"], len(json.dumps(doc).encode()))
+        self.assertEqual(set(rec), {"result", "bytes", "serialization_ms"})
+        window = Window()
+        window.add("intended", rec, full=True)
+        self.assertEqual(window.export(1)["serialization_ms"], [125] * 3)
+
     def setUp(self):
         folder = TemporaryDirectory()
         self.addCleanup(folder.cleanup)
@@ -118,3 +132,161 @@ class GrowthTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "workers"):
             dataset.populate(self.rt, 100_000, "tiered", pool=2, workers=3)
         self.rt.connect.assert_not_called()
+
+    def test_bulk_and_single_writers_have_identical_input_and_order(self):
+        from daylily_tapdb.factory import BatchInstance, BatchLink
+
+        for count in (160, 80):
+            db = MagicMock()
+            db.session_scope.side_effect = lambda **kwargs: nullcontext()
+            writer = MagicMock()
+            self.rt.factory.return_value = writer
+            specs, links = [], []
+
+            def record(session, *, create_children, **kwargs):
+                self.assertFalse(create_children)
+                specs.append(BatchInstance(**kwargs))
+                return SimpleNamespace(uid=len(specs) - 1, euid="opaque label")
+
+            def link(session, parent, child, relationship_type):
+                links.append(BatchLink(parent.uid, child.uid, relationship_type))
+
+            writer.create_instance.side_effect = record
+            writer.link_instances.side_effect = link
+            ordinary = dataset._growth_batch(self.rt, db, 10_000, 10_000 + count)
+            writer.create_batch.return_value = (
+                [SimpleNamespace(uid=i, euid="opaque label") for i in range(count)],
+                [],
+            )
+            batches = list(
+                dataset._growth_rows(self.rt, db, 10_000, 10_000 + count, 1, bulk=True)
+            )
+            self.assertEqual(batches, [ordinary])
+            self.assertEqual(len(links), 2 * count)
+            writer.create_batch.assert_called_once_with(None, specs, links)
+            self.assertEqual(db.session_scope.call_count, 2)
+
+    def test_timing_reports_concurrent_wait_separately_from_batch_latency(self):
+        from daylily_tapdb.timing import phase
+
+        def write(rt, db, begin, stop):
+            with phase("factory.flush_instances"):
+                return list(range(begin, min(begin + 160, stop)))
+
+        for workers in (1, 4):
+            intervals = []
+            with patch.object(dataset, "_bulk_growth_batch", side_effect=write):
+                starts = list(
+                    dataset._growth_rows(
+                        self.rt,
+                        None,
+                        10_000,
+                        20_400,
+                        workers,
+                        bulk=True,
+                        timing=intervals,
+                    )
+                )
+            self.assertEqual(
+                [batch[0] for batch in starts], list(range(10_000, 20_400, 160))
+            )
+            self.assertEqual(len(intervals), 2)
+            self.assertEqual(sum(s["added_objects"] for s in intervals), 10_400)
+            self.assertEqual(sum(s["added_links"] for s in intervals), 20_800)
+            self.assertEqual(sum(s["batches"] for s in intervals), 65)
+            for interval in intervals:
+                self.assertEqual(interval["group_wait_ms"] is None, workers == 1)
+                self.assertEqual(
+                    interval["per_batch"]["factory.flush_instances_calls"]["p95"], 1
+                )
+                self.assertGreater(interval["objects_per_s"], 0)
+
+    def test_growth_options_fail_before_a_load_when_not_applicable(self):
+        with self.assertRaisesRegex(ValueError, "10,000"):
+            dataset.populate(self.rt, 10_000, "tiered", bulk_growth=True)
+        with (
+            patch.object(dataset, "InstanceFactory", object),
+            self.assertRaisesRegex(RuntimeError, "TapDB 17"),
+        ):
+            dataset.populate(self.rt, 100_000, "tiered", timing=[])
+        self.rt.connect.assert_not_called()
+
+    def test_recovery_population_routes_explicit_bulk_and_timing_flags(self):
+        with (
+            patch.object(
+                dataset,
+                "_bulk_growth_batch",
+                return_value=[(i, "opaque label") for i in range(16)],
+            ) as write,
+            patch.object(dataset, "HistoryService") as history,
+        ):
+            history.return_value.capture_boundary.return_value = "new"
+            intervals = []
+            self.assertEqual(
+                dataset.populate(
+                    self.rt, 16, "recovery", bulk_growth=True, timing=intervals
+                ),
+                (16, "new"),
+            )
+        self.assertEqual(intervals[0]["end_objects"], 16)
+        write.assert_called_once()
+
+    def test_population_cli_keeps_flags_and_intervals_with_configuration(self):
+        from tapdb_benchmark import __main__ as cli
+
+        root = self.rt.state
+        self.rt.state = root / "private"
+        self.rt.engine_type = "local"
+        self.rt.issuance_version = 1
+        public = root / "aggregate"
+        argv = [
+            "tapdb_benchmark",
+            "--config",
+            str(root / "config"),
+            "--environment",
+            str(root / "deployment"),
+            "--out",
+            str(public),
+            "--state",
+            str(self.rt.state),
+            "--label",
+            "test",
+            "--revision",
+            "17.0.0",
+            "--pool",
+            "2",
+            "populate",
+            "--shape",
+            "tiered",
+            "--size",
+            "100000",
+            "--population-workers",
+            "2",
+            "--bulk-growth",
+            "--population-timing",
+        ]
+
+        def populate(rt, size, shape, **options):
+            self.assertTrue(options["bulk_growth"])
+            options["timing"].append({"end_objects": size})
+            return size, "boundary"
+
+        with (
+            patch("sys.argv", argv),
+            patch("tapdb_benchmark.runtime.Runtime", return_value=self.rt),
+            patch(
+                "tapdb_benchmark.environment.collect",
+                return_value={"postgresql_version": "18.6"},
+            ),
+            patch.object(cli, "version", return_value="17.0.0"),
+            patch.object(dataset, "populate", side_effect=populate),
+        ):
+            self.assertEqual(cli.main(), 0)
+        (report,) = public.glob("*.json")
+        result = json.loads(report.read_text())
+        self.assertTrue(result["parameters"]["bulk_growth"])
+        self.assertTrue(result["parameters"]["population_timing"])
+        self.assertEqual(result["parameters"]["population_workers"], 2)
+        self.assertEqual(
+            result["result"]["growth_intervals"], [{"end_objects": 100_000}]
+        )

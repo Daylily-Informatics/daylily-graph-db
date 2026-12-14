@@ -24,6 +24,7 @@ from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import NullPool
 
+from daylily_tapdb import timing
 from daylily_tapdb.audit_storage import audit_writer_role, grant_audit_sequences
 from daylily_tapdb.audit_uid_sequence_denial import (
     apply_audit_uid_sequence_denial,
@@ -320,6 +321,7 @@ def operator_connection(
     engine = _operator_engine(cfg, target, isolation_level)
     try:
         with engine.begin() as connection:
+            timing.instrument(connection)
             if read_only:
                 connection.execute(text("SET TRANSACTION READ ONLY"))
             _check_connection(connection, target)
@@ -347,6 +349,7 @@ def operator_session(
     engine = _operator_engine(cfg, target, isolation_level)
     try:
         with engine.connect() as connection:
+            timing.instrument(connection)
             if read_only:
                 connection.execution_options(postgresql_readonly=True)
             _check_connection(connection, target)

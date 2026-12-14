@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from typing import Any
+from typing import Annotated, Any
 
 import typer
 
@@ -21,6 +21,7 @@ from daylily_tapdb.services.object_operations import (
     update_object,
 )
 from daylily_tapdb.services.object_search import search_objects
+from daylily_tapdb.timing import cli_timing
 
 objects_app = typer.Typer(help="Exact-selector object reads and governed mutations")
 scope_app = typer.Typer(help="Exact reviewed native operator scope correction")
@@ -79,10 +80,14 @@ def objects_search(
     limit: int = typer.Option(25, "--limit", min=1, max=100),
     cursor: str = typer.Option("", "--cursor"),
     actor: str = typer.Option(..., "--actor"),
+    debug_timing: Annotated[
+        bool,
+        typer.Option("--debug-timing", help="Write value-free timing events to stderr"),
+    ] = False,
 ) -> None:
     cfg = get_db_config()
     effective_actor = _actor(actor)
-    with _connection(effective_actor) as conn:
+    with cli_timing(debug_timing), _connection(effective_actor) as conn:
         with conn.session_scope(commit=False) as session:
             payload = search_objects(
                 session,
@@ -120,10 +125,14 @@ def objects_get(
     record_type: str = typer.Option("", "--record-type"),
     include_deleted: bool = typer.Option(False, "--include-deleted"),
     actor: str = typer.Option(..., "--actor"),
+    debug_timing: Annotated[
+        bool,
+        typer.Option("--debug-timing", help="Write value-free timing events to stderr"),
+    ] = False,
 ) -> None:
     selector = _selector_options(euid, machine_uuid, uid, record_type)
     effective_actor = _actor(actor)
-    with _connection(effective_actor) as conn:
+    with cli_timing(debug_timing), _connection(effective_actor) as conn:
         with conn.session_scope(commit=False) as session:
             payload = get_object(session, selector, include_deleted=include_deleted)
     _emit(payload)

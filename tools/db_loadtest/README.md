@@ -21,22 +21,24 @@ flowchart LR
 
 Use an isolated, non-production database with its own runtime and operator roles. Population, write tests, mixed runs, outbox and some diagnostics **commit real changes**. A restore creates a separate database. The kit never cleans up your database. There is no bundled database, registry grant, network discovery or unscoped administrator session.
 
+TapDB 17 adds [opt-in bulk population and phase timing](SETUP.md#compare-growth-writers). Ordinary population remains the default. Compare both paths on separate, equivalent starting datasets.
+
 ## Start with one read
 
 This is an opt-in workload, outside the test suite and CI. The supplied commands run only when you invoke them. Run this version against PostgreSQL 18.6. Keep the original 16.13 local series separate. Managed database results belong in a separate series.
 
-1. From the checkout, enter `tools/db_loadtest`. Use Python 3.12 and the pinned TapDB 16.0.0 client. Record the exact database backend, server patch and schema revision separately from the client version. Platform and transitive dependencies may vary.
+1. From the checkout, enter `tools/db_loadtest`. Use Python 3.12 and the pinned TapDB 17.0.0 client. Record the exact database backend, server patch and schema revision separately from the client version. Platform and transitive dependencies may vary.
 
    ```sh
    python3.12 -m venv .venv
    . .venv/bin/activate
    python -m pip install -r requirements.txt
-   export REVISION=16.0.0
+   export REVISION=17.0.0
    ```
 
 2. Set `ENVIRONMENT` to the absolute path of the [public deployment descriptor](SETUP.md#deployment-descriptor). Set `TARGET_CONFIG`, `PRIVATE_STATE`, `RESULTS`, `PACK_DIR` and `INSTANCE_PREFIX` for your installation. Follow [setup](SETUP.md) to provision and seed a dedicated target and populate **1,000** objects. Use only the assigned prefix for the benchmark templates. Start Python in the kit directory for each command.
 
-3. The example uses the 16.0.0 release record shipped with this kit. Set `REVISION` and `SCHEMA_REVISION` to the actual installed client and provisioned schema revisions. For an untagged development build remove the release option and record its exact source commit instead. Define the following shell function. Each call names the public experiment and pool size. Global options go before the subcommand.
+3. Set `REVISION` and `SCHEMA_REVISION` to the actual installed client and provisioned schema revisions. For ranked results, supply the matching [release record and kit revision](PUBLISHING.md#ranking-rules). The included 16.0.0 receipt belongs only to that control arm. For an untagged development build record its exact source commit. Define the following shell function. Each call names the public experiment and pool size. Global options go before the subcommand.
 
    ```sh
    run_tapdb_benchmark() {
@@ -45,7 +47,7 @@ This is an opt-in workload, outside the test suite and CI. The supplied commands
      python -m tapdb_benchmark \
        --config "$TARGET_CONFIG" --environment "$ENVIRONMENT" --state "$PRIVATE_STATE" --out "$RESULTS" \
        --label "$experiment" --revision "$REVISION" --schema-revision "$SCHEMA_REVISION" \
-       --release releases/16.0.0.json --pool "$connections" "$@"
+       --pool "$connections" "$@"
    }
 
    run_tapdb_benchmark first-read 8 probe --size 1000 \

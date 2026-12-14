@@ -60,7 +60,12 @@ from daylily_tapdb.actions import ActionDispatcher
 from daylily_tapdb.connection import TAPDBConnection
 from daylily_tapdb.euid import EUIDConfig
 from daylily_tapdb.execution import ExecutionConfig
-from daylily_tapdb.factory import IdentityScope, InstanceFactory
+from daylily_tapdb.factory import (
+    BatchInstance,
+    BatchLink,
+    IdentityScope,
+    InstanceFactory,
+)
 from daylily_tapdb.lineage import (
     LineageQueryProxy,
     get_child_lineages,
@@ -115,6 +120,7 @@ from daylily_tapdb.models.template import (
     workflow_template,
 )
 from daylily_tapdb.performance import PostgreSQLTuning
+from daylily_tapdb.query_window import QueryWindow
 from daylily_tapdb.templates.loader import (
     ConfigIssue,
     SeedSummary,
@@ -144,15 +150,20 @@ from daylily_tapdb.timezone_utils import (
     utc_now,
     utc_now_iso,
 )
+from daylily_tapdb.timing import debug_timing
 
 __all__ = [
     "__version__",
     # Core classes
     "TAPDBConnection",
     "ExecutionConfig",
+    "QueryWindow",
+    "debug_timing",
     "PostgreSQLTuning",
     "TemplateManager",
     "InstanceFactory",
+    "BatchInstance",
+    "BatchLink",
     "IdentityScope",
     "ActionDispatcher",
     "EUIDConfig",

@@ -36,25 +36,30 @@ actor, scope and revision that created it.
 | Prepare a database change | Explicit operator credentials, receipts and rehearsed recovery | [Operations](docs/operator-migrations.md) |
 
 **First visit** · [Install](#install) → [Run the example](#quick-start) → [Design a template](docs/template-authoring.md)  
-**Existing service** · [Breaking changes](docs/tapdb-16-release-notes.md) → [Migration](docs/upgrading-to-15.md) → [Service acceptance](docs/service-readiness.md)
+**Existing service** · [Upgrade to 17](docs/tapdb-17-release-notes.md) → [Migration](docs/upgrading-to-15.md) → [Service acceptance](docs/service-readiness.md)
 
-## TapDB 16.0.0
+## TapDB 17.0.0
 
-TapDB 16 targets PostgreSQL 18.6 and Aurora PostgreSQL 18.6.2. Use
-[the migration guide](docs/tapdb-16-release-notes.md) before moving a service
-from 15.0.2 on PostgreSQL 16.13. A historical copy lets operators inspect an
-isolated restore without activating an issuer. A replacement writer still
-requires a fenced source, recovery evidence and explicit issuance authority.
+**Does your service actually need a migration?** Start with a
+[typed compatibility decision](docs/typed-migrations.md). Compatible services
+can skip apply. A reviewed nullable-column addition can skip full migration
+verification inventories. Allocator protection and the recovery journal still apply.
 
-See [15.0.2 patch notes](docs/tapdb-15.0.2-release-notes.md) and
-the [opt-in benchmark kit](tools/db_loadtest/README.md).
+| Task | TapDB 17 interface |
+| --- | --- |
+| Read a recent interval and keep stable page boundaries | [QueryWindow and audit pages](docs/query-windows.md) |
+| Find where time goes in a request | [Scoped timing and request groups](docs/debug-timing.md) |
+| Reduce search hydration and repeated graph work | [Search projections, graph traversal and optional trigram index](docs/search-and-graph.md) |
+| Create typed objects and their links in one transaction | [Batch creation](docs/bulk-creation.md) |
+| Allocate independent readers or tune a PostgreSQL session | [Runtime configuration](docs/runtime-and-cli.md) |
 
-**In development for 16.x.** This branch adds [independent reads and resource
-controls](docs/runtime-and-cli.md) and a [control-only migration
-observer](docs/community-migration-observer.md) for private Compose deployments
-on PostgreSQL 18.6. These features require a newer build than 16.0.0.
-The [15.0.2.1 maintenance release](https://github.com/Daylily-Informatics/daylily-tapdb/releases/tag/15.0.2.1)
-includes the observer for PostgreSQL 16.13 and a thread-based batch helper.
+Read [the 17.0.0 upgrade guide](docs/tapdb-17-release-notes.md) before changing a pin.
+TapDB 17 targets PostgreSQL 18.6 and Aurora PostgreSQL 18.6.2. Moving from
+15.x on PostgreSQL 16.13 requires a separate [engine and data migration](docs/tapdb-16-release-notes.md).
+Existing 16.x users keep the same server targets. The
+[community migration observer](docs/community-migration-observer.md) supports
+private Compose deployments. The [benchmark kit](tools/db_loadtest/README.md)
+runs only when invoked.
 
 Moving from 14.x? Read [Upgrading to TapDB 15](docs/upgrading-to-15.md).
 Version 15 separates Meridian issuance policy from database ownership
@@ -139,16 +144,16 @@ but never becomes the relationship authority.
 Use Python 3.12 or newer. The base distribution includes the database CLI.
 
 ```bash
-python -m pip install "daylily-tapdb==16.0.0"
+python -m pip install "daylily-tapdb==17.0.0"
 tapdb --help
 ```
 
 | Optional capability | Package selector |
 | --- | --- |
-| Cognito management without the GUI | `daylily-tapdb[cli]==16.0.0` |
-| Reusable FastAPI routes | `daylily-tapdb[api]==16.0.0` |
-| Standalone or embedded console | `daylily-tapdb[gui]==16.0.0` |
-| Aurora management with web support | `daylily-tapdb[aurora,gui]==16.0.0` |
+| Cognito management without the GUI | `daylily-tapdb[cli]==17.0.0` |
+| Reusable FastAPI routes | `daylily-tapdb[api]==17.0.0` |
+| Standalone or embedded console | `daylily-tapdb[gui]==17.0.0` |
+| Aurora management with web support | `daylily-tapdb[aurora,gui]==17.0.0` |
 
 Use a distinct config for each database and credential policy. The
 [operator guide](docs/operator-migrations.md) covers schema changes and

@@ -525,7 +525,9 @@ class _ObjectSession:
     def __init__(self, root):
         self.root = root
 
-    def query(self, model):
+    def query(self, model, *columns):
+        if columns:
+            model = model.class_
         return _ObjectQuery([self.root] if model is generic_instance else [])
 
 

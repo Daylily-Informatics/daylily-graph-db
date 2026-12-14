@@ -30,6 +30,7 @@ FIELDS = (
     "nodes",
     "edges",
     "bytes",
+    "serialization_ms",
     "targets",
 )
 

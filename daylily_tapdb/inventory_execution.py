@@ -9,6 +9,8 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
+from daylily_tapdb.timing import phase
+
 if TYPE_CHECKING:
     from concurrent.futures import Future, ProcessPoolExecutor
 
@@ -52,7 +54,9 @@ class _Execution:
 
         def oldest() -> Iterator[tuple]:
             source, future = pending.popleft()
-            for item, prepared in zip(source, future.result(), strict=True):
+            with phase("migration.wait_for_encoding", batch_size=len(source)):
+                results = future.result()
+            for item, prepared in zip(source, results, strict=True):
                 if isinstance(prepared, Exception):
                     raise prepared
                 yield *item, prepared

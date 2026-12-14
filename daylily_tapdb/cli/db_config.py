@@ -589,12 +589,13 @@ def _build_db_config_from_section(
 
     from daylily_tapdb.performance import engine_options, runtime_options
 
-    for key in ("execution", "postgresql_tuning", "query_cache_size"):
+    for key in ("execution", "postgresql_tuning", "query_cache_size", "debug_timing"):
         if key in file_cfg:
             cfg[key] = file_cfg[key]
     try:
         options = runtime_options(cfg)
         options.pop("execution", None)
+        options.pop("debug_timing", None)
         engine_options(**options)
         if "query_cache_size" in cfg and cfg["query_cache_size"] is None:
             raise ValueError("query_cache_size must not be null")

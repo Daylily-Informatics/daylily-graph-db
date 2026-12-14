@@ -7,6 +7,30 @@ applications. Each client owns its business rules, authenticated principal
 and access decisions. TapDB applies those decisions within the configured
 database, owner and tenant scope.
 
+### Execution paths in TapDB 17
+
+```mermaid
+flowchart LR
+  S[Service API or operator CLI] --> C[Explicit target and actor]
+  C --> R[Runtime session]
+  C --> O[Operator session]
+  R --> Q[Windows and audit pages]
+  R --> G[Search and scoped graph]
+  R --> B[Batch creation]
+  B --> T[Objects and lineage]
+  T --> A[Audit revisions]
+  O --> M{Typed plan}
+  M -->|Compatible| E[Decision only]
+  M -->|Eligible DDL| F[Writer fence and external recovery journal]
+  M -->|Conversion| H[Full migration workflow]
+```
+
+[Time predicates](query-windows.md) compose with caller visibility rules.
+[Batch writes](bulk-creation.md) remain inside one caller transaction.
+[Timing](debug-timing.md) is scoped to an operation and stays outside the
+audit journal. [Typed migrations](typed-migrations.md) separate compatibility
+decisions from authorized changes.
+
 The current architecture centers on these principles:
 
 - schema-stable core tables

@@ -134,6 +134,14 @@ class PayloadReads:
         )
 
 
+def measure_response(doc, rec):
+    """Keep wire-size serialization separate from building the graph revision."""
+    start = now()
+    wire = json.dumps(doc, default=str)
+    rec["serialization_ms"] = (now() - start) * 1000
+    rec["bytes"] = len(wire)  # json.dumps defaults to ASCII escapes.
+
+
 class Operations:
     def __init__(self, rt, conn, rows, boundary, pool, offset, run):
         self.rt = rt
@@ -278,7 +286,7 @@ class Operations:
                 limit=50,
             )
             rec["items"] = len(doc["items"])
-            rec["bytes"] = len(json.dumps(doc, default=str))
+            measure_response(doc, rec)
         elif family in ("W-3", "W-4"):
             key = self.rows[
                 {"8": 0, "128": 1, "1024": 1000, "8192": 1001, "chain": n - 8}[mode]
@@ -305,7 +313,7 @@ class Operations:
                 rows = doc
             rec["nodes"] = len(rows["nodes"])
             rec["edges"] = len(rows["edges"])
-            rec["bytes"] = len(json.dumps(doc, default=str))
+            measure_response(doc, rec)
         elif family == "W-5":
             ident = "replay" if mode == "replay" else f"{self.run}.{i}"
             claim = factory.claim_instance_by_identity(

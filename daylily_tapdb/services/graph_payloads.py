@@ -10,8 +10,9 @@ from graphlib import CycleError, TopologicalSorter
 from itertools import islice
 from typing import Any
 
-from sqlalchemy import BigInteger, column, or_, select, true, tuple_, values
-from sqlalchemy.orm import joinedload, load_only, selectinload
+from sqlalchemy import BigInteger, cast, column, func, or_, select, true, tuple_
+from sqlalchemy.dialects.postgresql import ARRAY
+from sqlalchemy.orm import contains_eager, joinedload, load_only
 
 from daylily_tapdb.euid import binding_spec_version
 from daylily_tapdb.external_references import (
@@ -32,6 +33,7 @@ from daylily_tapdb.services.graph_errors import (
     retain_acyclic_edges,
     stop_node,
 )
+from daylily_tapdb.timing import phase, timed
 
 
 def _isoformat_attr(obj: Any, attr: str) -> str | None:
@@ -124,6 +126,7 @@ class GraphLineageReader:
         self.outgoing: dict[int, list[Any]] = {}
         self._pending: dict[int, list[Any]] = {}
         self._more: set[int] = set()
+        self._without_xrf: set[int] = set()
         self._retained: frozenset[int] | None = None
 
     def restrict_to(self, objects: list[Any]) -> None:
@@ -131,6 +134,7 @@ class GraphLineageReader:
         if self._retained is None:
             self._retained = frozenset(int(obj.uid) for obj in objects)
 
+    @timed("graph.page")
     def _page(
         self, uids: list[int], cursor: tuple[str, int] | None = None
     ) -> list[Any]:
@@ -173,8 +177,11 @@ class GraphLineageReader:
         else:
             # A shared LIMIT says nothing about which endpoints have more edges.
             # Each endpoint gets its own ordered page and one lookahead row.
-            roots = values(column("root_uid", BigInteger), name="roots").data(
-                [(uid,) for uid in uids]
+            # One typed bind keeps the statement cacheable across window sizes.
+            roots = (
+                func.unnest(cast(uids, ARRAY(BigInteger)))
+                .table_valued(column("root_uid", BigInteger))
+                .render_derived(name="roots")
             )
             first = (
                 select(model.uid)
@@ -210,6 +217,7 @@ class GraphLineageReader:
             ).all()
         )
 
+    @timed("graph.prefetch")
     def prefetch(self, current: Any, queue: deque[tuple[Any, int]]) -> None:
         # Fetch one complete window. Sliding it by one on every visit turns
         # the entire tail after the first page into single-node queries.
@@ -242,23 +250,30 @@ class GraphLineageReader:
         page = self._pending.pop(uid)
         more = uid in self._more
         self._more.discard(uid)
+        has_xrf = False
         while True:
             for row in page:
-                yield (
-                    row,
-                    (
-                        row.child_instance
-                        if row.parent_instance_uid == uid
-                        else row.parent_instance
-                    ),
-                )
+                outbound = row.parent_instance_uid == uid
+                neighbor = row.child_instance if outbound else row.parent_instance
+                yield row, neighbor
+                if (
+                    outbound
+                    and neighbor is not None
+                    and neighbor.category == "reference"
+                ):
+                    has_xrf |= _is_xrf_coordinates(neighbor)
             if not more:
+                # Only full, unrestricted iteration proves absence of typed
+                # assertions. A caller breaking early never resumes this branch.
+                if self._retained is None and not has_xrf:
+                    self._without_xrf.add(uid)
                 return
             cursor = (page[-1].euid, page[-1].uid) if page else None
             page = self._page([uid], cursor)
             more = len(page) > self.batch_size
             page = page[: self.batch_size]
 
+    @timed("graph.materialize")
     def materialize(self, nodes: list[Any], edges: list[Any]) -> None:
         """Hydrate retained payloads without decoding every boundary neighbor.
 
@@ -272,49 +287,88 @@ class GraphLineageReader:
         # A boundary node can still have external references. Load exactly
         # those typed assertions even if traversal stopped on the first page.
         parents = [
-            int(node.uid) for node in nodes if not _unsupported_reference_boundary(node)
+            int(node.uid)
+            for node in nodes
+            if int(node.uid) not in self._without_xrf
+            and not _unsupported_reference_boundary(node)
         ]
         self.outgoing = {int(node.uid): [] for node in nodes}
         edge_model = generic_instance_lineage
-        for offset in range(0, len(parents), self.batch_size):
-            references = (
-                self.session.query(edge_model)
-                .filter(
-                    edge_model.parent_instance_uid.in_(
-                        parents[offset : offset + self.batch_size]
-                    ),
-                    edge_model.is_deleted.is_(False),
-                    edge_model.child_instance.has(
-                        _canonical_xrf_filter(generic_instance)
-                        & generic_instance.is_deleted.is_(False)
-                    ),
-                )
-                .options(joinedload(edge_model.child_instance))
-                .order_by(edge_model.euid, edge_model.uid)
-                .yield_per(self.batch_size)
-            )
-            for edge in references:
-                self.outgoing[int(edge.parent_instance_uid)].append(edge)
-                reference = edge.child_instance
-                selected_nodes[int(reference.uid)] = reference
-                selected_edges[int(edge.uid)] = edge
-        for model, selected in (
-            (generic_instance, selected_nodes),
-            (generic_instance_lineage, selected_edges),
-        ):
-            uids = sorted(selected)
-            for offset in range(0, len(uids), self.batch_size):
-                batch = uids[offset : offset + self.batch_size]
-                query = self.session.query(model).filter(
-                    model.uid.in_(batch), model.is_deleted.is_(False)
-                )
-                if model is generic_instance:
-                    query = query.options(selectinload(model.parent_template))
-                rows = query.all()
-                if {int(row.uid) for row in rows} != set(batch):
-                    raise DagV2GraphContractError(
-                        "Graph payload rows changed or became inaccessible during projection"
+        with phase("graph.references"):
+            for offset in range(0, len(parents), self.batch_size):
+                references = (
+                    self.session.query(edge_model)
+                    .join(edge_model.child_instance)
+                    .filter(
+                        edge_model.parent_instance_uid.in_(
+                            parents[offset : offset + self.batch_size]
+                        ),
+                        edge_model.is_deleted.is_(False),
+                        _canonical_xrf_filter(generic_instance),
+                        generic_instance.is_deleted.is_(False),
                     )
+                    .options(
+                        contains_eager(edge_model.child_instance).joinedload(
+                            generic_instance.parent_template
+                        )
+                    )
+                    .order_by(edge_model.euid, edge_model.uid)
+                    .yield_per(self.batch_size)
+                )
+                for edge in references:
+                    self.outgoing[int(edge.parent_instance_uid)].append(edge)
+                    reference = edge.child_instance
+                    # The scoped join already hydrated both objects. A reference
+                    # beyond the depth boundary must not expand the retained graph.
+                    selected_nodes.pop(int(reference.uid), None)
+                    selected_edges.pop(int(edge.uid), None)
+        # An XRF can also be the root with no retained incoming assertion.
+        standalone = {
+            uid: node
+            for uid, node in selected_nodes.items()
+            if _is_xrf_coordinates(node)
+        }
+        for uid in standalone:
+            del selected_nodes[uid]
+        node = generic_instance
+        # Identity, endpoints and scope were fetched by the adjacency reader.
+        # Only typed references need their full authoritative template.
+        with phase("graph.hydrate"):
+            for model, selected, projection in (
+                (node, standalone, joinedload(node.parent_template)),
+                (
+                    node,
+                    selected_nodes,
+                    load_only(
+                        node.uid,
+                        node.json_addl,
+                        node.name,
+                        node.created_dt,
+                        node.modified_dt,
+                    ),
+                ),
+                (
+                    edge_model,
+                    selected_edges,
+                    load_only(
+                        edge_model.uid,
+                        edge_model.json_addl,
+                        edge_model.created_dt,
+                        edge_model.relationship_type,
+                    ),
+                ),
+            ):
+                uids = sorted(selected)
+                for offset in range(0, len(uids), self.batch_size):
+                    batch = uids[offset : offset + self.batch_size]
+                    query = self.session.query(model).filter(
+                        model.uid.in_(batch), model.is_deleted.is_(False)
+                    )
+                    rows = query.options(projection).all()
+                    if {int(row.uid) for row in rows} != set(batch):
+                        raise DagV2GraphContractError(
+                            "Graph payload rows changed or became inaccessible during projection"
+                        )
 
 
 def _dict_attr(obj: Any, attr: str) -> dict[str, Any]:
@@ -491,7 +545,7 @@ def _v2_node(
         try:
             # A malformed reference is isolated at its own node; it must not
             # suppress the source's other canonical reference assertions.
-            _target_from_reference(reference)
+            # The authoritative projection validates the target itself.
             external = _project_outbound_external_references(obj, lineages=[lineage])
         except ExternalReferenceContractError:
             add_issue(data, relationship_error("invalid_relationship", lineage.euid))
@@ -641,6 +695,7 @@ def _assert_acyclic(nodes: list[dict[str, Any]], edges: list[dict[str, Any]]) ->
         raise DagV2GraphContractError("Cycle detected in persisted lineage") from exc
 
 
+@timed("graph.edges")
 def _project_graph_edges(nodes, lineages, service_id):
     by_id = {node["data"]["euid"]: node["data"] for node in nodes}
     edges = []
@@ -674,6 +729,18 @@ def _project_graph_edges(nodes, lineages, service_id):
     return edges
 
 
+@timed("graph.revision")
+def _graph_revision(nodes: list[dict[str, Any]], edges: list[dict[str, Any]]) -> str:
+    data = json.dumps(
+        {"nodes": nodes, "edges": edges},
+        sort_keys=True,
+        separators=(",", ":"),
+        default=str,
+    )
+    return hashlib.sha256(data.encode("utf-8")).hexdigest()
+
+
+@timed("graph.build")
 def build_graph_v2_payload(
     obj: Any,
     *,
@@ -804,19 +871,20 @@ def build_graph_v2_payload(
             lineage_reader.materialize(
                 list(visited.values()), list(included_edges.values())
             )
-        nodes = [
-            _v2_node(
-                node,
-                record_type="instance",
-                service_id=service_id,
-                outbound_lineages=(
-                    lineage_reader.outgoing.get(int(node.uid), [])
-                    if lineage_reader is not None
-                    else None
-                ),
-            )
-            for _euid, node in sorted(visited.items())
-        ]
+        with phase("graph.nodes"):
+            nodes = [
+                _v2_node(
+                    node,
+                    record_type="instance",
+                    service_id=service_id,
+                    outbound_lineages=(
+                        lineage_reader.outgoing.get(int(node.uid), [])
+                        if lineage_reader is not None
+                        else None
+                    ),
+                )
+                for _euid, node in sorted(visited.items())
+            ]
         by_id = {node["data"]["euid"]: node["data"] for node in nodes}
         for euid, issues in traversal_issues.items():
             for issue in issues:
@@ -827,12 +895,7 @@ def build_graph_v2_payload(
         truncation_reason = "+".join(sorted(reasons)) if reasons else None
 
     boundary_warnings = _boundary_warnings(nodes)
-    revision_input = {"nodes": nodes, "edges": edges}
-    graph_revision = hashlib.sha256(
-        json.dumps(
-            revision_input, sort_keys=True, separators=(",", ":"), default=str
-        ).encode("utf-8")
-    ).hexdigest()
+    graph_revision = _graph_revision(nodes, edges)
     return {
         "elements": {"nodes": nodes, "edges": edges},
         "warnings": boundary_warnings,
@@ -853,6 +916,7 @@ def build_graph_v2_payload(
     }
 
 
+@timed("graph.build")
 def build_visible_graph_v2_payload(
     instances: list[Any],
     lineages: list[Any],
@@ -934,12 +998,7 @@ def build_visible_graph_v2_payload(
     edges = retain_acyclic_edges(nodes, edges)
     _assert_acyclic(nodes, edges)
     boundary_warnings = _boundary_warnings(nodes)
-    revision_input = {"nodes": nodes, "edges": edges}
-    graph_revision = hashlib.sha256(
-        json.dumps(
-            revision_input, sort_keys=True, separators=(",", ":"), default=str
-        ).encode("utf-8")
-    ).hexdigest()
+    graph_revision = _graph_revision(nodes, edges)
     return {
         "elements": {"nodes": nodes, "edges": edges},
         "warnings": boundary_warnings,

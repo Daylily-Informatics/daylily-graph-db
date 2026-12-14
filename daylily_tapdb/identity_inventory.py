@@ -20,6 +20,7 @@ from sqlalchemy.engine import Connection
 from sqlalchemy.exc import DBAPIError
 
 from daylily_tapdb.inventory_execution import DEFAULT_ROWS_PER_FETCH, current_execution
+from daylily_tapdb.timing import timed
 
 LEGACY_INVENTORY_VERSION = "tapdb-identity-inventory/v1"
 INVENTORY_VERSION = "tapdb-identity-inventory/v2"
@@ -892,10 +893,15 @@ def _capture_identity_inventory(
         cursor = connection.execute(
             statement, execution_options={"stream_results": True, "yield_per": fetch}
         )
+        from daylily_tapdb.timing import inventory_records
+
+        source = inventory_records(
+            cursor, fetch, parallel=bool(execution and execution.pool)
+        )
         try:
             records = (
                 execution.ordered(
-                    cursor,
+                    source,
                     _prepare_table_rows,
                     entry["primary_key"],
                     legacy,
@@ -903,7 +909,7 @@ def _capture_identity_inventory(
                     processed_rows=total_rows,
                 )
                 if execution and execution.pool
-                else cursor
+                else source
             )
             for record in records:
                 raw = record[0]
@@ -1006,6 +1012,7 @@ def _capture_identity_inventory(
     )
 
 
+@timed("migration.inventory")
 def capture_identity_inventory(
     connection: Connection,
     *,
