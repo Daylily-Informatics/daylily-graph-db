@@ -6,6 +6,43 @@ Use one dedicated, non-production database per comparison or dataset shape.
 Population commits real TapDB objects, lineage, and audit history. The kit
 never creates, resets, or drops a database.
 
+## Deployment descriptor
+
+All measured commands require `--environment "$ENVIRONMENT"`. Use an absolute
+path to a JSON object with public labels. The four required fields are
+`runner_provider`, `database_provider`, `database_service` and `placement`.
+For a local database on the driver host, for example, supply
+`{"runner_provider":"local","database_provider":"local","database_service":"postgresql","placement":"same-host"}`.
+
+For AWS use `aws` as the provider and include region, zone and instance type
+for each AWS component. For example, a colocated EC2 and Aurora study could
+use these values when they match the deployed resources.
+
+```json
+{
+  "runner_provider": "aws", "runner_region": "us-east-1", "runner_zone": "us-east-1a",
+  "runner_instance_type": "t3.medium", "runner_credit_mode": "unlimited",
+  "database_provider": "aws", "database_service": "aurora-postgresql",
+  "database_region": "us-east-1", "database_zone": "us-east-1a",
+  "database_instance_type": "db.t4g.medium", "database_capacity_mode": "provisioned",
+  "database_storage": "aurora", "database_readers": 0, "database_encrypted": true,
+  "placement": "same-zone"
+}
+```
+
+Optional fields include `runner_cpu_model`, `runner_storage`, `database_vcpus`,
+`database_ram_mib`, `database_min_acu` and `database_max_acu`. Use public
+descriptions only. Keep addresses, role and account names, instance IDs,
+credentials and raw cloud responses private.
+
+Before timing begins, one runtime session records the server and Aurora
+versions, TLS protocol, memory settings and connection limit. The kit records
+the operating system, kernel, architecture, visible RAM and logical CPU count
+on the runner. No cloud discovery permission is needed by the driver.
+The report exports one row per run to `environment.csv`. Join the stage
+and operation CSVs to that file by `run`. Use the original 1.x driver to
+render historical format 1 files.
+
 ## 1. Select a native target
 
 Provision the database and schema through TapDB's operator workflow. Keep
@@ -69,6 +106,10 @@ Set `TARGET_CONFIG` to the absolute path of the private v4 config and
 `PACK_DIR` to a new absolute directory. Set `INSTANCE_PREFIX` to the exact
 assigned instance prefix for these templates. For a v2 profile, use the
 approved generic role allocation. The pack grants no issuance authority.
+A bundled operational prefix such as `GSE` or `TPX` cannot be used for a
+client template. The standalone TapDB test registry shipped with 16.0.0
+assigns `WEN` to `daylily-tapdb` under the synthetic `Z` namespace. Use it
+only for a matching TapDB-owned test deployment with that registry selected.
 
 ```sh
 python -m tapdb_benchmark templates --path "$PACK_DIR" --prefix "$INSTANCE_PREFIX"
@@ -88,7 +129,7 @@ Set `REVISION` to the client tag or commit that you installed.
 
 ```sh
 python -m tapdb_benchmark \
-  --config "$TARGET_CONFIG" --state "$PRIVATE_STATE" --out "$RESULTS" \
+  --config "$TARGET_CONFIG" --environment "$ENVIRONMENT" --state "$PRIVATE_STATE" --out "$RESULTS" \
   --label tiered-1000 --revision "$REVISION" --pool 1 \
   populate --shape tiered --size 1000
 ```

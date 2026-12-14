@@ -12,6 +12,7 @@ Replace the example paths, public label and revision with your own values. Keep 
 run_tapdb_auxiliary() {
   python -m tapdb_benchmark \
     --config /srv/tapdb-study/private/tapdb-config.yaml \
+    --environment /srv/tapdb-study/environment.json \
     --state /srv/tapdb-study/private/state \
     --out /srv/tapdb-study/results \
     --label local-study --revision 16.0.0 --pool 8 "$@"

@@ -128,7 +128,50 @@ def document(title, docs, rows, minutes, other, annotations):
         .read_text(encoding="utf-8")
     )
     sections = []
-    links = ["<a href='aggregates.json'>All aggregates</a>"]
+    links = [
+        "<a href='aggregates.json'>All aggregates</a>",
+        "<a href='environment.csv'>Compute and database</a>",
+    ]
+    sections.append("<h2>Compute and database environment</h2>")
+    sections.append(
+        table(
+            ["Experiment", "Runner", "Database", "PostgreSQL", "Aurora", "Run"],
+            [
+                [
+                    fmt(d["label"]),
+                    " · ".join(
+                        fmt(v)
+                        for k, v in d["environment"].items()
+                        if k
+                        in {
+                            "runner_provider",
+                            "runner_region",
+                            "runner_zone",
+                            "runner_instance_type",
+                            "runner_architecture",
+                        }
+                    ),
+                    " · ".join(
+                        fmt(v)
+                        for k, v in d["environment"].items()
+                        if k
+                        in {
+                            "database_provider",
+                            "database_service",
+                            "database_region",
+                            "database_zone",
+                            "database_instance_type",
+                            "database_storage",
+                        }
+                    ),
+                    fmt(d["environment"]["postgresql_version"]),
+                    fmt(d["environment"].get("aurora_version")),
+                    fmt(d["run"]),
+                ]
+                for d in docs
+            ],
+        )
+    )
     if rows:
         if any(
             i.get("halves")
@@ -378,8 +421,10 @@ def export(docs, dest, title):
     rows, minutes, other, observations = [], [], [], []
     half_rows, components = [], []
     for d in docs:
-        if d.get("format") != "tapdb-benchmark/1":
-            raise ValueError("Supply only public kit aggregate files")
+        if d.get("format") != "tapdb-benchmark/2":
+            raise ValueError(
+                "Use benchmark format 2 with recorded deployment conditions"
+            )
         result = d["result"]
         for stage in result.get("stages", []):
             for p, row in enumerate(stage["intervals"], 1):
@@ -432,6 +477,21 @@ def export(docs, dest, title):
                     )
                 )
     dest.mkdir(parents=True, exist_ok=False)
+    csv_file(
+        dest / "environment.csv",
+        [
+            {
+                **head(d),
+                "started_utc": d["started_utc"],
+                "driver_version": d["tool_version"],
+                "schema_revision": d["schema_revision"],
+                "python": d["python"],
+                **d["environment"],
+                **{f"package_{k}": v for k, v in d["versions"].items()},
+            }
+            for d in docs
+        ],
+    )
     csv_file(dest / "stages.csv", rows)
     csv_file(dest / "minutes.csv", minutes)
     csv_file(dest / "halves.csv", half_rows)

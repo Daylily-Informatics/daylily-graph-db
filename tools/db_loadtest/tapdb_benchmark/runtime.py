@@ -38,6 +38,7 @@ class Runtime:
         self.domain = cfg["domain_code"]
         self.owner = cfg["owner_repo_name"]
         self.engine_type = cfg["engine_type"]
+        self.region = cfg["region"]
         self.issuance_version = cfg["issuance_profile"]["version"]
         self.tenant = UUID(cfg["tenant_id"])
         self.name = cfg["user"]

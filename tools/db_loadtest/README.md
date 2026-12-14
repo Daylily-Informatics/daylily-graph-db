@@ -33,7 +33,7 @@ This is an opt-in workload, outside the test suite and CI. The supplied commands
    export REVISION=16.0.0
    ```
 
-2. Set `TARGET_CONFIG`, `PRIVATE_STATE`, `RESULTS`, `PACK_DIR` and `INSTANCE_PREFIX` for your installation. Follow [setup](SETUP.md) to provision and seed a dedicated target and populate **1,000** objects. Use only the assigned prefix for the benchmark templates. Start Python in the kit directory for each command.
+2. Set `ENVIRONMENT` to the absolute path of the [public deployment descriptor](SETUP.md#deployment-descriptor). Set `TARGET_CONFIG`, `PRIVATE_STATE`, `RESULTS`, `PACK_DIR` and `INSTANCE_PREFIX` for your installation. Follow [setup](SETUP.md) to provision and seed a dedicated target and populate **1,000** objects. Use only the assigned prefix for the benchmark templates. Start Python in the kit directory for each command.
 
 3. Define the following shell function. Each call names the public experiment and pool size. Global options go before the subcommand.
 
@@ -42,7 +42,7 @@ This is an opt-in workload, outside the test suite and CI. The supplied commands
      local experiment="$1" connections="$2"
      shift 2
      python -m tapdb_benchmark \
-       --config "$TARGET_CONFIG" --state "$PRIVATE_STATE" --out "$RESULTS" \
+       --config "$TARGET_CONFIG" --environment "$ENVIRONMENT" --state "$PRIVATE_STATE" --out "$RESULTS" \
        --label "$experiment" --revision "$REVISION" --pool "$connections" "$@"
    }
 
@@ -63,6 +63,12 @@ This is an opt-in workload, outside the test suite and CI. The supplied commands
    python -m tapdb_benchmark report --inputs "$RESULTS"/*.json \
      --dest "$REPORT_DIR" --title "TapDB typed reads"
    ```
+
+## Offline report tests
+
+With the kit dependencies installed, run `python -m unittest discover -s tests -v`
+from the kit directory. The report, configuration and backend-specific telemetry
+tests use no database or cloud credentials. Live workloads remain opt-in.
 
 ## Select a workload
 
@@ -85,7 +91,7 @@ W-6 two-prefix runs require the native `set/generic/generic/1.0` template and a 
 ## Driver behavior
 
 - `probe` measures a specified number of serial calls. `closed` keeps a fixed number of clients issuing work. `open` schedules requests independently of completion. `curve` uses the highest useful rate from its closed sweep as Q for each workload.
-- `--telemetry client` requires only normal runtime access. `--telemetry postgres` adds a separate observer connection, half-second active-session samples, and PostgreSQL counter deltas. It needs permission to read the documented PostgreSQL statistics and WAL location. Some counters cover the whole database or cluster. Compare identical observation settings.
+- `--telemetry client` requires only normal runtime access. `--telemetry postgres` adds a separate observer connection, half-second active-session samples, and PostgreSQL counter deltas. Community PostgreSQL reports WAL position deltas. Aurora reports `wal_measurement=unsupported_on_aurora` and omits this counter. It still records session waits, database and relation statistics. Missing WAL data must never be counted as zero. Some counters cover the whole database or cluster. Compare identical observation settings.
 - `--pool` is the maximum size of the shared worker pool with zero overflow. The observer is separate. Cold calls use a new connection per active call. The driver uses the supplied target's role and tenant. `--schema-revision` can record a known schema source separately from the client revision.
 - A nonzero status means the invocation encountered an error or could not complete the specified operation. Read the recorded disposition. Partial graphs and expected revision conflicts are distinct from unexpected errors. They do not count as complete useful operations. A successful command makes no claim about an acceptable rate.
 - Open-loop tests continue to enqueue arrivals under overload. Memory, disk use, and time to drain can increase significantly. Run only on resources dedicated to the experiment. Reset through the owner's normal lifecycle outside this kit.

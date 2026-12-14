@@ -71,7 +71,7 @@ def main():
         templates(opts.path, opts.prefix)
         return 0
 
-    from . import auxiliary, dataset, reads, runner, writes
+    from . import auxiliary, dataset, environment, reads, runner, writes
     from .runtime import Runtime
 
     parser = ArgumentParser(
@@ -80,6 +80,12 @@ def main():
     )
     parser.add_argument(
         "--config", required=True, type=absolute, help="Native private TapDB v4 config"
+    )
+    parser.add_argument(
+        "--environment",
+        required=True,
+        type=absolute,
+        help="Absolute public deployment descriptor for this benchmark",
     )
     parser.add_argument(
         "--state",
@@ -179,9 +185,12 @@ def main():
             "Use a separate aggregate directory outside the private state and config"
         )
     out.mkdir(parents=True, exist_ok=True)
+    conditions = environment.collect(rt, args.environment)
     args.run = uuid4().hex
     header = dict(
-        format="tapdb-benchmark/1",
+        format="tapdb-benchmark/2",
+        environment=conditions,
+        database_version=conditions["postgresql_version"],
         tool_version=__version__,
         run=args.run,
         started_utc=datetime.now(UTC).isoformat(),

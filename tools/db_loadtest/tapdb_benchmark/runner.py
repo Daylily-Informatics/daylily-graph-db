@@ -26,7 +26,6 @@ def snapshot(rt, conn):
             s.execute(
                 text("""
             SELECT pg_database_size(current_database()) AS db_bytes,
-                   pg_wal_lsn_diff(pg_current_wal_lsn(), '0/0') AS wal_bytes,
                    temp_bytes, blks_read AS blocks_read, blks_hit AS blocks_hit
             FROM pg_stat_database WHERE datname=current_database()
         """)
@@ -35,6 +34,14 @@ def snapshot(rt, conn):
             .one()
         )
         counters = {k: int(v) for k, v in row.items()}
+        # Aurora rejects pg_stat_get_wal and requires logical replication
+        # for WAL control functions. Only the community series measures LSNs.
+        if rt.engine_type != "aurora":
+            counters["wal_bytes"] = int(
+                s.execute(
+                    text("SELECT pg_wal_lsn_diff(pg_current_wal_lsn(), '0/0')")
+                ).scalar_one()
+            )
         for data in s.execute(
             text("""
             SELECT relname,n_tup_ins,n_tup_upd,n_tup_del,
@@ -92,7 +99,13 @@ def telemetry(rt, conn, selection, stage):
     stage["postgresql"] = {
         k: v - before[k] for k, v in after.items() if k != "db_bytes"
     }
-    stage["postgresql"].update(db_bytes=after["db_bytes"], wait_samples=dict(counts))
+    stage["postgresql"].update(
+        db_bytes=after["db_bytes"],
+        wait_samples=dict(counts),
+        wal_measurement="unsupported_on_aurora"
+        if rt.engine_type == "aurora"
+        else "lsn_delta",
+    )
 
 
 def write_samples(path, results):

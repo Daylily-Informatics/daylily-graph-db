@@ -40,6 +40,11 @@ The kit never posts data to an external service. Publish through the selected pr
 
 ## Write the result in context
 
+Include `environment.csv` and `aggregates.json` with the offline report.
+Cloud placement and instance classes are operator-supplied. Server settings
+and host resources are collected outside the timed interval. On burstable
+instances, report credit balances over the measured window if available.
+
 - State the workload, client and schema revisions, server version, host classes, worker and pool counts, data shape, timings, offsets and measurement method. Name any overlapping work, storage differences or changes in driver behavior.
 - Report errors, conflicts and truncation alongside successful throughput. Give queue depth at the end of each offered rate, p95 and p99 from the scheduled arrival, and whether the recovery condition held. Include the first affected interval and the preceding stable one when supported.
 - Name the precise evidence budget or rejection when reporting recovery. Separate successful capture, plan and isolated restore from a production readiness claim.
