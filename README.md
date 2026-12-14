@@ -36,20 +36,23 @@ actor, scope and revision that created it.
 | Prepare a database change | Explicit operator credentials, receipts and rehearsed recovery | [Operations](docs/operator-migrations.md) |
 
 **First visit** · [Install](#install) → [Run the example](#quick-start) → [Design a template](docs/template-authoring.md)  
-**Existing service** · [Breaking changes](docs/tapdb-15-release-notes.md) → [Migration](docs/upgrading-to-15.md) → [Service acceptance](docs/service-readiness.md)
+**Existing service** · [Breaking changes](docs/tapdb-16-release-notes.md) → [Migration](docs/upgrading-to-15.md) → [Service acceptance](docs/service-readiness.md)
 
-## TapDB 15.0.2
+## TapDB 16.0.0
 
-The mounted editor and template API now report HTTP 403 when PostgreSQL
-denies a global template write. This patch also exercises authenticated graph
-reads and compact recovery evidence on PostgreSQL 16.13. No schema or issuer
-change is required from 15.0.x. See the [patch notes](docs/tapdb-15.0.2-release-notes.md)
-and the [opt-in benchmark kit](tools/db_loadtest/README.md).
+TapDB 16 targets PostgreSQL 18.6 and Aurora PostgreSQL 18.6.2. Use
+[the migration guide](docs/tapdb-16-release-notes.md) before moving a service
+from 15.0.2 on PostgreSQL 16.13. A historical copy lets operators inspect an
+isolated restore without activating an issuer. A replacement writer still
+requires a fenced source, recovery evidence and explicit issuance authority.
+
+See [15.0.2 patch notes](docs/tapdb-15.0.2-release-notes.md) and
+the [opt-in benchmark kit](tools/db_loadtest/README.md).
 
 Moving from 14.x? Read [Upgrading to TapDB 15](docs/upgrading-to-15.md).
 Version 15 separates Meridian issuance policy from database ownership
 and tenant access. Read exact stored keys under their original declarations.
-TapDB pins `meridian-euid==2.0.2` with wire specification `2.0.0`.
+TapDB pins `meridian-euid==2.1.0` with wire specification `2.0.0`.
 Existing allocation profiles remain explicit. Installing the package never
 activates a new issuer or migrates a database.
 
@@ -129,16 +132,16 @@ but never becomes the relationship authority.
 Use Python 3.12 or newer. The base distribution includes the database CLI.
 
 ```bash
-python -m pip install "daylily-tapdb==15.0.2"
+python -m pip install "daylily-tapdb==16.0.0"
 tapdb --help
 ```
 
 | Optional capability | Package selector |
 | --- | --- |
-| Cognito management without the GUI | `daylily-tapdb[cli]==15.0.2` |
-| Reusable FastAPI routes | `daylily-tapdb[api]==15.0.2` |
-| Standalone or embedded console | `daylily-tapdb[gui]==15.0.2` |
-| Aurora management with web support | `daylily-tapdb[aurora,gui]==15.0.2` |
+| Cognito management without the GUI | `daylily-tapdb[cli]==16.0.0` |
+| Reusable FastAPI routes | `daylily-tapdb[api]==16.0.0` |
+| Standalone or embedded console | `daylily-tapdb[gui]==16.0.0` |
+| Aurora management with web support | `daylily-tapdb[aurora,gui]==16.0.0` |
 
 Use a distinct config for each database and credential policy. The
 [operator guide](docs/operator-migrations.md) covers schema changes and
@@ -182,8 +185,8 @@ selected config. Never run the example bootstrap on a service database.
 The Python snippets below illustrate host integration. Supply the service’s
 own actor, config, identity keys and authenticated request handlers.
 
-Meridian 2.0.2 references the public
-[registry release 0.3.0](https://github.com/lsmc-bio/meridian-registry/releases/tag/0.3.0).
+Meridian 2.1.0 references the public
+[registry release 0.3.2](https://github.com/lsmc-bio/meridian-registry/releases/tag/0.3.2).
 It describes allocation policy. A public site entry alone cannot authorize an
 application. Use the approved local snapshots and holder-granted assignments
 documented in the [upgrade guide](docs/upgrading-to-15.md).

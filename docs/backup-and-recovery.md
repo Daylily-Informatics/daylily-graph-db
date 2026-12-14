@@ -362,6 +362,11 @@ Use `--keep` to leave the rehearsal database in place for inspection.
 
 ### 7.1 Isolated (the default, and non-destructive)
 
+To inspect an archive without activating the original issuer, use the
+[historical copy procedure](tapdb-16-release-notes.md). It requires a new
+database and a reviewed fingerprint. Do not bind runtime credentials to
+that copy. A writer relocation uses separate fenced source recovery.
+
 ```bash
 tapdb backup restore-plan --backup-id <id> \
   --target-database <exact-new-database> \

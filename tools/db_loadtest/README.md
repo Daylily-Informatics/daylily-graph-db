@@ -22,15 +22,15 @@ Use an isolated, non-production database with its own runtime and operator roles
 
 ## Start with one read
 
-This is an opt-in workload, outside the test suite and CI. The supplied commands run only when you invoke them. Use PostgreSQL 16.13 for comparison with the original local series. Managed database results belong in a separate series.
+This is an opt-in workload, outside the test suite and CI. The supplied commands run only when you invoke them. Run this version against PostgreSQL 18.6. Keep the original 16.13 local series separate. Managed database results belong in a separate series.
 
-1. From the checkout, enter `tools/db_loadtest`. Use Python 3.12 and the pinned TapDB 15.0.2 client. Record the exact database backend, server patch and schema revision separately from the client version. Platform and transitive dependencies may vary.
+1. From the checkout, enter `tools/db_loadtest`. Use Python 3.12 and the pinned TapDB 16.0.0 client. Record the exact database backend, server patch and schema revision separately from the client version. Platform and transitive dependencies may vary.
 
    ```sh
    python3.12 -m venv .venv
    . .venv/bin/activate
    python -m pip install -r requirements.txt
-   export REVISION=15.0.2
+   export REVISION=16.0.0
    ```
 
 2. Set `TARGET_CONFIG`, `PRIVATE_STATE`, `RESULTS`, `PACK_DIR` and `INSTANCE_PREFIX` for your installation. Follow [setup](SETUP.md) to provision and seed a dedicated target and populate **1,000** objects. Use only the assigned prefix for the benchmark templates. Start Python in the kit directory for each command.

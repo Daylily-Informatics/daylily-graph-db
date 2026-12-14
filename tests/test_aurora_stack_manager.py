@@ -147,7 +147,9 @@ class TestWaitForStack:
 # create_stack
 # ------------------------------------------------------------------
 
-_FAKE_STACK_ID = "arn:aws:cloudformation:us-east-1:123456789012:stack/Dayhoff-test-cluster/abc"
+_FAKE_STACK_ID = (
+    "arn:aws:cloudformation:us-east-1:123456789012:stack/Dayhoff-test-cluster/abc"
+)
 _FAKE_SHORT_ID = "arn:aws:cf:us-east-1:123:stack/x/y"
 
 

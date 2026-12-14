@@ -120,7 +120,9 @@ def test_explicit_configuration_and_region(monkeypatch: pytest.MonkeyPatch) -> N
 def test_create_rejects_incompatible_or_bound_target(override: dict) -> None:
     with pytest.raises(ValueError):
         aurora._creation_config(
-            {**_new_target(), **override}, **_creation_inputs(), deletion_protection=True
+            {**_new_target(), **override},
+            **_creation_inputs(),
+            deletion_protection=True,
         )
 
 
@@ -245,7 +247,9 @@ def test_status_and_connect_errors(manager: MagicMock, target_file: Path) -> Non
     manager.get_stack_status.return_value = {"status": "CREATE_COMPLETE", "outputs": {}}
     with pytest.raises(SystemExit):
         aurora.aurora_connect(region=None, user="u", database="db", export=False)
-    target_file.write_text(yaml.safe_dump({"target": {**_new_target(), "database": ""}}))
+    target_file.write_text(
+        yaml.safe_dump({"target": {**_new_target(), "database": ""}})
+    )
     with pytest.raises(SystemExit):
         aurora.aurora_connect(region=None, user="u", database=None, export=False)
 

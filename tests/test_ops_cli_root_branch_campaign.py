@@ -459,7 +459,11 @@ def test_aurora_bootstrap_requires_new_stack_before_database_actions(
     }
 
     def create(**params):
-        assert params == {**kwargs, "no_deletion_protection": False, "background": False}
+        assert params == {
+            **kwargs,
+            "no_deletion_protection": False,
+            "background": False,
+        }
         events.append("create")
 
     def bootstrap(*, apply):

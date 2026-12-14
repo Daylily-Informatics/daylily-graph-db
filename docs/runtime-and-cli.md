@@ -179,12 +179,12 @@ under [`daylily_tapdb/etc`](../daylily_tapdb/etc). They are useful for docs
 examples, tests, and isolated TapDB-only bootstrap flows.
 
 This example uses the historical canonical issuance policy explicitly.
-TapDB 15 pins `meridian-euid==2.0.2`. The new Base23 contract has
+TapDB 16 pins `meridian-euid==2.1.0`. The new Base23 contract has
 specification version `2.0.0`. A package install does not change the active
 issuer. See [Upgrading to TapDB 15](upgrading-to-15.md) for the policy inputs,
 registry revision, role assignments and the reviewed transition.
 
-The package references [Meridian registry 0.3.0](https://github.com/lsmc-bio/meridian-registry/releases/tag/0.3.0).
+The package references [Meridian registry 0.3.2](https://github.com/lsmc-bio/meridian-registry/releases/tag/0.3.2).
 The `0.1.1` shown by the GUI describes the public index format. TapDB consumes
 the selected local policy and assigned grants.
 Keep owner, access, tenant and deployment identity explicit in configuration.

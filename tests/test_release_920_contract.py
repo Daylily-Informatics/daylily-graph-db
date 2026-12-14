@@ -38,9 +38,9 @@ def test_meridian_dependency_and_wire_contract_are_distinct() -> None:
 
     requirements = _pyproject()["project"]["dependencies"]
     assert [r for r in requirements if r.startswith("meridian-euid")] == [
-        "meridian-euid==2.0.2"
+        "meridian-euid==2.1.0"
     ]
-    assert importlib.metadata.version("meridian-euid") == "2.0.2"
+    assert importlib.metadata.version("meridian-euid") == "2.1.0"
     assert base23.SPEC_VERSION == "2.0.0"
 
 
@@ -88,7 +88,7 @@ def test_consumer_and_service_readiness_guides_are_public_safe() -> None:
     assert "<persisted-euid>" in guide
     for text in (readme, directive, guide, readiness):
         assert "/Users/" not in text
-    assert "meridian-euid==2.0.2" in readme
+    assert "meridian-euid==2.1.0" in readme
     for text in (readme, directive):
         normalized = " ".join(text.split())
         assert "PostgreSQL 18.6" in normalized

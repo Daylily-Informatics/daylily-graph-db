@@ -316,7 +316,9 @@ class AuroraStackManager:
             raise ValueError("Supply the full StackId ARN in the target region")
         stack = self._describe(stack_id)
         if stack["StackStatus"] != "CREATE_COMPLETE":
-            raise RuntimeError(f"Stack is {stack['StackStatus']}, awaiting CREATE_COMPLETE")
+            raise RuntimeError(
+                f"Stack is {stack['StackStatus']}, awaiting CREATE_COMPLETE"
+            )
         supplied = {
             p["ParameterKey"]: p["ParameterValue"] for p in stack.get("Parameters", [])
         }

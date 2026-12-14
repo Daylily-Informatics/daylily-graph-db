@@ -1,6 +1,8 @@
-# Native operator migrations for TapDB 15
+# Native operator migrations for TapDB 16
 
-TapDB pins `meridian-euid==2.0.2` for wire specification `2.0.0`.
+For the PostgreSQL 18.6 upgrade, see [the 16.0.0 migration guide](tapdb-16-release-notes.md).
+
+TapDB pins `meridian-euid==2.1.0` for wire specification `2.0.0`.
 Install the scoped historical readers before authorizing new issuance.
 Use the explicit operator target and the reviewed migration receipts.
 The migration `20261213_150000_versioned_meridian_issuance.sql` installs
@@ -20,7 +22,7 @@ The operator publication records the pushed image and its digest.
   from one digest-pinned official PostgreSQL image.
 - Digest-pinned uv 0.11.16 installs Python 3.12.12 and the frozen TapDB lock file.
 - For a release, set `TAPDB_VERSION` to its exact published source tag.
-  The lock file selects `meridian-euid==2.0.2`. The older 14.0.0 operator
+  The lock file selects `meridian-euid==2.1.0`. The older 14.0.0 operator
   belongs to its historical release.
 - The image records installed OS package versions in `/opt/operator-os-packages.txt`.
 - It starts the TapDB CLI as UID 1000. It does not start a PostgreSQL server.

@@ -32,7 +32,7 @@ dependencies = [
     "pyyaml",
     "uuid6>=2024.1.12",
     "cli-core-yo==3.0.3",
-    "meridian-euid==2.0.2",
+    "meridian-euid==2.1.0",
 ]
 
 [project.optional-dependencies]

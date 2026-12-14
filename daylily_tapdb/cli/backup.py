@@ -65,6 +65,44 @@ def _read_control_config(path: Path | None) -> dict[str, Any] | None:
     return get_db_config(config_path=path)
 
 
+def _read_relocation(
+    source: Path | None, control: Path | None, provider: Path | None
+) -> verify.RelocationSource | None:
+    if source is None and control is None and provider is None:
+        return None
+    source_cfg = _read_control_config(source)
+    control_cfg = _read_control_config(control)
+    if source_cfg is None or control_cfg is None:
+        raise ValueError(
+            "Relocation requires both --source-config and --source-control-config"
+        )
+    return verify.RelocationSource(source_cfg, control_cfg, _read_evidence(provider))
+
+
+def _restore_inputs(
+    recovery_path: Path | None, control_path: Path | None
+) -> tuple[
+    dict[str, Any], dict[str, Any], dict[str, Any] | None, dict[str, Any] | None
+]:
+    from daylily_tapdb.backup.historical import HISTORICAL_COPY
+    from daylily_tapdb.cli.db_config import _backup_settings, _resolve_target
+
+    try:
+        source = _read_evidence(recovery_path)
+        if source is not None and source.get("purpose") == HISTORICAL_COPY:
+            cfg = _resolve_target(historical_copy=True)
+            settings = _backup_settings(cfg, cfg["config_path"])
+            if control_path is None or not control_path.is_absolute():
+                raise ValueError("Historical copy requires an absolute control config")
+            control = _resolve_target(config_path=control_path, historical_copy=True)
+        else:
+            cfg, settings = _resolve()
+            control = _read_control_config(control_path)
+        return cfg, settings, source, control
+    except (ValueError, RuntimeError, OSError) as exc:
+        _fail(f"Cannot resolve restore inputs: {exc}", code=EXIT_ERROR)
+
+
 # ---------------------------------------------------------------------------
 # Shared plumbing
 # ---------------------------------------------------------------------------
@@ -389,6 +427,27 @@ def backup_restore_plan(
             help="Explicit existing absolute operator control config",
         ),
     ] = None,
+    source_config: Annotated[
+        Optional[Path],
+        typer.Option(
+            "--source-config",
+            help="Absolute original operator config for a fenced relocation",
+        ),
+    ] = None,
+    source_control_config: Annotated[
+        Optional[Path],
+        typer.Option(
+            "--source-control-config",
+            help="Absolute control config on the original server",
+        ),
+    ] = None,
+    source_provider_contract: Annotated[
+        Optional[Path],
+        typer.Option(
+            "--source-provider-contract",
+            help="Absolute original Aurora provider contract",
+        ),
+    ] = None,
     provider_contract: Annotated[
         Optional[Path],
         typer.Option("--provider-contract", help="Absolute Aurora provider contract"),
@@ -399,7 +458,7 @@ def backup_restore_plan(
     ] = None,
 ) -> None:
     """Stage a restore and print exactly what it would do. Never mutates."""
-    cfg, settings = _resolve()
+    cfg, settings, source, control = _restore_inputs(recovery_source, control_config)
     options = _restore_options(
         mode=mode,
         target_database=target_database,
@@ -416,10 +475,13 @@ def backup_restore_plan(
             backup_id=backup_id,
             options=options,
             writer_fence=_read_evidence(writer_fence),
-            recovery_source=_read_evidence(recovery_source),
-            control_cfg=_read_control_config(control_config),
+            recovery_source=source,
+            control_cfg=control,
             provider_contract=_read_evidence(provider_contract),
             quarantine_receipt=_read_evidence(quarantine_receipt),
+            relocation=_read_relocation(
+                source_config, source_control_config, source_provider_contract
+            ),
         )
     except Exception as exc:
         _handle(exc)
@@ -620,6 +682,27 @@ def backup_restore(
             help="Explicit existing absolute operator control config",
         ),
     ] = None,
+    source_config: Annotated[
+        Optional[Path],
+        typer.Option(
+            "--source-config",
+            help="Absolute original operator config for a fenced relocation",
+        ),
+    ] = None,
+    source_control_config: Annotated[
+        Optional[Path],
+        typer.Option(
+            "--source-control-config",
+            help="Absolute control config on the original server",
+        ),
+    ] = None,
+    source_provider_contract: Annotated[
+        Optional[Path],
+        typer.Option(
+            "--source-provider-contract",
+            help="Absolute original Aurora provider contract",
+        ),
+    ] = None,
     provider_contract: Annotated[
         Optional[Path],
         typer.Option("--provider-contract", help="Absolute Aurora provider contract"),
@@ -648,7 +731,7 @@ def backup_restore(
         # Only in-place supersedes a schema; accepting this silently would
         # promise to keep something that is never created.
         raise typer.BadParameter("--keep-superseded only applies to --mode in-place")
-    cfg, settings = _resolve()
+    cfg, settings, source, control = _restore_inputs(recovery_source, control_config)
     dry_run = _dry_run_requested()
 
     try:
@@ -662,10 +745,13 @@ def backup_restore(
             dry_run=dry_run,
             actor=_actor(),
             writer_fence=_read_evidence(writer_fence),
-            recovery_source=_read_evidence(recovery_source),
-            control_cfg=_read_control_config(control_config),
+            recovery_source=source,
+            control_cfg=control,
             provider_contract=_read_evidence(provider_contract),
             quarantine_receipt=_read_evidence(quarantine_receipt),
+            relocation=_read_relocation(
+                source_config, source_control_config, source_provider_contract
+            ),
         )
     except Exception as exc:
         if not dry_run:

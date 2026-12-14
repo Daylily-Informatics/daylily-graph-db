@@ -30,7 +30,7 @@ from uuid import uuid4
 
 from sqlalchemy import text
 
-from daylily_tapdb.backup import engine, introspect, service
+from daylily_tapdb.backup import engine, historical, introspect, service
 from daylily_tapdb.backup.errors import (
     BackupPolicyBlockedError,
     BackupVerificationError,
@@ -85,6 +85,43 @@ class _PreflightSessionError(RuntimeError):
     session failures into a check, rather than swallowing bugs in the checks
     themselves.
     """
+
+
+@dataclass(frozen=True, repr=False)
+class RelocationSource:
+    """Separate live source sessions for a fenced move to a new database."""
+
+    config: Mapping[str, Any]
+    control: Mapping[str, Any]
+    provider_contract: Mapping[str, Any] | None = None
+
+    def binding(self) -> dict[str, Any]:
+        # Project explicit identities only. Connection secrets must never be
+        # serialized into plans, fingerprints or journal receipts.
+        return {
+            "target": service.inventory_target(self.config),
+            "operator": self.config["operator_user"],
+            "control_target": service.inventory_target(self.control),
+            "control_operator": self.control["operator_user"],
+            "provider_contract": dict(self.provider_contract)
+            if self.provider_contract is not None
+            else None,
+        }
+
+
+def _same_operator_endpoint(cfg: Mapping[str, Any], control: Mapping[str, Any]) -> bool:
+    return all(
+        cfg.get(key) == control.get(key)
+        for key in (
+            "engine_type",
+            "host",
+            "hostaddr",
+            "port",
+            "cluster_identifier",
+            "region",
+            "operator_user",
+        )
+    )
 
 
 @dataclass(frozen=True)
@@ -223,6 +260,7 @@ class RestoreResult:
     sequences_advanced: dict[str, Any] = field(default_factory=dict)
     quarantined: bool = False
     principal_binding_required: bool = True
+    historical_copy: bool = False
     dry_run: bool = False
     plan: Optional[RestorePlan] = None
 
@@ -239,6 +277,7 @@ class RestoreResult:
             "ok": self.ok,
             "quarantined": self.quarantined,
             "principal_binding_required": self.principal_binding_required,
+            "historical_copy": self.historical_copy,
             "dry_run": self.dry_run,
             "receipt_id": self.receipt_id,
             "safety_backup_id": self.safety_backup_id,
@@ -373,8 +412,11 @@ def _check_prefix_claimability(
     manifest: BackupManifest,
     *,
     allow_unclaimable: bool = False,
+    historical_copy: bool = False,
 ) -> CheckResult:
-    """Every EUID prefix in the backup must be claimable by this target.
+    """Check recorded identity evidence before evaluating current claim rights.
+
+    An operator-only copy preserves the original bindings without issuance.
 
     Restoring rows whose prefixes belong to a different owner repo would put
     identifiers into a database with no right to issue them -- the governance
@@ -424,6 +466,8 @@ def _check_prefix_claimability(
             detail="Unresolved original issuance evidence",
             data={"prefixes": prefixes, "unclaimable": unresolved},
         )
+    if historical_copy:
+        return historical.check_provenance(cfg, manifest)
     if not prefixes and profile.version == 1:
         return CheckResult(
             id="governance.prefixes",
@@ -714,6 +758,7 @@ def _check_target_emptiness(
     mode: str,
     target_database: str,
     target_schema: str,
+    require_new: bool = False,
 ) -> CheckResult:
     """An isolated restore must not land on top of existing data.
 
@@ -740,6 +785,12 @@ def _check_target_emptiness(
             detail=f"{target_database} will be created from template0",
         )
 
+    if require_new:
+        return CheckResult(
+            id="target.empty",
+            status=STATUS_FAIL,
+            detail="Historical copy or relocation requires a new database",
+        )
     operator_cfg = service.connection_config_for_role(cfg, "operator")
     probe = engine.run_command(
         engine.build_psql_command(
@@ -882,6 +933,7 @@ def _recovery_plan_evidence(
     control_cfg: Optional[Mapping[str, Any]] = None,
     provider_contract: Optional[Mapping[str, Any]] = None,
     quarantine_receipt: Optional[Mapping[str, Any]] = None,
+    relocation: RelocationSource | None = None,
 ) -> dict[str, Any]:
     """Bind supplied recovery authority and relevant external allocator history."""
     from daylily_tapdb.backup.recovery import (
@@ -907,6 +959,10 @@ def _recovery_plan_evidence(
         if quarantine_receipt is not None
         else None,
     }
+    if relocation is not None:
+        evidence["relocation"] = relocation.binding()
+        evidence["destination"] = service.inventory_target(cfg)
+        evidence["destination_operator"] = cfg["operator_user"]
     if recovery_source is None:
         return evidence  # Diagnostic staging does not infer recovery authority.
     destination = service.inventory_target(
@@ -958,10 +1014,66 @@ def plan_restore(
     control_cfg: Optional[Mapping[str, Any]] = None,
     provider_contract: Optional[Mapping[str, Any]] = None,
     quarantine_receipt: Optional[Mapping[str, Any]] = None,
+    relocation: RelocationSource | None = None,
 ) -> RestorePlan:
     """Stage a restore. Reads only -- never mutates the target."""
     resolved = options or RestoreOptions()
     mode = resolved.normalized_mode()
+    is_copy = (recovery_source or {}).get("purpose") == historical.HISTORICAL_COPY
+    if (
+        cfg.get("historical_copy_only")
+        or (control_cfg or {}).get("historical_copy_only")
+    ) and not is_copy:
+        raise BackupVerificationError(
+            "Historical configuration cannot authorize a writer"
+        )
+    if relocation is not None:
+        if (
+            (recovery_source or {}).get("purpose") != "fenced_source_recovery"
+            or relocation.config["database"] == relocation.control["database"]
+            or not _same_operator_endpoint(relocation.config, relocation.control)
+            or relocation.config.get("historical_copy_only")
+            or relocation.control.get("historical_copy_only")
+            or any(
+                relocation.config.get(key) != cfg.get(key)
+                for key in (
+                    "client_id",
+                    "database_name",
+                    "schema_name",
+                    "owner_repo_name",
+                    "domain_code",
+                )
+            )
+        ):
+            raise BackupVerificationError(
+                "Relocation requires fenced source recovery, a distinct source control database "
+                "and the original logical identity"
+            )
+    if (is_copy or relocation is not None) and (
+        mode != MODE_ISOLATED
+        or not resolved.validated_target_database()
+        or resolved.target_database
+        in {cfg["database"], (control_cfg or {}).get("database")}
+        or not control_cfg
+        or not _same_operator_endpoint(cfg, control_cfg)
+        or resolved.allow_identity_mismatch
+        or resolved.allow_unclaimable_prefixes
+        or resolved.allow_unknown_migrations
+        or resolved.keep_superseded
+        or writer_fence is not None
+        or (
+            is_copy
+            and (
+                quarantine_receipt is not None
+                or set(recovery_source or {}) - {"purpose", "recovery_family"}
+            )
+        )
+    ):
+        raise BackupVerificationError(
+            "A historical copy or relocation requires an explicitly named new isolated database, "
+            "a control database on the same destination with the same operator, "
+            "and no overrides or target writer fence"
+        )
     storage = service.storage_for(settings)
     prefix = service.find_backup_prefix(cfg, storage, backup_id)
     manifest = service._load_manifest(storage, prefix)
@@ -1009,7 +1121,10 @@ def plan_restore(
     checks.append(_check_governance(cfg, manifest))
     checks.append(
         _check_prefix_claimability(
-            cfg, manifest, allow_unclaimable=resolved.allow_unclaimable_prefixes
+            cfg,
+            manifest,
+            allow_unclaimable=resolved.allow_unclaimable_prefixes,
+            historical_copy=is_copy,
         )
     )
     checks.append(_check_restore_client_version(manifest))
@@ -1020,6 +1135,7 @@ def plan_restore(
             mode=mode,
             target_database=target_database,
             target_schema=target_schema,
+            require_new=is_copy or relocation is not None,
         )
     )
 
@@ -1079,6 +1195,7 @@ def plan_restore(
         control_cfg=control_cfg,
         provider_contract=provider_contract,
         quarantine_receipt=quarantine_receipt,
+        relocation=relocation,
     )
     fingerprint = compute_plan_fingerprint(
         manifest=manifest,
@@ -1113,6 +1230,13 @@ def plan_restore(
                 keep_superseded=resolved.keep_superseded,
                 source_schema=source_schema,
             )
+        )
+        + (
+            [
+                "protect the historical copy against writes and retain operator-only access"
+            ]
+            if is_copy
+            else []
         ),
         checks=checks,
         options=resolved.to_payload(),
@@ -1289,6 +1413,7 @@ def restore_backup(
     control_cfg: Optional[Mapping[str, Any]] = None,
     provider_contract: Optional[Mapping[str, Any]] = None,
     quarantine_receipt: Optional[Mapping[str, Any]] = None,
+    relocation: RelocationSource | None = None,
 ) -> RestoreResult:
     """Apply a restore, after re-staging and re-checking everything.
 
@@ -1312,6 +1437,7 @@ def restore_backup(
         control_cfg=control_cfg,
         provider_contract=provider_contract,
         quarantine_receipt=quarantine_receipt,
+        relocation=relocation,
     )
 
     if plan_fingerprint is not None and plan_fingerprint != plan.plan_fingerprint:
@@ -1324,9 +1450,16 @@ def restore_backup(
             },
         )
 
+    is_copy = (recovery_source or {}).get("purpose") == historical.HISTORICAL_COPY
+    if (is_copy or relocation is not None) and not dry_run and not plan_fingerprint:
+        raise BackupVerificationError(
+            "Historical copy or relocation requires its reviewed plan fingerprint"
+        )
     if dry_run:
         return RestoreResult(
             backup_id=backup_id,
+            historical_copy=is_copy,
+            principal_binding_required=not is_copy,
             mode=mode,
             target_database=plan.target_database,
             target_schema=plan.target_schema,
@@ -1388,7 +1521,7 @@ def restore_backup(
         )
         recovery.require_family_member(family, manifest.sequence_inventory)
     purpose = recovery_source.get("purpose")
-    if purpose == "isolated_rehearsal":
+    if purpose in {"isolated_rehearsal", historical.HISTORICAL_COPY}:
         if mode != MODE_ISOLATED:
             raise BackupVerificationError(
                 "isolated_rehearsal evidence cannot authorize in-place recovery"
@@ -1423,20 +1556,32 @@ def restore_backup(
             family, required_directory=source_receipts_dir
         )
         source_cfg = dict(
-            cfg, sequence_mappings=source["sequence_inventory"]["sequence_mappings"]
+            relocation.config if relocation is not None else cfg,
+            sequence_mappings=source["sequence_inventory"]["sequence_mappings"],
         )
+        source_control_cfg = (
+            relocation.control if relocation is not None else control_cfg
+        )
+        source_provider = (
+            relocation.provider_contract
+            if relocation is not None
+            else provider_contract
+        )
+        if relocation is not None:
+            recovery_evidence["relocation"] = relocation.binding()
         from daylily_tapdb.identity_inventory import with_inventory_limits
 
         source_cfg = with_inventory_limits(source_cfg, source["identity_inventory"])
         if quarantine_receipt is not None and (
-            control_cfg is None or control_cfg["database"] == source_cfg["database"]
+            source_control_cfg is None
+            or source_control_cfg["database"] == source_cfg["database"]
         ):
             raise BackupVerificationError(
                 "quarantined source capture requires an explicit different control database"
             )
         control_context = (
-            operator_session(control_cfg, isolation_level="REPEATABLE READ")
-            if control_cfg is not None
+            operator_session(source_control_cfg, isolation_level="REPEATABLE READ")
+            if source_control_cfg is not None
             else nullcontext(None)
         )
         with (
@@ -1452,7 +1597,7 @@ def restore_backup(
                         control_connection=source_control,
                         quarantine_receipt=quarantine_receipt,
                         receipts_dir=Path(source_receipts_dir),
-                        provider_contract=provider_contract,
+                        provider_contract=source_provider,
                         recovery_family=family,
                     )
                 actual = capture_source_contract(
@@ -1469,7 +1614,7 @@ def restore_backup(
                         control_connection=source_control,
                         quarantine_receipt=quarantine_receipt,
                         receipts_dir=Path(source_receipts_dir),
-                        provider_contract=provider_contract,
+                        provider_contract=source_provider,
                         recovery_family=family,
                     )
                     recovery_evidence["source_quarantine_verification"] = source_proof
@@ -1514,6 +1659,7 @@ def restore_backup(
         control_cfg=control_cfg,
         provider_contract=provider_contract,
         quarantine_receipt=quarantine_receipt,
+        relocation=relocation,
     )
     if fresh_recovery_evidence != plan.recovery:
         raise RestoreStageStaleError(
@@ -1614,6 +1760,7 @@ def restore_backup(
                 # deliberate divergence from the backup. It belongs in the
                 # audit trail, not just in the returned object.
                 "sequences_advanced": result.sequences_advanced,
+                "historical_copy": result.historical_copy,
                 # The post-restore verdicts, so "succeeded" is backed by the
                 # evidence rather than asserted on its own.
                 "checks": service.compact_checks(result.checks),
@@ -1738,6 +1885,11 @@ def _restore_isolated(
     database = plan.target_database
     maintenance_cfg = dict(control_cfg) if control_cfg is not None else cfg
     new_database = not _database_exists(maintenance_cfg, database)
+    is_copy = journal["evidence"]["purpose"] == historical.HISTORICAL_COPY
+    if (is_copy or "relocation" in plan.recovery) and not new_database:
+        raise BackupVerificationError(
+            "Historical copy or relocation requires a new database"
+        )
     if new_database:
         _admin_sql(
             maintenance_cfg,
@@ -1785,6 +1937,8 @@ def _restore_isolated(
     return RestoreResult(
         backup_id=backup_id,
         mode=MODE_ISOLATED,
+        historical_copy=is_copy,
+        principal_binding_required=not is_copy,
         target_database=database,
         target_schema=plan.target_schema,
         checks=checks,
@@ -2286,6 +2440,19 @@ def _finalize_restored_target(
                         detail="Historical schema restored under its verified source contract; explicit TapDB 11 adoption is required before new-contract writes",
                     )
                 )
+            if journal["evidence"]["purpose"] == historical.HISTORICAL_COPY and not any(
+                check.failed for check in checks
+            ):
+                historical.protect_copy(
+                    connection, schema=schema, database=str(cfg["database"])
+                )
+                checks.append(
+                    CheckResult(
+                        id="historical_copy.read_only",
+                        status=STATUS_PASS,
+                        detail="Operator-only historical copy. No runtime binding or allocation permitted.",
+                    )
+                )
             recovery.finish_recovery(
                 receipts_dir,
                 journal,
@@ -2571,6 +2738,7 @@ __all__ = [
     "MODE_ISOLATED",
     "RESTORE_MODES",
     "RehearsalEvidence",
+    "RelocationSource",
     "RestoreOptions",
     "RestorePlan",
     "RestoreResult",

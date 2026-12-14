@@ -212,6 +212,76 @@ def test_reserved_authorization_works_through_context_and_config(
     assert context.governance_authorization.to_dict() == authorization
 
 
+def test_archived_namespace_can_be_planned_without_authorizing_issuance(tmp_path):
+    from daylily_tapdb.backup import historical, service, verify
+    from daylily_tapdb.backup.errors import BackupVerificationError
+    from daylily_tapdb.cli.backup import _restore_inputs
+    from daylily_tapdb.cli.context import set_cli_context
+
+    config = _config(tmp_path)
+    config.chmod(0o600)
+    set_cli_context(
+        client_id="qualification", database_name="governance", config_path=config
+    )
+    proof = tmp_path / "purpose.json"
+    proof.write_text(json.dumps({"purpose": "historical_copy"}))
+    cfg, _, source, control = _restore_inputs(proof, config)
+    assert source == {"purpose": "historical_copy"}
+    assert cfg["historical_copy_only"] and control["historical_copy_only"]
+    with pytest.raises(EUIDGovernanceError, match="reserved_for is required"):
+        get_db_config(config_path=config)
+    with pytest.raises(BackupVerificationError, match="cannot authorize a writer"):
+        verify.plan_restore(
+            cfg,
+            {},
+            backup_id="archive",
+            recovery_source={"purpose": "isolated_rehearsal"},
+        )
+    for options in (
+        verify.RestoreOptions(mode=verify.MODE_IN_PLACE),
+        verify.RestoreOptions(target_database=cfg["database"]),
+        verify.RestoreOptions(
+            target_database="archive", allow_unclaimable_prefixes=True
+        ),
+    ):
+        with pytest.raises(BackupVerificationError, match="new isolated database"):
+            verify.plan_restore(
+                cfg,
+                {},
+                backup_id="archive",
+                options=options,
+                recovery_source=source,
+                control_cfg=control,
+            )
+    with pytest.raises(BackupVerificationError, match="same destination"):
+        verify.plan_restore(
+            cfg,
+            {},
+            backup_id="archive",
+            options=verify.RestoreOptions(target_database="archive"),
+            recovery_source=source,
+            control_cfg=dict(control, host="elsewhere.example.org"),
+        )
+    manifest = SimpleNamespace(
+        target_identity=service._target_identity(cfg),
+        governance=service._governance_block(cfg),
+    )
+    other_host = dict(cfg, host="other.example.org", database="archive")
+    assert not historical.check_provenance(other_host, manifest).failed
+    for key, value in (
+        ("domain_code", "Z"),
+        ("owner_repo_name", "other-owner"),
+        ("database_name", "other"),
+    ):
+        assert historical.check_provenance(dict(cfg, **{key: value}), manifest).failed
+    manifest.governance["issuance_profile"] = {"version": 2}
+    assert historical.check_provenance(cfg, manifest).failed
+    del manifest.governance["issuance_profile"]
+    assert not historical.check_provenance(cfg, manifest).failed
+    manifest.governance["owner_repo_name"] = "other-owner"
+    assert historical.check_provenance(cfg, manifest).failed
+
+
 def test_no_authorization_is_inferred_from_safety_registry_or_environment(
     tmp_path, monkeypatch
 ):

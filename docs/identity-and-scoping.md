@@ -36,7 +36,7 @@ These layers are used together:
 
 ## Meridian EUIDs
 
-TapDB pins `meridian-euid==2.0.2`. The Python package implements wire
+TapDB pins `meridian-euid==2.1.0`. The Python package implements wire
 specification `2.0.0`. A persisted key is opaque. Use the complete value
 returned by the owner. Do not trim, change case, derive rights from tokens,
 or infer the contract from hyphen count. A scoped historical binding selects

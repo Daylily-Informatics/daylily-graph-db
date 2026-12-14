@@ -1,8 +1,8 @@
 # TapDB 15 client. Record the backend separately for each experiment.
-daylily-tapdb[api,aurora,gui]==15.0.2
+daylily-tapdb[api,aurora,gui]==16.0.0
 SQLAlchemy==2.0.59
 psycopg2-binary==2.9.13
-meridian-euid==2.0.2
+meridian-euid==2.1.0
 cli-core-yo==3.0.3
 pydantic==2.14.4
 jsonschema==4.26.0

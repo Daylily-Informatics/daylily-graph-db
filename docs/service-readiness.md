@@ -3,8 +3,9 @@
 This is the operator contract for preparing an existing TapDB-backed service
 for inventory, recovery, schema migration, and service acceptance.
 
-Read [Upgrading to TapDB 15](upgrading-to-15.md) before changing a service
-pin. This branch targets community PostgreSQL 18.6 and Aurora PostgreSQL
+Read [the TapDB 16 migration guide](tapdb-16-release-notes.md) before changing a service
+pin. A historical copy is for operator inspection only. Skip principal binding
+and application startup for that copy. TapDB 16 targets community PostgreSQL 18.6 and Aurora PostgreSQL
 18.6.2. Keep the ordinary suite, empty Aurora installation and isolated
 restore from PostgreSQL 16.13 as separate results. A successful restore
 demonstrates a logical transfer. Each service still owns acceptance of
@@ -116,7 +117,7 @@ or edit a sealed receipt.
 | Sequence advance plan | `schema_version: str`, `schema_name: str`, exact `target: object`, sealed `inventory: object`, `floors: list[{name: str, value: int, source: str}]`, `advances: list[{name: str, floor: int, next_value: int}]`, `sha256: str`; a family plan also carries `recovery_family`, `input_floors`, and `family_state_sha256` | Dry-run `tapdb db sequences advance --receipt <new-file> ...`; library callers use `build_sequence_advance_plan(...)`. Apply requires that unchanged preflight receipt. |
 | Writer fence | `schema_version: str`, `phase: "acquired"`, exact `target` and `physical_target`, `fence: object`, allocator `inventory_sha256`, connection/control/provider evidence, original database ACL, intent IDs, and `sha256`; family operations also carry the unchanged `recovery_family` | `tapdb db sequences advance --apply --establish-writer-fence --control-config ... --receipts-dir ...`; the library authority is `acquire_database_writer_fence(...)`. It must be validated and later released or reconciled through the public sequence lifecycle. |
 | Runtime-principal bind plan/result | Both carry `format: "tapdb-runtime-principal/v1"`, `operation: "bind"`, exact `target: object`, `database_access: {acl: str|null, runtime_connect: bool, runtime_temp: bool, operator_temp: bool, operator_temp_after_revokes: bool}`, exact `database_revokes: list[{database: str, grantee: str, grantee_kind: "public"|"role", privileges: ["TEMPORARY"]}]`, `operator_database_grants: list[{database: str, grantee: str, privileges: ["TEMPORARY"]}]`, `runtime_session_requirement: {action: "close_and_recreate_pre_binding_runtime_sessions", verified: false, performed_by_bind: false, reason: str}`, and `sha256: str`. The planned receipt has `status: "planned"`; the result has `status: "applied"`, `plan_sha256: str`, `runtime_temp_denied: true`, and `privileges_verified: true`. `runtime_temp_denied` certifies the effective privilege check only, not session closure or removal of existing temporary objects. | Dry-run `tapdb db runtime-principal bind --receipt <new-file>` writes the plan. The same command with the unchanged receipt and `--apply` writes a separate result next to it. Library callers use `bind_runtime_principal(...)`; operators must not handwrite or edit either sealed receipt. |
-| Restore `recovery_source` payload | JSON object with exact `purpose`. `isolated_rehearsal` requires `{"purpose": "isolated_rehearsal"}` and, when present in the backup contract, its unchanged `recovery_family`. `fenced_source_recovery` requires `purpose`, the freshly captured sealed `source_contract`, its verified `writer_fence` (or the separately supplied quarantine receipt), canonical absolute `source_receipts_dir`, and unchanged `recovery_family`. | The operator composes this input only from the public source-contract, family, fence/quarantine, and journal outputs. `tapdb backup restore-plan` validates it against live/source history and binds it into the reviewed plan fingerprint; `tapdb backup restore` accepts only the unchanged validated payload. |
+| Restore `recovery_source` payload | JSON object with exact `purpose`. `historical_copy` preserves the archived identity in an operator-only copy. Include the exact `recovery_family` when the backup declares one. `isolated_rehearsal` requires `{"purpose": "isolated_rehearsal"}` and, when present in the backup contract, its unchanged `recovery_family`. `fenced_source_recovery` requires `purpose`, the freshly captured sealed `source_contract`, its verified `writer_fence` (or the separately supplied quarantine receipt), canonical absolute `source_receipts_dir`, and unchanged `recovery_family`. | The operator composes this input only from the public source-contract, family, fence/quarantine, and journal outputs. `tapdb backup restore-plan` validates it against live/source history and binds it into the reviewed plan fingerprint; `tapdb backup restore` accepts only the unchanged validated payload. |
 
 `fenced_migration` is the exact purpose recorded internally by the public
 receipt-bound schema-migration path. It is not a substitute restore purpose and
@@ -238,6 +239,9 @@ tapdb --config /abs/path/to/target-config.yaml --json backup restore-plan \
   --recovery-source /abs/path/to/evidence/recovery-source.json \
   --control-config /abs/path/to/control-config.yaml \
   --provider-contract /abs/path/to/evidence/provider-contract.json \
+  --source-config /abs/path/to/source-config.yaml \
+  --source-control-config /abs/path/to/source-control-config.yaml \
+  --source-provider-contract /abs/path/to/evidence/source-provider-contract.json \
   --quarantine-receipt /abs/path/to/evidence/quarantine.json
 
 tapdb --config /abs/path/to/target-config.yaml --json backup restore \
@@ -249,6 +253,9 @@ tapdb --config /abs/path/to/target-config.yaml --json backup restore \
   --recovery-source /abs/path/to/evidence/recovery-source.json \
   --control-config /abs/path/to/control-config.yaml \
   --provider-contract /abs/path/to/evidence/provider-contract.json \
+  --source-config /abs/path/to/source-config.yaml \
+  --source-control-config /abs/path/to/source-control-config.yaml \
+  --source-provider-contract /abs/path/to/evidence/source-provider-contract.json \
   --quarantine-receipt /abs/path/to/evidence/quarantine.json
 ```
 
@@ -258,8 +265,10 @@ recovery database. In-place recovery is destructive and requires its separate
 policy and typed-target approval; it is not an ordinary service-conversion
 path.
 
-Every successful restore still reports `principal_binding_required: true`.
-Database restoration does not reactivate runtime access.
+A writable recovery reports `principal_binding_required: true`. Database
+restoration does not reactivate runtime access. A [historical copy](tapdb-16-release-notes.md)
+reports `historical_copy: true` and `principal_binding_required: false`.
+It must stay isolated and cannot be promoted by principal binding.
 
 ### 4. Apply the reviewed schema migration
 

@@ -603,6 +603,7 @@ def begin_recovery(
     if evidence.get("purpose") not in {
         "fenced_source_recovery",
         "isolated_rehearsal",
+        "historical_copy",
         "fenced_migration",
     }:
         raise BackupVerificationError(
