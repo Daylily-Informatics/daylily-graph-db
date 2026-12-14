@@ -280,6 +280,13 @@ loads the same `create_tapdb_gui_app(...)` factory used for embedding.
 
 ## Aurora
 
+The release suite targets PostgreSQL 16.13 only. The Aurora configuration,
+CloudFormation template, bootstrap command and cluster creation command
+default to that version. An existing target keeps its configured version.
+The native Aurora writer fence requires the 16.13 provider contract.
+The [operator image](operator-migrations.md) provides client tools and
+does not run a database server.
+
 Aurora support is available, but it is optional infrastructure rather than the
 default developer path. Every operation still requires one exact config,
 explicit AWS profile and region, TLS trust path, physical database/schema, and

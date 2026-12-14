@@ -12,7 +12,6 @@ qualification_prefix="$2"
 qualification_build="$3"
 case "$qualification_version" in
     16.13) qualification_expected_hash=dc2ddbbd245c0265a689408e3d2f2f3f9ba2da96bd19318214b313cdd9797287 ;;
-    17.11) qualification_expected_hash=dd27f2b3c59e73ed14aa3324901242bf69a032a6347805f274e6260322d42979 ;;
     *) echo "Unsupported qualification PostgreSQL version: $qualification_version" >&2; exit 2 ;;
 esac
 if [[ -e "$qualification_prefix" || -e "$qualification_build" ]]; then

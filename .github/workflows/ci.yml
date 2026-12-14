@@ -80,9 +80,6 @@ jobs:
           - postgres_label: '16.13'
             postgres_image: postgres:16.13
             postgres_major: '16'
-            postgres_source: '16.13'
-          # PG17 qualification is deferred for 10.1.0 by explicit release scope.
-          # Follow-up: https://github.com/Daylily-Informatics/daylily-tapdb/issues/107
 
     services:
       postgres:
@@ -135,12 +132,12 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install -e ".[dev,cli,aurora,gui]"
 
-      - name: Build exact PostgreSQL ${{ matrix.postgres_source }} for ephemeral-fixture acceptance
+      - name: Build exact PostgreSQL ${{ matrix.postgres_label }} for ephemeral-fixture acceptance
         run: |
-          bash scripts/build_qualification_postgres.sh "${{ matrix.postgres_source }}" \
-            "$RUNNER_TEMP/tapdb-postgres-${{ matrix.postgres_source }}" \
-            "$RUNNER_TEMP/tapdb-postgres-${{ matrix.postgres_source }}-source"
-          echo "$RUNNER_TEMP/tapdb-postgres-${{ matrix.postgres_source }}/bin" >> "$GITHUB_PATH"
+          bash scripts/build_qualification_postgres.sh "${{ matrix.postgres_label }}" \
+            "$RUNNER_TEMP/tapdb-postgres-${{ matrix.postgres_label }}" \
+            "$RUNNER_TEMP/tapdb-postgres-${{ matrix.postgres_label }}-source"
+          echo "$RUNNER_TEMP/tapdb-postgres-${{ matrix.postgres_label }}/bin" >> "$GITHUB_PATH"
 
       - name: Install Chromium for GUI acceptance
         run: python -m playwright install --with-deps chromium

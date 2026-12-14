@@ -10,6 +10,8 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any
 
+from daylily_tapdb.aurora.cfn_template import DEFAULT_ENGINE_VERSION
+
 
 def _default_tags() -> dict[str, str]:
     return {
@@ -39,7 +41,7 @@ class AuroraConfig:
     region: str = "us-west-2"
     cluster_identifier: str = ""
     instance_class: str = "db.r6g.large"
-    engine_version: str = "16.6"
+    engine_version: str = DEFAULT_ENGINE_VERSION
     vpc_id: str = ""
     cidr: str = "10.0.0.0/8"
     subnet_ids: list[str] = field(default_factory=list)

@@ -408,13 +408,15 @@ bandit -c pyproject.toml -r daylily_tapdb admin
 python -m build
 ```
 
-[Release CI](.github/workflows/ci.yml) runs the full suite on PostgreSQL
-16.13 with the documentation examples and branch coverage enabled. Isolated
-Aurora PostgreSQL 16.13 acceptance is a separate operation. The shared release gates also run Ruff, mypy, Bandit,
-detect-secrets, wheel build, schema/migration asset verification, and
-installed-wheel smoke checks. CI does not hide integration tests with
-deselects. These configured gates are not a success claim until one frozen,
-reviewed candidate passes them. PostgreSQL 17 is tracked separately. Every retained test must pass.
+[Release CI](.github/workflows/ci.yml) runs the complete suite on
+**PostgreSQL 16.13** with local documentation examples and branch coverage.
+The server image and the temporary fixture clusters use that same version.
+TapDB also defaults new Aurora clusters to 16.13. Isolated Aurora PostgreSQL 16.13
+acceptance covers that backend separately. Existing databases are unchanged.
+
+Release checks include Ruff, mypy, Bandit, detect-secrets, package metadata,
+schema and migration assets, and installed core and GUI wheels.
+Every retained test must pass.
 Both aggregate branch coverage and every changed production module must
 reach at least 90%. The scoped mypy targets are listed in `pyproject.toml`.
 

@@ -239,41 +239,16 @@ class TestCreateStack:
         call_kwargs = mock_cfn.create_stack.call_args[1]
         assert call_kwargs["StackName"] == "tapdb-test-cluster"
         assert call_kwargs["Capabilities"] == ["CAPABILITY_NAMED_IAM"]
-        param_keys = {p["ParameterKey"] for p in call_kwargs["Parameters"]}
-        assert "ClusterIdentifier" in param_keys
-        assert "VpcId" in param_keys
-        assert "SubnetIds" in param_keys
-        assert "IngressCIDR" in param_keys
-        assert "PubliclyAccessible" in param_keys
-        assert "DeletionProtection" in param_keys
-
-        # SubnetIds should be comma-separated
-        subnet_param = next(
-            p for p in call_kwargs["Parameters"] if p["ParameterKey"] == "SubnetIds"
-        )
-        assert "subnet-aaa" in subnet_param["ParameterValue"]
-        assert "subnet-bbb" in subnet_param["ParameterValue"]
-
-        # PubliclyAccessible defaults to "false"
-        pa_param = next(
-            p
-            for p in call_kwargs["Parameters"]
-            if p["ParameterKey"] == "PubliclyAccessible"
-        )
-        assert pa_param["ParameterValue"] == "false"
-
-        # DeletionProtection defaults to "true"
-        dp_param = next(
-            p
-            for p in call_kwargs["Parameters"]
-            if p["ParameterKey"] == "DeletionProtection"
-        )
-        assert dp_param["ParameterValue"] == "true"
-
-        cidr_param = next(
-            p for p in call_kwargs["Parameters"] if p["ParameterKey"] == "IngressCIDR"
-        )
-        assert cidr_param["ParameterValue"] == "10.0.0.0/8"
+        params = {
+            p["ParameterKey"]: p["ParameterValue"] for p in call_kwargs["Parameters"]
+        }
+        assert params["EngineVersion"] == "16.13"
+        assert params["ClusterIdentifier"] == sample_config.cluster_identifier
+        assert params["VpcId"] == sample_config.vpc_id
+        assert params["SubnetIds"] == "subnet-aaa,subnet-bbb"
+        assert params["PubliclyAccessible"] == "false"
+        assert params["DeletionProtection"] == "true"
+        assert params["IngressCIDR"] == "10.0.0.0/8"
 
 
 # ------------------------------------------------------------------

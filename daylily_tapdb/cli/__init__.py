@@ -863,7 +863,6 @@ def build_app():
             region=region,
             cluster_identifier=cluster,
             instance_class="db.r6g.large",
-            engine_version="16.6",
             vpc_id=vpc_id,
             cidr=resolved_cidr,
             iam_auth=True,

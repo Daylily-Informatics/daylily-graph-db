@@ -8,7 +8,7 @@ from typing import Any
 
 # Defaults
 DEFAULT_INSTANCE_CLASS = "db.r6g.large"
-DEFAULT_ENGINE_VERSION = "16.6"
+DEFAULT_ENGINE_VERSION = "16.13"
 DEFAULT_COST_CENTER = "global"
 DEFAULT_INGRESS_CIDR = "10.0.0.0/8"
 

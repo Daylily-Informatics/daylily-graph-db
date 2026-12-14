@@ -4,10 +4,10 @@ This is the operator contract for preparing an existing TapDB-backed service
 for inventory, recovery, schema migration, and service acceptance.
 
 Read [Upgrading to TapDB 15](upgrading-to-15.md) before changing a service
-pin. A new release requires a passing candidate on community PostgreSQL 16.13
-and separate acceptance on isolated Aurora PostgreSQL 16.13. The historical
-10.1.0 exceptions applied to that release alone. PostgreSQL 17 qualification
-is tracked in [issue 107](https://github.com/Daylily-Informatics/daylily-tapdb/issues/107).
+pin. TapDB 15 uses one server version, PostgreSQL 16.13. Community PostgreSQL
+16.13 runs the full release suite. Isolated Aurora PostgreSQL 16.13 acceptance
+is a separate backend requirement. Provisioning and software release do not
+change an existing database or establish service acceptance.
 
 TapDB supplies substrate evidence and guarded lifecycle operations. The service
 still owns its data conversion, dependency pin, deployment, policy, runtime
