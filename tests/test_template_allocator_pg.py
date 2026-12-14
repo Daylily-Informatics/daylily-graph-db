@@ -1,0 +1,206 @@
+"""Operator and runtime template scope under the actual PostgreSQL allocator."""
+
+import json
+from dataclasses import replace
+from datetime import UTC, datetime
+from importlib.resources import files
+from uuid import UUID
+
+import pytest
+from sqlalchemy import insert, text
+from sqlalchemy.exc import DBAPIError
+from sqlalchemy.orm import Session
+
+from daylily_tapdb import runtime_principal as rp
+from daylily_tapdb.external_references import (
+    ExternalLinkSpec,
+    ExternalReferenceService,
+    TapDBObjectTarget,
+)
+from daylily_tapdb.factory import InstanceFactory
+from daylily_tapdb.issuance import install_engine_profile, profile_from_config
+from daylily_tapdb.models.template import generic_template
+from daylily_tapdb.security_context import apply_transaction_context
+from daylily_tapdb.templates import TemplateManager
+from tests.test_runtime_principal_pg import (
+    _context,
+    _install_schema,
+    _runtime_engine,
+)
+from tests.test_runtime_principal_pg import governed_tenant as governed_tenant
+from tests.test_runtime_principal_pg import principal_database as principal_database
+
+UNAVAILABLE = (
+    "Template unavailable for generic_instance allocation in the current domain "
+    "and issuer scope"
+)
+
+
+def _allocation_failure(db, template_uid):
+    # Bypass selection only to exercise the allocator's own owner check.
+    with pytest.raises(DBAPIError) as raised, db.begin_nested():
+        db.execute(
+            text("""
+                INSERT INTO generic_instance
+                    (name, category, type, subtype, version, polymorphic_discriminator,
+                     template_uid, bstatus)
+                VALUES ('Allocation request', 'reference', 'external_identifier',
+                        'tapdb_object', '2.0', 'generic_instance', :uid, 'active')
+            """),
+            {"uid": template_uid},
+        )
+    return raised.value.orig.diag.message_primary
+
+
+def _attach(session, cfg, target_euid, template_uid):
+    source = InstanceFactory(
+        TemplateManager(), domain_code=cfg["domain_code"]
+    ).create_instance(
+        session,
+        "set/scope-3/generic/1.0/",
+        "Referencing object",
+        tenant_id=UUID(cfg["tenant_id"]),
+        create_children=False,
+    )
+    spec = ExternalLinkSpec(
+        target=TapDBObjectTarget(
+            "daylily-tapdb",
+            target_euid,
+            target_euid_spec_version="1.0.1",
+            target_tenant_id=UUID(cfg["tenant_id"]),
+        ),
+        relationship_type="references",
+        assertion_authority="tests.issuer",
+        asserted_at=datetime.now(UTC),
+        assertion_provenance="Cross-issuer reference",
+    )
+    result = ExternalReferenceService(session).attach(
+        source, spec, expected_source_revision=source.record_revision
+    )
+    assert result.status == "created"
+    assert result.reference.template_uid == template_uid
+    assert result.reference.issuer_app_code == cfg["owner_repo_name"]
+    assert result.reference.euid_prefix == "XRF"
+    assert result.reference.identity_key == spec.target.identity_key
+    assert result.lineage.issuer_app_code == cfg["owner_repo_name"]
+    assert result.lineage.parent_instance_uid == source.uid
+    assert result.lineage.child_instance_uid == result.reference.uid
+    assert result.lineage.relationship_type == spec.relationship_type
+
+
+def test_same_xrf_coordinates_select_owner_for_operator_and_runtime(
+    principal_database, tmp_path
+):
+    cfg = {**principal_database, "owner_repo_name": "another-owner"}
+    rp.bootstrap_runtime_principal(cfg, apply=True)
+    _install_schema(principal_database)
+    resource = files("daylily_tapdb").joinpath(
+        "core_config", "system", "external_reference.json"
+    )
+    (definition,) = json.loads(resource.read_text())["templates"]
+    seed = (
+        insert(generic_template.__table__)
+        .values(**definition)
+        .returning(generic_template.uid)
+    )
+    visible = text("""
+        SELECT uid FROM generic_template
+        WHERE (category, type, subtype, version) =
+            ('reference', 'external_identifier', 'tapdb_object', '2.0')
+        AND NOT is_deleted
+    """)
+    # Installing global templates is an operator operation. The bound runtime
+    # below retains its tenant-only grants and the explicit XRF entitlement.
+    with rp.operator_connection(principal_database) as db, Session(db) as session:
+        apply_transaction_context(
+            session,
+            replace(_context(principal_database), allow_global_rows=True),
+            assert_runtime_role=False,
+        )
+        db.exec_driver_sql("CREATE SEQUENCE xrf_instance_seq")
+        first = db.scalar(seed)
+        factory = InstanceFactory(TemplateManager(), domain_code=cfg["domain_code"])
+        targets = [
+            factory.create_instance(
+                session,
+                "set/scope-0/generic/1.0/",
+                name,
+                tenant_id=UUID(cfg["tenant_id"]),
+                create_children=False,
+            ).euid
+            for name in ("Operator target", "Runtime target")
+        ]
+
+    with rp.operator_connection(cfg) as db, Session(db) as session:
+        apply_transaction_context(
+            session,
+            replace(_context(cfg), allow_global_rows=True),
+            assert_runtime_role=False,
+        )
+        second = db.scalar(seed)
+        assert set(session.scalars(visible)) == {first, second}
+        assert _allocation_failure(session, first) == UNAVAILABLE
+        _attach(session, cfg, targets[0], second)
+
+    binding = tmp_path / "binding.json"
+    rp.bind_runtime_principal(cfg, receipt_path=binding)
+    rp.bind_runtime_principal(cfg, receipt_path=binding, apply=True)
+    grant = {
+        "enabled": True,
+        "template_version": "2.0",
+        "reason": "Register historical target references for this issuer",
+        "receipt_path": tmp_path / "references.json",
+    }
+    rp.set_object_reference_access(cfg, **grant)
+    rp.set_object_reference_access(cfg, **grant, apply=True)
+    engine = _runtime_engine(cfg)
+    install_engine_profile(
+        engine, profile_from_config(cfg), owner_repo_name=cfg["owner_repo_name"]
+    )
+    try:
+        with Session(engine) as session, session.begin():
+            apply_transaction_context(session, _context(cfg))
+            assert session.scalars(visible).all() == [second]
+            assert _allocation_failure(session, first) == UNAVAILABLE
+            _attach(session, cfg, targets[1], second)
+    finally:
+        engine.dispose()
+
+
+def test_visible_blank_prefix_is_distinct_from_retired_template(principal_database):
+    cfg = principal_database
+    rp.bootstrap_runtime_principal(cfg, apply=True)
+    _install_schema(cfg)
+    with rp.operator_connection(cfg) as db:
+        apply_transaction_context(db, _context(cfg), assert_runtime_role=False)
+        # instance_prefix is NOT NULL. A blank value represents a damaged
+        # definition without removing any constraints from the real schema.
+        uid = db.execute(
+            text("""
+                UPDATE generic_template SET instance_prefix = ' '
+                WHERE type = 'scope-0' AND issuer_app_code = tapdb_current_owner_repo_name()
+                RETURNING uid
+            """)
+        ).scalar_one()
+        assert _allocation_failure(db, uid) == (
+            f"Missing template instance_prefix for generic_instance template_uid {uid} "
+            f"(domain={cfg['domain_code']}, owner_repo={cfg['owner_repo_name']})"
+        )
+        db.execute(
+            text("UPDATE generic_template SET is_deleted = TRUE WHERE uid = :uid"),
+            {"uid": uid},
+        )
+        assert _allocation_failure(db, uid) == UNAVAILABLE
+
+
+def test_role_routing_cannot_allocate_from_foreign_template(governed_tenant):
+    cfg, _, _ = governed_tenant
+    with rp.operator_connection(cfg) as db:
+        apply_transaction_context(db, _context(cfg), assert_runtime_role=False)
+        foreign = db.execute(
+            text("""
+                SELECT uid FROM generic_template
+                WHERE type = 'scope-0' AND issuer_app_code <> tapdb_current_owner_repo_name()
+            """)
+        ).scalar_one()
+        assert _allocation_failure(db, foreign) == UNAVAILABLE

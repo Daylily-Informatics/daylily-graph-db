@@ -1383,19 +1383,22 @@ BEGIN
     END IF;
     IF roles IS NOT NULL OR NEW.euid IS NULL OR NEW.euid = '' THEN
         EXECUTE pg_catalog.format(
-            'SELECT t.category, t.type, t.subtype, t.instance_prefix, t.version '
+            'SELECT t.uid, t.category, t.type, t.subtype, t.instance_prefix, t.version '
             'FROM %I.generic_template t WHERE t.uid = $1 AND t.domain_code = $2 '
             'AND t.issuer_app_code = $3 AND t.is_deleted IS FALSE', TG_TABLE_SCHEMA
         ) INTO template_type USING NEW.template_uid, NEW.domain_code, NEW.issuer_app_code;
+        -- EXECUTE does not update FOUND. A missing primary key means the
+        -- scoped lookup returned no row, including for a privileged operator.
+        IF template_type.uid IS NULL THEN
+            RAISE EXCEPTION 'Template unavailable for generic_instance allocation in the current domain and issuer scope'
+                USING HINT = 'Select a live, issuer-owned template in the current transaction.';
+        END IF;
         IF roles IS NOT NULL THEN
-            IF template_type.category IS NULL THEN
-                RAISE EXCEPTION 'A live, issuer-owned template is required for scoped instance allocation';
-            END IF;
             prefix := tapdb_role_instance_prefix(template_type.category, template_type.type, template_type.subtype,
                                                 NEW.json_addl->'properties', roles);
             prefix := tapdb_profile_prefix(prefix, policy);
         ELSE
-            IF template_type.instance_prefix IS NULL THEN
+            IF NULLIF(pg_catalog.btrim(template_type.instance_prefix), '') IS NULL THEN
                 RAISE EXCEPTION
                     'Missing template instance_prefix for generic_instance template_uid % (domain=%, owner_repo=%)',
                     NEW.template_uid, NEW.domain_code, NEW.issuer_app_code;

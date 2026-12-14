@@ -135,6 +135,23 @@ command `db runtime-principal object-reference-access` requires an explicit
 `--template-version` and reviewed grant or revoke receipt. Revoke the old
 writer enrollment before granting a different one. Do not rewrite old links.
 
+### Template allocation diagnostics
+
+Two issuers can seed the same canonical reference coordinates and use the
+reserved `XRF` prefix. Each issuer still needs its own active template.
+An operator can see both definitions. Select through `TemplateManager` in the
+intended issuer's transaction and create references through
+`ExternalReferenceService`.
+
+* **Template unavailable** means that no live template with the supplied UID
+  matched the transaction's domain, issuer and visibility. Check the selected
+  scope and its seeded template. The error does not reveal whether a different
+  issuer owns the UID or a row has been retired.
+* **Missing template instance_prefix** means the allocator found a live,
+  scoped template but its required prefix is absent or blank. Review the
+  definition with its owner. Changing prefix ownership cannot make a foreign
+  template available.
+
 ## CLI and Cognito migration
 
 TapDB uses [CLI Core 3.0.3](https://github.com/Daylily-Informatics/cli-core-yo/blob/3.0.3/docs/migration-v3.md).
