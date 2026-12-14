@@ -228,10 +228,22 @@ def test_schema_migrate_cli_uses_control_observer(
         "--receipts-dir",
         str(case.journal),
     ]
+    if drift is None:
+        migrate.extend(["--inventory-workers", "4"])
     reviewed = runner.invoke(
         framework_app, [*migrate, "--dry-run", "--receipt", str(preflight)]
     )
     assert reviewed.exit_code == 0, reviewed.output
+    if drift is None:
+        assert "workers=4 rows_per_fetch=256 audit_rows_per_fetch=64" in reviewed.output
+        migrate.extend(
+            [
+                "--inventory-rows-per-fetch",
+                "4096",
+                "--inventory-audit-rows-per-fetch",
+                "1024",
+            ]
+        )
     pre = json.loads(preflight.read_text(encoding="utf-8"))
     planned = pre["allocator_recovery"].get("sequence_refresh", [])
     if refresh:
@@ -294,6 +306,17 @@ def test_schema_migrate_cli_uses_control_observer(
             str(case.observer_path),
         ],
     )
+    if drift is None:
+        from daylily_tapdb.inventory_execution import current_execution
+
+        assert current_execution() is None
+        assert (
+            "workers=4 rows_per_fetch=4096 audit_rows_per_fetch=1024" in applied.output
+        )
+        assert "Native writer fence released" in applied.output
+        committed = applied.output.split("Migration committed. Finalizing", 1)[1]
+        assert "source_bytes=" in committed and "table_s=" in committed
+        assert "Comparing committed identity" in committed
     if drift == "stale":
         assert applied.exit_code == 1, applied.output
         output = " ".join(applied.output.split())

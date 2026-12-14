@@ -5,11 +5,12 @@ import json
 import os
 import re
 import subprocess
-from contextlib import ExitStack
+from contextlib import ExitStack, nullcontext
 from datetime import UTC, datetime
 from enum import Enum
 from pathlib import Path
 from tempfile import NamedTemporaryFile
+from time import perf_counter
 from typing import Annotated, Any, Mapping, Optional
 from urllib.parse import urlencode
 
@@ -1746,11 +1747,49 @@ def db_migrate(
             help="Absolute administrator config for statistics on the control database only",
         ),
     ] = None,
+    inventory_workers: Annotated[
+        Optional[int],
+        typer.Option(
+            "--inventory-workers",
+            min=1,
+            help="CPU workers for row evidence. 1 runs inline.",
+        ),
+    ] = None,
+    inventory_rows_per_fetch: Annotated[
+        Optional[int],
+        typer.Option(
+            "--inventory-rows-per-fetch",
+            min=1,
+            help="Ordinary rows per cursor fetch (default 256).",
+        ),
+    ] = None,
+    inventory_audit_rows_per_fetch: Annotated[
+        Optional[int],
+        typer.Option(
+            "--inventory-audit-rows-per-fetch",
+            min=1,
+            help="Ordered audit digest rows per fetch (default 64).",
+        ),
+    ] = None,
 ):
     """Preflight or transactionally apply identity-preserving migrations."""
+    from daylily_tapdb.inventory_execution import (
+        DEFAULT_AUDIT_ROWS_PER_FETCH,
+        DEFAULT_ROWS_PER_FETCH,
+        current_execution,
+        inventory_execution,
+    )
+
+    started = previous = perf_counter()
 
     def progress(message: str) -> None:
-        typer.echo(f"Migration: {message}", err=True)
+        nonlocal previous
+        now = perf_counter()
+        typer.echo(
+            f"Migration: {message} [elapsed_s={now - started:.3f} previous_s={now - previous:.3f}]",
+            err=True,
+        )
+        previous = now
 
     env = Environment.target
     cfg = _get_db_config(env)
@@ -1852,12 +1891,49 @@ def db_migrate(
     try:
         if sequence_mappings is not None:
             target["sequence_mappings"] = _load_evidence_object(sequence_mappings)
+        active = current_execution()
+        # Preserve an embedding caller's pool when no CLI override was supplied.
+        options = (
+            inventory_workers,
+            inventory_rows_per_fetch,
+            inventory_audit_rows_per_fetch,
+        )
+        workers = (
+            inventory_workers
+            if inventory_workers is not None
+            else (active.workers if active else 1)
+        )
+        rows = (
+            inventory_rows_per_fetch
+            if inventory_rows_per_fetch is not None
+            else (active.rows_per_fetch if active else DEFAULT_ROWS_PER_FETCH)
+        )
+        audit_rows = (
+            inventory_audit_rows_per_fetch
+            if inventory_audit_rows_per_fetch is not None
+            else (
+                active.audit_rows_per_fetch if active else DEFAULT_AUDIT_ROWS_PER_FETCH
+            )
+        )
+        execution = (
+            nullcontext()
+            if all(option is None for option in options)
+            else inventory_execution(
+                workers=workers, rows_per_fetch=rows, audit_rows_per_fetch=audit_rows
+            )
+        )
+        progress(
+            f"Inventory workers={workers} rows_per_fetch={rows} audit_rows_per_fetch={audit_rows}"
+        )
         historical = _load_evidence_object(source_contract) if source_contract else None
         family = _load_evidence_object(recovery_family) if recovery_family else None
         if not effective_apply:
-            with operator_connection(
-                cfg, isolation_level="REPEATABLE READ", read_only=True
-            ) as connection:
+            with (
+                execution,
+                operator_connection(
+                    cfg, isolation_level="REPEATABLE READ", read_only=True
+                ) as connection,
+            ):
                 payload = build_migration_preflight(
                     connection,
                     migrations_dir=migrations_dir,
@@ -1869,6 +1945,7 @@ def db_migrate(
                 )
             progress("Writing preflight receipt")
             write_json_receipt(receipt, payload)
+            progress("Preflight receipt written")
             ccyo_out.success(
                 f"Preflight captured: {len(payload['pending_migrations'])} pending"
             )
@@ -1897,7 +1974,7 @@ def db_migrate(
 
         # Retain the physical session while its database connection gate is
         # closed, with separate apply and post-commit reconciliation transactions.
-        with ExitStack() as session_stack:
+        with execution, ExitStack() as session_stack:
             connection = session_stack.enter_context(
                 operator_session(cfg, isolation_level="REPEATABLE READ")
             )
@@ -1972,13 +2049,16 @@ def db_migrate(
                 raise
             # Recovery uses the apply result and its postflight evidence.
             del approved
-            progress("Finalizing native committed recovery evidence")
+            progress(
+                "Migration committed. Finalizing native committed recovery evidence"
+            )
             with connection.begin():
                 completion = finalize_migration_recovery(
                     connection,
                     result,
                     receipts_dir=receipts_dir,
                     writer_fence=fence,
+                    progress=progress,
                 )
             if gate is not None:
                 progress("Releasing the native writer fence")
@@ -1989,6 +2069,7 @@ def db_migrate(
                     receipts_dir=receipts_dir,
                     control_connection=control_connection,
                 )
+                progress("Native writer fence released")
         progress("Writing committed migration receipt")
         write_json_receipt(
             receipt,
@@ -1999,6 +2080,7 @@ def db_migrate(
                 "writer_fence_release": gate_release,
             },
         )
+        progress("Committed migration receipt written")
     except CommittedMigrationMismatchError as exc:
         message = str(exc)
         if gate is not None:

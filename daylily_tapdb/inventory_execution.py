@@ -12,6 +12,9 @@ from typing import TYPE_CHECKING, Any
 if TYPE_CHECKING:
     from concurrent.futures import Future, ProcessPoolExecutor
 
+DEFAULT_ROWS_PER_FETCH = 256
+DEFAULT_AUDIT_ROWS_PER_FETCH = 64
+
 
 def _prepare(encode: Callable, rows: list[tuple], args: tuple) -> list[Any]:
     # Report a malformed row at its position. An error later in this chunk

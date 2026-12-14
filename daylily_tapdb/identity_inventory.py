@@ -12,13 +12,14 @@ import json
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass
+from time import perf_counter
 from typing import Any
 
 from sqlalchemy import text
 from sqlalchemy.engine import Connection
 from sqlalchemy.exc import DBAPIError
 
-from daylily_tapdb.inventory_execution import current_execution
+from daylily_tapdb.inventory_execution import DEFAULT_ROWS_PER_FETCH, current_execution
 
 LEGACY_INVENTORY_VERSION = "tapdb-identity-inventory/v1"
 INVENTORY_VERSION = "tapdb-identity-inventory/v2"
@@ -824,6 +825,15 @@ def _capture_identity_inventory(
     receipt_bytes = 0
     total_rows = 0
     largest_source_row_bytes = 0
+
+    def report_table(name: str, rows: int, source_bytes: int, started: float) -> None:
+        if progress is not None:
+            elapsed = perf_counter() - started
+            progress(
+                f"Captured {schema_name}.{name} rows={rows} source_bytes={source_bytes} "
+                f"table_s={elapsed:.3f} rows_per_s={rows / elapsed if elapsed else 0:.1f}"
+            )
+
     for table in catalog_tables(connection, schema_name):
         if table["kind"] == "f":
             raise IdentityInventoryError(
@@ -832,6 +842,7 @@ def _capture_identity_inventory(
         name = table["name"]
         if progress is not None:
             progress(f"Capturing identity inventory: {schema_name}.{name}")
+        started = perf_counter()
         entry = _metadata(connection, table, pg16_columns=pg16_columns)
         if mode is not None and name == "audit_log":
             policy_roles = connection.execute(
@@ -867,14 +878,17 @@ def _capture_identity_inventory(
                 content_sha256=summary["raw_sha256"],
             )
             tables[name] = entry
+            report_table(name, summary["row_count"], summary["source_bytes"], started)
             continue
         rows: dict[str, Any] = {}
+        source_bytes = 0
+        start_rows = total_rows
         evidence = _TableRowEvidence()
         statement = text(
             f"SELECT to_jsonb(t)::text FROM ONLY {quote_identifier(schema_name)}.{quote_identifier(name)} t"
         )
         execution = current_execution()
-        fetch = execution.rows_per_fetch if execution else 256
+        fetch = execution.rows_per_fetch if execution else DEFAULT_ROWS_PER_FETCH
         cursor = connection.execute(
             statement, execution_options={"stream_results": True, "yield_per": fetch}
         )
@@ -909,6 +923,7 @@ def _capture_identity_inventory(
                             attempted_value=attempted,
                         )
                 total_rows += 1
+                source_bytes += raw_bytes
                 largest_source_row_bytes = max(largest_source_row_bytes, raw_bytes)
                 if execution and execution.pool:
                     key, row, encoded_bytes = record[1]
@@ -960,10 +975,11 @@ def _capture_identity_inventory(
             cursor.close()
         entry.update(
             rows=rows,
-            row_count=sum(row["count"] for row in rows.values()),
+            row_count=total_rows - start_rows,
             content_sha256=_stream_hash(rows, (None,)),
         )
         tables[name] = entry
+        report_table(name, entry["row_count"], source_bytes, started)
     if mode is not None and "audit_log" not in tables:
         raise IdentityInventoryError("Explicit audit inventory requires audit_log")
     return seal_receipt(

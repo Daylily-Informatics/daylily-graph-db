@@ -7,7 +7,7 @@ import json
 import os
 import re
 import tempfile
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from datetime import date, datetime
 from decimal import Decimal
@@ -290,12 +290,45 @@ def _canonical_json(value: Any) -> str:
     )
 
 
+def _receipt_parts(value: Any, encoder: json.JSONEncoder) -> Iterator[str]:
+    """Stream canonical JSON, using the accelerated encoder one evidence row at a time."""
+    if not isinstance(value, dict) or not all(isinstance(k, str) for k in value):
+        yield from encoder.iterencode(value)
+        return
+    yield "{"
+    for index, key in enumerate(sorted(value)):
+        yield ("," if index else "") + encoder.encode(key) + ":"
+        child = value[key]
+        # The transformation view stores a list. The physical inventory stores
+        # a map by key hash. Neither collection fits in a single JSON buffer.
+        if key == "rows" and isinstance(child, list):
+            yield "["
+            for i, row in enumerate(child):
+                if i:
+                    yield ","
+                yield encoder.encode(row)
+            yield "]"
+        elif (
+            key == "rows"
+            and isinstance(child, dict)
+            and all(isinstance(k, str) for k in child)
+        ):
+            yield "{"
+            for i, row_key in enumerate(sorted(child)):
+                yield ("," if i else "") + encoder.encode(row_key) + ":"
+                yield encoder.encode(child[row_key])
+            yield "}"
+        else:
+            yield from _receipt_parts(child, encoder)
+    yield "}"
+
+
 def _sha256(value: Any) -> str:
     digest = hashlib.sha256()
     encoder = json.JSONEncoder(
         default=_jsonable, sort_keys=True, separators=(",", ":"), ensure_ascii=False
     )
-    for chunk in encoder.iterencode(value):
+    for chunk in _receipt_parts(value, encoder):
         digest.update(chunk.encode("utf-8"))
     return digest.hexdigest()
 
@@ -505,6 +538,7 @@ def _apply_operator_context(connection: Connection, target: Mapping[str, Any]) -
 def _migration_tables(identity: Mapping[str, Any]) -> dict[str, Any]:
     """Adapt shared evidence for the existing exact transformation validators."""
     tables: dict[str, Any] = {}
+    active_hash, deleted_hash = _sha256(False), _sha256(True)
     for name, table in identity["tables"].items():
         if "audit_digest" in table:
             from daylily_tapdb.audit_inventory import validate_summary
@@ -518,9 +552,15 @@ def _migration_tables(identity: Mapping[str, Any]) -> dict[str, Any]:
                 "audit_digest": table["audit_digest"],
             }
             continue
+        active_count = deleted_count = 0
         rows = []
         for key, row in table["rows"].items():
             values = row.get("identity", {})
+            deleted = row["columns"].get("is_deleted")
+            if deleted == active_hash:
+                active_count += row["count"]
+            elif deleted == deleted_hash:
+                deleted_count += row["count"]
             rows.append(
                 {
                     "key": [values[column] for column in table["primary_key"]]
@@ -539,16 +579,8 @@ def _migration_tables(identity: Mapping[str, Any]) -> dict[str, Any]:
             "row_count": table["row_count"],
             "rows": rows,
             "immutable_columns": table["immutable_columns"],
-            "active_count": sum(
-                row["count"]
-                for row in rows
-                if row["column_sha256"].get("is_deleted") == _sha256(False)
-            ),
-            "soft_deleted_count": sum(
-                row["count"]
-                for row in rows
-                if row["column_sha256"].get("is_deleted") == _sha256(True)
-            ),
+            "active_count": active_count,
+            "soft_deleted_count": deleted_count,
         }
     return tables
 
@@ -893,6 +925,13 @@ def _verify_preservation(
         transformations=transformation_markers,
     )
     contracts_by_column = {contract.column: contract for contract in contracts.values()}
+    null_hash = _sha256(None)
+    blank_hashes = {null_hash, _sha256("")}
+    replacements = {
+        name: _sha256(contract.replacement)
+        for name, contract in contracts_by_column.items()
+        if contract.kind == "null-or-empty-to-literal"
+    }
     # A STORED projection is defined by PostgreSQL's catalog expression and
     # the original source fields. The latter are compared for every row below.
     for projection in contracts.values():
@@ -938,9 +977,15 @@ def _verify_preservation(
             continue
         before_rows = {_canonical_json(row["key"]): row for row in before["rows"]}
         after_rows = {_canonical_json(row["key"]): row for row in after["rows"]}
-        if table_name not in allowed_new_rows and set(before_rows) != set(after_rows):
+        if (
+            table_name not in allowed_new_rows
+            and before_rows.keys() != after_rows.keys()
+        ):
             raise MigrationReceiptMismatchError(f"row keys changed in {table_name}")
-        if not set(before_rows).issubset(after_rows):
+        if (
+            table_name in allowed_new_rows
+            and not before_rows.keys() <= after_rows.keys()
+        ):
             raise MigrationReceiptMismatchError(
                 f"pre-existing rows disappeared from {table_name}"
             )
@@ -952,8 +997,8 @@ def _verify_preservation(
                 contract = contracts_by_column.get(qualified_column)
                 if contract is not None:
                     if contract.kind == "null-or-empty-to-literal":
-                        if old_value in {_sha256(None), _sha256("")}:
-                            if new_value == _sha256(contract.replacement):
+                        if old_value in blank_hashes:
+                            if new_value == replacements[qualified_column]:
                                 continue
                             raise MigrationReceiptMismatchError(
                                 f"invalid declared transformation in {table_name} "
@@ -992,7 +1037,7 @@ def _verify_preservation(
                     )
                     continue
                 if qualified_column in immutable_columns:
-                    if new_value == _sha256(None):
+                    if new_value == null_hash:
                         continue
                     raise MigrationReceiptMismatchError(
                         f"new immutable column {qualified_column} must remain NULL "
@@ -1001,10 +1046,10 @@ def _verify_preservation(
                 if (
                     contract is not None
                     and contract.kind == "null-or-empty-to-literal"
-                    and new_value == _sha256(contract.replacement)
+                    and new_value == replacements[qualified_column]
                 ):
                     continue
-                if new_value != _sha256(None):
+                if new_value != null_hash:
                     raise MigrationReceiptMismatchError(
                         f"newly added column {qualified_column} was populated on "
                         f"pre-existing row {old_row['key']} without its exact "
@@ -1593,6 +1638,7 @@ def finalize_migration_recovery(
     *,
     receipts_dir: Path,
     writer_fence: Mapping[str, Any],
+    progress: Callable[[str], None] | None = None,
 ) -> dict[str, Any]:
     """Observe a separately committed migration and terminalize its intent.
 
@@ -1630,7 +1676,10 @@ def finalize_migration_recovery(
         target=with_inventory_limits(
             target, payload["postflight"]["identity_inventory"]
         ),
+        progress=progress,
     )
+    if progress is not None:
+        progress("Comparing committed identity and allocator state")
     expected_identity = payload["postflight"]["identity_inventory"]
     expected_sequences = payload["postflight"]["sequence_inventory"]
     verified = verify_identity_inventory(expected_identity, identity)

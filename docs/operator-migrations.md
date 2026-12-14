@@ -4,6 +4,36 @@ For a private Compose server with a separate database owner and administrator,
 use the [community migration observer](community-migration-observer.md) with
 the native schema migration and sequence commands.
 
+## Tuning migration evidence capture
+
+On either `tapdb db schema migrate --dry-run` or `tapdb db schema migrate --apply`,
+append any of these positive integer options to the normal operator command.
+Supply them on each invocation you want to tune. The receipt format, required
+evidence, recovery journal, writer fence and authorization stay the same.
+
+| Option | CLI default | What changes |
+| --- | ---: | --- |
+| `--inventory-workers` | 1 | Inline at 1. Higher values use spawned processes for CPU preparation in cursor order. |
+| `--inventory-rows-per-fetch` | 256 | Rows per ordinary cursor fetch, including full audit evidence. |
+| `--inventory-audit-rows-per-fetch` | 64 | Rows per ordered audit digest fetch, only when that mode is already approved. |
+
+For example, `--inventory-workers 4` keeps both fetch sizes unchanged.
+To try the combined configuration on a disposable copy, append
+`--inventory-workers 4 --inventory-rows-per-fetch 4096 --inventory-audit-rows-per-fetch 1024`.
+Only the owner reads the database. The same worker pool serves each inventory
+in a command, including committed recovery. Larger fetches increase buffered
+data and workers add memory and interprocess transfer. Compare on the intended
+operator host before choosing a setting. A larger fetch does not raise evidence
+limits or enable a different audit policy.
+
+Standard error reports elapsed seconds since command startup and seconds since
+the previous progress message. Each completed table includes rows, UTF-8 source
+bytes, wall time in seconds and rows per second. These are client observations,
+including transfer and encoding. They exclude row contents and stay outside
+the migration evidence. A commit message alone does not release the writer fence.
+If recovery remains pending, keep the original journal and reconcile the
+committed migration without replaying apply.
+
 For the PostgreSQL 18.6 upgrade, see [the 16.0.0 migration guide](tapdb-16-release-notes.md).
 
 TapDB pins `meridian-euid==2.1.0` for wire specification `2.0.0`.
