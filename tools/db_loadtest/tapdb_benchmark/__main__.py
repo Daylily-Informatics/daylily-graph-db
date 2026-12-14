@@ -1,17 +1,17 @@
 """Command-line interface. Public results contain only selected, aggregate fields."""
 
-from argparse import ArgumentParser, ArgumentTypeError
-from datetime import datetime, UTC
-from importlib.metadata import version
-from pathlib import Path
-from time import perf_counter
-from uuid import uuid4
 import json
 import math
 import os
 import platform
 import re
 import sys
+from argparse import ArgumentParser, ArgumentTypeError
+from datetime import UTC, datetime
+from importlib.metadata import version
+from pathlib import Path
+from time import perf_counter
+from uuid import uuid4
 
 from . import __version__, provenance
 
@@ -28,6 +28,17 @@ def positive(value):
     if n < 1:
         raise ArgumentTypeError("Use a positive integer")
     return n
+
+
+def nonnegative(value):
+    n = int(value)
+    if n < 0:
+        raise ArgumentTypeError("Use a nonnegative integer")
+    return n
+
+
+def execution_processes(value):
+    return "auto" if value == "auto" else positive(value)
 
 
 def interval(value):
@@ -53,6 +64,10 @@ def public_name(value):
 
 
 def main():
+    if sys.argv[1:2] == ["matched"]:
+        from .matched import matched_cli
+
+        return matched_cli(sys.argv[2:])
     if sys.argv[1:2] == ["report"]:
         from .report import report_cli
 
@@ -76,7 +91,7 @@ def main():
 
     parser = ArgumentParser(
         description="Benchmark a dedicated TapDB target with explicit configuration.",
-        epilog="Standalone actions: python -m tapdb_benchmark templates --help or python -m tapdb_benchmark report --help",
+        epilog="Standalone actions include templates, report and matched.",
     )
     parser.add_argument(
         "--config", required=True, type=absolute, help="Native private TapDB v4 config"
@@ -147,6 +162,37 @@ def main():
             "--offset", type=int, default=765, help="First key index before striding"
         )
         cmd.add_argument("--telemetry", choices=("client", "postgres"), required=True)
+        cmd.add_argument(
+            "--execution-processes",
+            type=execution_processes,
+            help="TapDB independent reads only. Use auto or a process count.",
+        )
+        cmd.add_argument(
+            "--execution-workers",
+            type=positive,
+            help="Total independent reads across all TapDB processes.",
+        )
+        cmd.add_argument(
+            "--work-mem-kb",
+            type=positive,
+            help="Request work_mem on candidate workload connections (kB).",
+        )
+        cmd.add_argument(
+            "--query-cache-size",
+            type=nonnegative,
+            help="SQL statement cache target per engine, zero disables.",
+        )
+        cmd.add_argument(
+            "--max-parallel-workers-per-gather",
+            type=nonnegative,
+            help="Opt-in PostgreSQL query worker setting, including zero.",
+        )
+        if mode == "closed":
+            cmd.add_argument(
+                "--processes",
+                type=positive,
+                help="Separate W-1/typed driver diagnostic, one client count.",
+            )
         if mode == "probe":
             cmd.add_argument("--repeat", type=positive, required=True)
         else:
@@ -175,6 +221,8 @@ def main():
     reads.add_commands(subs)
     writes.add_commands(subs)
     args = parser.parse_args()
+    if getattr(args, "func", None) is runner.run:
+        runner.configure(args)
     rt = Runtime(args.config, args.state)
     out = args.out.resolve()
     if (
@@ -186,7 +234,9 @@ def main():
             "Use a separate aggregate directory outside the private state and config"
         )
     out.mkdir(parents=True, exist_ok=True)
-    conditions = environment.collect(rt, args.environment)
+    conditions = environment.collect(
+        rt, args.environment, tuning=getattr(args, "tuning", None)
+    )
     args.run = uuid4().hex
     header = dict(
         format="tapdb-benchmark/2",
@@ -218,6 +268,12 @@ def main():
                 "repeat",
                 "clients",
                 "workers",
+                "processes",
+                "execution_processes",
+                "execution_workers",
+                "work_mem_kb",
+                "query_cache_size",
+                "max_parallel_workers_per_gather",
                 "rates",
                 "q",
                 "fanouts",

@@ -31,12 +31,17 @@ use these values when they match the deployed resources.
 ```
 
 Optional fields include `runner_cpu_model`, `runner_storage`, `database_vcpus`,
-`database_ram_mib`, `database_min_acu` and `database_max_acu`. Use public
+`database_ram_mib`, `database_min_acu` and `database_max_acu`. For tuning experiments
+use `database_cluster_parameter_group_label` and
+`database_instance_parameter_group_label` for public aliases of the selected
+cluster and writer parameter groups. Use public
 descriptions only. Keep addresses, role and account names, instance IDs,
 credentials and raw cloud responses private.
 
 Before timing begins, one runtime session records the server and Aurora
-versions, TLS protocol, memory settings and connection limit. The kit records
+versions, TLS protocol, memory settings, query parallelism, JIT and connection
+limit. The session receives any PostgreSQL tuning requested for that experiment.
+The kit records
 the operating system, kernel, architecture, visible RAM and logical CPU count
 on the runner. No cloud discovery permission is needed by the driver.
 The report exports one row per run to `environment.csv`. Join the stage

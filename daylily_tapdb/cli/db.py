@@ -2337,7 +2337,10 @@ def _tapdb_connection_for_env(
     engine_type = str(cfg["engine_type"]).strip().lower()
     auth = _auth_for_connection_role(cfg, connection_role)
     region = str(cfg["region"]).strip()
+    from daylily_tapdb.performance import runtime_options
+
     return TAPDBConnection(
+        **(runtime_options(cfg) if connection_role == "runtime" else {}),
         db_hostname=f"{cfg['host']}:{cfg['port']}",
         db_hostaddr=cfg.get("hostaddr") or None,
         db_user=auth["user"],

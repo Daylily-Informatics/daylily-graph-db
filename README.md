@@ -253,11 +253,15 @@ seeding.
 
 ## Python API
 
-Create one engine per configured target and credential policy. Supply the
+Keep each runtime connection bound to one target and credential policy. Supply the
 approved issuance profile and the authenticated invocation's attribution.
 Keep the current tenant and any additional tenant grants explicit. The caller
 owns the transaction. Natural identity claims are atomic and distinguish a
 new object from an idempotent replay.
+
+This local PostgreSQL example uses the service's runtime URL, its resolved
+`cfg` from `get_db_config` and an authenticated `actor`. Put application startup
+under `if __name__ == "__main__":` when using spawned readers.
 
 ```python
 from daylily_tapdb import (
@@ -266,14 +270,18 @@ from daylily_tapdb import (
     TAPDBConnection,
     TemplateManager,
 )
+from daylily_tapdb.performance import runtime_options
+from daylily_tapdb.services.object_operations import ObjectSelector, get_object
 
 connection = TAPDBConnection(
-    db_url=runtime_url, engine_type=cfg["engine_type"],
+    db_url=runtime_url, db_user=cfg["user"], engine_type=cfg["engine_type"],
     app_username=actor.actor_subject, attribution=actor,
     domain_code=cfg["domain_code"], owner_repo_name=cfg["owner_repo_name"],
     config_identity=cfg["config_path"], schema_name=cfg["schema_name"],
     issuance_profile=cfg["issuance_profile"], tenant_id=cfg["tenant_id"],
+    additional_tenant_ids=tuple(cfg["additional_tenant_ids"]),
     allow_global_rows=cfg["allow_global_claims"],
+    pool_size=8, max_overflow=0, **runtime_options(cfg),
 )
 domain_code = cfg["domain_code"]
 manager = TemplateManager()
@@ -290,9 +298,24 @@ with connection.session_scope(commit=True) as session:
         command_evidence={"source": "consumer"},
     )
     persisted_euid = claim.instance.euid
+    selector = ObjectSelector(record_type="instance", euid=persisted_euid)
+    current = get_object(session, selector)
+
+# The write has committed. This read opens a separate transaction.
+committed = connection.read_object(selector)
 ```
 
-Any replay of the same identity key returns `EXISTING` and the stored winner;
+Use `get_object(session, selector)` when a read depends on pending writes or
+the caller's snapshot. Use `connection.read_object(selector)` for independent
+reads of committed data. Both return plain payloads. A later commit can
+change what the second read sees. Close the connection at service shutdown.
+
+Independent reads size themselves automatically unless you supply an
+`ExecutionConfig`. The caller shares the connection pool with any child
+processes. See [pool sizing and transaction tuning](docs/runtime-and-cli.md#runtime-read-settings)
+and [the opt-in comparison](docs/runtime-and-cli.md#compare-independent-reads).
+
+Any replay of the same identity key returns `EXISTING` and the stored winner.
 TapDB does not compare consumer payload fingerprints. A race-safe consumer first claims or reads the committed stored winner, then compares its
 client-owned fingerprint and returns its own divergent-payload `409` without
 creating a second receipt. The claim API requires an already-active transaction

@@ -76,9 +76,10 @@ class _Session:
         }.get(model, [])
         return _Query(rows)
 
-    def execute(self, statement):
+    def execute(self, statement, params=None):
         model = statement.column_descriptions[0]["entity"]
-        label = next(iter(statement.compile().params.values()))
+        bound = statement.compile().construct_params(params)
+        label = next(iter(bound.values()))
         row = self.query(model).filter_by(euid=label).one_or_none()
         return SimpleNamespace(scalar_one_or_none=lambda: row)
 

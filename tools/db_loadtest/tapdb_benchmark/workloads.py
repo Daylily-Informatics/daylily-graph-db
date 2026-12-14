@@ -1,5 +1,7 @@
 """TapDB operations used by the local study. Inputs reference real fixture rows."""
 
+import json
+import re
 from collections import Counter
 from datetime import UTC, datetime
 from itertools import count
@@ -7,6 +9,7 @@ from threading import local
 from time import perf_counter as now
 
 from sqlalchemy import event, select
+
 from daylily_tapdb.external_references import (
     ExternalIdentifierTarget,
     ExternalLinkSpec,
@@ -23,15 +26,14 @@ from daylily_tapdb.services.graph_payloads import (
 )
 from daylily_tapdb.services.object_operations import (
     ObjectSelector,
+    get_object,
     resolve_object,
     update_object,
 )
 from daylily_tapdb.services.object_search import search_objects
-import json
-import re
 
 WORK = re.compile(
-    r"W-1/(?:typed|untyped|cold|scope|skew)"
+    r"W-1/(?:typed|untyped|cold|scope|skew|payload|independent)"
     r"|W-2/(?:exact|untyped|rare|common|absent)"
     r"|W-3/(?:8|128|1024|8192|chain)/(?:0|[1-9][0-9]*)"
     r"|W-4/(?:8|128|1024|8192|chain)/[1-9][0-9]*"
@@ -82,6 +84,54 @@ def select_op(op, i):
     if index < 17:
         return "W-5/new"
     return ("W-6/8", "W-7/disjoint", "W-8/distinct/1")[index - 17]
+
+
+class PayloadReads:
+    """Equivalent plain-data returns, with timing taken at the call boundary.
+
+    Neither arm counts SQL from the caller thread. An independent worker may
+    execute SQL in a different thread or process.
+    """
+
+    def __init__(self, rt, conn, rows, offset):
+        self.rt = rt
+        self.conn = conn
+        self.keys = [euid for _, euid in rows]
+        self.offset = offset
+        self.sequence = count()
+
+    def stage_start(self):
+        position = next(self.sequence)
+        self.sequence = count(position)
+        return position
+
+    def operation(self, work, intended):
+        begun = now()
+        i = next(self.sequence)
+        key = self.keys[(i * 1009 + self.offset) % len(self.keys)]
+        state = "ok"
+        try:
+            with self.rt.actor(work):
+                if work == "W-1/independent":
+                    self.conn.read_object(selector(key), include_deleted=False)
+                else:
+                    with self.conn.session_scope(commit=False) as session:
+                        get_object(session, selector(key), include_deleted=False)
+        except Exception as exc:
+            state = type(exc).__name__
+        end = now()
+        return dict(
+            result=state,
+            op=work,
+            seq=i,
+            intended=intended,
+            started=begun,
+            end=end,
+            queue=(begun - intended) * 1000,
+            service=(end - begun) * 1000,
+            total=(end - intended) * 1000,
+            caller_sql_metrics=False,
+        )
 
 
 class Operations:

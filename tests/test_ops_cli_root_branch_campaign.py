@@ -426,8 +426,13 @@ def test_local_bootstrap_and_ui_followup_branches(
         start.cell_contents = original
 
 
+@pytest.mark.parametrize("cluster", [None, "existing-cluster-18"])
+@pytest.mark.parametrize("writer", [None, "existing-writer-18"])
 def test_aurora_bootstrap_requires_new_stack_before_database_actions(
-    config_path: Path, monkeypatch: pytest.MonkeyPatch
+    config_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    cluster: str | None,
+    writer: str | None,
 ) -> None:
     import daylily_tapdb.cli.aurora as aurora_cli
     import daylily_tapdb.cli.runtime_principal as runtime_cli
@@ -448,6 +453,8 @@ def test_aurora_bootstrap_requires_new_stack_before_database_actions(
     kwargs = {
         "region": "us-east-1",
         "stack_name": "Dayhoff-unit",
+        "cluster_parameter_group_name": cluster,
+        "writer_parameter_group_name": writer,
         "cloudformation_role_arn": "arn:aws:iam::123456789012:role/cfn",
         "vpc_id": "vpc-abc",
         "subnet_ids": ["subnet-aaa", "subnet-bbb"],

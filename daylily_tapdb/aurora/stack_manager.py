@@ -90,7 +90,7 @@ class AuroraStackManager:
         if config.region != self.region:
             raise ValueError("Aurora region differs from the selected AWS region")
         stack_name = config.stack_name
-        template_body = json.dumps(generate_template())
+        template = generate_template()
         tags = [{"Key": k, "Value": v} for k, v in config.tags.items()]
         values = {
             "ClusterIdentifier": config.cluster_identifier,
@@ -107,11 +107,21 @@ class AuroraStackManager:
             "Project": config.tags["lsmc-project"],
             "DeletionProtection": str(config.deletion_protection).lower(),
         }
+        # CloudFormation uses template defaults for omitted parameters.
+        # Capture each creation-only choice on the stack's own template so
+        # subsequent updates need no group names or lookup permissions.
+        for key, name in (
+            ("ClusterParameterGroupName", config.cluster_parameter_group_name),
+            ("WriterParameterGroupName", config.writer_parameter_group_name),
+        ):
+            if name is not None:
+                template["Parameters"][key]["Default"] = name
+                values[key] = name
         params = [
             {"ParameterKey": key, "ParameterValue": value}
             for key, value in values.items()
         ]
-        return stack_name, template_body, tags, params, config.vpc_id
+        return stack_name, json.dumps(template), tags, params, config.vpc_id
 
     def initiate_create_stack(self, config: AuroraConfig) -> dict[str, str]:
         """Start stack creation without waiting for completion.
@@ -195,9 +205,16 @@ class AuroraStackManager:
         config: AuroraConfig,
         callback: Callable[[str, float], None] | None = None,
     ) -> dict[str, Any]:
-        """Update an existing CloudFormation stack and wait for completion."""
+        """Update parameters on the deployed template and wait for completion."""
 
-        stack_name, template_body, tags, params, _ = self._stack_request(config)
+        if (
+            config.cluster_parameter_group_name is not None
+            or config.writer_parameter_group_name is not None
+        ):
+            raise ValueError("Aurora parameter groups may only be selected at creation")
+        # Pre-existing templates may have neither parameter. Preserve the
+        # deployed template and only send common, mutable inputs.
+        stack_name, _, tags, params, _ = self._stack_request(config)
         logger.info(
             "Updating CloudFormation stack %s in %s ...",
             stack_name,
@@ -206,7 +223,7 @@ class AuroraStackManager:
         try:
             self._cfn.update_stack(
                 StackName=stack_name,
-                TemplateBody=template_body,
+                UsePreviousTemplate=True,
                 Parameters=params,
                 Tags=tags,
                 Capabilities=["CAPABILITY_NAMED_IAM"],

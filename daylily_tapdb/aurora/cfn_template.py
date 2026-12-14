@@ -6,13 +6,26 @@ import json
 from pathlib import Path
 from typing import Any
 
+from daylily_tapdb.aurora.config import PARAMETER_GROUP_NAME_PATTERN
 from daylily_tapdb.postgres_versions import AURORA_VERSION, POSTGRES_VERSION
+
+
+def _group_parameter(scope: str) -> dict[str, Any]:
+    return {
+        "Type": "String",
+        "Description": f"Optional existing Aurora {scope} parameter group name",
+        "Default": "",
+        "MaxLength": 255,
+        "AllowedPattern": f"(?:{PARAMETER_GROUP_NAME_PATTERN})?",
+    }
 
 
 def _parameters() -> dict[str, Any]:
     return {
         "ClusterIdentifier": {"Type": "String"},
         "InstanceClass": {"Type": "String"},
+        "ClusterParameterGroupName": _group_parameter("cluster"),
+        "WriterParameterGroupName": _group_parameter("writer instance"),
         "EngineVersion": {
             "Type": "String",
             "Default": POSTGRES_VERSION,
@@ -115,6 +128,13 @@ def _resources() -> dict[str, Any]:
                 "DBClusterIdentifier": {"Ref": "ClusterIdentifier"},
                 "Engine": "aurora-postgresql",
                 "EngineVersion": {"Ref": "EngineVersion"},
+                "DBClusterParameterGroupName": {
+                    "Fn::If": [
+                        "HasClusterParameterGroup",
+                        {"Ref": "ClusterParameterGroupName"},
+                        {"Ref": "AWS::NoValue"},
+                    ]
+                },
                 "DatabaseName": {"Ref": "DatabaseName"},
                 "MasterUsername": {"Ref": "MasterUsername"},
                 "MasterUserPassword": {
@@ -142,6 +162,13 @@ def _resources() -> dict[str, Any]:
                 "DBClusterIdentifier": {"Ref": "AuroraCluster"},
                 "DBInstanceIdentifier": {"Fn::Sub": "${ClusterIdentifier}-writer"},
                 "DBInstanceClass": {"Ref": "InstanceClass"},
+                "DBParameterGroupName": {
+                    "Fn::If": [
+                        "HasWriterParameterGroup",
+                        {"Ref": "WriterParameterGroupName"},
+                        {"Ref": "AWS::NoValue"},
+                    ]
+                },
                 "Engine": "aurora-postgresql",
                 "PubliclyAccessible": False,
                 "Tags": tags,
@@ -212,6 +239,12 @@ def generate_template() -> dict[str, Any]:
         "AWSTemplateFormatVersion": "2010-09-09",
         "Description": "Private Aurora PostgreSQL cluster for TapDB",
         "Conditions": {
+            "HasClusterParameterGroup": {
+                "Fn::Not": [{"Fn::Equals": [{"Ref": "ClusterParameterGroupName"}, ""]}]
+            },
+            "HasWriterParameterGroup": {
+                "Fn::Not": [{"Fn::Equals": [{"Ref": "WriterParameterGroupName"}, ""]}]
+            },
             "RuntimeUsesIAM": {"Fn::Equals": [{"Ref": "RuntimeIAM"}, "true"]},
             "RuntimeUsesPassword": {"Fn::Equals": [{"Ref": "RuntimeIAM"}, "false"]},
             "IsDeletionProtectionEnabled": {

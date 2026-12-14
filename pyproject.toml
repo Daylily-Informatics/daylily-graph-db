@@ -177,6 +177,8 @@ files = [
     "daylily_tapdb/runtime_catalog_contract.py",
     "daylily_tapdb/runtime_info.py",
     "daylily_tapdb/security_context.py",
+    "daylily_tapdb/performance.py",
+    "daylily_tapdb/execution.py",
     "daylily_tapdb/services/graph_payloads.py",
     "daylily_tapdb/services/object_operations.py",
     "daylily_tapdb/services/object_search.py",

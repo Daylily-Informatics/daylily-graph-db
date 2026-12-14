@@ -1,11 +1,11 @@
 """Build a private, static leaderboard from the same intervals as the detailed report."""
 
+import json
+import re
 from collections import defaultdict
 from html import escape
 from importlib.resources import files
-import json
 from pathlib import Path
-import re
 
 
 def key_for(doc, row):
@@ -99,6 +99,13 @@ def prepare(docs, rows):
                     "latency_population",
                     "errors_including_warmup",
                     "conflicts_including_warmup",
+                    "driver_processes",
+                    "driver_clients",
+                    "observer_connections",
+                    "execution",
+                    "client_cpu_s",
+                    "parent_cpu_s",
+                    "child_cpu_s",
                 )
                 if k in stage
             }
@@ -127,6 +134,14 @@ def prepare(docs, rows):
             "telemetry": stage["telemetry"],
             "schema_revision": doc["schema_revision"],
             "driver_version": doc["tool_version"],
+            "driver_processes": stage.get("driver_processes"),
+            "execution_processes": stage.get("execution", {}).get("processes"),
+            "active_processes": stage.get("execution", {}).get("active_processes"),
+            "pool_sizes": stage.get("execution", {}).get("pool_sizes"),
+            "observer_connections": stage.get("observer_connections"),
+            "stage_parent_cpu_s": stage.get("parent_cpu_s"),
+            "stage_child_cpu_s": stage.get("child_cpu_s"),
+            "stage_client_cpu_s": stage.get("client_cpu_s"),
             "kit_revision": doc.get("kit_revision"),
             "release_tag": doc.get("release_tag"),
             "release_commit": doc.get("release_commit"),

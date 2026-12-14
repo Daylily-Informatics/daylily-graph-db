@@ -24,6 +24,7 @@ from daylily_tapdb.issuance import (
     install_engine_profile,
     profile_from_config,
 )
+from daylily_tapdb.performance import PostgreSQLTuning, engine_options, target_options
 from daylily_tapdb.security_context import (
     Attribution,
     TapdbTransactionContext,
@@ -92,6 +93,7 @@ class RuntimeDBConnection:
         *,
         isolation_level: str | None = None,
         read_only: bool = False,
+        tuning: PostgreSQLTuning | None = None,
     ) -> Generator[Session, None, None]:
         session = self._bundle.SessionFactory()
         trans = None
@@ -126,6 +128,7 @@ class RuntimeDBConnection:
                             self._bundle.cfg.get("allow_global_claims")
                         ),
                     ),
+                    tuning=tuning,
                 )
             yield session
             if commit:
@@ -151,6 +154,8 @@ def _create_engine(
     echo_sql: bool,
     issuance_profile: IssuanceProfile,
     owner_repo_name: str,
+    tuning: PostgreSQLTuning | None = None,
+    query_cache_size: int | None = None,
 ) -> Engine:
     settings = get_admin_settings(config_path=config_path)
     pool_size = int(settings.get("db_pool_size", 5))
@@ -166,6 +171,7 @@ def _create_engine(
         pool_timeout=pool_timeout,
         pool_recycle=pool_recycle,
         pool_pre_ping=True,
+        **engine_options(tuning, query_cache_size),
     )
     install_engine_profile(engine, issuance_profile, owner_repo_name=owner_repo_name)
     # The canonical GUI and DAG-v2 routes use this explicit-target pool. Keep
@@ -229,6 +235,7 @@ def _build_engine_for_cfg(
             config_path=config_path,
             echo_sql=echo_sql,
             issuance_profile=profile_from_config(cfg),
+            **target_options(cfg),
             owner_repo_name=str(cfg["owner_repo_name"]),
         )
         _attach_aurora_password_provider(
@@ -257,6 +264,7 @@ def _build_engine_for_cfg(
         config_path=config_path,
         echo_sql=echo_sql,
         issuance_profile=profile_from_config(cfg),
+        **target_options(cfg),
         owner_repo_name=str(cfg["owner_repo_name"]),
     )
 

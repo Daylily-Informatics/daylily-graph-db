@@ -184,6 +184,59 @@ def test_create_success(mock_mgr_cls, tmp_path):
     assert config.runtime_user == "tapdb_runtime"
 
 
+@pytest.mark.parametrize("cluster", [None, "existing-cluster-18"])
+@pytest.mark.parametrize("writer", [None, "existing-writer-18"])
+@patch("boto3.Session")
+def test_create_existing_groups_independently(session, tmp_path, cluster, writer):
+    cfn = session.return_value.client.return_value
+    created = _mock_stack_manager().create_stack.return_value
+    cfn.create_stack.return_value = {"StackId": created["stack_id"]}
+    cfn.describe_stacks.return_value = {
+        "Stacks": [
+            {
+                "StackStatus": "CREATE_COMPLETE",
+                "Outputs": [
+                    {"OutputKey": key, "OutputValue": value}
+                    for key, value in created["outputs"].items()
+                ],
+            }
+        ]
+    }
+    args = _create_args()
+    if cluster is not None:
+        args.extend(["--cluster-parameter-group-name", cluster])
+    if writer is not None:
+        args.extend(["--writer-parameter-group-name", writer])
+    result = runner.invoke(build_app(), _namespaced(tmp_path, args))
+    assert result.exit_code == 0, result.output
+    session.return_value.client.assert_called_once_with("cloudformation")
+    cfn.create_stack.assert_called_once()
+    request = cfn.create_stack.call_args.kwargs
+    groups = {
+        p["ParameterKey"]: p["ParameterValue"]
+        for p in request["Parameters"]
+        if p["ParameterKey"].endswith("ParameterGroupName")
+    }
+    assert groups == {
+        **({"ClusterParameterGroupName": cluster} if cluster is not None else {}),
+        **({"WriterParameterGroupName": writer} if writer is not None else {}),
+    }
+    cfn.update_stack.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "flag", ["--cluster-parameter-group-name", "--writer-parameter-group-name"]
+)
+@patch("boto3.Session")
+def test_invalid_group_stops_before_aws(session, tmp_path, flag):
+    result = runner.invoke(
+        build_app(), _namespaced(tmp_path, [*_create_args(), flag, "bad--name"])
+    )
+    assert result.exit_code == 1
+    assert "parameter group name" in _strip(result.output)
+    session.assert_not_called()
+
+
 @pytest.mark.parametrize(
     "option", ["--vpc-id", "--subnet-id", "--runner-security-group-id"]
 )

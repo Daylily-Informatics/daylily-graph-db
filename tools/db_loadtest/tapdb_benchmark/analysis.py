@@ -1,11 +1,13 @@
 """Reduce intended, worker and terminal times independently using nearest ranks."""
 
-from array import array
-from collections import Counter, defaultdict
-from math import ceil
-from statistics import median
 import gzip
 import json
+from array import array
+from collections import Counter, defaultdict
+from contextlib import ExitStack
+from itertools import chain
+from math import ceil
+from statistics import median
 
 FIELDS = (
     "total",
@@ -60,12 +62,17 @@ class Window:
                 self.values["total"].append(row["total"])
             else:
                 for key in FIELDS:
-                    if key in row or key in (
-                        "lock_sql",
-                        "context_stmts",
-                        "sql",
-                        "rows",
-                        "stmts",
+                    if (
+                        key in row
+                        or row.get("caller_sql_metrics", True)
+                        and key
+                        in (
+                            "lock_sql",
+                            "context_stmts",
+                            "sql",
+                            "rows",
+                            "stmts",
+                        )
                     ):
                         self.values[key].append(row.get(key, 0))
         elif field == "end":
@@ -102,8 +109,14 @@ def summarize(path, origin, rates, warm, duration, mixed):
     by_op = defaultdict(Window)
     errors = Counter()
     conflicts = 0
-    with gzip.open(path, "rt", encoding="utf-8") as events:
-        for line in events:
+    paths = path if isinstance(path, list) else [path]
+    with ExitStack() as stack:
+        # Workers use a common origin. Assign each event to a time window before
+        # taking percentiles, regardless of which stream contains it.
+        streams = [
+            stack.enter_context(gzip.open(p, "rt", encoding="utf-8")) for p in paths
+        ]
+        for line in chain.from_iterable(streams):
             ev = json.loads(line)
             if ev["result"] == "conflict":
                 conflicts += 1

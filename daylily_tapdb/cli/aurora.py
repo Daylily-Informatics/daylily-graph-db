@@ -6,7 +6,7 @@ import json
 import shlex
 from pathlib import Path
 from tempfile import NamedTemporaryFile
-from typing import Any, Optional
+from typing import Annotated, Any, Optional
 
 import typer
 import yaml
@@ -106,6 +106,8 @@ def _creation_config(
     cost_center: str,
     project: str,
     deletion_protection: bool,
+    cluster_parameter_group_name: str | None = None,
+    writer_parameter_group_name: str | None = None,
 ) -> AuroraConfig:
     """Read the fields owned by provisioning without guessing database credentials."""
     if "stack_name" in target and target["stack_name"] != stack_name:
@@ -115,6 +117,8 @@ def _creation_config(
         region=target["region"],
         stack_name=stack_name,
         cloudformation_role_arn=cloudformation_role_arn,
+        cluster_parameter_group_name=cluster_parameter_group_name,
+        writer_parameter_group_name=writer_parameter_group_name,
         cluster_identifier=identity["ClusterIdentifier"],
         database=identity["DatabaseName"],
         operator_user=identity["MasterUsername"],
@@ -188,6 +192,20 @@ def aurora_create(
         ..., "--runner-security-group-id", help="Only permitted TCP 5432 source"
     ),
     instance_class: str = typer.Option(..., "--instance-class"),
+    cluster_parameter_group_name: Annotated[
+        Optional[str],
+        typer.Option(
+            "--cluster-parameter-group-name",
+            help="Existing Aurora cluster parameter group",
+        ),
+    ] = None,
+    writer_parameter_group_name: Annotated[
+        Optional[str],
+        typer.Option(
+            "--writer-parameter-group-name",
+            help="Existing writer instance parameter group",
+        ),
+    ] = None,
     cost_center: str = typer.Option(..., "--cost-center"),
     project: str = typer.Option(..., "--project"),
     engine_version: str = typer.Option(
@@ -211,6 +229,8 @@ def aurora_create(
             target,
             stack_name=stack_name,
             cloudformation_role_arn=cloudformation_role_arn,
+            cluster_parameter_group_name=cluster_parameter_group_name,
+            writer_parameter_group_name=writer_parameter_group_name,
             vpc_id=vpc_id,
             subnet_ids=subnet_ids,
             runner_security_group_id=runner_security_group_id,

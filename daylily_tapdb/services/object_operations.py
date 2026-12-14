@@ -4,10 +4,11 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from types import MappingProxyType
 from typing import Any, Mapping
 from uuid import UUID
 
-from sqlalchemy import select
+from sqlalchemy import Select, bindparam, select
 
 from daylily_tapdb.euid import binding_spec_version, exact_euid_key, parse_euid
 from daylily_tapdb.external_references import _is_xrf_coordinates
@@ -22,6 +23,26 @@ RECORD_MODELS = {
     "instance": generic_instance,
     "lineage": generic_instance_lineage,
 }
+
+
+def _lookup_statement(model: type, column: Any) -> Select:
+    """Share only the ORM expression. Each execution owns its value and session."""
+    return select(model).where(column == bindparam("lookup_value", type_=column.type))
+
+
+_UID_LOOKUPS = MappingProxyType(
+    {kind: _lookup_statement(model, model.uid) for kind, model in RECORD_MODELS.items()}
+)
+_EUID_LOOKUPS = MappingProxyType(
+    {
+        kind: _lookup_statement(model, model.euid)
+        for kind, model in RECORD_MODELS.items()
+    }
+)
+_MACHINE_UUID_LOOKUP = _lookup_statement(
+    generic_instance, generic_instance.machine_uuid
+)
+
 UPDATE_ALLOWLISTS = {
     "template": frozenset(),
     "instance": frozenset({"name", "bstatus", "json_addl"}),
@@ -150,31 +171,28 @@ def resolve_object(session: Any, selector: ObjectSelector) -> tuple[Any, str]:
 
     normalized = selector.validated()
     if normalized.machine_uuid is not None:
-        stmt = select(generic_instance).where(
-            generic_instance.machine_uuid == UUID(str(normalized.machine_uuid))
-        )
-        row = session.execute(stmt).scalar_one_or_none()
+        row = session.execute(
+            _MACHINE_UUID_LOOKUP, {"lookup_value": UUID(str(normalized.machine_uuid))}
+        ).scalar_one_or_none()
         if row is None:
             raise LookupError("object not found for exact machine_uuid selector")
         return row, "instance"
     if normalized.uid is not None:
         kind = str(normalized.record_type)
         row = session.execute(
-            select(RECORD_MODELS[kind]).where(RECORD_MODELS[kind].uid == normalized.uid)
+            _UID_LOOKUPS[kind], {"lookup_value": normalized.uid}
         ).scalar_one_or_none()
         if row is None:
             raise LookupError("object not found for exact uid selector")
         return row, kind
 
-    kinds = [normalized.record_type] if normalized.record_type else list(RECORD_MODELS)
+    kinds = (normalized.record_type,) if normalized.record_type else _EUID_LOOKUPS
+    params = {"lookup_value": normalized.euid}
     matches: list[tuple[Any, str]] = []
     for kind in kinds:
         if kind is None:  # Defensive guard for static and runtime callers.
             raise RuntimeError("record type resolution failed")
-        model = RECORD_MODELS[kind]
-        row = session.execute(
-            select(model).where(model.euid == normalized.euid)
-        ).scalar_one_or_none()
+        row = session.execute(_EUID_LOOKUPS[kind], params).scalar_one_or_none()
         if row is not None:
             matches.append((row, kind))
     if not matches:

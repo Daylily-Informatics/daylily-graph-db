@@ -6,7 +6,6 @@ import platform
 import re
 from pathlib import Path
 
-
 # Only these public, deployment-level properties are accepted. Do not merge
 # service configs, EC2 metadata documents or RDS responses into a result.
 REQUIRED = {"runner_provider", "database_provider", "database_service", "placement"}
@@ -24,6 +23,8 @@ OPTIONAL = {
     "database_capacity_mode",
     "database_storage",
     "database_readers",
+    "database_cluster_parameter_group_label",
+    "database_instance_parameter_group_label",
     "database_encrypted",
     "database_vcpus",
     "database_ram_mib",
@@ -70,7 +71,7 @@ def deployment(path: Path, *, engine: str, region: str) -> dict:
     return data
 
 
-def collect(rt, path: Path) -> dict:
+def collect(rt, path: Path, *, tuning=None) -> dict:
     """Collect supported engine and OS facts, without endpoints or principals."""
     from sqlalchemy import text
 
@@ -85,7 +86,7 @@ def collect(rt, path: Path) -> dict:
     if data["runner_os"] == "Linux":
         data["runner_distribution"] = platform.freedesktop_os_release()["PRETTY_NAME"]
     with (
-        rt.connect(1) as conn,
+        rt.connect(1, tuning=tuning) as conn,
         rt.actor("benchmark-environment"),
         conn.session_scope() as session,
     ):
@@ -96,6 +97,9 @@ def collect(rt, path: Path) -> dict:
                    current_setting('max_connections')::integer AS max_connections,
                    current_setting('shared_buffers') AS shared_buffers,
                    current_setting('work_mem') AS work_mem,
+                   current_setting('max_parallel_workers_per_gather')::integer
+                       AS max_parallel_workers_per_gather,
+                   current_setting('jit') AS jit,
                    current_setting('wal_level') AS wal_level,
                    current_setting('synchronous_commit') AS synchronous_commit,
                    (SELECT version FROM pg_catalog.pg_stat_ssl

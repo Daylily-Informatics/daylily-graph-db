@@ -93,6 +93,31 @@ A TapDB-owned graph read uses one read-only snapshot. A caller supplying a
 transaction owns its isolation. The [DAG contract](dag_spec.md) describes
 invalid records and partial results. A copied identifier cannot create an edge.
 
+### Exact reads and transaction ownership
+
+| API | Transaction and result |
+| --- | --- |
+| `resolve_object(session, selector)` | Uses the caller's session and returns the attached ORM object and record type. Normal autoflush applies. |
+| `get_object(session, selector)` | Projects a plain payload in that same transaction, including the caller's own visible changes. |
+| `connection.read_object(selector)` | Opens a fresh runtime transaction for each call and returns a plain payload. Pending changes in another session remain invisible. |
+
+A typed selector targets one table. An untyped EUID lookup searches all
+three governed record types and rejects ambiguous matches. TapDB reuses
+parameterized ORM statements. Each lookup binds its own values and checks
+the stored EUID declaration after resolving a unique match.
+
+Independent reads can run in the caller or in a child process. Each process
+owns its engine and its share of the pool. A child receives the selector,
+attribution and optional transaction settings. Sessions, ORM objects and
+transaction snapshots stay in their owning process. Every read installs its
+own tenant and audit context. Keep related reads in one caller session when
+they must share a snapshot.
+
+The [runtime settings](runtime-and-cli.md#runtime-read-settings) separate
+application concurrency from PostgreSQL's parallel query workers. Count the
+caller in the process allocation, and budget separately for each service
+replica and any web or admin pools.
+
 ## Identity Layers
 
 TAPDB uses several identity layers that should not be conflated:

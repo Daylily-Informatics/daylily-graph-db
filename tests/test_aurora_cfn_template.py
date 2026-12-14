@@ -95,6 +95,31 @@ REQUIRED_RESOURCES = [
 
 
 class TestResources:
+    @pytest.mark.parametrize(
+        "resource,property_name,scope",
+        [
+            ("AuroraCluster", "DBClusterParameterGroupName", "Cluster"),
+            ("WriterInstance", "DBParameterGroupName", "Writer"),
+        ],
+    )
+    def test_references_only_the_selected_existing_group(
+        self, template, resource, property_name, scope
+    ):
+        key = f"{scope}ParameterGroupName"
+        condition = f"Has{scope}ParameterGroup"
+        assert template["Parameters"][key]["Default"] == ""
+        assert template["Conditions"][condition] == {
+            "Fn::Not": [{"Fn::Equals": [{"Ref": key}, ""]}]
+        }
+        assert template["Resources"][resource]["Properties"][property_name] == {
+            "Fn::If": [condition, {"Ref": key}, {"Ref": "AWS::NoValue"}]
+        }
+        assert all(
+            entry["Type"]
+            not in {"AWS::RDS::DBParameterGroup", "AWS::RDS::DBClusterParameterGroup"}
+            for entry in template["Resources"].values()
+        )
+
     @pytest.mark.parametrize("resource", REQUIRED_RESOURCES)
     def test_required_resource_exists(self, template, resource):
         assert resource in template["Resources"]

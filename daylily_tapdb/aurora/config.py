@@ -8,6 +8,10 @@ from typing import Any
 
 from daylily_tapdb.postgres_versions import POSTGRES_VERSION
 
+# Custom names use letters, digits and single hyphens. RDS also exposes
+# provider-managed names such as default.aurora-postgresql18.
+PARAMETER_GROUP_NAME_PATTERN = r"(?:default\.)?[A-Za-z][A-Za-z0-9]*(?:-[A-Za-z0-9]+)*"
+
 
 @dataclass(frozen=True, kw_only=True)
 class AuroraConfig:
@@ -28,8 +32,20 @@ class AuroraConfig:
     engine_version: str = POSTGRES_VERSION
     deletion_protection: bool = True
     cloudformation_role_arn: str | None = None
+    cluster_parameter_group_name: str | None = None
+    writer_parameter_group_name: str | None = None
 
     def __post_init__(self) -> None:
+        for key in ("cluster_parameter_group_name", "writer_parameter_group_name"):
+            name = getattr(self, key)
+            if name is not None and (
+                not isinstance(name, str)
+                or len(name) > 255
+                or not re.fullmatch(PARAMETER_GROUP_NAME_PATTERN, name)
+            ):
+                raise ValueError(
+                    f"Invalid existing Aurora parameter group name for {key}"
+                )
         for name in ("region", "cluster_identifier", "instance_class", "database"):
             value = getattr(self, name)
             if not isinstance(value, str) or not value or value != value.strip():

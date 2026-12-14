@@ -78,6 +78,13 @@ For a comparable entry, follow the [fixed-client study](STUDY.md) and the
 The organizer can combine results without database access. The generated SVG
 badge shows a configuration’s rank and the number of entries in its group.
 
+## Compare a TapDB upgrade
+
+The [matched study](MATCHED.md) compares three release and candidate pairs
+against one historical W-1 result. It records both the original target and the
+median paired throughput ratio. Independent reads, extra driver processes and
+PostgreSQL tuning are separate experiments. All workload commands remain opt-in.
+
 ## Offline report tests
 
 With the kit dependencies installed, run `python -m unittest discover -s tests -v`
@@ -89,6 +96,7 @@ tests use no database or cloud credentials. Live workloads remain opt-in.
 | Work | Accepted examples | What changes |
 | --- | --- | --- |
 | W-1 · Runtime | `W-1/scope`, `W-1/typed`, `W-1/untyped`, `W-1/skew`, `W-1/cold` | Scope only, typed and untyped exact resolution, 80% of lookups in the first 1%, or a fresh engine per operation |
+| W-1 · Plain data | `W-1/payload`, `W-1/independent` | Compare a fresh caller transaction with TapDB's independent reader. Run the two arms separately. The second requires a package with the independent read API. |
 | W-2 · Search | `W-2/exact`, `W-2/untyped`, `W-2/common`, `W-2/rare`, `W-2/absent` | Exact and text search with a 50-item limit |
 | W-3 · Graph | `W-3/8/1`, `W-3/128/2`, `W-3/1024/1`, `W-3/8192/1`, `W-3/chain/8` | Current graph from a hub or chain, final number is depth. Large hubs need 10,000 records |
 | W-4 · History | `W-4/8/1`, `W-4/chain/8` | Same root grammar as W-3 at the captured population boundary |

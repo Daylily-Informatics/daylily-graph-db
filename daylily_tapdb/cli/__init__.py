@@ -811,6 +811,20 @@ def build_app():
         ),
         runner_security_group_id: str = typer.Option(..., "--runner-security-group-id"),
         instance_class: str = typer.Option(..., "--instance-class"),
+        cluster_parameter_group_name: Annotated[
+            Optional[str],
+            typer.Option(
+                "--cluster-parameter-group-name",
+                help="Existing Aurora cluster parameter group",
+            ),
+        ] = None,
+        writer_parameter_group_name: Annotated[
+            Optional[str],
+            typer.Option(
+                "--writer-parameter-group-name",
+                help="Existing writer instance parameter group",
+            ),
+        ] = None,
         cost_center: str = typer.Option(..., "--cost-center"),
         project: str = typer.Option(..., "--project"),
         engine_version: str = typer.Option(POSTGRES_VERSION, "--engine-version"),
@@ -834,6 +848,8 @@ def build_app():
             region=region,
             stack_name=stack_name,
             cloudformation_role_arn=cloudformation_role_arn,
+            cluster_parameter_group_name=cluster_parameter_group_name,
+            writer_parameter_group_name=writer_parameter_group_name,
             vpc_id=vpc_id,
             subnet_ids=subnet_ids,
             runner_security_group_id=runner_security_group_id,

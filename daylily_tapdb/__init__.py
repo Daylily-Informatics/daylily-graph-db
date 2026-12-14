@@ -59,6 +59,7 @@ except ImportError:
 from daylily_tapdb.actions import ActionDispatcher
 from daylily_tapdb.connection import TAPDBConnection
 from daylily_tapdb.euid import EUIDConfig
+from daylily_tapdb.execution import ExecutionConfig
 from daylily_tapdb.factory import IdentityScope, InstanceFactory
 from daylily_tapdb.lineage import (
     LineageQueryProxy,
@@ -113,6 +114,7 @@ from daylily_tapdb.models.template import (
     workflow_step_template,
     workflow_template,
 )
+from daylily_tapdb.performance import PostgreSQLTuning
 from daylily_tapdb.templates.loader import (
     ConfigIssue,
     SeedSummary,
@@ -147,6 +149,8 @@ __all__ = [
     "__version__",
     # Core classes
     "TAPDBConnection",
+    "ExecutionConfig",
+    "PostgreSQLTuning",
     "TemplateManager",
     "InstanceFactory",
     "IdentityScope",

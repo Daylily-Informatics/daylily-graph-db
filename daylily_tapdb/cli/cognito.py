@@ -362,7 +362,10 @@ def _ensure_actor_user_row(
     )
     region = str(cfg["region"]).strip()
 
+    from daylily_tapdb.performance import runtime_options
+
     with TAPDBConnection(
+        **runtime_options(cfg),
         db_hostname=f"{cfg['host']}:{cfg['port']}",
         db_hostaddr=cfg.get("hostaddr") or None,
         db_user=cfg["user"],

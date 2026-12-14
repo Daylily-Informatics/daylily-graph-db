@@ -587,6 +587,22 @@ def _build_db_config_from_section(
         cfg["historical_copy_only"] = True
         return cfg
 
+    from daylily_tapdb.performance import engine_options, runtime_options
+
+    for key in ("execution", "postgresql_tuning", "query_cache_size"):
+        if key in file_cfg:
+            cfg[key] = file_cfg[key]
+    try:
+        options = runtime_options(cfg)
+        options.pop("execution", None)
+        engine_options(**options)
+        if "query_cache_size" in cfg and cfg["query_cache_size"] is None:
+            raise ValueError("query_cache_size must not be null")
+    except ValueError as exc:
+        raise RuntimeError(
+            f"Config {resolved_config_path}: {section_name}.{exc}"
+        ) from exc
+
     governance = GovernanceContext.load(
         domain_code=str(cfg["domain_code"]),
         owner_repo_name=owner_repo_name,

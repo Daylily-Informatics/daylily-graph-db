@@ -2,6 +2,30 @@
   "AWSTemplateFormatVersion": "2010-09-09",
   "Description": "Private Aurora PostgreSQL cluster for TapDB",
   "Conditions": {
+    "HasClusterParameterGroup": {
+      "Fn::Not": [
+        {
+          "Fn::Equals": [
+            {
+              "Ref": "ClusterParameterGroupName"
+            },
+            ""
+          ]
+        }
+      ]
+    },
+    "HasWriterParameterGroup": {
+      "Fn::Not": [
+        {
+          "Fn::Equals": [
+            {
+              "Ref": "WriterParameterGroupName"
+            },
+            ""
+          ]
+        }
+      ]
+    },
     "RuntimeUsesIAM": {
       "Fn::Equals": [
         {
@@ -33,6 +57,20 @@
     },
     "InstanceClass": {
       "Type": "String"
+    },
+    "ClusterParameterGroupName": {
+      "Type": "String",
+      "Description": "Optional existing Aurora cluster parameter group name",
+      "Default": "",
+      "MaxLength": 255,
+      "AllowedPattern": "(?:(?:default\\.)?[A-Za-z][A-Za-z0-9]*(?:-[A-Za-z0-9]+)*)?"
+    },
+    "WriterParameterGroupName": {
+      "Type": "String",
+      "Description": "Optional existing Aurora writer instance parameter group name",
+      "Default": "",
+      "MaxLength": 255,
+      "AllowedPattern": "(?:(?:default\\.)?[A-Za-z][A-Za-z0-9]*(?:-[A-Za-z0-9]+)*)?"
     },
     "EngineVersion": {
       "Type": "String",
@@ -228,6 +266,17 @@
         "EngineVersion": {
           "Ref": "EngineVersion"
         },
+        "DBClusterParameterGroupName": {
+          "Fn::If": [
+            "HasClusterParameterGroup",
+            {
+              "Ref": "ClusterParameterGroupName"
+            },
+            {
+              "Ref": "AWS::NoValue"
+            }
+          ]
+        },
         "DatabaseName": {
           "Ref": "DatabaseName"
         },
@@ -290,6 +339,17 @@
         },
         "DBInstanceClass": {
           "Ref": "InstanceClass"
+        },
+        "DBParameterGroupName": {
+          "Fn::If": [
+            "HasWriterParameterGroup",
+            {
+              "Ref": "WriterParameterGroupName"
+            },
+            {
+              "Ref": "AWS::NoValue"
+            }
+          ]
         },
         "Engine": "aurora-postgresql",
         "PubliclyAccessible": false,

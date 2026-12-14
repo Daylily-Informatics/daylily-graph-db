@@ -24,6 +24,37 @@ def _reset_context():
 
 
 class TestPrivateCreationConfig:
+    @pytest.mark.parametrize(
+        "key", ["cluster_parameter_group_name", "writer_parameter_group_name"]
+    )
+    @pytest.mark.parametrize(
+        "name",
+        [
+            "",
+            " ",
+            " group",
+            "group ",
+            "1group",
+            "a_b",
+            "a--b",
+            "a-",
+            "a/b",
+            "a" * 256,
+            42,
+        ],
+    )
+    def test_invalid_existing_parameter_group_name(self, key, name):
+        with pytest.raises(ValueError, match=key):
+            provisioning_config(**{key: name})
+
+    def test_explicit_existing_group_names_are_preserved(self):
+        cfg = provisioning_config(
+            cluster_parameter_group_name="default.aurora-postgresql18",
+            writer_parameter_group_name="Case-123",
+        )
+        assert cfg.cluster_parameter_group_name == "default.aurora-postgresql18"
+        assert cfg.writer_parameter_group_name == "Case-123"
+
     def test_explicit_ids_and_roles(self):
         cfg = provisioning_config(subnet_ids=["subnet-aaa", "subnet-bbb"])
         assert cfg.subnet_ids == ("subnet-aaa", "subnet-bbb")

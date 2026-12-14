@@ -3,13 +3,19 @@
 from __future__ import annotations
 
 import json
+import re
 import uuid
 from collections.abc import Mapping
 from contextvars import ContextVar
-from dataclasses import asdict, dataclass
+from dataclasses import dataclass
+from functools import lru_cache
 from typing import Any
 
 from sqlalchemy import String, func, literal_column, select, text
+
+from daylily_tapdb.performance import PostgreSQLTuning
+
+_CONTROL = re.compile(r"[\x00-\x1f\x7f]")
 
 
 def _exact(value: Any, field: str, *, allow_empty: bool = False) -> str:
@@ -17,7 +23,7 @@ def _exact(value: Any, field: str, *, allow_empty: bool = False) -> str:
     if normalized != normalized.strip() or (not normalized and not allow_empty):
         qualifier = "exact" if allow_empty else "exact and non-empty"
         raise ValueError(f"{field} must be {qualifier}")
-    if any(ord(char) < 32 or ord(char) == 127 for char in normalized):
+    if _CONTROL.search(normalized):
         raise ValueError(f"{field} must not contain control characters")
     return normalized
 
@@ -94,7 +100,14 @@ class Attribution:
             _exact(self.correction_reason, "correction_reason")
 
     def to_json(self) -> str:
-        return json.dumps(asdict(self), sort_keys=True, separators=(",", ":"))
+        # All fields are scalar. Avoid a recursive deepcopy for every transaction.
+        return json.dumps(
+            {name: getattr(self, name) for name in _ATTRIBUTION_FIELDS},
+            separators=(",", ":"),
+        )
+
+
+_ATTRIBUTION_FIELDS = tuple(sorted(Attribution.__dataclass_fields__))
 
 
 # Explicit CLI/request envelopes; never connection-pool state or legacy actors.
@@ -244,25 +257,37 @@ _INSTALLED = (
 _RUNTIME_CONTEXT = select(func.pg_catalog.count(_INSTALLED.c.applied))
 
 
+@lru_cache
+def _runtime_statement(schema_name: str) -> Any:
+    """Cache the statement shape only. The schema is its sole dynamic SQL identifier."""
+    schema = schema_name.replace('"', '""')
+    assertion = literal_column(f'"{schema}".tapdb_assert_runtime_role()')
+    return _RUNTIME_CONTEXT.add_columns(assertion)
+
+
 def apply_transaction_context(
     session: Any,
     context: TapdbTransactionContext,
     *,
     assert_runtime_role: bool = True,
+    tuning: PostgreSQLTuning | None = None,
 ) -> None:
     """Install one complete transaction context or raise without fallback."""
 
     if not is_postgresql_session(session):
         return
-    params = {"settings": json.dumps(_transaction_settings(context))}
-    if assert_runtime_role:
-        # Qualify the assertion against the explicit schema. A quoted identifier
-        # is the only dynamic SQL. Keep all request data in execution parameters.
-        schema = context.schema_name.replace('"', '""')
-        assertion = literal_column(f'"{schema}".tapdb_assert_runtime_role()')
-        session.execute(_RUNTIME_CONTEXT.add_columns(assertion), params)
-    else:
-        session.execute(_INSTALL_CONTEXT, params)
+    settings = _transaction_settings(context)
+    if tuning is not None:
+        if type(tuning) is not PostgreSQLTuning:
+            raise ValueError("tuning must be a PostgreSQLTuning")
+        settings += tuning.settings()
+    params = {"settings": json.dumps(settings)}
+    statement = (
+        _runtime_statement(context.schema_name)
+        if assert_runtime_role
+        else _INSTALL_CONTEXT
+    )
+    session.execute(statement, params)
 
 
 def operator_role_assertion_sql(

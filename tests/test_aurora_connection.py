@@ -546,7 +546,13 @@ def test_tapdb_connection_aurora_passes_profile_and_ca(
 def test_tapdb_connection_preserves_aurora_and_identity_option_order():
     from daylily_tapdb.connection import TAPDBConnection
 
-    assert list(inspect.signature(TAPDBConnection).parameters)[-7:] == [
+    parameters = inspect.signature(TAPDBConnection).parameters
+    positional = [
+        name
+        for name, parameter in parameters.items()
+        if parameter.kind is inspect.Parameter.POSITIONAL_OR_KEYWORD
+    ]
+    assert positional[-7:] == [
         "connection_role",
         "aws_profile",
         "sslrootcert",
@@ -555,6 +561,9 @@ def test_tapdb_connection_preserves_aurora_and_identity_option_order():
         "attribution",
         "issuance_profile",
     ]
+    for option in ("execution", "mp_context", "tuning", "query_cache_size"):
+        assert parameters[option].kind is inspect.Parameter.KEYWORD_ONLY
+        assert parameters[option].default is None
 
 
 def test_tapdb_connection_aurora_defaults_to_explicit_password_auth(

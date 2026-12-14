@@ -5,6 +5,7 @@ All boto3 CloudFormation calls are mocked — no live AWS required.
 
 from __future__ import annotations
 
+import json
 from dataclasses import replace
 from unittest.mock import MagicMock, patch
 
@@ -267,6 +268,34 @@ class TestCreateStack:
 
 
 class TestInitiateCreateStack:
+    @pytest.mark.parametrize("cluster", [None, "existing-cluster-18"])
+    @pytest.mark.parametrize("writer", [None, "existing-writer-18"])
+    def test_creation_defaults_preserve_groups_on_parameter_updates(
+        self, manager, mock_cfn, sample_config, cluster, writer
+    ):
+        cfg = replace(
+            sample_config,
+            cluster_parameter_group_name=cluster,
+            writer_parameter_group_name=writer,
+        )
+        manager.initiate_create_stack(cfg)
+        request = mock_cfn.create_stack.call_args.kwargs
+        params = json.loads(request["TemplateBody"])["Parameters"]
+        assert params["ClusterParameterGroupName"]["Default"] == (cluster or "")
+        assert params["WriterParameterGroupName"]["Default"] == (writer or "")
+
+    def test_group_failure_never_retries_without_requested_group(
+        self, manager, mock_cfn, sample_config
+    ):
+        mock_cfn.create_stack.side_effect = RuntimeError(
+            "parameter group does not exist"
+        )
+        cfg = replace(sample_config, cluster_parameter_group_name="missing-group")
+        with pytest.raises(RuntimeError, match="parameter group does not exist"):
+            manager.create_stack(cfg)
+        mock_cfn.create_stack.assert_called_once()
+        mock_cfn.update_stack.assert_not_called()
+
     def test_scoped_role_without_waiting(self, manager, mock_cfn, sample_config):
         mock_cfn.create_stack.return_value = {"StackId": _FAKE_STACK_ID}
         role_arn = "arn:aws:iam::123456789012:role/cfn/execution-role"
@@ -319,6 +348,16 @@ class TestBindCreated:
 
 
 class TestUpdateStack:
+    @pytest.mark.parametrize(
+        "key", ["cluster_parameter_group_name", "writer_parameter_group_name"]
+    )
+    def test_group_selection_is_create_only(
+        self, manager, mock_cfn, sample_config, key
+    ):
+        with pytest.raises(ValueError, match="only be selected at creation"):
+            manager.update_stack(replace(sample_config, **{key: "other-group"}))
+        mock_cfn.update_stack.assert_not_called()
+
     @patch("daylily_tapdb.aurora.stack_manager.time.sleep")
     def test_update_stack_success(self, mock_sleep, manager, mock_cfn, sample_config):
         mock_cfn.update_stack.return_value = {"StackId": _FAKE_STACK_ID}
@@ -343,6 +382,10 @@ class TestUpdateStack:
         call_kwargs = mock_cfn.update_stack.call_args[1]
         param_keys = {p["ParameterKey"] for p in call_kwargs["Parameters"]}
         assert "RunnerSecurityGroupId" in param_keys
+        assert call_kwargs["UsePreviousTemplate"] is True
+        assert "TemplateBody" not in call_kwargs
+        assert "ClusterParameterGroupName" not in param_keys
+        assert "WriterParameterGroupName" not in param_keys
 
     def test_update_stack_noop_returns_current_status(
         self, manager, mock_cfn, sample_config

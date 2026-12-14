@@ -30,6 +30,7 @@ from daylily_tapdb.cli.db_config import (
     get_db_config,
 )
 from daylily_tapdb.issuance import install_engine_profile, profile_from_config
+from daylily_tapdb.performance import PostgreSQLTuning, engine_options, target_options
 
 logger = logging.getLogger(__name__)
 
@@ -84,7 +85,9 @@ class AdminDBConnection:
         return False
 
     @contextmanager
-    def session_scope(self, commit: bool = False) -> Generator[Session, None, None]:
+    def session_scope(
+        self, commit: bool = False, *, tuning: PostgreSQLTuning | None = None
+    ) -> Generator[Session, None, None]:
         from admin.db_metrics import db_username_var
         from daylily_tapdb.security_context import (
             TapdbTransactionContext,
@@ -111,7 +114,7 @@ class AdminDBConnection:
         token = db_username_var.set(context.actor)
         try:
             trans = session.begin()
-            apply_transaction_context(session, context)
+            apply_transaction_context(session, context, tuning=tuning)
             yield session
             if commit:
                 trans.commit()
@@ -139,6 +142,8 @@ def _create_engine(
     *,
     echo_sql: bool,
     env_name: str,
+    tuning: PostgreSQLTuning | None = None,
+    query_cache_size: int | None = None,
 ) -> Engine:
     settings = _admin_settings(env_name)
     pool_size = int(settings.get("db_pool_size", 5))
@@ -154,6 +159,7 @@ def _create_engine(
         pool_timeout=pool_timeout,
         pool_recycle=pool_recycle,
         pool_pre_ping=True,
+        **engine_options(tuning, query_cache_size),
     )
 
 
@@ -201,7 +207,9 @@ def _build_engine_for_cfg(cfg: dict[str, str], *, env_name: str) -> Engine:
                 "sslrootcert": str(ca_path),
             },
         )
-        engine = _create_engine(url, echo_sql=echo_sql, env_name=env_name)
+        engine = _create_engine(
+            url, echo_sql=echo_sql, env_name=env_name, **target_options(cfg)
+        )
         _attach_aurora_password_provider(
             engine,
             region=region,
@@ -223,7 +231,9 @@ def _build_engine_for_cfg(cfg: dict[str, str], *, env_name: str) -> Engine:
         port=port,
         database=database,
     )
-    return _create_engine(url, echo_sql=echo_sql, env_name=env_name)
+    return _create_engine(
+        url, echo_sql=echo_sql, env_name=env_name, **target_options(cfg)
+    )
 
 
 def get_engine_bundle(env_name: str = "target") -> EngineBundle:

@@ -2,8 +2,8 @@
 
 import argparse
 import csv
-from html import escape
 import json
+from html import escape
 from pathlib import Path
 
 from . import leaderboard, provenance
@@ -121,7 +121,7 @@ def bar(n):
     )
 
 
-def document(title, docs, rows, minutes, other, annotations):
+def document(title, docs, rows, minutes, other, annotations, *, summary=""):
     import importlib.resources
 
     base = (
@@ -129,13 +129,51 @@ def document(title, docs, rows, minutes, other, annotations):
         .joinpath("report.html")
         .read_text(encoding="utf-8")
     )
-    sections = []
+    sections = [summary] if summary else []
     links = [
         "<a href='leaderboard.html'>Plots and leaderboard</a>",
         "<a href='configurations.json'>Run configurations</a>",
         "<a href='aggregates.json'>All aggregates</a>",
         "<a href='environment.csv'>Compute and database</a>",
     ]
+    execution = [
+        [
+            fmt(doc["label"]),
+            fmt(stage["number"]),
+            fmt(stage["driver_processes"]),
+            fmt(stage["execution"]["processes"]),
+            fmt(stage["execution"]["active_processes"]),
+            fmt(stage["execution"]["pool_sizes"]),
+            fmt(stage["observer_connections"]),
+            fmt(stage["parent_cpu_s"]),
+            fmt(stage["child_cpu_s"]),
+            fmt(stage["client_cpu_s"]),
+            fmt(doc["run"]),
+        ]
+        for doc in docs
+        for stage in doc["result"].get("stages", [])
+        if "execution" in stage
+    ]
+    if execution:
+        sections.append("<h2>Execution layout and CPU per stage</h2>")
+        sections.append(
+            table(
+                [
+                    "Experiment",
+                    "Stage",
+                    "Drivers",
+                    "Execution processes",
+                    "Active processes",
+                    "Pool slots per process",
+                    "Observers",
+                    "Parent CPU (s)",
+                    "Child CPU (s)",
+                    "Combined CPU (s)",
+                    "Run",
+                ],
+                execution,
+            )
+        )
     sections.append("<h2>Compute and database environment</h2>")
     sections.append(
         table(
@@ -419,7 +457,7 @@ def document(title, docs, rows, minutes, other, annotations):
     )
 
 
-def export(docs, dest, title):
+def export(docs, dest, title, *, summary=""):
     if not docs:
         raise ValueError("No aggregate results supplied")
     rows, minutes, other, observations = [], [], [], []
@@ -519,7 +557,8 @@ def export(docs, dest, title):
         json.dumps(docs, allow_nan=False, indent=2) + "\n", encoding="utf-8"
     )
     (dest / "index.html").write_text(
-        document(title, docs, rows, minutes, other, observations), encoding="utf-8"
+        document(title, docs, rows, minutes, other, observations, summary=summary),
+        encoding="utf-8",
     )
 
 
