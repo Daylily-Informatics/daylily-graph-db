@@ -39,6 +39,27 @@ ineligible to supply a writer. Do not release the source after cutover.
 Before reversing a cutover, fence the replacement and reconcile its
 committed changes, journal and allocations under owner review.
 
+## Retain records issued by TapDB
+
+A single source database can contain both application records and global
+records that TapDB issued when installing its templates. During a fenced
+relocation, the restore planner uses the archived inventory of that database
+to resolve the original issuer. A prefix identifies a role in this inventory.
+It gives the target application no right to issue new IDs for that role.
+
+| Historical row | Evidence required for the core issuer |
+| --- | --- |
+| Template (`TPX`) | Global native template matching the packaged definition or an exact archived system user, webhook or external reference definition |
+| Governance instance (`GVR`) | Original global template, matching discriminator and matching validator, terminology, relationship or position definition |
+| Audit entry (`ADT`) | Original native table, primary key and EUID of one of those records in the same domain, with the same global scope |
+
+Application-issued lineage (`EDG`) still requires the application issuer.
+The planner evaluates the shared roles together, so an unresolved record can
+block the entire group. Inspect the named prefix and table in the finding.
+Keep the original issuer, audit evidence, source contract and archive intact.
+After a rejected plan, prepare a new plan against that archive and use its
+own reviewed fingerprint. No import has begun at this stage.
+
 ## Continue an import interrupted by a missing audit role
 
 During a PostgreSQL 16 relocation, TapDB defers runtime audit reads to
