@@ -87,7 +87,10 @@ def test_relocation_defers_reads_even_if_every_historical_login_exists():
 
 def test_ordinary_adoption_keeps_bound_runtime_read_access():
     connection, log = _catalog([("existing", 17)])
-    assert enforce_audit_read_grants(connection, database="service", schema="records") is None
+    assert (
+        enforce_audit_read_grants(connection, database="service", schema="records")
+        is None
+    )
     assert [sql for sql, _ in log if sql.startswith("GRANT ")] == [
         'GRANT SELECT ON TABLE "records".audit_log TO "existing"'
     ]

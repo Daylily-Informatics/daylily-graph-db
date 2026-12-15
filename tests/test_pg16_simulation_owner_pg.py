@@ -53,10 +53,32 @@ def simulator_clusters(tmp_path_factory, monkeypatch):
 
 
 def _operator(instance, role):
-    connect = ["-h", "localhost", "-p", str(instance["port"]), "-U", instance["operator_user"]]
+    connect = [
+        "-h",
+        "localhost",
+        "-p",
+        str(instance["port"]),
+        "-U",
+        instance["operator_user"],
+    ]
     for command in (
-        ["createuser", *connect, "--no-superuser", "--createdb", "--no-createrole", role],
-        ["createdb", *connect, "--owner", role, "--template", "template0", "tapdb_simulation"],
+        [
+            "createuser",
+            *connect,
+            "--no-superuser",
+            "--createdb",
+            "--no-createrole",
+            role,
+        ],
+        [
+            "createdb",
+            *connect,
+            "--owner",
+            role,
+            "--template",
+            "template0",
+            "tapdb_simulation",
+        ],
     ):
         subprocess.run(
             command,
@@ -169,7 +191,9 @@ def test_import_rolls_back_atomically_then_preserves_simulator_history(
         with pytest.raises(BackupVerificationError, match="psql failed"):
             restore("aborted")
     with _session(target) as session:
-        assert session.scalar(text("SELECT to_regnamespace('zebra_simulation')")) is None
+        assert (
+            session.scalar(text("SELECT to_regnamespace('zebra_simulation')")) is None
+        )
 
     restore("accepted")
     after = _capture(new, target, "aurora")

@@ -106,7 +106,9 @@ def simulation(request, tmp_path):
     return plan
 
 
-def test_explicit_mapping_retains_socket_and_policy_owner_in_review(simulation, monkeypatch):
+def test_explicit_mapping_retains_socket_and_policy_owner_in_review(
+    simulation, monkeypatch
+):
     monkeypatch.setattr(
         verify,
         "_recovery_plan_evidence",
@@ -160,9 +162,24 @@ def test_mapping_never_substitutes_for_original_local_proof(simulation, change):
 @pytest.mark.parametrize(
     "change",
     [
-        "version", "quarantine", "fabricated_transition", "source", "control",
-        "issuer", "logical", "schema", "domain", "client", "runtime",
-        "owner", "region", "cluster", "inventory", "table", "policy", "sequence",
+        "version",
+        "quarantine",
+        "fabricated_transition",
+        "source",
+        "control",
+        "issuer",
+        "logical",
+        "schema",
+        "domain",
+        "client",
+        "runtime",
+        "owner",
+        "region",
+        "cluster",
+        "inventory",
+        "table",
+        "policy",
+        "sequence",
     ],
 )
 def test_mapping_rejects_other_scopes_and_changed_evidence(simulation, change):
@@ -173,7 +190,9 @@ def test_mapping_rejects_other_scopes_and_changed_evidence(simulation, change):
     identity = contract["identity_inventory"]
     table = identity["tables"]["audit_log"]
     if change == "version":
-        simulation.manifest.postgres.update(server_version_num=160013, server_version="16.13")
+        simulation.manifest.postgres.update(
+            server_version_num=160013, server_version="16.13"
+        )
     elif change == "quarantine":
         inputs["quarantine_receipt"] = None
     elif change == "fabricated_transition":
@@ -192,7 +211,12 @@ def test_mapping_rejects_other_scopes_and_changed_evidence(simulation, change):
             "client": ("client_id", "other"),
             "runtime": ("user", "zebra_day_runtime_11"),
         }[change]
-        for cfg in (source.config, source.control, inputs["cfg"], inputs["control_cfg"]):
+        for cfg in (
+            source.config,
+            source.control,
+            inputs["cfg"],
+            inputs["control_cfg"],
+        ):
             cfg[field] = value
     elif change == "owner":
         source.config["operator_user"] = source.control["operator_user"] = "other"
@@ -221,7 +245,8 @@ def test_mapping_rejects_other_scopes_and_changed_evidence(simulation, change):
         POLICY.replace("zebra_simulation", "another_schema"),
         POLICY.replace("USING (true)", "USING (false)"),
         POLICY + "\n" + POLICY,
-        POLICY + "\nCREATE POLICY other ON zebra_simulation.audit_log TO simulation_owner;",
+        POLICY
+        + "\nCREATE POLICY other ON zebra_simulation.audit_log TO simulation_owner;",
     ],
 )
 def test_grants_outside_the_owner_policy_cannot_be_rewritten(simulation, sql):
@@ -249,7 +274,9 @@ def test_only_exact_owner_policy_is_omitted_from_archive(simulation):
 
 def test_comparison_projects_only_owner_and_exact_audit_grantee(simulation):
     mapping = simulation.stage().owner_transition
-    before = simulation.inputs["recovery_source"]["source_contract"]["identity_inventory"]
+    before = simulation.inputs["recovery_source"]["source_contract"][
+        "identity_inventory"
+    ]
     original = deepcopy(before)
     after = deepcopy(before)
     after["target"]["engine_type"] = "aurora"
@@ -264,7 +291,9 @@ def test_comparison_projects_only_owner_and_exact_audit_grantee(simulation):
 
     def compare():
         return _compare_inventories(
-            before, seal_receipt(after), conversion_manifest=conversion,
+            before,
+            seal_receipt(after),
+            conversion_manifest=conversion,
             owner_transition=mapping,
         )["ok"]
 
