@@ -44,7 +44,7 @@ from daylily_tapdb.backup.service import (
 )
 
 if TYPE_CHECKING:
-    from daylily_tapdb.backup.eckman_owner import OwnerTransition
+    from daylily_tapdb.backup.owner_policy import OwnerTransition
 
 #: How many sampled EUIDs to validate and resolve. Sampling rather than
 #: exhaustive checking keeps verification bounded on large databases; the
