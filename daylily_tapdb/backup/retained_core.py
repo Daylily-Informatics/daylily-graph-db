@@ -260,11 +260,11 @@ def historical_roles(
     # table under the original registry. Keep the claimed roles unchanged.
     lookup_tables = dict(tables)
     template_prefix = roles["generic_template"]
-    if (
-        {"audit_log", "generic_instance"}.intersection(tables.values())
-        and governance.prefix_ownership.get((cfg["domain_code"], template_prefix))
-        == core_owner
-    ):
+    if {"audit_log", "generic_instance"}.intersection(
+        tables.values()
+    ) and governance.prefix_ownership.get(
+        (cfg["domain_code"], template_prefix)
+    ) == core_owner:
         lookup_tables[template_prefix] = "generic_template"
     definitions = (
         _definitions()

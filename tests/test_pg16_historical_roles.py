@@ -327,7 +327,9 @@ def unsampled_template(core_history):
 
 
 @pytest.mark.parametrize("direct", [True, False])
-def test_resolve_unsampled_core_template_without_claiming_it(unsampled_template, direct):
+def test_resolve_unsampled_core_template_without_claiming_it(
+    unsampled_template, direct
+):
     history = unsampled_template
     if direct:
         template = history.rows["TPX"]
