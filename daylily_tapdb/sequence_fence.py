@@ -19,6 +19,7 @@ from daylily_tapdb import community_observer
 from daylily_tapdb.identity_inventory import (
     InventoryLimits,
     capture_identity_inventory,
+    content_hash,
     quote_identifier,
     seal_receipt,
     validate_receipt,
@@ -29,6 +30,7 @@ TAKEOVER_VERSION = "tapdb-writer-fence-takeover/v1"
 FENCE_VERSION = "tapdb-writer-fence/v1"
 PROVIDER_VERSION = "tapdb-fence-provider/v1"
 RESTORATION_VERSION = "tapdb-writer-fence-restoration/v1"
+HANDOFF_VERSION = "tapdb-writer-relocation-handoff/v1"
 
 
 def _fail(message: str) -> NoReturn:
@@ -1189,6 +1191,146 @@ def apply_writer_fence_takeover(
     return receipt
 
 
+def plan_writer_handoff(
+    *,
+    target: Mapping[str, Any],
+    control: Mapping[str, Any],
+    source_contract: Mapping[str, Any],
+    receipts_dir: Path,
+    provider_contract: Mapping[str, Any] | None,
+) -> dict[str, Any]:
+    """Plan a closed source epoch using the operator's sealed source inventory."""
+    from daylily_tapdb.backup.recovery import validate_recovery_family
+    from daylily_tapdb.backup.source_contract import validate_source_contract
+
+    validate_source_contract(source_contract)
+    family = source_contract.get("recovery_family")
+    if not family:
+        _fail("Relocation requires a family with source and replacement journals")
+    family = validate_recovery_family(family, required_directory=receipts_dir)
+    inventory = source_contract["sequence_inventory"]
+    physical = inventory["physical_target"]
+    exact = validate_target(target, str(target["schema_name"]))
+    if (
+        len(family["receipts_dirs"]) < 2
+        or exact != inventory["target"]
+        or int(control["port"]) != exact["port"]
+        or any(
+            control[key] != target[key]
+            for key in ("host", "engine_type", "operator_user")
+        )
+        or control["database"] == target["database"]
+    ):
+        _fail(
+            "Use the reviewed source identity, owner, separate control database and journals"
+        )
+    if exact["engine_type"] == "local":
+        if provider_contract is not None:
+            _fail(
+                "Local PostgreSQL 16.16 requires its sole owner without a provider exception"
+            )
+    elif exact["engine_type"] == "compose":
+        if (
+            not provider_contract
+            or not community_observer.selected(provider_contract)
+            or any(
+                provider_contract.get(key) != value
+                for key, value in {
+                    "host": exact["host"],
+                    "port": exact["port"],
+                    "database": exact["database"],
+                    "database_oid": physical["database_oid"],
+                    "owner": target["operator_user"],
+                    "control_database": control["database"],
+                    "server_version_num": 160013,
+                }.items()
+            )
+        ):
+            _fail("Handoff requires the original 16.13 community observer")
+    elif (
+        exact["engine_type"] != "aurora"
+        or not provider_contract
+        or provider_contract.get("schema_version") != PROVIDER_VERSION
+        or provider_contract.get("writer_endpoint") != exact["host"]
+        or provider_contract.get("engine_version") != "16.13"
+    ):
+        _fail("Handoff requires an explicit Aurora PostgreSQL 16.13 source")
+    return seal_receipt(
+        {
+            "schema_version": HANDOFF_VERSION,
+            "phase": "planned",
+            "target": exact,
+            "physical_target": physical,
+            "operator_role": target["operator_user"],
+            "control_database": control["database"],
+            "server_version_num": 160016 if exact["engine_type"] == "local" else 160013,
+            "source_contract_sha256": source_contract["sha256"],
+            "source_receipts_dir": str(receipts_dir),
+            "provider_contract_sha256": (
+                content_hash(provider_contract)
+                if provider_contract is not None
+                else None
+            ),
+            "recovery_family": family,
+        }
+    )
+
+
+def handoff_database_writer(
+    connection: Any,
+    *,
+    control_connection: Any,
+    plan: Mapping[str, Any],
+    target: Mapping[str, Any],
+    control: Mapping[str, Any],
+    provider_contract: Mapping[str, Any] | None,
+    source_contract: Mapping[str, Any],
+    receipts_dir: Path,
+) -> dict[str, Any]:
+    """Close for a reviewed transfer to quarantine. Never issue or reopen."""
+    expected = plan_writer_handoff(
+        target=target,
+        control=control,
+        source_contract=source_contract,
+        receipts_dir=receipts_dir,
+        provider_contract=provider_contract,
+    )
+    if (
+        plan != expected
+        or plan["control_database"] != control_connection.engine.url.database
+        or plan["operator_role"] != control_connection.engine.url.username
+        or plan["operator_role"] != connection.engine.url.username
+    ):
+        _fail("Relocation handoff no longer matches its reviewed source")
+    acquired = acquire_database_writer_fence(
+        connection,
+        control_connection=control_connection,
+        inventory=source_contract["sequence_inventory"],
+        receipts_dir=receipts_dir,
+        provider_contract=provider_contract,
+        recovery_family=plan["recovery_family"],
+        relocation_plan=plan,
+    )
+    # Both physical sessions are retained until the handoff is durable. No
+    # release receipt is issued. The original acquire intent remains active.
+    receipt = seal_receipt(
+        {
+            **plan,
+            "phase": "closed_for_relocation",
+            "plan_sha256": plan["sha256"],
+            "intent_receipt_id": acquired["intent_receipt_id"],
+            "acquired_sha256": acquired["sha256"],
+        }
+    )
+    journal(
+        receipts_dir,
+        phase="closed_for_relocation",
+        actor=plan["operator_role"],
+        detail={"target": plan["target"], "receipt": receipt},
+    )
+    return receipt
+
+
 def acquire_database_writer_fence(
     connection: Any,
     *,
@@ -1198,8 +1340,9 @@ def acquire_database_writer_fence(
     quarantine_receipt: Mapping[str, Any] | None = None,
     provider_contract: Mapping[str, Any] | None = None,
     recovery_family: Mapping[str, Any] | None = None,
+    relocation_plan: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Explicitly close a gate; keep BOTH physical sessions through release."""
+    """Keep BOTH sessions through release or a durable planned handoff."""
     from daylily_tapdb.sequences import (
         INVENTORY_VERSION,
         capture_sequence_inventory,
@@ -1242,6 +1385,11 @@ def acquire_database_writer_fence(
             _fail(
                 "Fence acquisition needs an open database owned by this authenticated operator"
             )
+        if (
+            relocation_plan is not None
+            and state["server_version_num"] != relocation_plan["server_version_num"]
+        ):
+            _fail("Relocation requires the reviewed source server version")
         lock_session(control_connection, state["database_oid"])
         provider = provider_evidence(
             control_connection,
@@ -1292,7 +1440,9 @@ def acquire_database_writer_fence(
                 _fail("Quarantine ACL changed since the reviewed reconciliation")
             exclusive_acl(control_connection, state=state, provider=provider)
             original_acl = quarantine_receipt["original_acl"]
-        if community_observer.selected(provider_contract):
+        if relocation_plan is not None or community_observer.selected(
+            provider_contract
+        ):
             # Reject an unobservable owner or a competing session before closure.
             # A target-only grant must never be enough to admit an observer.
             census(

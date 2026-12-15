@@ -1,0 +1,129 @@
+"""A planned handoff reaches owner-only quarantine with the original allocator."""
+
+import json
+from pathlib import Path
+from uuid import uuid4
+
+import pytest
+import yaml
+from typer.testing import CliRunner
+
+from daylily_tapdb.cli import framework_app
+from daylily_tapdb.cli.db_config import get_db_config
+from daylily_tapdb.runtime_principal import operator_connection
+from daylily_tapdb.sequence_fence import control_state
+from tests.postgres_fences import disposable_postgres_target
+from tests.test_community_observer_pg import observed, observer_target  # noqa: F401
+
+
+def _handoff(cfg, control, tmp_path, observer=None):
+    source, destination = tmp_path / "origin", tmp_path / "replacement"
+    source.mkdir()
+    destination.mkdir()
+    family, contract = tmp_path / "family.json", tmp_path / "contract.json"
+    command = ["--config", cfg["config_path"], "db"]
+
+    def invoke(*args, success=True):
+        result = CliRunner().invoke(framework_app, [*command, *map(str, args)])
+        assert (result.exit_code == 0) == success, (result.output, result.exception)
+
+    invoke(
+        "identity",
+        "inventory",
+        "--source-version",
+        "15.0.2.1",
+        "--new-recovery-family-id",
+        uuid4(),
+        "--family-receipts-dir",
+        source,
+        "--family-receipts-dir",
+        destination,
+        "--family-receipt",
+        family,
+        "--receipt",
+        contract,
+    )
+    common = ["--control-config", control["config_path"], "--receipts-dir", source]
+    issuer = []
+    if observer is not None:
+        pin = tmp_path / "observer.json"
+        pin.write_text(json.dumps(observer.pin), encoding="utf-8")
+        issuer = [
+            "--provider-contract",
+            pin,
+            "--observer-config",
+            observer.observer_path,
+        ]
+
+    prepare = ["sequences", "handoff", *common, "--source-contract", contract]
+    before, closed = tmp_path / "review.json", tmp_path / "closed.json"
+    invoke(*prepare, *issuer, "--receipt", before)
+    stale = tmp_path / "stale.json"
+    stale.write_text("{}", encoding="utf-8")
+    invoke(
+        *prepare,
+        *issuer,
+        "--receipt",
+        closed,
+        "--apply",
+        "--preflight-receipt",
+        stale,
+        success=False,
+    )
+    if issuer:
+        invoke(*prepare, "--receipt", closed, success=False)
+    invoke(
+        *prepare, *issuer, "--receipt", closed, "--apply", "--preflight-receipt", before
+    )
+    receipt = json.loads(closed.read_text())
+    assert receipt["phase"] == "closed_for_relocation"
+    assert receipt["plan_sha256"] == json.loads(before.read_text())["sha256"]
+    with operator_connection(control, read_only=True) as connection:
+        assert control_state(connection, receipt["target"])["datallowconn"] is False
+    take = [
+        "sequences",
+        "reconcile",
+        *common,
+        *issuer,
+        "--recovery-family",
+        family,
+        "--fence-intent-receipt-id",
+        receipt["intent_receipt_id"],
+    ]
+    plan, final = tmp_path / "takeover.json", tmp_path / "quarantine.json"
+    invoke(*take, "--receipt", plan)
+    invoke(*take, "--receipt", final, "--apply", "--preflight-receipt", plan)
+    quarantine = json.loads(final.read_text())
+    assert quarantine["phase"] == "quarantined"
+    assert quarantine["recovery_family"] == receipt["recovery_family"]
+    assert quarantine["physical_target"] == receipt["physical_target"]
+    assert quarantine["origin_fence_intent_receipt_id"] == receipt["intent_receipt_id"]
+    assert (
+        quarantine["sequence_inventory"]
+        == json.loads(contract.read_text())["sequence_inventory"]
+    )
+
+
+def test_retire_split_owner_writer(observed, tmp_path):  # noqa: F811
+    _handoff(observed.cfg, observed.control, tmp_path, observed)
+
+
+def test_retire_local_writer(pg_instance, tmp_path):
+    source = disposable_postgres_target(pg_instance, tmp_path)
+    cfg = get_db_config(config_path=source["config_path"])
+    raw = yaml.safe_load(Path(cfg["config_path"]).read_text())
+    raw["target"]["database"] = "postgres"
+    path = tmp_path / "control.yaml"
+    path.write_text(yaml.safe_dump(raw), encoding="utf-8")
+    path.chmod(0o600)
+    with operator_connection(cfg) as connection:
+        version = connection.exec_driver_sql("SHOW server_version_num").scalar_one()
+        if version != "160016":
+            pytest.skip("The local owner fixture requires PostgreSQL 16.16")
+        schema = cfg["schema_name"]
+        connection.exec_driver_sql(f'CREATE SCHEMA "{schema}"')
+        connection.exec_driver_sql(
+            f'CREATE TABLE "{schema}".objects (uid bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY)'
+        )
+        connection.exec_driver_sql(f'INSERT INTO "{schema}".objects DEFAULT VALUES')
+    _handoff(cfg, get_db_config(config_path=path), tmp_path)
