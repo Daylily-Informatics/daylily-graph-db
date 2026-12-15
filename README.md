@@ -38,7 +38,18 @@ actor, scope and revision that created it.
 | Prepare a database change | Explicit operator credentials, receipts and rehearsed recovery | [Operations](docs/operator-migrations.md) |
 
 **First visit** · [Install](#install) → [Run the example](#quick-start) → [Design a template](docs/template-authoring.md)  
-**Existing service** · [Review changes in 18](docs/tapdb-18-release-notes.md) → [Choose a migration](docs/typed-migrations.md) → [Service acceptance](docs/service-readiness.md)
+**Existing service** · [Upgrade to TapDB 19](docs/tapdb-19-release-notes.md) → [Service acceptance](docs/service-readiness.md)
+
+## TapDB 19.0.0
+
+`tapdb db migrate` transfers the service schema, installs the target SQL and
+activates the selected issuer. For an already restored database use
+`--internal-update-only`. To retain the source SQL and issuer use
+`--skip-internal-update`. A format change needs explicit acceptance.
+Existing identifiers retain their original spelling.
+
+Read the [migration and recovery guide](docs/tapdb-19-release-notes.md)
+before switching operators. The recovery format breaks with version 18.
 
 ## TapDB 18.0.0
 

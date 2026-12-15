@@ -1,4 +1,4 @@
-"""Thin CLI for explicit migration composition and retained archive receipts."""
+"""Thin CLI for retained archive receipts."""
 
 from pathlib import Path
 from typing import Annotated, Any
@@ -8,12 +8,8 @@ import typer
 from daylily_tapdb.cli.identity import _fail, _read, _resolve
 from daylily_tapdb.cli.output import dry_run_requested, emit_document, preview_or_emit
 from daylily_tapdb.migration_identity import write_json_receipt
-from daylily_tapdb.migration_run import prepare_run, reconcile_run, run_migration
 from daylily_tapdb.retained_archive import archive_restore_plan, retain_archive
 
-migration_run_app = typer.Typer(
-    help="Prepare and resume explicit native migration stages"
-)
 archive_app = typer.Typer(help="Retain closed databases and plan native recovery")
 
 
@@ -82,55 +78,6 @@ def fence_for_archive(
         _fail(exc)
         return
     emit_document(result)
-
-
-@migration_run_app.command("prepare")
-def prepare(
-    definition: Path = typer.Option(...), receipt: Path = typer.Option(...)
-) -> None:
-    try:
-        _cfg, target = _resolve()
-        result = prepare_run(_read(definition), target=target)
-        write_json_receipt(receipt, result)
-    except Exception as exc:
-        _fail(exc)
-        return
-    emit_document({"receipt": str(receipt), "sha256": result["sha256"]})
-
-
-@migration_run_app.command("resume")
-def resume(
-    plan: Path = typer.Option(...), receipts_dir: Path = typer.Option(...)
-) -> dict[str, Any] | None:
-    try:
-        _cfg, target = _resolve()
-        prepared = _read(plan)
-        if dry_run_requested():
-            return {"dry_run": True, "plan": prepared}
-        result = run_migration(prepared, target=target, receipts_dir=receipts_dir)
-    except Exception as exc:
-        _fail(exc)
-        return
-    emit_document(result)
-    if result["phase"] != "succeeded":
-        raise SystemExit(result.get("returncode", 1))
-
-
-@migration_run_app.command("reconcile")
-def reconcile(
-    plan: Path = typer.Option(...),
-    receipts_dir: Path = typer.Option(...),
-    result: Path = typer.Option(...),
-) -> None:
-    try:
-        _cfg, target = _resolve()
-        outcome = reconcile_run(
-            _read(plan), target=target, receipts_dir=receipts_dir, result_path=result
-        )
-    except Exception as exc:
-        _fail(exc)
-        return
-    emit_document(outcome)
 
 
 @archive_app.command("retain")
