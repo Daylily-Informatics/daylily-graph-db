@@ -338,3 +338,95 @@ async def test_duplicate_conflicts_scope_and_input_shape():
     transport.rows["remote"] = ["one", "one"]
     with pytest.raises(FederationContractError, match="conflicting duplicate"):
         await client.combined_search(service_id="alpha", request=_query())
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("mode", ["strict", "partial"])
+async def test_owner_timeout_after_first_page(mode):
+    owners = _Owners()
+    client = _client(owners)
+    params = dict(service_id="alpha", request=_query(), mode=mode)
+    first = await client.combined_search(**params)
+    owners.failing.add("beta")
+    page = client.combined_search(**params, continuation=first["page"]["next_cursor"])
+    if mode == "strict":
+        with pytest.raises(FederationOperationError, match="beta"):
+            await page
+    else:
+        result = await page
+        assert [item["global_id"] for item in result["items"]] == ["beta::two"]
+        assert result["meta"]["partial"] and not result["page"]["next_cursor"]
+        assert result["warnings"][0]["service_id"] == "beta"
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "corruption",
+    [
+        "identity",
+        "missing",
+        "order",
+        "cursor",
+        "count",
+        "tenant",
+        "direction",
+        "provenance",
+        "limit",
+    ],
+)
+async def test_partial_mode_rejects_conflicting_owner_evidence(corruption):
+    class Inconsistent(_Owners):
+        async def combined_search(self, target, *, request):
+            data = await super().combined_search(target, request=request)
+            if target.service_id == "alpha":
+                if corruption == "direction":
+                    data["traversal"]["assertions"][0]["relationship_type"] = (
+                        "unrequested"
+                    )
+                if corruption == "provenance":
+                    data["traversal"]["assertions"][0]["assertion_provenance"] = ""
+                if corruption == "tenant":
+                    data["traversal"]["assertions"][0]["target_tenant_id"] = "different"
+                if corruption == "limit":
+                    data["traversal"]["visited"] = request["max_nodes"] + 1
+            if target.service_id == "beta" and request["cursor"]:
+                if corruption == "identity":
+                    data["meta"]["service_id"] = "gamma"
+                if corruption == "missing":
+                    del data["meta"]
+                if corruption == "order":
+                    data["items"][0]["uid"] = 1
+                if corruption == "cursor":
+                    data["page"]["next_cursor"] = request["cursor"]
+                if corruption == "count":
+                    data["page"]["returned"] = 0
+            return data
+
+    obj = Inconsistent()
+    query = _query(relationship_types=[obj.links["root"][0]["relationship_type"]])
+    client = _client(obj)
+    with pytest.raises(FederationContractError):
+        first = await client.combined_search(
+            service_id="alpha", request=query, mode="partial"
+        )
+        await client.combined_search(
+            service_id="alpha",
+            request=query,
+            mode="partial",
+            continuation=first["page"]["next_cursor"],
+        )
+
+
+@pytest.mark.anyio
+async def test_owner_truncation_is_distinct_from_remote_failure():
+    class Truncated(_Owners):
+        async def combined_search(self, target, *, request):
+            data = await super().combined_search(target, request=request)
+            data["traversal"].update(truncated=True, reason="max_depth")
+            return data
+
+    result = await _client(Truncated()).combined_search(
+        service_id="alpha", request=_query()
+    )
+    assert result["meta"]["truncated_reasons"] == ["max_depth"]
+    assert not result["meta"]["partial"]

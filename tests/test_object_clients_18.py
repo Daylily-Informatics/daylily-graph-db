@@ -78,3 +78,52 @@ def test_link_graph_combined_and_read_snapshot(db, tmp_path):
     result = invoke("combined-search", "--request", str(query))
     assert result.exit_code == 0, (result.output, result.exception)
     assert [row["euid"] for row in json.loads(result.stdout)["items"]] == [child]
+
+
+@pytest.mark.parametrize(
+    "change",
+    [{"depth": True}, {"max_nodes": 0}, {"max_edges": 5001}, {"start_euid": None}],
+)
+def test_graph_invalid_bounds_do_not_start_a_read(change):
+    from daylily_tapdb.services.gui_graph import read_graph
+
+    params = dict(
+        service_id="catalog",
+        start_euid="",
+        depth=1,
+        max_nodes=1,
+        max_edges=1,
+        tenant_scope=None,
+    )
+    with pytest.raises(ValueError):
+        read_graph(None, **(params | change))
+
+
+@pytest.mark.parametrize(
+    "change",
+    [{"relationship_limit": 0}, {"parents_after": -1}, {"children_after": True}],
+)
+def test_relationship_page_needs_valid_cursors(change):
+    from daylily_tapdb.services.gui_lineage import object_relationships
+
+    params = dict(relationship_limit=25, parents_after=0, children_after=0)
+    with pytest.raises(ValueError):
+        object_relationships(None, None, "instance", **(params | change))
+
+
+@pytest.mark.parametrize(
+    "change", [{"direction": "sideways"}, {"relationship_type": " "}, {"v0_edge": []}]
+)
+def test_invalid_relationship_is_refused_before_resolving_instances(change):
+    from daylily_tapdb.services.gui_lineage import LineageInputError, add_object_lineage
+
+    params = dict(
+        direction="child",
+        relationship_type="derived_from",
+        expected_revision=1,
+        related_expected_revision=1,
+        euid="",
+        related_euid="",
+    )
+    with pytest.raises(LineageInputError):
+        add_object_lineage(None, **(params | change))
