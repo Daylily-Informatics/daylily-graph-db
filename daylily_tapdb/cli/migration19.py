@@ -16,6 +16,7 @@ from daylily_tapdb.migration19 import (
     Endpoint, Migration, RecoveryError, adopt, initialize_origin, journal, scope,
 )
 from daylily_tapdb.migration_identity import write_json_receipt
+from daylily_tapdb.migration19.state import runtime_member
 from daylily_tapdb.runtime_principal import RuntimePrincipalError
 from daylily_tapdb.security_context import invocation_attribution
 
@@ -164,17 +165,21 @@ def init_state(
 def adopt_state(
     state: Annotated[Path, typer.Option("--state")],
     handoff: Annotated[Path, typer.Option("--handoff")],
+    runtime_binding: Annotated[Path | None, typer.Option("--runtime-binding")] = None,
     apply: Annotated[bool, typer.Option("--apply")] = False,
 ) -> dict[str, Any] | None:
     """Initialize a new authority once from an outgoing operator's handoff."""
     try:
         actor = _actor()
         payload = _read(handoff)
-        result = {"family": payload["family_id"], "state": str(state), "member": payload["member"]}
+        binding = _read(runtime_binding) if runtime_binding is not None else None
+        cfg = get_db_config() if binding is not None else None
+        result = {"family": payload["family_id"], "state": str(state)}
         if not apply or dry_run_requested():
-            return preview_or_emit({**result, "status": "planned"})
-        adopt(state, payload, actor=actor.actor_subject)
-        emit_document({**result, "status": "adopted"})
+            member = runtime_member(payload, binding, cfg) if binding is not None else payload["member"]
+            return preview_or_emit({**result, "member": member, "status": "planned"})
+        member = adopt(state, payload, actor=actor.actor_subject, binding=binding, cfg=cfg)
+        emit_document({**result, "member": member, "status": "adopted"})
     except Exception as exc:
         _fail(exc)
     return None

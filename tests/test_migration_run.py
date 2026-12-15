@@ -55,6 +55,26 @@ def test_legacy_or_pending_handoff_is_not_a_checkpoint(recovery, tmp_path):
         adopt(path, doc, actor="owner")
 
 
+def test_only_bound_path_can_replace_restore_config(recovery, monkeypatch, tmp_path):
+    from daylily_tapdb import runtime_principal
+
+    _, family, doc = recovery
+    target = {"database": "archive", "config_path": str(tmp_path / "runtime.yaml"),
+              "user": "client", "issuance_profile": doc["issuer"]}
+    monkeypatch.setattr(runtime_principal, "_target", lambda cfg: cfg)
+    binding = {"format": "tapdb-runtime-principal/v1", "operation": "bind", "status": "applied",
+               "target": target, "scope": {"config_identity": target["config_path"]},
+               "plan_sha256": "bound"}
+    path = tmp_path / "adopted"
+    with pytest.raises(RecoveryError):
+        adopt(path, doc, actor="owner", binding=binding, cfg={**target, "database": "foreign"})
+    member = adopt(path, doc, actor="owner", binding=binding, cfg=target)
+    assert member["physical_target"] == doc["member"]["physical_target"]
+    with journal(path, family, "owner", write=False) as log:
+        assert log.member_position(doc["member"]) is not None
+        assert log.current().member["target"]["config_identity"] == target["config_path"]
+
+
 def test_failed_reservations_survive_host_replacement(recovery):
     path, family, _ = recovery
     op = str(uuid4())

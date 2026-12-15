@@ -40,7 +40,7 @@ actor, scope and revision that created it.
 **First visit** · [Install](#install) → [Run the example](#quick-start) → [Design a template](docs/template-authoring.md)  
 **Existing service** · [Upgrade to TapDB 19](docs/tapdb-19-release-notes.md) → [Service acceptance](docs/service-readiness.md)
 
-## TapDB 19.0.0
+## TapDB 19.0.1
 
 `tapdb db migrate` transfers the service schema, installs the target SQL and
 activates the selected issuer. For an already restored database use

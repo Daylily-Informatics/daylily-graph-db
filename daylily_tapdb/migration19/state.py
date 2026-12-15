@@ -86,11 +86,53 @@ def _transaction(db: sqlite3.Connection) -> Iterator[None]:
         raise
 
 
-def adopt(path: Path, handoff: dict, *, actor: str) -> None:
+def runtime_member(handoff: dict, binding: dict, cfg: dict) -> dict:
+    """Select a previously bound runtime path without changing the physical member."""
+    from daylily_tapdb.runtime_principal import _target
+
+    target = _target(cfg)
+    recorded = binding["target"]
+    if (binding["format"] != "tapdb-runtime-principal/v1" or binding["operation"] != "bind"
+            or binding["status"] != "applied" or not binding["plan_sha256"]
+            or binding["scope"]["config_identity"] != target["config_path"]
+            or recorded["issuance_profile"] != handoff["issuer"]):
+        raise RecoveryError("Select the applied binding of the outgoing issuer")
+    # The pinned client route can be set at maintenance time. The cluster,
+    # database, port, principals and complete registered scope remain exact.
+    for key in set(recorded) | set(target):
+        if key != "hostaddr" and recorded.get(key) != target.get(key):
+            raise RecoveryError(f"Runtime binding differs from the selected operator at {key}")
+    original = handoff["member"]
+    if original not in handoff["members"]:
+        raise RecoveryError("The outgoing operator did not establish this member")
+    for key, value in original["target"].items():
+        if key != "config_identity" and recorded[key] != value:
+            raise RecoveryError(f"Runtime binding differs from the outgoing member at {key}")
+    return {**original, "target": {**original["target"], "config_identity": target["config_path"]}}
+
+
+def adopt(path: Path, handoff: dict, *, actor: str,
+          binding: dict | None = None, cfg: dict | None = None) -> dict:
     """Consume only a v19 manifest from the outgoing operator. Never read prior journals."""
     if not str(handoff.get("source_release", "")).startswith("18."):
         raise RecoveryError("Only the outgoing 18.x operator can publish an adoption")
+    if (binding is None) != (cfg is None):
+        raise RecoveryError("Provide the binding and registered configuration together")
+    if binding is not None:
+        member = runtime_member(handoff, binding, cfg)
+        if member == handoff["member"]:
+            raise RecoveryError("The operator already uses this configuration identity")
+        if member in handoff["members"]:
+            raise RecoveryError("The registered path already identifies a family member")
+        handoff = {
+            **handoff, "member": member, "members": [*handoff["members"], member],
+            "positions": {**handoff["positions"], "runtime_binding": {
+                "previous": handoff["member"], "plan": binding["plan_sha256"],
+                "scope": binding["scope"], "user": binding["target"]["user"],
+            }},
+        }
     _initialize(path, handoff, actor=actor)
+    return handoff["member"]
 
 
 def _initialize(path: Path, handoff: dict, *, actor: str) -> None:

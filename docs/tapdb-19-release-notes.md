@@ -1,4 +1,14 @@
-# TapDB 19.0.0 migration and recovery guide
+# TapDB 19.0.1 migration and recovery guide
+
+Version 19.0.1 adds an explicit path handoff for a restored service whose
+runtime was bound at a different config identity from the restore operator.
+When adopting, use the registered operator projection as the global
+`--config`, with the outgoing profile still selected. Supply the original
+applied principal result to `db migration-state adopt --runtime-binding
+"$BIND_RESULT"`. Keep the outgoing endpoint, role, tenant scope, owner,
+issuer and physical database fixed. The checkpoint retains both paths and
+the binding decision. Do not use this option to change servers or add a
+writer. Existing 19.0.0 checkpoints retain their format and authority.
 
 Use `tapdb db migrate` for an ordinary service move or to update a restored
 database in place. The selected target configuration declares the approved
