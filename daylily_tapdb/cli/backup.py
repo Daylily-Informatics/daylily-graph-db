@@ -70,8 +70,20 @@ def _read_relocation(
     control: Path | None,
     provider: Path | None,
     observer: Path | None = None,
+    local_socket_dir: Path | None = None,
+    map_eckman_operator: str | None = None,
 ) -> verify.RelocationSource | None:
-    if source is None and control is None and provider is None and observer is None:
+    if all(
+        value is None
+        for value in (
+            source,
+            control,
+            provider,
+            observer,
+            local_socket_dir,
+            map_eckman_operator,
+        )
+    ):
         return None
     source_cfg = _read_control_config(source)
     control_cfg = _read_control_config(control)
@@ -87,7 +99,12 @@ def _read_relocation(
     ):
         raise ValueError("Use a separate absolute --source-observer-config file")
     return verify.RelocationSource(
-        source_cfg, control_cfg, _read_evidence(provider), observer
+        source_cfg,
+        control_cfg,
+        _read_evidence(provider),
+        observer,
+        local_socket_dir,
+        map_eckman_operator,
     )
 
 
@@ -467,6 +484,20 @@ def backup_restore_plan(
             help="Read-only administrator config on the original Compose control database",
         ),
     ] = None,
+    source_local_socket_dir: Annotated[
+        Optional[Path],
+        typer.Option(
+            "--source-local-socket-dir",
+            help="Owner-private Unix socket directory for isolated local PostgreSQL 16.16 source proof",
+        ),
+    ] = None,
+    map_eckman_operator: Annotated[
+        Optional[str],
+        typer.Option(
+            "--map-eckman-operator",
+            help="Only for the isolated Eckman PG16 move, eckman_app_operator:dayhoff",
+        ),
+    ] = None,
     provider_contract: Annotated[
         Optional[Path],
         typer.Option("--provider-contract", help="Absolute Aurora provider contract"),
@@ -503,6 +534,8 @@ def backup_restore_plan(
                 source_control_config,
                 source_provider_contract,
                 source_observer_config,
+                source_local_socket_dir,
+                map_eckman_operator,
             ),
         )
     except Exception as exc:
@@ -732,6 +765,20 @@ def backup_restore(
             help="Read-only administrator config on the original Compose control database",
         ),
     ] = None,
+    source_local_socket_dir: Annotated[
+        Optional[Path],
+        typer.Option(
+            "--source-local-socket-dir",
+            help="Owner-private Unix socket directory for isolated local PostgreSQL 16.16 source proof",
+        ),
+    ] = None,
+    map_eckman_operator: Annotated[
+        Optional[str],
+        typer.Option(
+            "--map-eckman-operator",
+            help="Only for the isolated Eckman PG16 move, eckman_app_operator:dayhoff",
+        ),
+    ] = None,
     provider_contract: Annotated[
         Optional[Path],
         typer.Option("--provider-contract", help="Absolute Aurora provider contract"),
@@ -783,6 +830,8 @@ def backup_restore(
                 source_control_config,
                 source_provider_contract,
                 source_observer_config,
+                source_local_socket_dir,
+                map_eckman_operator,
             ),
         )
     except Exception as exc:

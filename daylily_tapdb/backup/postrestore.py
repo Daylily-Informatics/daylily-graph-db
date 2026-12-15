@@ -27,7 +27,7 @@ Two kinds of check live here, and they age differently:
 
 from __future__ import annotations
 
-from typing import Any, Mapping, Optional
+from typing import TYPE_CHECKING, Any, Mapping, Optional
 
 from sqlalchemy import text
 
@@ -42,6 +42,9 @@ from daylily_tapdb.backup.service import (
     STATUS_WARN,
     CheckResult,
 )
+
+if TYPE_CHECKING:
+    from daylily_tapdb.backup.eckman_owner import OwnerTransition
 
 #: How many sampled EUIDs to validate and resolve. Sampling rather than
 #: exhaustive checking keeps verification bounded on large databases; the
@@ -644,12 +647,13 @@ def run_all(
     *,
     schema: Optional[str] = None,
     identity_inventory: Optional[dict[str, Any]] = None,
+    owner_transition: OwnerTransition | None = None,
 ) -> list[CheckResult]:
     """Verify the restored historical source, before migration or principal bind."""
     from daylily_tapdb.backup.service import inventory_target
     from daylily_tapdb.identity_inventory import (
+        _compare_inventories,
         capture_identity_inventory,
-        verify_identity_inventory,
         with_inventory_limits,
     )
 
@@ -675,9 +679,10 @@ def run_all(
         target=with_inventory_limits(target, identity_inventory),
         restore_source_version=manifest.postgres.get("server_version_num"),
     )
-    result = verify_identity_inventory(
+    result = _compare_inventories(
         identity_inventory,
         actual,
+        owner_transition=owner_transition,
         conversion_manifest={
             "schema_version": "tapdb-identity-conversion/v1",
             "target": actual["target"],
