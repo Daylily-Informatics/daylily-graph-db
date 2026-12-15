@@ -10,6 +10,7 @@ from typing import Annotated, Any
 import typer
 
 from daylily_tapdb.backup.recovery import run_writer_handoff
+from daylily_tapdb.backup.source_contract import QuarantineInventory
 from daylily_tapdb.cli.db_config import get_db_config
 from daylily_tapdb.cli.identity import _fail, _read, _resolve
 from daylily_tapdb.cli.output import dry_run_requested, emit_document, preview_or_emit
@@ -474,6 +475,19 @@ def reconcile(
             help="Absolute administrator config for statistics on the control database only",
         ),
     ] = None,
+    source_version: Annotated[
+        str | None,
+        typer.Option(
+            "--source-version", help="Exact source version for --final-inventory"
+        ),
+    ] = None,
+    final_inventory: Annotated[
+        Path | None,
+        typer.Option(
+            "--final-inventory",
+            help="New absolute path for the source contract from this quarantine apply",
+        ),
+    ] = None,
 ) -> dict[str, Any] | None:
     """Review an explicit takeover, release or already restored original ACL."""
     try:
@@ -495,6 +509,19 @@ def reconcile(
         ):
             raise ValueError(
                 "Original-ACL restoration requires an exact takeover intent and recovery family"
+            )
+        output = None
+        if final_inventory is not None or source_version is not None:
+            output = QuarantineInventory(
+                source_version=source_version,
+                final_inventory=final_inventory,
+                receipt=receipt,
+                quarantine_apply=(
+                    apply
+                    and fence_intent_receipt_id is not None
+                    and not observe_original_acl_restoration
+                    and recovery_family is not None
+                ),
             )
         effective_apply = apply and not dry_run_requested()
         if effective_apply and preflight_receipt is None:
@@ -563,11 +590,14 @@ def reconcile(
                             cfg, isolation_level="REPEATABLE READ"
                         ),
                         receipts_dir=receipts_dir,
+                        final_inventory=output,
                     )
                 else:
                     payload = planned
         if not dry_run_requested():
             write_json_receipt(receipt, payload)
+            if output is not None:
+                payload = output.publish(payload)
     except Exception as exc:
         _fail(exc)
         return None

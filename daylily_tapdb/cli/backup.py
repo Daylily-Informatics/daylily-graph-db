@@ -18,7 +18,6 @@ That split matters for automation: ``1`` means "we looked and found a problem",
 
 from __future__ import annotations
 
-import json
 from pathlib import Path
 from typing import Annotated, Any, NoReturn, Optional
 
@@ -48,7 +47,11 @@ def _read_evidence(path: Path | None) -> dict[str, Any] | None:
         return None
     if not path.is_absolute():
         raise ValueError("Evidence paths must be absolute")
-    payload = json.loads(path.read_text(encoding="utf-8"))
+    from daylily_tapdb.identity_inventory import decode_identity_inventory
+
+    # Source and quarantine documents embed the same table evidence format
+    # as archived inventories. Share equal adjacent strings during decoding.
+    payload = decode_identity_inventory(path.read_text(encoding="utf-8"))
     if not isinstance(payload, dict):
         raise ValueError("Evidence must be a JSON object")
     # Each owning service validates its receipt format, hash and target.
@@ -530,6 +533,10 @@ def backup_restore_plan(
             help="Absolute reviewed destination takeover receipt for audit continuation",
         ),
     ] = None,
+    summary: Annotated[
+        bool,
+        typer.Option("--summary", help="Omit recovery evidence from the JSON plan."),
+    ] = False,
 ) -> None:
     """Stage a restore and print exactly what it would do. Never mutates."""
     cfg, settings, source, control = _restore_inputs(recovery_source, control_config)
@@ -572,6 +579,8 @@ def backup_restore_plan(
         return
 
     payload = plan.to_payload()
+    if summary:
+        payload.pop("recovery", None)
     steps = "\n".join(f"  {index}. {step}" for index, step in enumerate(plan.steps, 1))
     _emit(
         payload,
@@ -837,6 +846,9 @@ def backup_restore(
             help="Absolute reviewed destination takeover receipt for audit continuation",
         ),
     ] = None,
+    summary: Annotated[
+        bool, typer.Option("--summary", help="Omit plan.recovery from the JSON result.")
+    ] = False,
 ) -> dict[str, Any] | None:
     """Restore a backup.
 
@@ -896,15 +908,13 @@ def backup_restore(
         return
 
     payload = result.to_payload()
+    if (dry_run or summary) and payload.get("plan") is not None:
+        # Only the output changes. The service fingerprint and journal always
+        # use complete recovery evidence.
+        payload["plan"] = {
+            key: value for key, value in payload["plan"].items() if key != "recovery"
+        }
     if dry_run:
-        # Keep the plan fingerprint and findings. The submitted recovery
-        # documents belong to the operator, outside the framework preview.
-        if payload.get("plan") is not None:
-            payload["plan"] = {
-                key: value
-                for key, value in payload["plan"].items()
-                if key != "recovery"
-            }
         if result.ok:
             return payload
     else:

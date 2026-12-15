@@ -436,6 +436,14 @@ regardless.
 
 ### 7.3 The staged-restore handshake
 
+For large inventories, add `--summary` to `tapdb --json backup restore-plan`
+or `tapdb --json backup restore`. The flag omits only `recovery` from the plan
+output or `plan.recovery` from the restore result. Findings, fingerprints and
+receipt references remain available. The service uses the complete evidence
+for each decision and keeps the original journal contents. By default both
+commands still print their full JSON results. Dry-run previews already omit
+the submitted evidence.
+
 Restores are stateless across surfaces. `restore-plan` returns a
 `plan_fingerprint` covering the manifest checksum, target label, table list,
 mode, and backup reference. Apply **re-stages the plan and compares** — if

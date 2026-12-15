@@ -429,6 +429,78 @@ def test_reconcile_global_dry_veto_and_stale_disk_receipt(
     assert ("takeover",) not in events
 
 
+def test_final_inventory_requires_distinct_new_output_and_explicit_version(
+    reconciliation_command, tmp_path
+):
+    args, plan, events = reconciliation_command
+    reviewed = tmp_path / "reviewed.json"
+    write_json_receipt(reviewed, plan)
+    family = tmp_path / "family.json"
+    write_json_receipt(family, {"test": "family input"})
+    receipt = tmp_path / "quarantine.json"
+    apply = [
+        *args,
+        "--receipt",
+        str(receipt),
+        "--apply",
+        "--preflight-receipt",
+        str(reviewed),
+        "--recovery-family",
+        str(family),
+    ]
+    version = ["--source-version", "15.0.2.1"]
+    for options in (
+        version,
+        ["--final-inventory", str(tmp_path / "final.json")],
+        [*version, "--final-inventory", str(receipt)],
+        [*version, "--final-inventory", str(reviewed)],
+        [*version, "--final-inventory", "relative.json"],
+    ):
+        result = CliRunner().invoke(cli.sequences_app, [*apply, *options])
+        assert result.exit_code == 2, result.output
+    assert events == []
+    assert not receipt.exists()
+
+
+def test_failed_quarantine_never_publishes_final_inventory(
+    reconciliation_command, tmp_path, monkeypatch
+):
+    args, plan, events = reconciliation_command
+    reviewed = tmp_path / "reviewed.json"
+    family = tmp_path / "family.json"
+    receipt = tmp_path / "quarantine.json"
+    inventory = tmp_path / "final-inventory.json"
+    write_json_receipt(reviewed, plan)
+    write_json_receipt(family, {"test": "family input"})
+
+    def interrupted(control, reviewed, **kwargs):
+        events.append(("interrupted",))
+        raise ValueError("Quarantine interrupted")
+
+    monkeypatch.setattr(cli, "apply_writer_fence_takeover", interrupted)
+    result = CliRunner().invoke(
+        cli.sequences_app,
+        [
+            *args,
+            "--receipt",
+            str(receipt),
+            "--apply",
+            "--preflight-receipt",
+            str(reviewed),
+            "--recovery-family",
+            str(family),
+            "--source-version",
+            "15.0.2.1",
+            "--final-inventory",
+            str(inventory),
+        ],
+    )
+    assert result.exit_code == 2, result.output
+    assert ("interrupted",) in events
+    assert not receipt.exists()
+    assert not inventory.exists()
+
+
 def test_reconcile_reads_explicit_provider_family_files_and_release_mode(
     reconciliation_command, monkeypatch, tmp_path
 ):
