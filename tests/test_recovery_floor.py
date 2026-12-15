@@ -110,9 +110,9 @@ def test_allocator_reads_reuse_only_current_content_within_operation(
     parse = recovery._try_parse
     parsed = []
 
-    def count(path):
+    def count(path, **kwargs):
         parsed.append(path)
-        return parse(path)
+        return parse(path, **kwargs)
 
     monkeypatch.setattr(recovery, "_try_parse", count)
     with recovery._recovery_reads():

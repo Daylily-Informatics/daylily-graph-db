@@ -8,7 +8,7 @@ including failures. An unresolved operation must be reconciled before retry.
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from copy import deepcopy
@@ -81,13 +81,19 @@ def _recovery_reads() -> Iterator[None]:
         _allocator_rows.reset(token)
 
 
-def _read_allocator_entry(path: Path) -> Receipt | None:
+def _read_allocator_entry(
+    path: Path, *, inspect_receipt: Callable[[Any], None] | None = None
+) -> Receipt | None:
+    from daylily_tapdb.identity_inventory import decode_identity_inventory
+
     # The directory publication lock is held. File names only select a candidate.
     # Hash the current bytes in place of decoding and re-encoding an unchanged
     # canonical record. A different encoding still gets normal JSON semantics.
     cache = _allocator_rows.get()
     known = cache.get(path) if cache is not None else None
-    if known is not None:
+    # A match requires the full nested receipt. A projected view cannot prove
+    # equality, even if its recorded inner digest is the one we expect.
+    if known is not None and (inspect_receipt is None or "receipt" not in known.detail):
         try:
             if sha256_file(path) == known.original_sha256:
                 return deepcopy(known)
@@ -95,7 +101,9 @@ def _read_allocator_entry(path: Path) -> Receipt | None:
             return None
     # Discard the table inventory before decoding the next journal record.
     # The regular chain walk checks this exact full-payload digest below.
-    row = _try_parse(path)
+    row = _try_parse(path, decode=decode_identity_inventory)
+    if row is not None and inspect_receipt is not None:
+        inspect_receipt(row.detail.get("receipt"))
     if row is not None and _can_project(row):
         return _AllocatorReceipt.for_allocator(row, row.checksum())
     return row

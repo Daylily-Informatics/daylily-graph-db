@@ -44,14 +44,23 @@ def _fail(message: str) -> NoReturn:
 
 
 def read_fence_history(directory: Path) -> tuple[list[Any], Any]:
+    return _read_fence_history(directory)
+
+
+def _read_fence_history(
+    directory: Path, reader: Callable[[Path], Any] | None = None
+) -> tuple[list[Any], Any]:
     from daylily_tapdb.backup.receipts import (
+        _read_journal,
         read_journal,
         verify_receipt_chain,
     )
 
     if not directory.is_absolute():
         _fail("Fence reconciliation requires an absolute external receipt directory")
-    journal = read_journal(directory)
+    journal = (
+        read_journal(directory) if reader is None else _read_journal(directory, reader)
+    )
     receipts, head = journal.receipts, journal.head
     if (
         not verify_receipt_chain(receipts, head=head).ok
@@ -60,6 +69,31 @@ def read_fence_history(directory: Path) -> tuple[list[Any], Any]:
     ):
         _fail("Fence reconciliation receipt chain is incomplete or corrupt")
     return receipts, head
+
+
+def _quarantine_journal_head(directory: Path, expected: Mapping[str, Any]) -> Any:
+    """Compare full receipts as they are decoded, then keep only epoch evidence."""
+    from daylily_tapdb.backup.recovery import _read_allocator_entry
+
+    matched = False
+
+    def compare(receipt: Any) -> None:
+        nonlocal matched
+        matched = receipt == expected
+
+    def read(path: Path) -> Any:
+        return _read_allocator_entry(path, inspect_receipt=None if matched else compare)
+
+    # The match is usable only after the existing chain and epoch checks.
+    history, head = _read_fence_history(directory, read)
+    epoch = active_epoch(history, expected["target"])
+    if (
+        epoch is None
+        or epoch.receipt_id != expected["intent_receipt_id"]
+        or not matched
+    ):
+        _fail("Quarantine receipt is not the exact latest journal-bound epoch")
+    return head
 
 
 def control_state(connection: Any, target: Mapping[str, Any]) -> dict[str, Any]:
@@ -1479,16 +1513,7 @@ def validate_writer_quarantine(
         state = control_state(control_connection, target)
         _verify_origin(state, quarantine_receipt)
         lock_session(control_connection, state["database_oid"])
-        history, head = read_fence_history(receipts_dir)
-        epoch = active_epoch(history, target)
-        if (
-            epoch is None
-            or epoch.receipt_id != quarantine_receipt["intent_receipt_id"]
-            or not any(
-                item.detail.get("receipt") == quarantine_receipt for item in history
-            )
-        ):
-            _fail("Quarantine receipt is not the exact latest journal-bound epoch")
+        head = _quarantine_journal_head(receipts_dir, quarantine_receipt)
         if (
             state["datallowconn"] is not True
             or acl_snapshot(control_connection, state["database_oid"])["entries"]

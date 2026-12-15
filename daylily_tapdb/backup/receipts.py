@@ -208,10 +208,12 @@ def _sequence_from_name(path: Path) -> int:
         return -1
 
 
-def _try_parse(path: Path) -> Optional[Receipt]:
+def _try_parse(
+    path: Path, *, decode: Callable[[str], Any] = json.loads
+) -> Optional[Receipt]:
     """Parse one receipt file, or return None if it is not a valid receipt."""
     try:
-        payload = json.loads(path.read_bytes().decode("utf-8"))
+        payload = decode(path.read_bytes().decode("utf-8"))
         return Receipt.from_payload(payload, path=path)
     except (ValueError, KeyError, TypeError, OSError):
         return None
