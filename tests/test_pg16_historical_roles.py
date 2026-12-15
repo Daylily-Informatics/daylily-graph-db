@@ -259,6 +259,66 @@ def test_reference_needs_the_bound_immutable_core_template(
 
 
 @pytest.fixture
+def application_reference(handoff):
+    # The original application template is absent from the shared samples.
+    # 7eccfe1 changed only its version. Preserve the original evidence.
+    current = {**_COORDINATES, "subtype": "tapdb_object", "version": "2.0"}
+    parent = handoff.rows["TPX"]
+    parent.update(_packaged_template(current))
+    parent.update(euid_prefix="AT", version="1.0", tenant_id=None)
+    handoff.rows["XRF"].update(subtype="tapdb_object", version="1.0")
+    handoff.manifest.representative_objects = [handoff.samples["XRF"]]
+    return handoff
+
+
+def test_application_reference_keeps_original_archived_binding(application_reference):
+    case = application_reference
+    result = _check(case, _contract(case))
+    assert result.status == "pass", result.data
+    assert result.data["retained_core"] == {"XRF": "generic_instance"}
+    assert case.rows["TPX"]["version"] == "1.0"
+
+
+@pytest.mark.parametrize(
+    ("key", "field", "value"),
+    [
+        ("TPX", "euid_prefix", "TPX"),
+        ("TPX", "issuer_app_code", "daylily-tapdb"),
+        ("TPX", "tenant_id", "00000000-0000-4000-8000-000000000001"),
+        ("TPX", "name", "Other definition"),
+        ("TPX", "json_addl", {"changed": True}),
+        ("TPX", "json_addl_schema", {}),
+        ("TPX", "version", "0.9"),
+        ("TPX", "instance_prefix", "AS"),
+        ("XRF", "polymorphic_discriminator", "actor_instance"),
+        ("XRF", "template_uid", 9876),
+        ("XRF", "version", "2.0"),
+    ],
+)
+def test_reject_wrong_application_reference(application_reference, key, field, value):
+    case = application_reference
+    case.rows[key][field] = value
+    assert _check(case, _contract(case)).failed
+
+
+def test_original_reference_checks_each_child(application_reference):
+    case = application_reference
+    contract = _contract(case)
+    instances = contract["identity_inventory"]["tables"]["generic_instance"]["rows"]
+    changed = {
+        **case.rows["XRF"],
+        "uid": 109,
+        "euid": "unrelated reference fixture",
+        "euid_seq": 2,
+        "polymorphic_discriminator": "actor_instance",
+    }
+    instances[content_hash([109])] = _TableRowEvidence().encode(
+        changed, decimal_tokens=False
+    )
+    assert _check(case, contract).failed
+
+
+@pytest.fixture
 def core_history(handoff):
     coordinates = {
         "category": "governance",

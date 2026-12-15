@@ -60,6 +60,15 @@ tables. The registry must assign each prefix to TapDB, and the original
 issuer, scope and template definition must match. Resolving this reference
 leaves the manifest sample and application prefix claims unchanged.
 
+For application-issued external references (`XRF`), the September 2026
+definition of `reference/external_identifier/tapdb_object/1.0` shares its
+coordinates with an older TapDB definition. Commit `7eccfe1` changed the
+application definition's version to `2.0`. Restore follows the original
+template key and requires the application's registered template prefix,
+global template, original definition and matching instance type. It keeps
+the recorded version and grants no issuance rights. An application cannot
+substitute the earlier TapDB-owned definition.
+
 Application-issued lineage (`EDG`) still requires the application issuer.
 The planner evaluates the shared roles together, so an unresolved record can
 block the entire group. Inspect the named prefix and table in the finding.
