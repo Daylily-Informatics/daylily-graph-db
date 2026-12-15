@@ -31,6 +31,8 @@ sys.meta_path.insert(0, NoWebExtras())
         ["validation", "--help"],
         ["repair", "--help"],
         ["backup", "--help"],
+        ["service", "--help"],
+        ["objects", "federated-search", "--help"],
     ],
 )
 def test_core_cli_help_does_not_import_web_extras(arguments):

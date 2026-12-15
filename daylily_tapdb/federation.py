@@ -25,6 +25,7 @@ from typing import (
 )
 from urllib.parse import urlsplit
 
+from daylily_tapdb.dag_contract import validate_dag_v2_manifest
 from daylily_tapdb.euid import exact_euid_key, parse_euid
 from daylily_tapdb.services.combined_search import CombinedSearchRequest
 from daylily_tapdb.services.graph_errors import (
@@ -36,7 +37,6 @@ from daylily_tapdb.services.graph_errors import (
     retain_acyclic_edges,
     stop_node,
 )
-from daylily_tapdb.web.dag_v2 import validate_dag_v2_manifest
 
 if TYPE_CHECKING:
     from daylily_tapdb.combined_federation import CombinedWalk

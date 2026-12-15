@@ -166,6 +166,7 @@ files = [
     "daylily_tapdb/advisory_locks.py",
     "daylily_tapdb/external_reference_audit.py",
     "daylily_tapdb/external_references.py",
+    "daylily_tapdb/dag_contract.py",
     "daylily_tapdb/federation.py",
     "daylily_tapdb/combined_federation.py",
     "daylily_tapdb/services/combined_search.py",
