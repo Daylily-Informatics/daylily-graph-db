@@ -516,6 +516,20 @@ def backup_restore_plan(
         Optional[Path],
         typer.Option("--quarantine-receipt", help="Absolute source quarantine receipt"),
     ] = None,
+    resume_restore_receipt_id: Annotated[
+        Optional[str],
+        typer.Option(
+            "--resume-restore-receipt-id",
+            help="Failed PG16 backup_restore receipt ID after the audit role lookup failure",
+        ),
+    ] = None,
+    destination_quarantine_receipt: Annotated[
+        Optional[Path],
+        typer.Option(
+            "--destination-quarantine-receipt",
+            help="Absolute reviewed destination takeover receipt for audit continuation",
+        ),
+    ] = None,
 ) -> None:
     """Stage a restore and print exactly what it would do. Never mutates."""
     cfg, settings, source, control = _restore_inputs(recovery_source, control_config)
@@ -539,6 +553,10 @@ def backup_restore_plan(
             control_cfg=control,
             provider_contract=_read_evidence(provider_contract),
             quarantine_receipt=_read_evidence(quarantine_receipt),
+            resume_restore_receipt_id=resume_restore_receipt_id,
+            destination_quarantine_receipt=_read_evidence(
+                destination_quarantine_receipt
+            ),
             relocation=_read_relocation(
                 source_config,
                 source_control_config,
@@ -805,6 +823,20 @@ def backup_restore(
         Optional[Path],
         typer.Option("--quarantine-receipt", help="Absolute source quarantine receipt"),
     ] = None,
+    resume_restore_receipt_id: Annotated[
+        Optional[str],
+        typer.Option(
+            "--resume-restore-receipt-id",
+            help="Failed PG16 backup_restore receipt ID after the audit role lookup failure",
+        ),
+    ] = None,
+    destination_quarantine_receipt: Annotated[
+        Optional[Path],
+        typer.Option(
+            "--destination-quarantine-receipt",
+            help="Absolute reviewed destination takeover receipt for audit continuation",
+        ),
+    ] = None,
 ) -> dict[str, Any] | None:
     """Restore a backup.
 
@@ -843,6 +875,10 @@ def backup_restore(
             control_cfg=control,
             provider_contract=_read_evidence(provider_contract),
             quarantine_receipt=_read_evidence(quarantine_receipt),
+            resume_restore_receipt_id=resume_restore_receipt_id,
+            destination_quarantine_receipt=_read_evidence(
+                destination_quarantine_receipt
+            ),
             relocation=_read_relocation(
                 source_config,
                 source_control_config,

@@ -1,6 +1,6 @@
 # Relocate a quarantined PostgreSQL 16 source to Aurora 18.6
 
-TapDB 18.0.6 accepts one final full backup and a live read-only proof of the
+TapDB 18.0.7 accepts one final full backup and a live read-only proof of the
 same quarantined source. The destination remains pinned to PostgreSQL 18.6,
 Aurora 18.6.2 and its separate provider contract. Current application versions
 can remain unchanged while the maintenance operators move the database.
@@ -38,6 +38,85 @@ sessions before destination operations begin. A historical copy remains
 ineligible to supply a writer. Do not release the source after cutover.
 Before reversing a cutover, fence the replacement and reconcile its
 committed changes, journal and allocations under owner review.
+
+## Continue an import interrupted by a missing audit role
+
+During a PostgreSQL 16 relocation, TapDB defers runtime audit reads to
+native principal binding. Historical roles can remain absent. Existing
+roles still receive mutation denials. The result lists missing roles under
+`audit.deferred_runtime_grants`. Never create placeholder principals to
+finish a restore.
+
+Use this continuation only when the destination committed its sequence
+advance, then the audit transaction rolled back on an undefined role in
+`pg_catalog.pg_has_role`. Both the ambiguous recovery record and the failed
+`backup_restore` record must show this error. Preserve the imported database,
+original source quarantine and recovery family. Keep all source and sibling
+journals unchanged. Only the destination journal advances during recovery.
+
+```mermaid
+flowchart LR
+    A[Committed allocator] --> B[Audit transaction rolled back]
+    B --> C[Review destination takeover]
+    C --> D[Quarantine destination]
+    D --> E[Review continuation plan]
+    E --> F[Close gate and finish audit]
+    F --> G[Verify and release destination]
+    G --> H[Bind runtime principals]
+```
+
+1. Set the variables below to absolute paths from the failed operation.
+   Use the destination operator at its registered configuration path with
+   the imported database selected. Keep the original separate control
+   database. Use the receipt ID from the destination `acquire_intent` as
+   `FENCE_INTENT_ID` and choose new receipt paths. Prepare the review.
+
+   ```bash
+   takeover=(
+     --control-config "$DEST_CONTROL"
+     --receipts-dir "$DEST_JOURNAL"
+     --fence-intent-receipt-id "$FENCE_INTENT_ID"
+     --provider-contract "$DEST_PROVIDER"
+     --sequence-mappings "$SEQUENCE_MAPPINGS"
+     --recovery-family "$FAMILY"
+   )
+   tapdb --config "$DEST_OPERATOR" --json db sequences reconcile \
+     "${takeover[@]}" --receipt "$TAKEOVER_PLAN"
+   ```
+
+2. Review the target, original permissions, physical database and retained
+   allocations. Apply the unchanged takeover only after approval.
+
+   ```bash
+   tapdb --config "$DEST_OPERATOR" --json db sequences reconcile \
+     "${takeover[@]}" --apply --preflight-receipt "$TAKEOVER_PLAN" \
+     --receipt "$DEST_QUARANTINE"
+   ```
+
+3. The destination operator now has exclusive application access. Return
+   the destination operator configuration to its original maintenance
+   database for restore staging. Set `FAILED_RESTORE_ID` to the failed
+   `backup_restore` receipt ID. Keep the **source** quarantine receipt on
+   `--quarantine-receipt`. Append these two options to the original
+   `tapdb backup restore-plan` invocation, retaining all source proof,
+   mapping, backup and destination arguments.
+
+   ```text
+   --resume-restore-receipt-id "$FAILED_RESTORE_ID"
+   --destination-quarantine-receipt "$DEST_QUARANTINE"
+   ```
+
+4. Review the new continuation steps and fingerprint. Apply the original
+   `tapdb backup restore` with both new options and the **new**
+   `--plan-fingerprint`. TapDB closes the destination gate and uses the
+   recorded allocator commit. It skips database creation, archive import
+   and sequence advancement. Reservations for future attempts remain in
+   the journal. The ordinary post-restore checks and release
+   run on the retained connection. Success leaves runtime binding pending.
+
+An unrelated failure, stale takeover, changed allocator, different source
+or completed continuation cannot authorize another attempt. Keep the
+database fenced and use the native recovery process for any new failure.
 
 ## Eckman owner change during isolated relocation
 

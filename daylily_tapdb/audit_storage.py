@@ -92,20 +92,44 @@ def grant_audit_sequences(connection: Any, *, database: str, schema: str) -> Non
         )
 
 
-def enforce_audit_read_grants(connection: Any, *, database: str, schema: str) -> None:
+def enforce_audit_read_grants(
+    connection: Any,
+    *,
+    database: str,
+    schema: str,
+    defer_runtime_grants: bool = False,
+) -> tuple[str, ...] | None:
     """Remove old direct/column grants for every bound runtime, then fail closed
     on inherited authority. Never rewrite unrelated role memberships implicitly.
     The caller keeps adoption/restore fenced if effective privileges remain.
+
+    A fenced relocation preserves scope rows as history. Report names absent
+    from the new cluster and leave every read grant to explicit principal
+    binding. Existing roles, including NOLOGIN roles, retain the denials.
     """
     ns = _ident(schema)
     writer = audit_writer_role(database, schema)
-    roles = (
-        connection.execute(
-            text(f"SELECT role_name::text FROM {ns}.tapdb_runtime_principal_scope")
+    missing: list[str] = []
+    if defer_runtime_grants:
+        roles = []
+        for name, oid in connection.execute(
+            text(f"""SELECT s.role_name::text, r.oid
+                FROM {ns}.tapdb_runtime_principal_scope AS s
+                LEFT JOIN pg_catalog.pg_roles AS r ON r.rolname = s.role_name
+                ORDER BY s.role_name""")
+        ):
+            if oid is None:
+                missing.append(name)
+            else:
+                roles.append(name)
+    else:
+        roles = (
+            connection.execute(
+                text(f"SELECT role_name::text FROM {ns}.tapdb_runtime_principal_scope")
+            )
+            .scalars()
+            .all()
         )
-        .scalars()
-        .all()
-    )
     columns = (
         connection.execute(
             text("""SELECT attname FROM pg_catalog.pg_attribute
@@ -129,7 +153,8 @@ def enforce_audit_read_grants(connection: Any, *, database: str, schema: str) ->
                     f"REVOKE INSERT ({_ident(column)}), UPDATE ({_ident(column)}), REFERENCES ({_ident(column)}) ON {ns}.audit_log FROM {role}"
                 )
             )
-        connection.execute(text(f"GRANT SELECT ON TABLE {ns}.audit_log TO {role}"))
+        if not defer_runtime_grants:
+            connection.execute(text(f"GRANT SELECT ON TABLE {ns}.audit_log TO {role}"))
         forbidden = [
             f"pg_catalog.has_table_privilege(:role,:table,'{p}')"
             for p in ("INSERT", "UPDATE", "DELETE", "TRUNCATE", "REFERENCES", "TRIGGER")
@@ -145,3 +170,4 @@ def enforce_audit_read_grants(connection: Any, *, database: str, schema: str) ->
             raise ValueError(
                 "runtime retains inherited or PUBLIC audit mutation privileges: " + name
             )
+    return tuple(missing) if defer_runtime_grants else None
