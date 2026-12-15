@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import stat
@@ -44,6 +45,31 @@ def _create(directory: Path, *, offset_hours: float = 0, status=STATUS_SUCCEEDED
         target_label="acme/prod/tapdb_prod@tapdb",
         now=BASE + timedelta(hours=offset_hours),
     )
+
+
+def test_streamed_receipt_preserves_original_bytes_head_and_mutable_checksum(tmp_path):
+    from daylily_tapdb.backup.receipts import read_head
+
+    receipt = write_receipt(
+        tmp_path,
+        operation=OPERATION_RESTORE,
+        status=STATUS_SUCCEEDED,
+        actor=Actor(surface=SURFACE_CLI),
+        detail={
+            "limits": [None, 1.5, -0.0, True, False, {}, []],
+            "history": [{"name": "café \u2603\n\t", "number": n} for n in range(1200)],
+        },
+        now=BASE,
+    )
+    expected = json.dumps(receipt.to_payload(), indent=2, sort_keys=True).encode(
+        "utf-8"
+    )
+    digest = hashlib.sha256(expected).hexdigest()
+    assert receipt.path.read_bytes() == expected
+    assert read_head(tmp_path)["sha256"] == receipt.checksum() == digest
+    receipt.detail["history"][0]["number"] = -1
+    assert receipt.checksum() != digest
+    assert _create(tmp_path, offset_hours=1).prev_receipt_sha256 == digest
 
 
 def test_receipts_dir_sits_under_the_config_dir(tmp_path: Path):

@@ -5,6 +5,7 @@ from datetime import UTC, datetime
 
 import pytest
 
+from daylily_tapdb.backup import receipts, recovery
 from daylily_tapdb.backup.errors import BackupVerificationError
 from daylily_tapdb.backup.receipts import read_receipts, write_receipt
 from daylily_tapdb.backup.recovery import (
@@ -46,6 +47,72 @@ def _observe(monkeypatch, root, intent, captured):
         lambda connection, target: captured["physical_target"],
     )
     return observe_recovery(object(), root, intent, actor=ACTOR, inventory=captured)
+
+
+@pytest.mark.parametrize("changed", [0, 1])
+def test_allocator_projects_both_quarantine_entries(tmp_path, monkeypatch, changed):
+    from daylily_tapdb.sequence_fence import TAKEOVER_VERSION, read_fence_history
+
+    family, roots = _family(tmp_path)
+    directory = roots[0]
+    sequences = inventory()
+    floor = {"name": "history_uid_seq", "value": 29, "source": "retained"}
+    quarantine = seal_receipt(
+        {
+            "schema_version": TAKEOVER_VERSION,
+            "phase": "quarantined",
+            "target": TARGET,
+            "physical_target": sequences["physical_target"],
+            "identity_inventory": {"tables": {"history": {"label": "source-one"}}},
+            "sequence_inventory": sequences,
+            "sequence_mappings": sequences["sequence_mappings"],
+            "retained_floors": [floor],
+            "recovery_family": family,
+        }
+    )
+    originals = [
+        write_receipt(
+            directory,
+            operation="sequence_writer_fence",
+            status="intent" if phase.endswith("_intent") else "succeeded",
+            actor=ACTOR,
+            detail={
+                "phase": phase,
+                "target": TARGET,
+                "receipt": quarantine,
+                "recovery_family": family,
+            },
+        )
+        for phase in ("quarantine_open_intent", "quarantined")
+    ]
+    expected_hashes = [row.checksum() for row in originals]
+    canonical = receipts.canonical_sha256
+    encoded = []
+
+    def count(payload, **kwargs):
+        encoded.append(payload["receipt_id"])
+        return canonical(payload, **kwargs)
+
+    monkeypatch.setattr(receipts, "canonical_sha256", count)
+    with recovery._recovery_reads():
+        rows = recovery._allocator_history(directory)
+        assert [row.checksum() for row in rows] == expected_hashes
+        for row, original in zip(rows, originals, strict=True):
+            expected = deepcopy(original.detail)
+            del expected["receipt"]["identity_inventory"]
+            assert row.detail == expected
+        state = recovery_family_state(family)
+        assert sequences in state["inventories"]
+        assert floor in state["floors"]
+        assert encoded == [row.receipt_id for row in originals]
+
+        complete, _ = read_fence_history(directory)
+        assert [row.detail for row in complete] == [row.detail for row in originals]
+        path = originals[changed].path
+        path.chmod(0o600)
+        path.write_bytes(path.read_bytes().replace(b"source-one", b"source-two"))
+        with pytest.raises(BackupVerificationError, match="chain is invalid"):
+            recovery._allocator_history(directory)
 
 
 def test_builder_is_read_only_and_preserves_explicit_roots(tmp_path):

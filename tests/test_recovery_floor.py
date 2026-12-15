@@ -1,9 +1,12 @@
 """Recovery history cannot forget reserved identifiers after failed attempts."""
 
+import json
+import os
 from copy import deepcopy
 
 import pytest
 
+from daylily_tapdb.backup import recovery
 from daylily_tapdb.backup.errors import BackupVerificationError
 from daylily_tapdb.backup.manifest import SequenceState
 from daylily_tapdb.backup.receipts import Actor, read_receipts, write_receipt
@@ -85,6 +88,80 @@ def test_complete_manifest_sequence_uses_shared_non_unit_increment(called, expec
 
 def test_old_manifest_sequence_does_not_assume_increment_one():
     assert SequenceState("historical_generator", 100, True).next_value is None
+
+
+def _intent_with_evidence(root):
+    return begin_recovery(
+        root,
+        target=TARGET,
+        inventories=[inventory()],
+        actor=ACTOR,
+        evidence={
+            "purpose": "isolated_rehearsal",
+            "source_contract": {"identity_inventory": {"label": "source-one"}},
+        },
+    )
+
+
+def test_allocator_reads_reuse_only_current_content_within_operation(
+    tmp_path, monkeypatch
+):
+    intent = _intent_with_evidence(tmp_path)
+    parse = recovery._try_parse
+    parsed = []
+
+    def count(path):
+        parsed.append(path)
+        return parse(path)
+
+    monkeypatch.setattr(recovery, "_try_parse", count)
+    with recovery._recovery_reads():
+        first = recovery._allocator_history(tmp_path)[0]
+        assert first.checksum() == intent["intent_sha256"]
+        assert "evidence" not in first.detail
+        first.detail["floors"].clear()
+        with recovery._recovery_reads():
+            second = recovery._allocator_history(tmp_path)[0]
+        assert second.detail["floors"] == intent["floors"]
+        assert parsed == [first.path]
+        assert recovery._history(tmp_path)[0].detail["evidence"] == intent["evidence"]
+    with recovery._recovery_reads():
+        assert (
+            recovery._allocator_history(tmp_path)[0].checksum()
+            == intent["intent_sha256"]
+        )
+        assert parsed == [first.path, first.path]
+        finish_recovery(tmp_path, intent, phase="aborted", actor=ACTOR)
+        assert retained_recovery_state(tmp_path, target=TARGET)["pending"] == {}
+
+
+@pytest.mark.parametrize("change", ["same_size", "head", "encoding"])
+def test_allocator_reads_keep_chain_and_encoding_semantics(tmp_path, change):
+    from daylily_tapdb.backup.receipts import HEAD_FILENAME
+
+    intent = _intent_with_evidence(tmp_path)
+    with recovery._recovery_reads():
+        original = recovery._history(tmp_path)[0]
+        path = original.path
+        if change == "head":
+            path = tmp_path / HEAD_FILENAME
+            head = json.loads(path.read_text())
+            head["sha256"] = "0" * 64
+            path.write_text(json.dumps(head))
+        else:
+            metadata = path.stat()
+            path.chmod(0o600)
+            if change == "encoding":
+                path.write_text(
+                    json.dumps(original.to_payload(), separators=(",", ":"))
+                )
+                row = recovery._allocator_history(tmp_path)[0]
+                assert row.checksum() == intent["intent_sha256"]
+                return
+            path.write_bytes(path.read_bytes().replace(b"source-one", b"source-two"))
+            os.utime(path, ns=(metadata.st_atime_ns, metadata.st_mtime_ns))
+        with pytest.raises(BackupVerificationError, match="chain is invalid"):
+            recovery._allocator_history(tmp_path)
 
 
 def test_ambiguous_recovery_retains_floors_and_requires_reconciliation(tmp_path):
