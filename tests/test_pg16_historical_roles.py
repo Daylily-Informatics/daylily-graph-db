@@ -27,6 +27,7 @@ _ROLES = {
     "TPX": "generic_template",
     "XRF": "generic_instance",
 }
+_TABLES = {**_ROLES, "GVR": "generic_instance"}
 _COORDINATES = {
     "category": "reference",
     "type": "external_identifier",
@@ -35,14 +36,14 @@ _COORDINATES = {
 }
 
 
-def _opaque_template():
+def _packaged_template(coordinates):
     template = next(
         item
         for item in load_template_configs(find_tapdb_core_config_dir())
-        if all(item[key] == value for key, value in _COORDINATES.items())
+        if all(item[key] == value for key, value in coordinates.items())
     )
     return {
-        **_COORDINATES,
+        **coordinates,
         "name": template["name"],
         "polymorphic_discriminator": template["polymorphic_discriminator"],
         "instance_prefix": template["instance_prefix"],
@@ -60,7 +61,7 @@ def _opaque_template():
 def handoff(tmp_path):
     domain = tmp_path / "domain.json"
     domain.write_text(json.dumps({"domains": {"Z": {"name": "local"}}}))
-    owners = {prefix: {"issuer_app_code": "daylily-tapdb"} for prefix in _ROLES}
+    owners = {prefix: {"issuer_app_code": "daylily-tapdb"} for prefix in _TABLES}
     owners.update(
         {
             prefix: {"issuer_app_code": "lab-owner"}
@@ -107,7 +108,7 @@ def handoff(tmp_path):
             "issuer_app_code": scope["owner_repo_name"],
             "euid_spec_version": None,
         }
-    rows["TPX"].update(_opaque_template())
+    rows["TPX"].update(_packaged_template(_COORDINATES))
     rows["XRF"].update(
         **_COORDINATES,
         template_uid=rows["TPX"]["uid"],
@@ -130,7 +131,7 @@ def handoff(tmp_path):
 def _contract(handoff):
     tables = {}
     for prefix, row in handoff.rows.items():
-        tables[_ROLES[prefix]] = {
+        tables[_TABLES[prefix]] = {
             "primary_key": ["uid"],
             "rows": {
                 content_hash([row["uid"]]): _TableRowEvidence().encode(
@@ -254,3 +255,133 @@ def test_reference_needs_the_bound_immutable_core_template(
     handoff.rows[prefix][field] = value
     result = _check(handoff, _contract(handoff))
     assert result.failed and "XRF" in result.data["unclaimable"]
+
+
+@pytest.fixture
+def core_history(handoff):
+    coordinates = {
+        "category": "governance",
+        "type": "validator",
+        "subtype": "definition",
+        "version": "1.0",
+    }
+    rows = handoff.rows
+    rows["TPX"].update(_packaged_template(coordinates))
+    rows["GVR"] = rows.pop("XRF")
+    rows["GVR"].update(**coordinates, euid_prefix="GVR")
+    handoff.samples["XRF"]["euid_prefix"] = "GVR"
+    for prefix in ("TPX", "GVR", "ADT"):
+        rows[prefix].update(issuer_app_code="daylily-tapdb", tenant_id=None)
+    rows["ADT"].update(
+        rel_table_name="generic_instance",
+        rel_table_uid_fk=rows["GVR"]["uid"],
+        rel_table_euid_fk=rows["GVR"]["euid"],
+    )
+    return handoff
+
+
+def test_core_governance_audit_and_application_lineage_can_coexist(core_history):
+    result = _check(core_history, _contract(core_history))
+    assert result.status == "pass", result.data
+    assert result.data["retained_core"] == {
+        "TPX": "generic_template",
+        "GVR": "generic_instance",
+        "EDG": "generic_instance_lineage",
+        "ADT": "audit_log",
+    }
+
+
+@pytest.mark.parametrize(
+    ("prefix", "changes"),
+    [
+        ("TPX", {"issuer_app_code": "other-owner"}),
+        ("TPX", {"json_addl": {"changed": True}}),
+        ("TPX", {"tenant_id": "tenant"}),
+        ("TPX", {"instance_prefix": "XRF"}),
+        ("GVR", {"template_uid": 999}),
+        ("GVR", {"type": "position", "subtype": "scheme"}),
+        ("GVR", {"category": "application"}),
+        ("GVR", {"polymorphic_discriminator": "other"}),
+        ("GVR", {"issuer_app_code": "lab-owner"}),
+        ("GVR", {"euid_site": "site"}),
+        ("GVR", {"euid_registry_revision": "revision"}),
+        ("ADT", {"euid_spec_version": "1.0.1"}),
+        ("ADT", {"domain_code": "T"}),
+        ("ADT", {"tenant_id": "tenant"}),
+        ("ADT", {"rel_table_name": "generic_instance_lineage"}),
+        ("ADT", {"rel_table_uid_fk": 999}),
+        ("ADT", {"rel_table_euid_fk": "unrelated fixture"}),
+        ("EDG", {"issuer_app_code": "daylily-tapdb", "tenant_id": None}),
+    ],
+)
+def test_core_history_rejects_mixed_or_unproven_bindings(core_history, prefix, changes):
+    core_history.rows[prefix].update(changes)
+    assert _check(core_history, _contract(core_history)).failed
+
+
+def test_missing_audit_subject_names_the_rejected_table(core_history):
+    core_history.rows["ADT"]["rel_table_uid_fk"] = 999
+    result = _check(core_history, _contract(core_history))
+    assert result.failed
+    assert "ADT in audit_log" in result.data["unclaimable"]["ADT"]
+
+
+@pytest.mark.parametrize(
+    ("coordinates", "prefix", "discriminator", "name", "payload_digest"),
+    [
+        (
+            ("SYS", "actor", "system_user", "1.0"),
+            "SYS",
+            "actor_template",
+            "System User Actor",
+            "1389d915b8696f549abf1dcba57e518da02b03fb295f173dd39c33cca18817d4",
+        ),
+        (
+            ("MSG", "message", "webhook_event", "1.0"),
+            "MSG",
+            "generic_template",
+            "Webhook Event Message",
+            "be895edb52bbdee8ce28f5971cedf1dad264bfecde3b5a9b34dff1e6133d4b2d",
+        ),
+        (
+            ("reference", "external_identifier", "tapdb_object", "1.0"),
+            "XRF",
+            "generic_template",
+            "External Object Reference",
+            "50067214ead85872b56361fe6d988f6f396ec2c259ca93ff70f5f3f38c37aa13",
+        ),
+    ],
+)
+def test_archived_core_template_requires_exact_definition_and_audit_subject(
+    core_history, coordinates, prefix, discriminator, name, payload_digest
+):
+    rows = core_history.rows
+    archived = {
+        **rows["TPX"],
+        **dict(zip(_COORDINATES, coordinates, strict=True)),
+        "uid": 101,
+        "euid": "archived template fixture",
+        "euid_seq": 2,
+        "instance_prefix": prefix,
+        "polymorphic_discriminator": discriminator,
+        "name": name,
+        "instance_polymorphic_identity": None,
+        "is_singleton": False,
+        "json_addl_schema": None,
+        "validator_ref": "UNIVERSAL_PASS@1",
+    }
+    rows["ADT"].update(
+        rel_table_name="generic_template",
+        rel_table_uid_fk=archived["uid"],
+        rel_table_euid_fk=archived["euid"],
+    )
+    contract = _contract(core_history)
+    templates = contract["identity_inventory"]["tables"]["generic_template"]["rows"]
+    entry = _TableRowEvidence().encode(archived, decimal_tokens=False)
+    # Historical inventories retain the payload digest, not the original JSON.
+    entry["columns"]["json_addl"] = payload_digest
+    templates[content_hash([archived["uid"]])] = entry
+    result = _check(core_history, contract)
+    assert result.status == "pass", result.data
+    entry["columns"]["json_addl"] = content_hash({"changed": True})
+    assert _check(core_history, contract).failed

@@ -8,6 +8,7 @@ It never authorizes an allocator or modifies an issuance profile.
 from __future__ import annotations
 
 from collections.abc import Mapping
+from types import MappingProxyType
 from typing import Any
 
 from daylily_tapdb.backup.introspect import NATIVE_EUID_TABLES
@@ -20,6 +21,33 @@ from daylily_tapdb.issuance import IssuanceProfile, profile_from_config
 
 _COORDINATES = ("category", "type", "subtype", "version")
 _SCOPE = ("domain_code", "owner_repo_name", "schema_name")
+
+# Restore evidence only. The source definitions predate the current catalog.
+# Each signature covers coordinates, prefix, discriminator and the six column
+# digests checked by _require_template. These never enter the template loader.
+_ARCHIVED_SIGNATURES = MappingProxyType(
+    {
+        # 69fdc7ca51da79b4564e4d0eddb1e499418a95d6, actor/actor.json and system/system.json
+        ("SYS", "actor", "system_user", "1.0"): (
+            "dec96235da75d6cd5fa4779f44e7cdb76722f011d719fd5d62fd16578da09b0f"
+        ),
+        ("MSG", "message", "webhook_event", "1.0"): (
+            "5c11c1e0c373302d1f4a2d8e6ded4eebad4a82ecc8caa8520479bc4c52de0f04"
+        ),
+        # be0e4b063f78f63f43d21c37070ac61a8450c619, system/external_reference.json
+        ("reference", "external_identifier", "tapdb_object", "1.0"): (
+            "a21bd4f5303351dd8455abffb6dbb0bcdb9bdfc156c07d637018410593c2b3f2"
+        ),
+    }
+)
+_GOVERNANCE_TEMPLATES = frozenset(
+    {
+        ("governance", "validator", "definition", "1.0"),
+        ("governance", "terminology", "set", "1.0"),
+        ("governance", "relationship", "constraint", "1.0"),
+        ("governance", "position", "scheme", "1.0"),
+    }
+)
 
 
 def _coordinates(row: Mapping[str, Any]) -> tuple[str, ...]:
@@ -66,6 +94,96 @@ def _require_template(
     }
     if any(row["columns"][k] != content_hash(v) for k, v in fields.items()):
         raise ValueError("Template differs from the packaged core definition")
+
+
+def _require_bundled_template(
+    entry: Mapping[str, Any], definitions: Mapping[tuple[str, ...], dict[str, Any]]
+) -> None:
+    template = entry["identity"]
+    coordinates = _coordinates(template)
+    prefix = template["instance_prefix"]
+    if coordinates in _ARCHIVED_SIGNATURES:
+        columns = {
+            key: entry["columns"][key]
+            for key in (
+                "name",
+                "instance_polymorphic_identity",
+                "validator_ref",
+                "json_addl",
+                "json_addl_schema",
+                "is_singleton",
+            )
+        }
+        signature = content_hash(
+            [coordinates, prefix, template["polymorphic_discriminator"], columns]
+        )
+        if signature != _ARCHIVED_SIGNATURES[coordinates]:
+            raise ValueError("Template differs from the archived core definition")
+    else:
+        _require_template(entry, definitions[coordinates], prefix)
+
+
+def _require_core_history(
+    name: str,
+    entry: Mapping[str, Any],
+    *,
+    owner: str,
+    domain: str,
+    shared: Mapping[str, str],
+    source: Mapping[str, Any],
+    definitions: Mapping[tuple[str, ...], dict[str, Any]],
+) -> None:
+    """Authenticate global core templates, governance rows and their audits."""
+    from daylily_tapdb.euid import GOVERNANCE_INSTANCE_PREFIX
+
+    def original(table: str, uid: int) -> Mapping[str, Any]:
+        relation = source[table]
+        item: Mapping[str, Any] = relation["rows"][content_hash([uid])]
+        row = item["identity"]
+        if (
+            relation["primary_key"] != ["uid"]
+            or row["uid"] != uid
+            or shared.get(row["euid_prefix"]) != table
+            or row["domain_code"] != domain
+            or row["issuer_app_code"] != owner
+            or row["tenant_id"] is not None
+            or row["euid_spec_version"] is not None
+            or row["euid_site"] is not None
+            or row["euid_registry_revision"] is not None
+        ):
+            raise ValueError("Core history requires the original global binding")
+        return item
+
+    if original(name, entry["identity"]["uid"]) != entry:
+        raise ValueError("Core history conflicts with the archived primary key")
+    if name == "audit_log":
+        audit = entry["identity"]
+        name = audit["rel_table_name"]
+        if name not in {"generic_template", "generic_instance"}:
+            raise ValueError("Core audit is unrelated to bundled history")
+        entry = original(name, audit["rel_table_uid_fk"])
+        if entry["identity"]["euid"] != audit["rel_table_euid_fk"]:
+            raise ValueError("Core audit identifies a different subject")
+    if name == "generic_template":
+        _require_bundled_template(entry, definitions)
+        return
+    row = entry["identity"]
+    if (
+        name != "generic_instance"
+        or row["euid_prefix"] != GOVERNANCE_INSTANCE_PREFIX
+        or _coordinates(row) not in _GOVERNANCE_TEMPLATES
+    ):
+        raise ValueError("Only bundled governance instances can retain a core issuer")
+    parent = original("generic_template", row["template_uid"])
+    template = parent["identity"]
+    if (
+        _coordinates(row) != _coordinates(template)
+        or template["instance_prefix"] != row["euid_prefix"]
+        or row["polymorphic_discriminator"]
+        != definitions[_coordinates(template)]["instance_polymorphic_identity"]
+    ):
+        raise ValueError("Core governance instance has a different template binding")
+    _require_bundled_template(parent, definitions)
 
 
 def _historical_row(row: Mapping[str, Any], cfg: Mapping[str, Any]) -> bool:
@@ -136,7 +254,12 @@ def historical_roles(
 
     # One pass over the archived identities accounts for mixed uses that the
     # representative rows alone could not distinguish. No database is opened.
-    definitions = _definitions() if "generic_instance" in tables.values() else {}
+    core_owner = profile.core_prefix_owner(cfg["owner_repo_name"])
+    definitions = (
+        _definitions()
+        if {"generic_template", "generic_instance"}.intersection(tables.values())
+        else {}
+    )
     authenticated: dict[tuple[int, str], tuple[str, ...]] = {}
     for name, table in inventory["tables"].items():
         for entry in table["rows"].values():
@@ -144,8 +267,31 @@ def historical_roles(
             prefix = row.get("euid_prefix")
             if prefix not in prefixes:
                 continue
-            if name != tables[prefix] or not _historical_row(row, cfg):
-                raise ValueError("Shared role crosses a table, owner or binding")
+            if name != tables[prefix]:
+                raise ValueError(f"Shared role {prefix} crosses a native table")
+            if row["issuer_app_code"] == core_owner:
+                try:
+                    _require_core_history(
+                        name,
+                        entry,
+                        owner=core_owner,
+                        domain=cfg["domain_code"],
+                        shared=tables,
+                        source=inventory["tables"],
+                        definitions=definitions,
+                    )
+                except KeyError as exc:
+                    raise ValueError(
+                        f"Missing source evidence for {prefix} in {name}"
+                    ) from exc
+                except ValueError as exc:
+                    raise ValueError(f"{prefix} in {name} failed. {exc}") from exc
+                pending.discard((prefix, row["euid"], row["euid_seq"]))
+                continue
+            if not _historical_row(row, cfg):
+                raise ValueError(
+                    f"{prefix} in {name} has a different domain, issuer or binding"
+                )
             pending.discard((prefix, row["euid"], row["euid_seq"]))
             if name != "generic_instance":
                 continue
