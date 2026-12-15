@@ -72,6 +72,7 @@ def _read_relocation(
     observer: Path | None = None,
     local_socket_dir: Path | None = None,
     map_eckman_operator: str | None = None,
+    map_simulation_operator: str | None = None,
 ) -> verify.RelocationSource | None:
     if all(
         value is None
@@ -82,6 +83,7 @@ def _read_relocation(
             observer,
             local_socket_dir,
             map_eckman_operator,
+            map_simulation_operator,
         )
     ):
         return None
@@ -105,6 +107,7 @@ def _read_relocation(
         observer,
         local_socket_dir,
         map_eckman_operator,
+        map_simulation_operator,
     )
 
 
@@ -498,6 +501,13 @@ def backup_restore_plan(
             help="Only for the isolated Eckman PG16 move, eckman_app_operator:dayhoff",
         ),
     ] = None,
+    map_simulation_operator: Annotated[
+        Optional[str],
+        typer.Option(
+            "--map-simulation-operator",
+            help="Only for the local Zebra simulation PG16 move, simulation_owner:dayhoff",
+        ),
+    ] = None,
     provider_contract: Annotated[
         Optional[Path],
         typer.Option("--provider-contract", help="Absolute Aurora provider contract"),
@@ -536,6 +546,7 @@ def backup_restore_plan(
                 source_observer_config,
                 source_local_socket_dir,
                 map_eckman_operator,
+                map_simulation_operator,
             ),
         )
     except Exception as exc:
@@ -779,6 +790,13 @@ def backup_restore(
             help="Only for the isolated Eckman PG16 move, eckman_app_operator:dayhoff",
         ),
     ] = None,
+    map_simulation_operator: Annotated[
+        Optional[str],
+        typer.Option(
+            "--map-simulation-operator",
+            help="Only for the local Zebra simulation PG16 move, simulation_owner:dayhoff",
+        ),
+    ] = None,
     provider_contract: Annotated[
         Optional[Path],
         typer.Option("--provider-contract", help="Absolute Aurora provider contract"),
@@ -832,6 +850,7 @@ def backup_restore(
                 source_observer_config,
                 source_local_socket_dir,
                 map_eckman_operator,
+                map_simulation_operator,
             ),
         )
     except Exception as exc:

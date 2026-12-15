@@ -1,6 +1,6 @@
 # Relocate a quarantined PostgreSQL 16 source to Aurora 18.6
 
-TapDB 18.0.4 accepts one final full backup and a live read-only proof of the
+TapDB 18.0.6 accepts one final full backup and a live read-only proof of the
 same quarantined source. The destination remains pinned to PostgreSQL 18.6,
 Aurora 18.6.2 and its separate provider contract. Current application versions
 can remain unchanged while the maintenance operators move the database.
@@ -68,6 +68,52 @@ archive, row values and source evidence remain unchanged. Comparison
 allows the exact table owner and canonical operator grantee change only.
 The existing audit, policy, sequence, quarantine and runtime binding
 requirements still apply. No runtime users or grants are mapped.
+
+## Zebra simulation owner change
+
+Only the isolated Zebra simulator may move from `simulation_owner` to
+`dayhoff` with `--map-simulation-operator simulation_owner:dayhoff`.
+The source database and its `postgres` control database stay on the
+original local PostgreSQL 16.16 server. Keep the worker stopped, the
+source quarantined and the existing recovery family and archive intact.
+
+| Binding | Required value |
+| --- | --- |
+| Application and repository | `zebra-day` |
+| Logical database | `zebra-day-simulation` |
+| Physical database and schema | `tapdb_simulation` and `zebra_simulation` |
+| Domain and runtime login | `Z` and `simulation_runtime` |
+| New Aurora writer | `dayhoff-day-tapdb18` in `us-west-2` |
+
+1. Keep the original source, control, quarantine and destination inputs.
+   Add the following options to both `tapdb backup restore-plan` and
+   `tapdb backup restore`. Set `PROOF_DIR` to the operator-owned absolute
+   directory described under [Private transport](#private-transport-for-an-isolated-local-source).
+
+   ```text
+   --mode isolated --target-database tapdb_simulation
+   --source-local-socket-dir "$PROOF_DIR"
+   --map-simulation-operator simulation_owner:dayhoff
+   ```
+
+2. Review the proposed new database, both operator names and policy count
+   before applying the plan. The fingerprint includes the mapping and proof
+   directory. Use the same inputs and the reviewed fingerprint on apply.
+   The Eckman option, a source provider contract or an observer is ineligible
+   for this move.
+3. Run the private relay during restore. The operator imports the original
+   archive and recreates only the evidenced `tapdb_operator_access` policies
+   for `dayhoff` in one transaction. A failed renderer or policy statement
+   leaves the import uncommitted. Keep the target and recovery journal for
+   native recovery.
+
+The recovery evidence records `simulation_owner_transition` with both owners,
+the original identity receipt and the affected policy tables. Ownership
+comparison projects only the table owner and the operator grantee where the
+audit format records it. The runtime login, tenant access, issuance rules,
+row data and sequence protections remain unchanged. Do not create a placeholder
+`simulation_owner` role on the destination. The web database and its `M`
+issuer remain separate.
 
 ## Private transport for an isolated local source
 

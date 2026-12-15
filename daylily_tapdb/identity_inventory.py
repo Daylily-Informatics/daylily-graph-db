@@ -23,7 +23,7 @@ from daylily_tapdb.inventory_execution import DEFAULT_ROWS_PER_FETCH, current_ex
 from daylily_tapdb.timing import timed
 
 if TYPE_CHECKING:
-    from daylily_tapdb.backup.eckman_owner import OwnerTransition
+    from daylily_tapdb.backup.owner_policy import OwnerTransition
 
 LEGACY_INVENTORY_VERSION = "tapdb-identity-inventory/v1"
 INVENTORY_VERSION = "tapdb-identity-inventory/v2"
