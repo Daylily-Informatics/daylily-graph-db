@@ -32,7 +32,7 @@ class _Branch:
     root: FederatedObjectKey
     depth: int
     query: CombinedSearchRequest
-    buffered: deque[dict[str, Any]] = field(default_factory=deque)
+    buffered: deque[FederatedObjectKey] = field(default_factory=deque)
     cursor: str | None = None
     received: int = 0
     visited: int = 0
@@ -69,6 +69,7 @@ class CombinedWalk:
         self.branches: deque[_Branch] = deque()
         self.assertions: dict[tuple[str, str], dict[str, Any]] = {}
         self.matches_by_id: dict[FederatedObjectKey, dict[str, Any]] = {}
+        self.depths: dict[FederatedObjectKey, int] = {}
         self.receipts: list[dict[str, Any]] = []
         self.failures: list[dict[str, Any]] = []
         self.truncated: set[str] = set()
@@ -281,15 +282,18 @@ class CombinedWalk:
                 continue
             item = dict(row, service_id=key.service_id, global_id=key.global_id)
             del item["depth"]
+            distance = branch.depth + depth
             prior = self.matches_by_id.get(key)
             if prior is not None:
                 if prior != item:
                     raise FederationContractError(
                         "conflicting duplicate combined result"
                     )
+                self.depths[key] = min(self.depths[key], distance)
                 continue
             self.matches_by_id[key] = item
-            branch.buffered.append(dict(item, depth=branch.depth + depth))
+            self.depths[key] = distance
+            branch.buffered.append(key)
         branch.cursor = cursor
         self.receipts.append(
             _success(
@@ -349,6 +353,34 @@ class CombinedWalk:
                 self.branches.append(branch)
             self.opened.add(root)
 
+    async def _advance(self, branch: _Branch) -> None:
+        try:
+            await self._fetch(branch)
+        except FederationContractError:
+            raise
+        except (KeyError, ValueError, TypeError, AttributeError) as exc:
+            raise FederationContractError("malformed combined response") from exc
+        except Exception as exc:
+            self._failure(branch.root, exc)
+            branch.cursor = None
+
+    async def _match(self, key: FederatedObjectKey) -> dict[str, Any]:
+        # Only another root on the same owner can improve this distance.
+        # Owner pages are strictly UID ordered. Stop at this UID or when
+        # even the nearest possible match cannot shorten the path.
+        item = self.matches_by_id[key]
+        for other in self.branches:
+            if other.root.service_id != key.service_id:
+                continue
+            nearest = other.depth + (0 if other.root == key else 1)
+            while (
+                other.cursor
+                and other.last_uid < item["uid"]
+                and nearest < self.depths[key]
+            ):
+                await self._advance(other)
+        return dict(item, depth=self.depths[key])
+
     async def page(self) -> dict[str, Any]:
         if self.token is None:
             await self._discover()
@@ -356,19 +388,9 @@ class CombinedWalk:
         while self.branches and len(items) < self.query.limit:
             branch = self.branches[0]
             if branch.buffered:
-                items.append(branch.buffered.popleft())
+                items.append(await self._match(branch.buffered.popleft()))
             elif branch.cursor:
-                try:
-                    await self._fetch(branch)
-                except FederationContractError:
-                    raise
-                except (KeyError, ValueError, TypeError, AttributeError) as exc:
-                    raise FederationContractError(
-                        "malformed combined response"
-                    ) from exc
-                except Exception as exc:
-                    self._failure(branch.root, exc)
-                    self.branches.popleft()
+                await self._advance(branch)
             else:
                 self.branches.popleft()
         self.token = (

@@ -151,7 +151,11 @@ Only outbound typed TapDB-object assertions can lead to another owner.
 The assertion consumes a hop. Opaque identifiers and incidental metadata
 cannot produce edges. Two sources can share one remote target. The result
 keeps the individual assertions and deduplicates matching targets by
-`(service_id, euid)`. [Reference lifecycle](external-references-and-federation.md)
+`(service_id, euid)`. Each result reports the shortest observed hop count
+across the admitted paths. If another root on that owner could yield a
+shorter path, the client reads ahead in UID order before returning the
+result. A missing or truncated branch can still hide a shorter path.
+[Reference lifecycle](external-references-and-federation.md)
 describes authority-scoped detach and reverse lookup.
 
 | Outcome | Caller action |

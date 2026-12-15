@@ -316,6 +316,54 @@ async def test_unknown_reference_boundary_cannot_claim_complete_results():
 
 
 @pytest.mark.anyio
+@pytest.mark.parametrize("later_page", [False, True])
+@pytest.mark.parametrize("first_depth", [1, 3])
+async def test_convergent_roots_use_shortest_distance_before_return(
+    later_page, first_depth
+):
+    class Converging(_Owners):
+        async def combined_search(self, target, *, request):
+            reply = await super().combined_search(target, request=request)
+            for row in reply["items"]:
+                if row["euid"] == "shared-result":
+                    row["uid"] = 3
+                    row["depth"] = (
+                        first_depth
+                        if request["root_euid"] == "left"
+                        else 4 - first_depth
+                    )
+            return reply
+
+    owners = Converging()
+    owners.links["root"] = [
+        _bridge("beta", "left", "first"),
+        _bridge("beta", "right", "second"),
+    ]
+    owners.rows = {
+        "root": [],
+        "left": ["shared-result"],
+        "right": ["right", "shared-result"] if later_page else ["shared-result"],
+    }
+    client = _client(owners)
+    params = dict(service_id="alpha", request=_query(limit=1))
+    page = await client.combined_search(**params)
+    assert [(item["euid"], item["depth"]) for item in page["items"]] == [
+        ("shared-result", 2)
+    ]
+    assert len(page["assertions"]) == 2
+    if later_page:
+        # A longer path cannot improve an already minimal result.
+        assert any(c[2].cursor for c in owners.calls if c[0] == "combined") == (
+            first_depth == 3
+        )
+    remaining = []
+    while token := page["page"]["next_cursor"]:
+        page = await client.combined_search(**params, continuation=token)
+        remaining.extend(row["euid"] for row in page["items"])
+    assert remaining == (["right"] if later_page else [])
+
+
+@pytest.mark.anyio
 async def test_duplicate_conflicts_scope_and_input_shape():
     transport = _Owners()
     client = _client(transport, search_limit=3)
