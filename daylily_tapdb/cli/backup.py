@@ -66,9 +66,12 @@ def _read_control_config(path: Path | None) -> dict[str, Any] | None:
 
 
 def _read_relocation(
-    source: Path | None, control: Path | None, provider: Path | None
+    source: Path | None,
+    control: Path | None,
+    provider: Path | None,
+    observer: Path | None = None,
 ) -> verify.RelocationSource | None:
-    if source is None and control is None and provider is None:
+    if source is None and control is None and provider is None and observer is None:
         return None
     source_cfg = _read_control_config(source)
     control_cfg = _read_control_config(control)
@@ -76,7 +79,16 @@ def _read_relocation(
         raise ValueError(
             "Relocation requires both --source-config and --source-control-config"
         )
-    return verify.RelocationSource(source_cfg, control_cfg, _read_evidence(provider))
+    if observer is not None and (
+        not observer.is_absolute()
+        or not observer.is_file()
+        or observer.samefile(control)
+        or observer.samefile(source)
+    ):
+        raise ValueError("Use a separate absolute --source-observer-config file")
+    return verify.RelocationSource(
+        source_cfg, control_cfg, _read_evidence(provider), observer
+    )
 
 
 def _restore_inputs(
@@ -445,7 +457,14 @@ def backup_restore_plan(
         Optional[Path],
         typer.Option(
             "--source-provider-contract",
-            help="Absolute original Aurora provider contract",
+            help="Absolute original Aurora or Compose observer contract",
+        ),
+    ] = None,
+    source_observer_config: Annotated[
+        Optional[Path],
+        typer.Option(
+            "--source-observer-config",
+            help="Read-only administrator config on the original Compose control database",
         ),
     ] = None,
     provider_contract: Annotated[
@@ -480,7 +499,10 @@ def backup_restore_plan(
             provider_contract=_read_evidence(provider_contract),
             quarantine_receipt=_read_evidence(quarantine_receipt),
             relocation=_read_relocation(
-                source_config, source_control_config, source_provider_contract
+                source_config,
+                source_control_config,
+                source_provider_contract,
+                source_observer_config,
             ),
         )
     except Exception as exc:
@@ -700,7 +722,14 @@ def backup_restore(
         Optional[Path],
         typer.Option(
             "--source-provider-contract",
-            help="Absolute original Aurora provider contract",
+            help="Absolute original Aurora or Compose observer contract",
+        ),
+    ] = None,
+    source_observer_config: Annotated[
+        Optional[Path],
+        typer.Option(
+            "--source-observer-config",
+            help="Read-only administrator config on the original Compose control database",
         ),
     ] = None,
     provider_contract: Annotated[
@@ -750,7 +779,10 @@ def backup_restore(
             provider_contract=_read_evidence(provider_contract),
             quarantine_receipt=_read_evidence(quarantine_receipt),
             relocation=_read_relocation(
-                source_config, source_control_config, source_provider_contract
+                source_config,
+                source_control_config,
+                source_provider_contract,
+                source_observer_config,
             ),
         )
     except Exception as exc:

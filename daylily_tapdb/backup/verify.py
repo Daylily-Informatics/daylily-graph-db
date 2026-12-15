@@ -30,6 +30,7 @@ from uuid import uuid4
 
 from sqlalchemy import text
 
+from daylily_tapdb import community_observer
 from daylily_tapdb.backup import engine, historical, introspect, service
 from daylily_tapdb.backup.errors import (
     BackupPolicyBlockedError,
@@ -61,6 +62,7 @@ from daylily_tapdb.backup.service import (
     STATUS_WARN,
     CheckResult,
 )
+from daylily_tapdb.postgres_versions import POSTGRES_VERSION
 
 MODE_ISOLATED = "isolated"
 MODE_IN_PLACE = "in_place"
@@ -94,6 +96,7 @@ class RelocationSource:
     config: Mapping[str, Any]
     control: Mapping[str, Any]
     provider_contract: Mapping[str, Any] | None = None
+    observer_config: Path | None = None
 
     def binding(self) -> dict[str, Any]:
         # Project explicit identities only. Connection secrets must never be
@@ -1002,6 +1005,75 @@ def _recovery_plan_evidence(
     return evidence
 
 
+def _require_pg16_relocation(
+    cfg: Mapping[str, Any],
+    manifest: BackupManifest,
+    relocation: RelocationSource,
+    provider_contract: Mapping[str, Any] | None,
+    recovery_source: Mapping[str, Any] | None,
+    quarantine_receipt: Mapping[str, Any] | None,
+) -> None:
+    """Admit only the final backup from the separately quarantined writer."""
+    authority = recovery_source or {}
+    source = authority.get("source_contract")
+    family = authority.get("recovery_family")
+    engine_type = relocation.config.get("engine_type")
+    original = relocation.provider_contract
+    version = manifest.postgres.get("server_version_num")
+    if engine_type == "compose":
+        if (
+            version != 160013
+            or not community_observer.selected(original)
+            or original.get("server_version_num") != version
+            or not relocation.observer_config
+            or not relocation.observer_config.is_absolute()
+            or not relocation.observer_config.is_file()
+        ):
+            raise BackupVerificationError(
+                "Compose 16.13 requires its explicit original read-only observer"
+            )
+    elif relocation.observer_config is not None:
+        raise BackupVerificationError("Only Compose supports a source observer")
+    elif engine_type == "local":
+        if version != 160016 or original is not None:
+            raise BackupVerificationError("Local 16.16 requires its sole owner")
+    elif (
+        engine_type != "aurora"
+        or version != 160013
+        or not original
+        or original.get("engine_version") != "16.13"
+        or original.get("writer_endpoint") != relocation.config.get("host")
+        or original.get("cluster_resource_id")
+        == (provider_contract or {}).get("cluster_resource_id")
+    ):
+        raise BackupVerificationError(
+            "Expected the distinct original Aurora 16.13 writer"
+        )
+    if (
+        cfg.get("engine_type") != "aurora"
+        or not provider_contract
+        or provider_contract.get("engine_version") != POSTGRES_VERSION
+        or provider_contract.get("writer_endpoint") != cfg.get("host")
+        or not provider_contract.get("cluster_resource_id")
+        or not manifest.source_contract
+        or not isinstance(source, Mapping)
+        or not source.get("sha256")
+        or source["sha256"] != manifest.source_contract.get("sha256")
+        or authority.get("purpose") != "fenced_source_recovery"
+        or authority.get("writer_fence") is not None
+        or not isinstance(family, Mapping)
+        or family != source.get("recovery_family")
+        or family != manifest.source_contract.get("recovery_family")
+        or not quarantine_receipt
+        or quarantine_receipt.get("phase") != "quarantined"
+        or family != quarantine_receipt.get("recovery_family")
+    ):
+        raise BackupVerificationError(
+            "PostgreSQL 16 relocation requires the final quarantined source backup, "
+            "its exact recovery family and a different pinned Aurora writer"
+        )
+
+
 def plan_restore(
     cfg: dict[str, Any],
     settings: dict[str, Any],
@@ -1077,6 +1149,20 @@ def plan_restore(
     storage = service.storage_for(settings)
     prefix = service.find_backup_prefix(cfg, storage, backup_id)
     manifest = service._load_manifest(storage, prefix)
+
+    if relocation is not None and (
+        manifest.postgres.get("server_version_num") in (160013, 160016)
+        or relocation.observer_config is not None
+        or (relocation.provider_contract or {}).get("engine_version") == "16.13"
+    ):
+        _require_pg16_relocation(
+            cfg,
+            manifest,
+            relocation,
+            provider_contract,
+            recovery_source,
+            quarantine_receipt,
+        )
 
     source_schema = str(manifest.target_identity.get("schema_name") or "")
     target_schema = str(resolved.target_schema or source_schema)
@@ -1567,6 +1653,9 @@ def restore_backup(
             if relocation is not None
             else provider_contract
         )
+        relocation_source_16 = relocation is not None and manifest.postgres.get(
+            "server_version_num"
+        ) in (160013, 160016)
         if relocation is not None:
             recovery_evidence["relocation"] = relocation.binding()
         from daylily_tapdb.identity_inventory import with_inventory_limits
@@ -1584,7 +1673,18 @@ def restore_backup(
             if source_control_cfg is not None
             else nullcontext(None)
         )
+        source_observer = (
+            community_observer.community_observer(
+                relocation.observer_config,
+                source_control_cfg,
+                source_provider,
+                relocation_source=True,
+            )
+            if relocation is not None and relocation.observer_config is not None
+            else nullcontext()
+        )
         with (
+            source_observer,
             control_context as source_control,
             operator_session(
                 source_cfg, isolation_level="REPEATABLE READ"
@@ -1599,6 +1699,7 @@ def restore_backup(
                         receipts_dir=Path(source_receipts_dir),
                         provider_contract=source_provider,
                         recovery_family=family,
+                        relocation_source_16=relocation_source_16,
                     )
                 actual = capture_source_contract(
                     connection,
@@ -1616,6 +1717,7 @@ def restore_backup(
                         receipts_dir=Path(source_receipts_dir),
                         provider_contract=source_provider,
                         recovery_family=family,
+                        relocation_source_16=relocation_source_16,
                     )
                     recovery_evidence["source_quarantine_verification"] = source_proof
                 else:

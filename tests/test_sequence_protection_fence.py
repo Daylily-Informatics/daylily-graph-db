@@ -149,6 +149,53 @@ def test_aurora_exception_requires_authenticated_exact_resource_and_catalog(prov
     assert ("describe", {"DBClusterIdentifier": "owned-test-cluster"}) in provider.calls
 
 
+def test_quarantine_source_authenticates_original_patch_without_changing_writer_pin(
+    provider,
+):
+    provider.contract["engine_version"] = provider.metadata["EngineVersion"] = "16.13"
+    provider.values.update(version=160013, aurora_version="16.13.provider-build")
+    original = {
+        "provider_contract": dict(provider.contract),
+        "aurora_version": provider.values["aurora_version"],
+    }
+    args = dict(
+        target=provider.target,
+        operator_role="operator",
+        provider_contract=provider.contract,
+        relocation_source=original,
+    )
+    proof = fence._provider_evidence(provider.connection, **args)
+    assert proof["provider_metadata"] == provider.metadata
+    assert proof["aurora_version"] == original["aurora_version"]
+    with pytest.raises(SequenceProtectionError, match="pinned provider"):
+        prove(provider)
+    provider.values["aurora_version"] = "16.13.changed"
+    with pytest.raises(SequenceProtectionError, match="patch"):
+        fence._provider_evidence(provider.connection, **args)
+    provider.contract["aws_profile"] = "different"
+    with pytest.raises(SequenceProtectionError, match="journal-bound"):
+        fence._provider_evidence(provider.connection, **args)
+
+
+def test_quarantine_local_source_requires_sole_privileged_owner(provider):
+    provider.catalog[:] = [role("operator", 20, superuser=True)]
+    args = dict(
+        target={"engine_type": "local"},
+        operator_role="operator",
+        provider_contract=None,
+        relocation_source={"provider_contract": None},
+    )
+    assert (
+        fence._provider_evidence(provider.connection, **args)["provider_role"] is None
+    )
+    provider.catalog.append(role("extra", 40, superuser=True))
+    with pytest.raises(SequenceProtectionError, match="unknown privileged"):
+        fence._provider_evidence(provider.connection, **args)
+    provider.catalog[0]["rolsuper"] = False
+    with pytest.raises(SequenceProtectionError, match="sole"):
+        fence._provider_evidence(provider.connection, **args)
+
+
 @pytest.mark.parametrize(
     "field",
     [

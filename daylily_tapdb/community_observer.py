@@ -45,7 +45,7 @@ def _fail(message):
     raise SequenceProtectionError(message)
 
 
-def _contract(value):
+def _contract(value, *, relocation_source=False):
     if not isinstance(value, Mapping) or set(value) != _FIELDS:
         _fail("An exact community observer contract is required")
     numbers = {
@@ -66,7 +66,8 @@ def _contract(value):
         or value["schema_version"] != VERSION
         or not value["system_identifier"].isascii()
         or not value["system_identifier"].isdigit()
-        or value["server_version_num"] != POSTGRES_VERSION_NUM
+        or value["server_version_num"]
+        != (160013 if relocation_source else POSTGRES_VERSION_NUM)
         or value["port"] > 65535
         or value["database"] == value["control_database"]
         or value["owner"] == value["observer"]
@@ -96,7 +97,13 @@ def _snapshot(session):
 
 
 @contextmanager
-def community_observer(observer_config: Path | None, control_cfg, provider_contract):
+def community_observer(
+    observer_config: Path | None,
+    control_cfg,
+    provider_contract,
+    *,
+    relocation_source=False,
+):
     if observer_config is None:
         if _active.get() is not None:
             _fail("Nested observer operations are unsupported")
@@ -107,7 +114,7 @@ def community_observer(observer_config: Path | None, control_cfg, provider_contr
     from daylily_tapdb.runtime_principal import operator_session
     from daylily_tapdb.sequence_fence import backend_identity
 
-    pin = _contract(provider_contract)
+    pin = _contract(provider_contract, relocation_source=relocation_source)
     if _active.get() is not None or not observer_config.is_absolute():
         _fail("Use a separate absolute observer configuration for a single operation")
     cfg = get_db_config(config_path=observer_config)
@@ -219,9 +226,9 @@ def _live_evidence(active, caller, db, oid):
     return privileged[0]
 
 
-def provider(connection, target, operator_role, contract):
+def provider(connection, target, operator_role, contract, *, relocation_source=False):
     active = _active.get()
-    pin = _contract(contract)
+    pin = _contract(contract, relocation_source=relocation_source)
     if (
         active is None
         or active.contract != pin
