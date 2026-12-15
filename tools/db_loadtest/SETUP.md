@@ -1,6 +1,6 @@
 # Prepare a dedicated TapDB benchmark target
 
-Use Python 3.12 or later with this kit and the TapDB 17.0.0 release in the
+Use Python 3.12 or later with this kit and the TapDB 18.0.0 release in the
 same environment. Install TapDB's `aurora` extra if the target uses Aurora.
 Use one dedicated, non-production database per comparison or dataset shape.
 Population commits real TapDB objects, lineage, and audit history. The kit

@@ -27,13 +27,13 @@ TapDB 17 adds [opt-in bulk population and phase timing](SETUP.md#compare-growth-
 
 This is an opt-in workload, outside the test suite and CI. The supplied commands run only when you invoke them. Run this version against PostgreSQL 18.6. Keep the original 16.13 local series separate. Managed database results belong in a separate series.
 
-1. From the checkout, enter `tools/db_loadtest`. Use Python 3.12 and the pinned TapDB 17.0.0 client. Record the exact database backend, server patch and schema revision separately from the client version. Platform and transitive dependencies may vary.
+1. From the checkout, enter `tools/db_loadtest`. Use Python 3.12 and the pinned TapDB 18.0.0 client. Record the exact database backend, server patch and schema revision separately from the client version. Platform and transitive dependencies may vary.
 
    ```sh
    python3.12 -m venv .venv
    . .venv/bin/activate
    python -m pip install -r requirements.txt
-   export REVISION=17.0.0
+   export REVISION=18.0.0
    ```
 
 2. Set `ENVIRONMENT` to the absolute path of the [public deployment descriptor](SETUP.md#deployment-descriptor). Set `TARGET_CONFIG`, `PRIVATE_STATE`, `RESULTS`, `PACK_DIR` and `INSTANCE_PREFIX` for your installation. Follow [setup](SETUP.md) to provision and seed a dedicated target and populate **1,000** objects. Use only the assigned prefix for the benchmark templates. Start Python in the kit directory for each command.
@@ -89,9 +89,10 @@ PostgreSQL tuning are separate experiments. All workload commands remain opt-in.
 
 ## Offline report tests
 
-The predicate cases require the TapDB 18 candidate with the API extra.
-The pinned TapDB 17 environment remains the historical control. With the
-candidate installed, run `python -m unittest discover -s tests -v`
+The predicate cases require the TapDB 18 with the API extra.
+For a historical 17.0.0 control, use a separate environment and change only
+the TapDB requirement in a private copy of the dependency list. Record the
+actual installed version for each run. In the 18.0.0 environment, run `python -m unittest discover -s tests -v`
 from the kit directory. The report, configuration and backend-specific telemetry
 tests use no database or cloud credentials. Live workloads remain opt-in.
 

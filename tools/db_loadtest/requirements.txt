@@ -1,5 +1,5 @@
-# TapDB 17 client. Record the backend separately for each experiment.
-daylily-tapdb[api,aurora,gui]==17.0.0
+# TapDB 18 client. Record the backend separately for each experiment.
+daylily-tapdb[api,aurora,gui]==18.0.0
 SQLAlchemy==2.0.59
 psycopg2-binary==2.9.13
 meridian-euid==2.1.0

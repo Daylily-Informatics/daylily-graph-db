@@ -15,7 +15,7 @@ run_tapdb_auxiliary() {
     --environment /srv/tapdb-study/environment.json \
     --state /srv/tapdb-study/private/state \
     --out /srv/tapdb-study/results \
-    --label local-study --revision 17.0.0 --pool 8 "$@"
+    --label local-study --revision "${REVISION:?Set REVISION to the installed TapDB version or commit}" --pool 8 "$@"
 }
 ```
 

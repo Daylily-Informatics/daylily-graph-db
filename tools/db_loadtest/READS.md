@@ -1,7 +1,7 @@
 # Reproduce the independent read diagnostics
 
 Use a dedicated target and the **tiered** dataset. The original diagnostics
-used TapDB 15. The text and predicate diagnostics require the TapDB 18 candidate. Supply the exact
+used TapDB 15. The text and predicate diagnostics require the TapDB 18. Supply the exact
 current tier as `--size`. These diagnostics explain where time goes during
 individual operations. Use the load runner for throughput and saturation.
 
@@ -172,7 +172,7 @@ diagnostic. Selectors, individual results and cursors remain private.
 
 | `text_strategy` | SQL shape |
 | --- | --- |
-| `candidate` | TapDB 17 default. An index-compatible candidate predicate precedes individual field matching for eligible terms. |
+| `candidate` | Default in TapDB 17 and 18. An index-compatible candidate predicate precedes individual field matching for eligible terms. |
 | `guarded` | TapDB 16 guarded CASE with concat_ws for simple literal terms. |
 | `fields` | Individual ILIKE comparisons without a candidate expression. |
 
