@@ -56,6 +56,15 @@ def _handoff(cfg, control, tmp_path, observer=None):
 
     prepare = ["sequences", "handoff", *common, "--source-contract", contract]
     before, closed = tmp_path / "review.json", tmp_path / "closed.json"
+    # No existing receipt, unregistered journal path or missing control file
+    # can authorize a writer exit. The original source remains available.
+    invoke(*prepare, *issuer, "--receipt", contract, success=False)
+    for field in ("--control-config", "--receipts-dir"):
+        missing = prepare.copy()
+        missing[prepare.index(field) + 1] = tmp_path / "unavailable"
+        invoke(*missing, *issuer, "--receipt", closed, success=False)
+    invoke(*prepare, *issuer, "--receipt", closed, "--apply", success=False)
+    assert not closed.exists()
     invoke(*prepare, *issuer, "--receipt", before)
     stale = tmp_path / "stale.json"
     stale.write_text("{}", encoding="utf-8")
