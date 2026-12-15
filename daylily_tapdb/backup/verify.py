@@ -431,15 +431,16 @@ def _check_prefix_claimability(
     *,
     allow_unclaimable: bool = False,
     historical_copy: bool = False,
+    relocation_config: Mapping[str, Any] | None = None,
+    source_contract: Mapping[str, Any] | None = None,
 ) -> CheckResult:
     """Check recorded identity evidence before evaluating current claim rights.
 
     An operator-only copy preserves the original bindings without issuance.
 
-    Restoring rows whose prefixes belong to a different owner repo would put
-    identifiers into a database with no right to issue them -- the governance
-    equivalent of an identity mismatch, and not something a row count would
-    ever reveal.
+    Only an admitted, fenced PostgreSQL 16 relocation carries the full
+    evidence needed to distinguish v1 native core history from a foreign
+    application claim. Retaining that history grants no new issuance rights.
     """
     from daylily_tapdb.governance import (
         GovernanceContext,
@@ -494,6 +495,22 @@ def _check_prefix_claimability(
         )
 
     registry_path = cfg.get("prefix_ownership_registry_path")
+    if (
+        profile.version == 1
+        and relocation_config is not None
+        and (not registry_path or not cfg.get("domain_registry_path"))
+    ):
+        return CheckResult(
+            id="governance.prefixes",
+            status=STATUS_FAIL,
+            detail="Writer relocation requires the original registered domain and owners",
+            data={
+                "prefixes": prefixes,
+                "unclaimable": {
+                    prefix: "Both registry paths are required" for prefix in prefixes
+                },
+            },
+        )
     if not registry_path and profile.version == 1:
         return CheckResult(
             id="governance.prefixes",
@@ -504,6 +521,7 @@ def _check_prefix_claimability(
     domain_code = str(cfg.get("domain_code") or "")
     owner = str(cfg.get("owner_repo_name") or "")
     unclaimable: dict[str, str] = {}
+    retained_core: dict[str, str] = {}
     if profile.version == 2:
         # Historical bindings survive changes of assignment. Only the active
         # role policy authorizes new issuance on the restored database.
@@ -522,6 +540,7 @@ def _check_prefix_claimability(
         ):
             unclaimable["scope"] = "Stored domain and owner differ from the target"
     else:
+        shared = set()
         for prefix in prefixes:
             try:
                 resolved = resolve_prefix_owner_repo_name(
@@ -532,7 +551,45 @@ def _check_prefix_claimability(
                 continue
             if owner and resolved and resolved != owner:
                 unclaimable[prefix] = f"owned by {resolved}, target is {owner}"
+                if (
+                    profile.mode == "canonical"
+                    and resolved == profile.core_prefix_owner(owner)
+                ):
+                    shared.add(prefix)
+        if (
+            shared
+            and relocation_config is not None
+            and source_contract is not None
+            and not allow_unclaimable
+        ):
+            from daylily_tapdb.backup.retained_core import historical_roles
 
+            try:
+                retained_core = historical_roles(
+                    cfg, profile, manifest, relocation_config, source_contract, shared
+                )
+            except (AttributeError, KeyError, TypeError):
+                for prefix in shared:
+                    unclaimable[prefix] = "Incomplete historical core evidence"
+            except (OSError, ValueError, RuntimeError) as exc:
+                for prefix in shared:
+                    unclaimable[prefix] = f"Unresolved historical core role: {exc}"
+            else:
+                for prefix in retained_core:
+                    del unclaimable[prefix]
+
+    evidence: dict[str, Any] = {"prefixes": prefixes, "unclaimable": unclaimable}
+    if retained_core:
+        evidence["retained_core"] = retained_core
+    if unclaimable:
+        detail = f"{len(unclaimable)} prefix(es) not claimable by this target"
+    elif retained_core:
+        detail = (
+            f"Retaining {len(retained_core)} historical core prefix(es) "
+            f"with unchanged issuance for {domain_code}/{owner}"
+        )
+    else:
+        detail = f"all {len(prefixes)} prefix(es) claimable by {domain_code}/{owner}"
     return CheckResult(
         id="governance.prefixes",
         status=(
@@ -544,12 +601,8 @@ def _check_prefix_claimability(
                 else STATUS_FAIL
             )
         ),
-        detail=(
-            f"all {len(prefixes)} prefix(es) claimable by {domain_code}/{owner}"
-            if not unclaimable
-            else f"{len(unclaimable)} prefix(es) not claimable by this target"
-        ),
-        data={"prefixes": prefixes, "unclaimable": unclaimable},
+        detail=detail,
+        data=evidence,
     )
 
 
@@ -1298,6 +1351,14 @@ def plan_restore(
             manifest,
             allow_unclaimable=resolved.allow_unclaimable_prefixes,
             historical_copy=is_copy,
+            relocation_config=(
+                relocation.config if pg16_relocation and relocation else None
+            ),
+            source_contract=(
+                recovery_source["source_contract"]
+                if pg16_relocation and recovery_source
+                else None
+            ),
         )
     )
     checks.append(_check_restore_client_version(manifest))
