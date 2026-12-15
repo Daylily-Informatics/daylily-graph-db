@@ -16,6 +16,10 @@ from typing import Any, NoReturn
 from sqlalchemy import text
 
 from daylily_tapdb import community_observer
+from daylily_tapdb.backup.source_contract import (
+    QuarantineInventory,
+    source_contract_from_capture,
+)
 from daylily_tapdb.identity_inventory import (
     InventoryLimits,
     capture_identity_inventory,
@@ -936,12 +940,16 @@ def apply_writer_fence_takeover(
     *,
     target_connection_factory: Callable[[], AbstractContextManager[Any]],
     receipts_dir: Path,
+    final_inventory: QuarantineInventory | None = None,
 ) -> dict[str, Any]:
     """Leave explicit durable operator-only quarantine for a NEW human review.
 
     This does not infer whether an old migration committed. All original intent
     floors remain reserved; no allocator is advanced and no runtime ACL is
     restored. An interrupted phase is explicitly replanned from its new intent.
+
+    A requested final inventory receives the source contract from this
+    takeover's snapshot only after the quarantine succeeds.
     """
     from daylily_tapdb.sequences import (
         build_sequence_advance_plan,
@@ -953,6 +961,9 @@ def apply_writer_fence_takeover(
         _fail(
             "An unchanged reviewed takeover plan and its exact external journal are required"
         )
+    if final_inventory is not None and "recovery_family" not in plan:
+        _fail("A final inventory requires the reviewed recovery family")
+    final_contract = None
     target = dict(plan["target"], sequence_mappings=plan["sequence_mappings"])
     if "inventory_mode" in plan:
         from daylily_tapdb.audit_inventory import validate_mode
@@ -1093,6 +1104,13 @@ def apply_writer_fence_takeover(
             )
             # Also refuses missing generators/definitions and incompatible old floors.
             build_sequence_advance_plan(inventory, floors=plan["retained_floors"])
+            if final_inventory is not None:
+                final_contract = source_contract_from_capture(
+                    identity_inventory=identity,
+                    sequence_inventory=inventory,
+                    source_version=final_inventory.source_version,
+                    recovery_family=plan["recovery_family"],
+                )
             census(
                 connection,
                 database=target["database"],
@@ -1188,6 +1206,8 @@ def apply_writer_fence_takeover(
             unlock_session(connection)
         with control_connection.begin():
             unlock_session(control_connection)
+    if final_inventory is not None and final_contract is not None:
+        final_inventory.contract = final_contract
     return receipt
 
 

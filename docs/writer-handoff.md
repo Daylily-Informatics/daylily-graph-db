@@ -81,6 +81,25 @@ tapdb --config "$SOURCE_CONFIG" --json db identity inventory \
   --recovery-family "$FAMILY" --receipt "$FINAL_CONTRACT"
 ```
 
+For a new, reviewed quarantine you can capture both outputs in the same
+apply. Use the command below in place of the two commands above. Keep the
+explicit historical source version, original family and two distinct new
+absolute output paths. The takeover captures all identities and generators
+together while the connection gate is closed. After successful quarantine
+the CLI writes the ordinary receipt first and then the sealed source
+contract. It prints a short descriptor for both files.
+
+```bash
+tapdb --config "$SOURCE_CONFIG" --json db sequences reconcile \
+  "${takeover[@]}" --apply --preflight-receipt "$QUARANTINE_PLAN" \
+  --receipt "$QUARANTINE" --source-version "$SOURCE_VERSION" \
+  --final-inventory "$FINAL_CONTRACT"
+```
+
+A failure writing the second file leaves the completed quarantine in force.
+Retain its receipt, report the output failure and keep clients stopped.
+Never replay an applied takeover to regenerate an output.
+
 Use the final contract and unchanged family for the [full backup](service-readiness.md).
 Keep the source quarantined. Only the replacement may receive runtime
 authority after successful recovery and explicit binding. On interruption,

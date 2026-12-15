@@ -2,12 +2,15 @@
 
 import json
 from pathlib import Path
+from unittest.mock import patch
 from uuid import uuid4
 
 import pytest
 import yaml
 from typer.testing import CliRunner
 
+from daylily_tapdb import sequence_fence, sequences
+from daylily_tapdb.backup.source_contract import validate_source_contract
 from daylily_tapdb.cli import framework_app
 from daylily_tapdb.cli.db_config import get_db_config
 from daylily_tapdb.runtime_principal import operator_connection
@@ -92,8 +95,39 @@ def _handoff(cfg, control, tmp_path, observer=None):
     ]
     plan, final = tmp_path / "takeover.json", tmp_path / "quarantine.json"
     invoke(*take, "--receipt", plan)
-    invoke(*take, "--receipt", final, "--apply", "--preflight-receipt", plan)
+    inventory = tmp_path / "final-inventory.json"
+    with (
+        patch.object(
+            sequence_fence,
+            "capture_identity_inventory",
+            wraps=sequence_fence.capture_identity_inventory,
+        ) as identities,
+        patch.object(
+            sequences,
+            "capture_sequence_inventory",
+            wraps=sequences.capture_sequence_inventory,
+        ) as allocators,
+    ):
+        invoke(
+            *take,
+            "--receipt",
+            final,
+            "--apply",
+            "--preflight-receipt",
+            plan,
+            "--source-version",
+            "15.0.2.1",
+            "--final-inventory",
+            inventory,
+        )
+    assert identities.call_count == allocators.call_count == 1
     quarantine = json.loads(final.read_text())
+    captured = json.loads(inventory.read_text())
+    validate_source_contract(captured)
+    assert captured["source_version"] == "15.0.2.1"
+    for field in ("identity_inventory", "sequence_inventory", "recovery_family"):
+        assert captured[field] == quarantine[field]
+    assert "source_contract" not in quarantine
     assert quarantine["phase"] == "quarantined"
     assert quarantine["recovery_family"] == receipt["recovery_family"]
     assert quarantine["physical_target"] == receipt["physical_target"]
