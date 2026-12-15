@@ -246,6 +246,7 @@ class RestorePlan:
     options: dict[str, Any] = field(default_factory=dict)
     recovery: dict[str, Any] = field(default_factory=dict)
     owner_transition: OwnerTransition | None = None
+    pg16_relocation: bool = False
 
     @property
     def blocking(self) -> list[CheckResult]:
@@ -1039,6 +1040,9 @@ def _recovery_plan_evidence(
     provider_contract: Optional[Mapping[str, Any]] = None,
     quarantine_receipt: Optional[Mapping[str, Any]] = None,
     relocation: RelocationSource | None = None,
+    backup_id: str | None = None,
+    resume_restore_receipt_id: str | None = None,
+    destination_quarantine_receipt: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Bind supplied recovery authority and relevant external allocator history."""
     from daylily_tapdb.backup.recovery import (
@@ -1074,7 +1078,27 @@ def _recovery_plan_evidence(
         dict(cfg, database=target_database, schema_name=target_schema)
     )
     directory = service.receipts_directory(settings)
-    destination_state = retained_recovery_state(directory, target=destination)
+    if (
+        resume_restore_receipt_id is not None
+        and destination_quarantine_receipt is not None
+    ):
+        from daylily_tapdb.backup.continuation import review_continuation
+
+        if not backup_id:
+            raise BackupVerificationError(
+                "Continuation requires the original backup ID"
+            )
+        destination_state, evidence["continuation"] = review_continuation(
+            directory,
+            target=destination,
+            target_label=service.target_label(cfg),
+            backup_id=backup_id,
+            receipt_id=resume_restore_receipt_id,
+            quarantine=destination_quarantine_receipt,
+            evidence=evidence,
+        )
+    else:
+        destination_state = retained_recovery_state(directory, target=destination)
     evidence["destination_receipts_dir"] = str(directory)
     evidence["destination_state_sha256"] = sha256_hex(
         canonical_bytes(destination_state)
@@ -1083,7 +1107,17 @@ def _recovery_plan_evidence(
     if family is not None:
         validate_recovery_family(family, required_directory=directory)
         family_state = recovery_family_state(family)
-        family_state.pop("journal_heads")
+        heads = family_state.pop("journal_heads")
+        if "continuation" in evidence:
+            original_heads = evidence["continuation"].pop("original_family_heads")
+            if any(
+                head != original_heads[root]
+                for root, head in heads.items()
+                if root != str(directory)
+            ):
+                raise BackupVerificationError(
+                    "Committed allocator continuation requires unchanged source and sibling journals"
+                )
         evidence["family_state_sha256"] = sha256_hex(canonical_bytes(family_state))
     if recovery_source.get("purpose") == "fenced_source_recovery":
         source = recovery_source.get("source_contract")
@@ -1216,10 +1250,22 @@ def plan_restore(
     provider_contract: Optional[Mapping[str, Any]] = None,
     quarantine_receipt: Optional[Mapping[str, Any]] = None,
     relocation: RelocationSource | None = None,
+    resume_restore_receipt_id: str | None = None,
+    destination_quarantine_receipt: Mapping[str, Any] | None = None,
 ) -> RestorePlan:
     """Stage a restore. Reads only -- never mutates the target."""
     resolved = options or RestoreOptions()
     mode = resolved.normalized_mode()
+    resuming = resume_restore_receipt_id is not None
+    if (
+        resuming != (destination_quarantine_receipt is not None)
+        or (resuming and relocation is None)
+        or "continuation" in (recovery_source or {})
+    ):
+        raise BackupVerificationError(
+            "Relocation continuation requires both a failed restore receipt ID "
+            "and the destination quarantine receipt"
+        )
     is_copy = (recovery_source or {}).get("purpose") == historical.HISTORICAL_COPY
     if (
         cfg.get("historical_copy_only")
@@ -1301,6 +1347,10 @@ def plan_restore(
             quarantine_receipt,
         )
         pg16_relocation = True
+    if resuming and not pg16_relocation:
+        raise BackupVerificationError(
+            "Continuation requires a fenced PostgreSQL 16 relocation"
+        )
 
     source_schema = str(manifest.target_identity.get("schema_name") or "")
     target_schema = str(resolved.target_schema or source_schema)
@@ -1397,16 +1447,17 @@ def plan_restore(
         )
     )
     checks.append(_check_restore_client_version(manifest))
-    checks.append(_check_disk_space(manifest, settings, storage))
-    checks.append(
-        _check_target_emptiness(
-            cfg,
-            mode=mode,
-            target_database=target_database,
-            target_schema=target_schema,
-            require_new=is_copy or relocation is not None,
+    if not resuming:
+        checks.append(_check_disk_space(manifest, settings, storage))
+        checks.append(
+            _check_target_emptiness(
+                cfg,
+                mode=mode,
+                target_database=target_database,
+                target_schema=target_schema,
+                require_new=is_copy or relocation is not None,
+            )
         )
-    )
 
     # Stage the artifact once so policy statements can be read out of it; the
     # roles a policy grants to are not in the table of contents.
@@ -1438,11 +1489,12 @@ def plan_restore(
                         owner_transition=owner_transition,
                     )
                 )
-                checks.append(
-                    _check_createdb_privilege(
-                        session, mode=mode, require_new=pg16_relocation
+                if not resuming:
+                    checks.append(
+                        _check_createdb_privilege(
+                            session, mode=mode, require_new=pg16_relocation
+                        )
                     )
-                )
                 checks.append(_check_active_connections(session, str(cfg["database"])))
         except Exception as exc:
             raise _PreflightSessionError(str(exc)) from exc
@@ -1468,6 +1520,9 @@ def plan_restore(
         provider_contract=provider_contract,
         quarantine_receipt=quarantine_receipt,
         relocation=relocation,
+        backup_id=backup_id,
+        resume_restore_receipt_id=resume_restore_receipt_id,
+        destination_quarantine_receipt=destination_quarantine_receipt,
     )
     fingerprint = compute_plan_fingerprint(
         manifest=manifest,
@@ -1502,6 +1557,7 @@ def plan_restore(
                 keep_superseded=resolved.keep_superseded,
                 source_schema=source_schema,
                 owner_transition=owner_transition,
+                resume_restore_receipt_id=resume_restore_receipt_id,
             )
         )
         + (
@@ -1515,6 +1571,7 @@ def plan_restore(
         options=resolved.to_payload(),
         recovery=recovery_evidence,
         owner_transition=owner_transition,
+        pg16_relocation=pg16_relocation,
     )
 
 
@@ -1591,11 +1648,20 @@ def _describe_steps(
     keep_superseded: bool,
     source_schema: str = "",
     owner_transition: OwnerTransition | None = None,
+    resume_restore_receipt_id: str | None = None,
 ) -> list[str]:
     """Human-readable account of exactly what apply will do."""
     if source_schema and source_schema != target_schema:
         return [
             "refuse schema rename: a separately reviewed conversion contract is required"
+        ]
+    if resume_restore_receipt_id is not None:
+        return [
+            f"continue failed restore {resume_restore_receipt_id} on {target_database}",
+            "retain the original source quarantine and close the reviewed destination gate",
+            "reuse the imported schema and committed allocator receipt",
+            "finish audit installation, defer runtime grants and run post-restore verification",
+            "release the destination fence only after successful verification",
         ]
     if mode == MODE_ISOLATED:
         steps = [
@@ -1695,6 +1761,8 @@ def restore_backup(
     provider_contract: Optional[Mapping[str, Any]] = None,
     quarantine_receipt: Optional[Mapping[str, Any]] = None,
     relocation: RelocationSource | None = None,
+    resume_restore_receipt_id: str | None = None,
+    destination_quarantine_receipt: Mapping[str, Any] | None = None,
 ) -> RestoreResult:
     """Apply a restore, after re-staging and re-checking everything.
 
@@ -1719,6 +1787,8 @@ def restore_backup(
         provider_contract=provider_contract,
         quarantine_receipt=quarantine_receipt,
         relocation=relocation,
+        resume_restore_receipt_id=resume_restore_receipt_id,
+        destination_quarantine_receipt=destination_quarantine_receipt,
     )
 
     if plan_fingerprint is not None and plan_fingerprint != plan.plan_fingerprint:
@@ -1791,6 +1861,16 @@ def restore_backup(
     inventories: list[dict[str, Any]] = []
     source_floors: list[dict[str, Any]] = []
     recovery_evidence = dict(recovery_source)
+    if "continuation" in plan.recovery:
+        link = plan.recovery["continuation"]
+        recovery_evidence["continuation"] = {
+            "failed_restore_receipt_id": link["failed_restore_receipt_id"],
+            "prior_operation_id": link["prior_operation_id"],
+            "sequence_commit_receipt_id": link["sequence_commit_receipt_id"],
+            "destination_quarantine_sha256": link["destination_quarantine_receipt"][
+                "sha256"
+            ],
+        }
     if plan.owner_transition is not None:
         recovery_evidence[plan.owner_transition.receipt_key] = (
             plan.owner_transition.receipt()
@@ -1968,6 +2048,9 @@ def restore_backup(
         provider_contract=provider_contract,
         quarantine_receipt=quarantine_receipt,
         relocation=relocation,
+        backup_id=backup_id,
+        resume_restore_receipt_id=resume_restore_receipt_id,
+        destination_quarantine_receipt=destination_quarantine_receipt,
     )
     if fresh_recovery_evidence != plan.recovery:
         raise RestoreStageStaleError(
@@ -2069,6 +2152,11 @@ def restore_backup(
                 # audit trail, not just in the returned object.
                 "sequences_advanced": result.sequences_advanced,
                 "historical_copy": result.historical_copy,
+                **(
+                    {"continuation": recovery_evidence["continuation"]}
+                    if "continuation" in recovery_evidence
+                    else {}
+                ),
                 # The post-restore verdicts, so "succeeded" is backed by the
                 # evidence rather than asserted on its own.
                 "checks": service.compact_checks(result.checks),
@@ -2190,22 +2278,20 @@ def _database_exists(cfg: dict[str, Any], database: str) -> bool:
     return bool(result.stdout.strip())
 
 
-def _restore_isolated(
+def _import_isolated_target(
     cfg: dict[str, Any],
     settings: dict[str, Any],
     *,
+    maintenance_cfg: dict[str, Any],
     target_cfg: dict[str, Any],
     plan: RestorePlan,
     backup_id: str,
     writer_fence: Optional[Mapping[str, Any]],
     journal: Mapping[str, Any],
     actor: Actor,
-    control_cfg: Optional[Mapping[str, Any]] = None,
-    provider_contract: Optional[Mapping[str, Any]] = None,
-) -> RestoreResult:
-    """Import an isolated target, then fence its retained verification session."""
+) -> bool:
+    """Run the fresh import path. Continuations never enter this function."""
     database = plan.target_database
-    maintenance_cfg = dict(control_cfg) if control_cfg is not None else cfg
     new_database = not _database_exists(maintenance_cfg, database)
     is_copy = journal["evidence"]["purpose"] == historical.HISTORICAL_COPY
     if (is_copy or "relocation" in plan.recovery) and not new_database:
@@ -2251,17 +2337,51 @@ def _restore_isolated(
         source_schema=plan.source_schema,
         target_schema=plan.target_schema,
     )
+    return new_database
+
+
+def _restore_isolated(
+    cfg: dict[str, Any],
+    settings: dict[str, Any],
+    *,
+    target_cfg: dict[str, Any],
+    plan: RestorePlan,
+    backup_id: str,
+    writer_fence: Optional[Mapping[str, Any]],
+    journal: Mapping[str, Any],
+    actor: Actor,
+    control_cfg: Optional[Mapping[str, Any]] = None,
+    provider_contract: Optional[Mapping[str, Any]] = None,
+) -> RestoreResult:
+    """Import an isolated target, then fence its retained verification session."""
+    database = plan.target_database
+    maintenance_cfg = dict(control_cfg) if control_cfg is not None else cfg
+    continuation = plan.recovery.get("continuation")
+    establish_fence = continuation is not None or _import_isolated_target(
+        cfg,
+        settings,
+        maintenance_cfg=maintenance_cfg,
+        target_cfg=target_cfg,
+        plan=plan,
+        backup_id=backup_id,
+        writer_fence=writer_fence,
+        journal=journal,
+        actor=actor,
+    )
+    is_copy = journal["evidence"]["purpose"] == historical.HISTORICAL_COPY
     checks, advanced = _finalize_restored_target(
         target_cfg,
         settings,
         backup_id=backup_id,
         journal=journal,
         actor=actor,
-        establish_writer_fence=new_database,
+        establish_writer_fence=establish_fence,
         writer_fence=writer_fence,
-        control_cfg=maintenance_cfg if new_database else None,
+        control_cfg=maintenance_cfg if establish_fence else None,
         provider_contract=provider_contract,
         owner_transition=plan.owner_transition,
+        pg16_relocation=plan.pg16_relocation,
+        continuation=continuation,
     )
     return RestoreResult(
         backup_id=backup_id,
@@ -2603,8 +2723,10 @@ def _finalize_restored_target(
     control_cfg: Optional[Mapping[str, Any]] = None,
     provider_contract: Optional[Mapping[str, Any]] = None,
     owner_transition: OwnerTransition | None = None,
+    pg16_relocation: bool = False,
+    continuation: Mapping[str, Any] | None = None,
 ) -> tuple[list[CheckResult], dict[str, Any]]:
-    """Fence, advance, commit and verify on one retained physical connection."""
+    """Fence and verify the allocator under the retained maintenance session."""
     from daylily_tapdb.backup import postrestore, recovery
     from daylily_tapdb.runtime_principal import operator_session
     from daylily_tapdb.sequences import (
@@ -2651,6 +2773,15 @@ def _finalize_restored_target(
                 receipts_dir=receipts_dir,
                 recovery_family=journal.get("recovery_family"),
                 provider_contract=provider_contract,
+                **(
+                    {
+                        "quarantine_receipt": continuation[
+                            "destination_quarantine_receipt"
+                        ]
+                    }
+                    if continuation is not None
+                    else {}
+                ),
             )
             if establish_writer_fence
             else None
@@ -2666,21 +2797,31 @@ def _finalize_restored_target(
             )
             validate_writer_fence(connection, current, fence)
             recovery.require_retained_definitions(current, journal["inventories"])
-            result = postrestore.reconcile_sequences_to_floor(
-                connection,
-                schema,
-                floor=journal["floors"],
-                target=target,
-                writer_fence=dict(fence),
+            if continuation is not None:
+                # The original allocator transaction committed. Carry that
+                # receipt through release without setting or reserving IDs.
+                committed = continuation["committed"]
+                if current != committed["inventory"]:
+                    raise BackupVerificationError(
+                        "Destination allocator changed since the committed import"
+                    )
+            else:
+                result = postrestore.reconcile_sequences_to_floor(
+                    connection,
+                    schema,
+                    floor=journal["floors"],
+                    target=target,
+                    writer_fence=dict(fence),
+                    receipts_dir=receipts_dir,
+                    recovery_family=journal.get("recovery_family"),
+                )
+        if continuation is None:
+            committed = record_sequence_advance_outcome(
+                result,
                 receipts_dir=receipts_dir,
-                recovery_family=journal.get("recovery_family"),
+                outcome="committed",
+                actor=str(cfg["operator_user"]),
             )
-        committed = record_sequence_advance_outcome(
-            result,
-            receipts_dir=receipts_dir,
-            outcome="committed",
-            actor=str(cfg["operator_user"]),
-        )
         with connection.begin():
             from daylily_tapdb.audit_storage import (
                 audit_writer_install_sql,
@@ -2714,6 +2855,7 @@ def _finalize_restored_target(
                 text("SELECT to_regclass(:table) IS NOT NULL"),
                 {"table": '"' + schema.replace('"', '""') + '".tapdb_history_epoch'},
             ).scalar_one()
+            missing_roles: tuple[str, ...] | None = None
             if history_present:
                 connection.exec_driver_sql(
                     audit_writer_install_sql(
@@ -2723,8 +2865,11 @@ def _finalize_restored_target(
                 grant_audit_sequences(
                     connection, database=str(cfg["database"]), schema=schema
                 )
-                enforce_audit_read_grants(
-                    connection, database=str(cfg["database"]), schema=schema
+                missing_roles = enforce_audit_read_grants(
+                    connection,
+                    database=str(cfg["database"]),
+                    schema=schema,
+                    **({"defer_runtime_grants": True} if pg16_relocation else {}),
                 )
             checks = _post_restore_checks(
                 cfg,
@@ -2735,10 +2880,22 @@ def _finalize_restored_target(
                 connection=connection,
                 owner_transition=owner_transition,
             )
+            if missing_roles:
+                checks.append(
+                    CheckResult(
+                        id="audit.deferred_runtime_grants",
+                        status=STATUS_PASS,
+                        detail=f"Deferred audit grants to native runtime binding. {len(missing_roles)} historical roles absent.",
+                        data={"missing_roles": list(missing_roles)},
+                    )
+                )
             observed = capture_sequence_inventory(
                 connection, schema_name=schema, target=target
             )
             validate_writer_fence(connection, observed, fence)
+            # This is the same committed advance, including on continuation.
+            # The separate future-attempt reservation includes its own next
+            # value. It stays in the journal for the next allocation.
             if (
                 observed != committed["inventory"]
                 or not verify_sequence_floors(
