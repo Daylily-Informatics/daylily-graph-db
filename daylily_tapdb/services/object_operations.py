@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
+from copy import deepcopy
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from itertools import batched, groupby
 from types import MappingProxyType
 from typing import Any, Mapping
 from uuid import UUID
 
 from sqlalchemy import Select, bindparam, select
+from sqlalchemy.exc import MultipleResultsFound
 
 from daylily_tapdb.euid import binding_spec_version, exact_euid_key, parse_euid
 from daylily_tapdb.external_references import _is_xrf_coordinates
@@ -16,7 +19,7 @@ from daylily_tapdb.models.instance import generic_instance
 from daylily_tapdb.models.lineage import generic_instance_lineage
 from daylily_tapdb.models.template import generic_template
 from daylily_tapdb.revisions import apply_guarded_fields, lock_records, require_revision
-from daylily_tapdb.timing import timed
+from daylily_tapdb.timing import phase, timed
 from daylily_tapdb.validation.governance import create_repair_record
 
 RECORD_MODELS = {
@@ -168,23 +171,30 @@ def object_payload(obj: Any, record_type: str) -> dict[str, Any]:
     return payload
 
 
+def _read_one(session: Any, statement: Select, params: dict[str, Any]) -> Any:
+    with phase("object.query"):
+        rows = session.execute(statement, params)
+    with phase("object.materialize"):
+        return rows.scalar_one_or_none()
+
+
 @timed("object.resolve")
 def resolve_object(session: Any, selector: ObjectSelector) -> tuple[Any, str]:
     """Resolve exactly one object or raise a clear missing/ambiguous error."""
 
     normalized = selector.validated()
     if normalized.machine_uuid is not None:
-        row = session.execute(
-            _MACHINE_UUID_LOOKUP, {"lookup_value": UUID(str(normalized.machine_uuid))}
-        ).scalar_one_or_none()
+        row = _read_one(
+            session,
+            _MACHINE_UUID_LOOKUP,
+            {"lookup_value": UUID(str(normalized.machine_uuid))},
+        )
         if row is None:
             raise LookupError("object not found for exact machine_uuid selector")
         return row, "instance"
     if normalized.uid is not None:
         kind = str(normalized.record_type)
-        row = session.execute(
-            _UID_LOOKUPS[kind], {"lookup_value": normalized.uid}
-        ).scalar_one_or_none()
+        row = _read_one(session, _UID_LOOKUPS[kind], {"lookup_value": normalized.uid})
         if row is None:
             raise LookupError("object not found for exact uid selector")
         return row, kind
@@ -195,7 +205,7 @@ def resolve_object(session: Any, selector: ObjectSelector) -> tuple[Any, str]:
     for kind in kinds:
         if kind is None:  # Defensive guard for static and runtime callers.
             raise RuntimeError("record type resolution failed")
-        row = session.execute(_EUID_LOOKUPS[kind], params).scalar_one_or_none()
+        row = _read_one(session, _EUID_LOOKUPS[kind], params)
         if row is not None:
             matches.append((row, kind))
     if not matches:
@@ -214,9 +224,74 @@ def get_object(
     include_deleted: bool = False,
 ) -> dict[str, Any]:
     obj, record_type = resolve_object(session, selector)
+    return _visible_payload(obj, record_type, include_deleted)
+
+
+def _visible_payload(obj: Any, kind: str, include_deleted: bool) -> dict[str, Any]:
     if getattr(obj, "is_deleted", False) and not include_deleted:
         raise LookupError("object is soft-deleted; pass include_deleted explicitly")
-    return object_payload(obj, record_type)
+    return object_payload(obj, kind)
+
+
+def _group_key(selector: ObjectSelector) -> tuple[str | None, str]:
+    if selector.machine_uuid is not None:
+        return "instance", "machine_uuid"
+    return selector.record_type, "uid" if selector.uid is not None else "euid"
+
+
+def get_grouped_objects(
+    session: Any, selectors: list[ObjectSelector], *, include_deleted: bool
+) -> list[dict[str, Any]]:
+    """Batch contiguous typed selectors in one caller-owned transaction.
+
+    Untyped EUIDs still require cross-table ambiguity checks. Never cache
+    authorization or results across requests, even on a reused connection.
+    """
+    if len(selectors) == 1:
+        return [get_object(session, selectors[0], include_deleted=include_deleted)]
+    result: list[dict[str, Any]] = []
+    normalized = (item.validated() for item in selectors)
+    for (kind, field), group in groupby(normalized, key=_group_key):
+        if kind is None:
+            result.extend(
+                get_object(session, item, include_deleted=include_deleted)
+                for item in group
+            )
+            continue
+        model = RECORD_MODELS[kind]
+        for batch in batched(group, 1000):
+            keys = [getattr(item, field) for item in batch]
+            if field == "machine_uuid":
+                keys = [UUID(key) for key in keys]
+            with phase("object.resolve", batch_size=len(batch)):
+                column = getattr(model, field)
+                statement = select(model).where(column.in_(list(dict.fromkeys(keys))))
+                with phase("object.query"):
+                    rows = session.execute(statement)
+                with phase("object.materialize"):
+                    index: dict[Any, Any] = {}
+                    for row in rows.scalars():
+                        key = getattr(row, field)
+                        if key in index:
+                            raise MultipleResultsFound(f"ambiguous {field} selector")
+                        index[key] = row
+            payloads: dict[Any, dict[str, Any]] = {}
+            for key in keys:
+                if key in payloads:
+                    result.append(deepcopy(payloads[key]))
+                    continue
+                if key not in index:
+                    raise LookupError(f"object not found for exact {field} selector")
+                row = index[key]
+                if field == "euid":
+                    parse_euid(
+                        row.euid,
+                        spec_version=binding_spec_version(row.euid_spec_version),
+                    )
+                payload = _visible_payload(row, kind, include_deleted)
+                payloads[key] = payload
+                result.append(payload)
+    return result
 
 
 def _mutation_receipt(

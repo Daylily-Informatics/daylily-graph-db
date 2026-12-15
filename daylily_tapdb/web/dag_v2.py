@@ -15,6 +15,10 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from daylily_tapdb.cli.context import resolve_context
 from daylily_tapdb.cli.db_config import get_db_config
 from daylily_tapdb.security_context import configured_graph_tenant_scope
+from daylily_tapdb.services.combined_search import (
+    CombinedSearchRequest,
+    search_combined,
+)
 from daylily_tapdb.services.graph_payloads import (
     DagV2GraphContractError,
     GraphLineageReader,
@@ -307,6 +311,62 @@ def _build_router(
         _actor_from_auth(authenticated)
         return manifest.to_dict()
 
+    @router.get("/api/dag/combined/v1/capabilities")
+    def combined_capabilities(
+        authenticated: Any = Depends(auth_dependency),
+    ) -> dict[str, Any]:
+        _actor_from_auth(authenticated)
+        return {
+            "contract": "dag:combined:v1",
+            "service_id": manifest.service_id,
+            "max_depth": min(8, manifest.limits.max_depth),
+            "max_nodes": min(1000, manifest.limits.max_nodes),
+            "max_edges": 5000,
+            "max_page_size": min(100, manifest.limits.max_search_page_size),
+        }
+
+    @router.post("/api/dag/combined/v1/search")
+    def combined_search(
+        query: CombinedSearchRequest,
+        authenticated: Any = Depends(auth_dependency),
+    ) -> dict[str, Any]:
+        actor = _actor_from_auth(authenticated)
+        limits = manifest.limits
+        if query.max_depth > limits.max_depth:
+            raise HTTPException(status_code=422, detail="depth_exceeds_service_limit")
+        for field, maximum in (
+            ("limit", limits.max_search_page_size),
+            ("max_nodes", limits.max_nodes),
+        ):
+            if getattr(query, field) > maximum:
+                if field in query.model_fields_set:
+                    raise HTTPException(
+                        status_code=422, detail=f"{field}_exceeds_service_limit"
+                    )
+                query = query.model_copy(update={field: maximum})
+        with dag_runtime.get_db(config_path) as conn:
+            conn.app_username = actor
+            with conn.session_scope(
+                isolation_level="REPEATABLE READ", read_only=True
+            ) as session:
+                try:
+                    return search_combined(
+                        session,
+                        request=query,
+                        service_name=manifest.service_id,
+                        tenant_scope=configured_graph_tenant_scope(
+                            get_db_config(config_path=config_path)
+                        ),
+                    )
+                except LookupError as exc:
+                    raise HTTPException(
+                        status_code=404, detail="object_not_owned"
+                    ) from exc
+                except ValueError as exc:
+                    raise HTTPException(
+                        status_code=422, detail="invalid_combined_request"
+                    ) from exc
+
     @router.get("/api/dag/v2/object/{euid}")
     def dag_v2_object(
         euid: str,
@@ -379,6 +439,9 @@ def _build_router(
     @router.get("/api/dag/v2/search")
     def dag_v2_search(
         q: str = "",
+        name_like: str = "",
+        euid_like: str = "",
+        text_strategy: str = "candidate",
         euid: str = "",
         record_type: str = "all",
         category: str = "",
@@ -427,6 +490,8 @@ def _build_router(
                             value != ""
                             for value in (
                                 q,
+                                name_like,
+                                euid_like,
                                 euid,
                                 category,
                                 type,
@@ -457,6 +522,9 @@ def _build_router(
                                 session,
                                 service_name=manifest.service_id,
                                 q=q,
+                                name_like=name_like,
+                                euid_like=euid_like,
+                                text_strategy=text_strategy,
                                 euid=euid,
                                 record_type=record_type,
                                 category=category,

@@ -29,7 +29,8 @@ Current built-in core templates are exactly:
 - `governance/position/scheme/1.0`
 - `evidence/repair/record/1.0`
 - `message/webhook/event/1.0`
-- `reference/external_identifier/tapdb_object/2.0`
+- `reference/external_identifier/tapdb_object/2.0` for historical Meridian 1.0.1 targets
+- `reference/external_identifier/tapdb_object/3.0` for declared Meridian 2.0.0 targets
 - `reference/external_identifier/opaque/1.0`
 - `reference/annotation/generic/1.0`
 - `governance/correction_receipt/generic/1.0`
@@ -40,7 +41,7 @@ There is no passive inheritance of generic client-usable prefixes from TapDB
 core.
 
 For each configured owner scope, an authenticated database operator seeds the
-exact fourteen definitions shipped in TapDB's installed core directory. The
+exact fifteen definitions shipped in TapDB's installed core directory. The
 persisted template rows use that configured owner so the owner's NOBYPASSRLS
 runtime can create same-owner System User, external-reference, message, and
 lineage objects. This is a bounded core operation, not a client prefix claim:
@@ -51,8 +52,12 @@ exact bundled content. A client pack cannot gain `SYS`, `XRF`, `MSG`, `GVR`,
 `actor/user/system/1.0` exists for the optional bundled GUI/auth subsystem. It
 is not a universal business-domain primitive; future extraction of that
 optional subsystem is tracked by issue #12. A cross-service relationship uses
-the separate typed `reference/external_identifier/tapdb_object/2.0` object plus
-lineage and must never reuse System User as an external-reference surrogate.
+a separate typed reference plus lineage. Use the target owner's declaration
+to choose the reference contract. The [2.0 definition](../daylily_tapdb/core_config/system/external_reference.json)
+omits `target_euid_spec_version`. The [3.0 definition](../daylily_tapdb/core_config/system/external_reference_base23.json)
+requires `target_euid_spec_version` equal to `2.0.0`. The issuing profile of
+the local reference itself is an independent choice. Never reuse System User
+as an external-reference surrogate.
 
 ## JSON Pack Shape
 
@@ -133,6 +138,7 @@ Examples:
 - `actor/user/system/1.0/`
 - `message/webhook/event/1.0/`
 - `reference/external_identifier/tapdb_object/2.0/`
+- `reference/external_identifier/tapdb_object/3.0/`
 - `container/plate/96well-generic/1.0/`
 - `container/tube/1.5ml-eppi/1.0/`
 
@@ -146,6 +152,17 @@ The effective template identity is:
 
 There is no supported lookup path that resolves `category/type/subtype/version`
 without both domain and the owner-scoping `issuer_app_code`.
+
+### What changes between tube versions?
+
+For one owner and domain, `container/tube/5ml/1.0/`, `container/tube/5ml/1.1/`
+and `container/tube/5ml/2.0/` identify three separate definitions. For example,
+an author *could* add an optional cap color in 1.1 and require a different
+volume representation in 2.0. The labels alone guarantee neither change.
+Compare the actual schemas, defaults and validators and document compatibility
+in the owning pack. Select the exact version for new instances. Existing tubes
+remain bound to their original templates. A new definition neither upgrades
+those tubes nor changes their EUIDs.
 
 ## Repository-Owned Packs
 

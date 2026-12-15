@@ -1,6 +1,6 @@
 # Integration and Embedding
 
-TapDB 15 has one web implementation, `daylily_tapdb.gui`. The same factory
+TapDB has one web implementation, `daylily_tapdb.gui`. The same factory
 powers the standalone `tapdb ui` process and a GUI mounted inside a FastAPI
 service. There is no separate `admin.main` application.
 
@@ -98,8 +98,10 @@ Mount DAG v2 at the service root so a fleet client can use the exact paths in
 the manifest.
 
 A host may include `create_tapdb_gui_router(...)` directly only when it already
-owns the surrounding FastAPI application and middleware. It is the router from
-the same implementation, not a second feature set.
+owns the surrounding FastAPI application and middleware. For the 18 search
+panel the host must also mount `mount_tapdb_dag_surfaces` under the same base
+path, with an authenticated principal. The full app factory does this
+automatically. The management router by itself does not mount DAG routes.
 
 ## GUI and JSON capability map
 
@@ -115,6 +117,7 @@ The canonical GUI includes all valid capabilities formerly served by
 | Auth/account | `/login`, `/signup`, `/change-password` | session/auth flow |
 | Overview | `/admin/overview` | `/api/admin/overview` |
 | Search | `/search` | `/api/search` |
+| Lineage and property filters | `/search` | `POST /api/dag/combined/v1/search` |
 | Rich graph explorer | `/graph`, `/object/{euid}/graph` | `/api/graph`, `/api/object/{euid}/graph` |
 | Object detail | `/object/{euid}` | `/api/object/{euid}` |
 | Create from template | `/create/{template_euid}` | `/api/create/{template_euid}` |
@@ -139,6 +142,13 @@ waves, neighborhood highlighting, admin lineage creation and soft deletion,
 object/edge detail, DAG JSON download, and Mermaid export. It uses canonical
 DAG-v2 builders only. External references and opaque identifiers are displayed
 read-only.
+
+In 18, [relationship pages and revision inputs](tapdb-18-release-notes.md#update-an-administration-client)
+are part of the client contract. [Combined searches](combined-search.md)
+stay local unless a caller explicitly supplies a federation client.
+The [service CLI](service-cli.md) requires a host that authenticates bearer
+requests under the same principal policy. Browser login alone does not
+enable this transport.
 
 Every JSON request without a user fails with `401`. Every HTML request without
 a user redirects to login. Mutations require an administrator. Governed object
@@ -241,7 +251,7 @@ of its CORS configuration.
 
 ## Removed integration paths
 
-These retired paths remain unavailable in TapDB 15.
+These retired paths remain unavailable.
 
 - `admin.main` and its templates/static application;
 - `create_tapdb_web_app`;

@@ -19,6 +19,8 @@ from typing import Any, ParamSpec, TypeVar
 from uuid import uuid4
 
 from sqlalchemy import event
+from sqlalchemy.pool import QueuePool
+from sqlalchemy.util.queue import Queue
 
 _log = logging.getLogger("daylily_tapdb.timing")
 
@@ -40,6 +42,8 @@ _PHASES = frozenset(
         "graph.prefetch",
         "graph.references",
         "graph.revision",
+        "graph.encode",
+        "graph.hash",
         "migration.acquire_fence",
         "migration.adapt",
         "migration.apply",
@@ -54,11 +58,14 @@ _PHASES = frozenset(
         "migration.typed_plan",
         "migration.wait_for_encoding",
         "migration.write_receipt",
+        "object.query",
+        "object.materialize",
         "object.resolve",
         "object.serialize",
         "reader.dispatch",
         "reader.group",
         "search.candidate",
+        "search.combined",
         "search.external",
         "search.format",
         "search.load",
@@ -69,6 +76,7 @@ _PHASES = frozenset(
         "session.commit",
         "session.construct",
         "session.context",
+        "session.pool_wait",
         "session.pre_ping",
         "session.reserve",
         "session.rollback",
@@ -87,13 +95,16 @@ class TimingTrace:
 
     def report(self):
         groups = defaultdict(list)
+        statements: dict[str, int] = defaultdict(int)
         for item in self.events:
+            statements[item["phase"]] += item["statements"]
             groups[item["phase"]].append(item["duration_ms"])
         summary = {}
         for name, values in groups.items():
             values.sort()
             summary[name] = {
                 "calls": len(values),
+                "statements": statements[name],
                 "total_ms": sum(values),
                 **{
                     f"p{p}_ms": values[ceil(p * len(values) / 100) - 1]
@@ -233,6 +244,22 @@ def timed(name: str) -> Callable[[Callable[_P, _R]], Callable[_P, _R]]:
         return wrapped
 
     return decorate
+
+
+class _CheckoutQueue(Queue):
+    """Time the blocking pool acquisition only, excluding connects and pings."""
+
+    def get(self, block=True, timeout=None):
+        if not block or not enabled():
+            return super().get(block, timeout)
+        with phase("session.pool_wait"):
+            return super().get(block, timeout)
+
+
+class TracedQueuePool(QueuePool):
+    # SQLAlchemy 2.0 selects its sync/async queue via this extension point.
+    # Leave overflow, recycling, disconnect handling and timeouts to QueuePool.
+    _queue_class = _CheckoutQueue
 
 
 def instrument(connection):

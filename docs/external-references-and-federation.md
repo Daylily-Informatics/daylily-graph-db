@@ -1,6 +1,10 @@
 # External References, Discoverability, and Federation
 
-TapDB 15 retains the [attribution, revision and adoption requirements](tapdb-11-integrity.md).
+The TapDB 18 candidate adds [combined lineage and property search](combined-search.md)
+as a separately authenticated capability. The DAG v2 manifest stays unchanged.
+A v2 advertisement alone does not establish support for combined search.
+
+TapDB retains the [attribution, revision and adoption requirements](tapdb-11-integrity.md).
 The [upgrade guide](upgrading-to-15.md) covers exact historical and current
 identifier declarations. Writes require explicit revision preconditions.
 
@@ -501,7 +505,7 @@ Use a verified backup and the audit output as preconditions.
 
 ## Removed concepts
 
-These features remain outside the TapDB 15 contract.
+These features remain outside the TapDB contract.
 
 - `tapdb.dag_v1` router or manifest;
 - outbound graph proxy;

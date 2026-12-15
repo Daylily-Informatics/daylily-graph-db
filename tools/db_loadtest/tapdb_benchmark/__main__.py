@@ -14,6 +14,7 @@ from time import perf_counter
 from uuid import uuid4
 
 from . import __version__, provenance
+from .scoring import DAG_SCORING
 
 
 def absolute(value):
@@ -159,6 +160,11 @@ def main():
         help="Record TapDB 17 worker and coordinator timing during growth",
     )
     seed.add_argument(
+        "--population-telemetry",
+        choices=("postgres",),
+        help="Sample PostgreSQL activity and I/O during timed growth windows",
+    )
+    seed.add_argument(
         "--population-workers",
         type=positive,
         default=1,
@@ -238,9 +244,11 @@ def main():
             )
         cmd.set_defaults(func=runner.run)
     auxiliary.add_commands(subs)
-    reads.add_commands(subs)
+    reads.add_commands(subs, positive)
     writes.add_commands(subs)
     args = parser.parse_args()
+    if getattr(args, "population_telemetry", None) and not args.population_timing:
+        parser.error("--population-telemetry requires --population-timing")
     if getattr(args, "func", None) is runner.run:
         runner.configure(args)
     rt = Runtime(args.config, args.state)
@@ -260,6 +268,7 @@ def main():
     args.run = uuid4().hex
     header = dict(
         format="tapdb-benchmark/2",
+        dag_scoring=DAG_SCORING,
         environment=conditions,
         database_version=conditions["postgresql_version"],
         tool_version=__version__,
@@ -283,6 +292,7 @@ def main():
                 "population_workers",
                 "bulk_growth",
                 "population_timing",
+                "population_telemetry",
                 "work",
                 "offset",
                 "telemetry",
@@ -332,6 +342,7 @@ def main():
             workers=args.population_workers,
             bulk_growth=args.bulk_growth,
             timing=intervals,
+            population_telemetry=args.population_telemetry,
         )
         result = dict(objects=count, links=2 * count, shape=args.shape, exit_code=0)
         if intervals is not None:

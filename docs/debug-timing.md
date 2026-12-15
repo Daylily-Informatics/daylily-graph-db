@@ -16,11 +16,18 @@ def profile_reads(connection, instance_uids):
     return rows, trace.report()
 ```
 
-`read_objects` reuses one session and one transaction. It resolves selectors
-in order, preserves duplicates and exits on the first error. Each selector
-still executes its own lookup. Use `get_object(session, selector)` for reads
-that depend on uncommitted writes. Use `read_object` for independently
-scheduled work. See [pool and worker allocation](runtime-and-cli.md).
+`read_objects` returns results in input order, including duplicates, in one
+caller transaction. Adjacent typed selectors for the same table and key
+share a query in groups of up to 1,000. Place related selectors together to
+reduce round trips. An untyped EUID still checks all three tables for ambiguity.
+A missing or inaccessible record fails the call. Within a group, repeated
+selectors now observe the same row in one statement. The transaction can
+still see committed changes between statements under READ COMMITTED.
+
+Use `get_object(session, selector)` for reads that depend on uncommitted
+writes. Use `read_object` for independently scheduled work with a fresh
+transaction per call. Report grouped throughput separately from single reads.
+See [pool and worker allocation](runtime-and-cli.md).
 
 ## Select a destination
 
@@ -53,17 +60,26 @@ record values, credentials or exception messages.
 | Phase | What the duration includes |
 | --- | --- |
 | `session.reserve`, `session.construct`, `session.begin` | Pool allocation lock and reservation, ORM construction and transaction start |
-| `session.checkout`, `session.pre_ping` | Connection acquisition including pool wait and connection establishment, with an individual ping when SQLAlchemy performs one |
+| `session.checkout` | Connection acquisition including pool wait, connection establishment and pre-ping |
+| `session.pool_wait`, `session.pre_ping` | Blocking pool queue acquisition and SQLAlchemy’s connection ping, timed separately when attempted |
 | `session.context`, `sql.execute` | Transaction-local identity and settings, driver execution including transport |
-| `object.resolve`, `object.serialize` | Typed selection and ORM load, then plain object projection |
+| `object.resolve`, `object.serialize` | Selection and conversion to a plain object |
+| `object.query`, `object.materialize` | ORM statement execution followed by fetching and hydrating results. The driver may buffer rows during execution. |
 | `search.candidate`, `search.load`, `search.format` | Search phases including database execution, result materialization and presentation |
+| `graph.encode`, `graph.hash` | Serialization and digest time within `graph.revision` |
 | `graph.page`, `graph.hydrate`, `graph.revision` | Bounded traversal, object hydration and graph revision serialization plus hashing |
 | `factory.flush_instances`, `factory.flush_links` | ORM flush including database allocation and audit triggers |
 | `session.commit`, `session.rollback`, `session.close` | Transaction completion and session cleanup |
 | `migration.transfer`, `migration.encode`, `migration.wait_for_encoding` | Summed cursor iteration, inline evidence preparation and processing, or wait for ordered worker output |
 | `migration.acquire_fence`, `migration.release_fence` | Native acquisition and release operations, distinct from total time with the gate closed |
 
-`trace.report()` groups call counts, cumulative duration and nearest-rank
+For batch creation, compare the `statements` and `batch_size` fields of each
+flush event. A flush can execute multiple statements. Counts refer to SQL
+sent by the driver. Allocation and audit work inside triggers contribute to
+duration without adding driver statements. The benchmark population windows
+record these counts as `instance_flush_statements` and `link_flush_statements`.
+
+`trace.report()` groups call counts, statement counts, duration and nearest-rank
 p50, p95 and p99 by phase. Inspect `trace.events` to pair a slow parent
 with its children. Nested times overlap. Use exclusive time for the remainder,
 and keep parallel workers separate. Batch transfer and processing are accumulated

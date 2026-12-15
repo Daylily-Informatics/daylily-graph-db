@@ -8,12 +8,13 @@ import tempfile
 from array import array
 from collections.abc import Iterator, Sequence
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import nullcontext
+from contextlib import ExitStack, nullcontext
+from datetime import UTC, datetime
 from itertools import batched
 from math import ceil
 from mmap import ACCESS_READ, mmap
 from pathlib import Path
-from time import perf_counter
+from time import perf_counter, process_time
 from typing import overload
 
 from sqlalchemy import select
@@ -328,6 +329,9 @@ def _write_timed(write, rt, db, begin, stop):
     totals = {"transaction_ms": (perf_counter() - start) * 1000}
     for event in trace.events:
         name = event["phase"]
+        if name in {"factory.flush_instances", "factory.flush_links"}:
+            key = name + "_statements"
+            totals[key] = totals.get(key, 0) + event["statements"]
         for suffix, value in (("_calls", 1), ("_ms", event["duration_ms"])):
             key = name + suffix
             totals[key] = totals.get(key, 0) + value
@@ -342,6 +346,27 @@ def _summary(values):
     }
 
 
+def _write_counters(samples):
+    """Only native transaction spans observed after a successful worker return."""
+    return {
+        "commits": sum(s.get("session.commit_calls", 0) for s in samples),
+        "driver_retries": 0,  # Growth has no retry loop. Worker errors propagate.
+        "commit_ms": sum(s.get("session.commit_ms", 0) for s in samples),
+        "flush_ms": sum(
+            s.get("factory.flush_instances_ms", 0) + s.get("factory.flush_links_ms", 0)
+            for s in samples
+        ),
+        "instance_flush_statements": sum(
+            s.get("factory.flush_instances_statements", 0) for s in samples
+        ),
+        "link_flush_statements": sum(
+            s.get("factory.flush_links_statements", 0) for s in samples
+        ),
+        # Issuance runs inside a server trigger. Flushes are inclusive.
+        "allocation_ms": None,
+    }
+
+
 def _growth_rows(
     rt: Runtime,
     db: TAPDBConnection,
@@ -351,6 +376,7 @@ def _growth_rows(
     *,
     bulk: bool = False,
     timing: list[dict] | None = None,
+    population_telemetry: str | None = None,
 ) -> Iterator[list[Row]]:
     """Submit bounded groups. Preserve selector order regardless of commit order."""
     ranges = range(start, stop, 160)
@@ -363,10 +389,18 @@ def _growth_rows(
 
     first = end = start
     samples, group_waits = [], []
-    interval = perf_counter()
     pool = ThreadPoolExecutor(max_workers=workers) if workers > 1 else nullcontext()
-    with pool as executor:
+    with pool as executor, ExitStack() as observer:
         for group in batched(ranges, workers):
+            if timing is not None and not samples:
+                window = {"phase": "population", "observer_connections": 0}
+                if population_telemetry == "postgres":
+                    from .runner import telemetry
+
+                    observer.enter_context(telemetry(rt, db, "postgres", window))
+                    window["observer_connections"] = 1
+                window["started_utc"] = datetime.now(UTC).isoformat()
+                interval, cpu = perf_counter(), process_time()
             if executor is None:
                 results = [run(group[0])]
             else:
@@ -385,8 +419,13 @@ def _growth_rows(
                 yield rows
             if timing is not None and (end - first >= 10_000 or end == stop):
                 elapsed = perf_counter() - interval
+                window["client_cpu_s"] = process_time() - cpu
+                window["ended_utc"] = datetime.now(UTC).isoformat()
+                observer.close()
                 timing.append(
                     {
+                        **window,
+                        **_write_counters(samples),
                         "start_objects": first,
                         "end_objects": end,
                         "added_objects": end - first,
@@ -409,7 +448,7 @@ def _growth_rows(
                 )
                 samples.clear()
                 group_waits.clear()
-                first, interval = end, perf_counter()
+                first = end
 
 
 def _write_pairs(stream, pairs):
@@ -426,9 +465,14 @@ def populate(
     workers: int = 1,
     bulk_growth: bool = False,
     timing: list[dict] | None = None,
+    population_telemetry: str | None = None,
 ) -> tuple[int, str]:
     """Create or grow one fixture. Commit in batches, publish its index once."""
     _check_size(size, shape)
+    if population_telemetry is not None and (
+        population_telemetry != "postgres" or timing is None
+    ):
+        raise ValueError("PostgreSQL population telemetry requires timing")
     if bulk_growth or timing is not None:
         if shape == "tiered" and size <= 10_000:
             raise ValueError(
@@ -488,7 +532,14 @@ def populate(
                 if not count < stop <= size:
                     continue
                 for group in _growth_rows(
-                    rt, db, count, stop, workers, bulk=bulk_growth, timing=timing
+                    rt,
+                    db,
+                    count,
+                    stop,
+                    workers,
+                    bulk=bulk_growth,
+                    timing=timing,
+                    population_telemetry=population_telemetry,
                 ):
                     _write_pairs(rows, group)
                     count += len(group)

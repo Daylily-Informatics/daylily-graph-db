@@ -8,7 +8,7 @@ import re
 from functools import lru_cache
 from typing import Any
 
-from sqlalchemy import String, Text, cast, literal_column, or_
+from sqlalchemy import String, Text, case, cast, func, literal_column, or_
 from sqlalchemy.orm import aliased
 
 from daylily_tapdb.euid import binding_spec_version, exact_euid_key
@@ -32,6 +32,7 @@ from daylily_tapdb.models.template import generic_template
 from daylily_tapdb.timing import phase, timed
 
 SEARCH_RECORD_TYPES = {"all", "template", "instance", "lineage"}
+TEXT_STRATEGIES = ("candidate", "guarded", "fields")
 _KINDS = ("template", "instance", "lineage")
 _MODELS = {
     "template": generic_template,
@@ -175,6 +176,7 @@ def _apply_filters(
     subtype: str,
     tenant_id: str,
     relationship_type: str,
+    text_strategy: str = "candidate",
 ) -> Any:
     query = query.filter(model.is_deleted.is_(False))
     if euid:
@@ -195,19 +197,28 @@ def _apply_filters(
         query = query.filter(model.relationship_type == relationship_type)
     if q:
         pattern = f"%{q}%"
-        # Only literal terms with a usable trigram can prune candidates.
-        # Keep the predicate visible to the planner, outside any CASE.
-        if (
-            q.isascii()
-            and q.isprintable()
-            and not any(c in q for c in "%_\\")
-            and re.search(r"[a-zA-Z0-9]{3}", q)
-        ):
-            query = query.filter(_candidate_expression(model).ilike(pattern))
-        # Retain PostgreSQL's original field, collation and escape semantics.
-        query = query.filter(
-            or_(*(field.ilike(pattern) for field in _search_fields(model)))
+        columns = _search_fields(model)
+        literal_term = (
+            q.isascii() and q.isprintable() and not any(c in q for c in "%_\\")
         )
+        if text_strategy == "guarded":
+            # The 16 predicate keeps the candidate and field tests together.
+            # Do not let estimates for the two correlated tests multiply.
+            match = or_(*(cast(field, String).ilike(pattern) for field in columns))
+            if literal_term:
+                candidate = func.concat_ws("\x1f", *columns, type_=String)
+                match = case((candidate.ilike(pattern), match), else_=False)
+        else:
+            # Keep the 17 GIN-compatible predicate visible to the planner.
+            # Neither accelerator replaces exact per-field matching.
+            if (
+                text_strategy == "candidate"
+                and literal_term
+                and re.search(r"[a-zA-Z0-9]{3}", q)
+            ):
+                query = query.filter(_candidate_expression(model).ilike(pattern))
+            match = or_(*(field.ilike(pattern) for field in columns))
+        query = query.filter(match)
     return query
 
 
@@ -228,8 +239,17 @@ def search_objects(
     relationship_type: str = "",
     limit: int = 25,
     cursor: str = "",
+    text_strategy: str = "candidate",
 ) -> dict[str, Any]:
-    """Search using SQL predicates and a stable ``(kind, uid)`` keyset."""
+    """Search using SQL predicates and a stable ``(kind, uid)`` keyset.
+
+    text_strategy controls only the free-text SQL plan. The optional GIN index
+    targets candidate. Guarded performs a cheap miss check inside CASE and
+    fields always compares individual fields. Indexes are never auto-detected.
+    """
+
+    if text_strategy not in TEXT_STRATEGIES:
+        raise ValueError("text_strategy must be candidate, guarded or fields")
 
     normalized_record_type = _record_type(record_type)
     selected = (
@@ -285,6 +305,7 @@ def search_objects(
                 subtype=filters["subtype"],
                 tenant_id=filters["tenant_id"],
                 relationship_type=filters["relationship_type"],
+                text_strategy=text_strategy,
             )
             if decoded and kind_index == cursor_kind_index:
                 query = query.filter(model.uid > cursor_uid)

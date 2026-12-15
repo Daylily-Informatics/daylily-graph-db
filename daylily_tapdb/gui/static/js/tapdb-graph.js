@@ -23,6 +23,9 @@ let pendingLineageChildId = null;
 let neighborhoodAnchorId = null;
 let neighborhoodDepth = 1;
 let currentGraphMeta = {};
+let graphSnapshot = null;
+let graphRequest = 0;
+let loadedQuery = null;
 const tapTracker = new Map();
 const STORAGE_KEY = 'tapdb_graph_controls_v2';
 const keyState = {
@@ -531,6 +534,21 @@ function runNeighborhoodFromNode(node) {
     setStatus(`Neighborhood depth ${neighborhoodDepth} from ${node.id()}.`, 'ok');
 }
 
+function displayedRevision(ele) {
+    const revision = ele.data('record_revision');
+    if (!Number.isSafeInteger(revision) || revision < 0) {
+        throw new Error('Missing or invalid record revision. Reload the graph and review the selection.');
+    }
+    return revision;
+}
+
+function mutationFailure(response, payload) {
+    const message = payload.detail || payload.message || `HTTP ${response.status}`;
+    return new Error(response.status === 409
+        ? `${message}. Reload the graph and review changes before trying again.`
+        : message);
+}
+
 async function deleteGraphObject(ele) {
     const objectId = ele.data('id');
     const typeLabel = ele.isNode() ? 'node' : 'edge';
@@ -544,7 +562,8 @@ async function deleteGraphObject(ele) {
     }
 
     try {
-        const response = await fetch(tapdbUrl(`/api/objects/${encodeURIComponent(objectId)}?apply=true`), {
+        const expected = displayedRevision(ele);
+        const response = await fetch(tapdbUrl(`/api/objects/${encodeURIComponent(objectId)}?apply=true&expected_revision=${expected}`), {
             method: 'DELETE',
             headers: {
                 'Accept': 'application/json',
@@ -559,14 +578,16 @@ async function deleteGraphObject(ele) {
         }
 
         if (!response.ok) {
-            throw new Error(payload.detail || payload.message || `Failed to delete ${typeLabel}`);
+            throw mutationFailure(response, payload);
         }
 
+        if (ele.cy() !== cy) return;
         // Remove clicked element locally for immediate feedback.
         if (ele && ele.length > 0) {
             ele.remove();
         }
 
+        invalidateSnapshot();
         refreshLegendFromCurrentGraph();
         applyFiltersAndStyles({ centerSearch: false });
         renderMermaidSource();
@@ -585,12 +606,8 @@ function pickRelationshipType(childId, parentId) {
     const createBtn = document.getElementById('relationship-dialog-create');
 
     if (!dialog || !selectEl || !cancelBtn || !createBtn || typeof dialog.showModal !== 'function') {
-        const entered = window.prompt(
-            `Relationship type for child ${childId} -> parent ${parentId}:`,
-            'generic'
-        );
-        const trimmed = (entered || '').trim();
-        return Promise.resolve(trimmed || null);
+        setStatus('The relationship confirmation dialog is unavailable.', 'error');
+        return Promise.resolve(null);
     }
 
     contextEl.textContent = `Parent: ${parentId} -> Child: ${childId}`;
@@ -613,7 +630,7 @@ function pickRelationshipType(childId, parentId) {
             const value = (selectEl.value || '').trim();
             cleanup();
             dialog.close();
-            resolve(value || 'generic');
+            resolve(value || null);
         };
 
         cancelBtn.addEventListener('click', onCancel);
@@ -623,9 +640,14 @@ function pickRelationshipType(childId, parentId) {
     });
 }
 
-async function createLineageEdge(childId, parentId, relationshipType) {
+async function createLineageEdge(child, parent, relationshipType) {
+    const childId = child.id();
+    const parentId = parent.id();
     if (!CAN_MUTATE) {
         throw new Error('Administrator access is required to create lineage');
+    }
+    if (child.cy() !== cy || parent.cy() !== cy || child.removed() || parent.removed()) {
+        throw new Error('The graph changed. Select both endpoints again.');
     }
     const response = await fetch(tapdbUrl(`/api/object/${encodeURIComponent(childId)}/lineage`), {
         method: 'POST',
@@ -635,8 +657,10 @@ async function createLineageEdge(childId, parentId, relationshipType) {
         },
         body: JSON.stringify({
             related_euid: parentId,
+            expected_revision: displayedRevision(child),
+            related_expected_revision: displayedRevision(parent),
             direction: 'parent',
-            relationship_type: relationshipType || 'generic',
+            relationship_type: relationshipType,
         }),
     });
 
@@ -648,28 +672,31 @@ async function createLineageEdge(childId, parentId, relationshipType) {
     }
 
     if (!response.ok) {
-        throw new Error(payload.detail || payload.message || `Failed to create edge (${response.status})`);
+        throw mutationFailure(response, payload);
     }
 
     const edgeId = String(payload.lineage_euid || '');
     if (!edgeId) {
         throw new Error('TapDB did not return a persisted lineage EUID');
     }
+    if (child.cy() !== cy) return;
+    invalidateSnapshot();
     cy.add({
         group: 'edges',
         data: {
             id: edgeId,
             euid: edgeId,
+            record_revision: payload.record_revision,
             source: parentId,
             target: childId,
-            relationship_type: relationshipType || 'generic',
+            relationship_type: relationshipType,
         },
     });
 
     refreshLegendFromCurrentGraph();
     applyFiltersAndStyles({ centerSearch: false });
     renderMermaidSource();
-    setStatus(`Created edge ${parentId} -> ${childId} (${relationshipType || 'generic'}).`, 'ok');
+    setStatus(`Created edge ${parentId} -> ${childId} (${relationshipType}).`, 'ok');
 }
 
 function refreshLegendFromCurrentGraph() {
@@ -940,8 +967,8 @@ function initCytoscape(container, elements) {
         container: container,
         elements: elements,
         style: cytoscapeStyle,
-        // DAG v2 edges run parent -> child, so top-to-bottom keeps parents above children.
-        layout: { name: 'dagre', rankDir: 'TB', nodeSep: 50, rankSep: 80 },
+        // Apply the selected layout once, after the controls have loaded.
+        layout: { name: 'preset' },
         minZoom: 0.1,
         maxZoom: 3,
         wheelSensitivity: 0.3,
@@ -951,8 +978,6 @@ function initCytoscape(container, elements) {
     // Left click on node.
     cy.on('tap', 'node', async function(evt) {
         const node = evt.target;
-        await showNodeInfo(node.data());
-
         if (CAN_MUTATE && pendingLineageChildId) {
             const childId = pendingLineageChildId;
             const parentId = node.id();
@@ -963,6 +988,7 @@ function initCytoscape(container, elements) {
                 return;
             }
 
+            const child = cy.getElementById(childId);
             const relationshipType = await pickRelationshipType(childId, parentId);
             if (!relationshipType) {
                 clearPendingLineageSelection();
@@ -971,7 +997,7 @@ function initCytoscape(container, elements) {
             }
 
             try {
-                await createLineageEdge(childId, parentId, relationshipType);
+                await createLineageEdge(child, node, relationshipType);
             } catch (error) {
                 console.error('Edge creation failed:', error);
                 setStatus(`Edge creation failed: ${error.message}`, 'error');
@@ -991,6 +1017,7 @@ function initCytoscape(container, elements) {
             return;
         }
 
+        void showNodeInfo(node.data());
         if (registerTapSequence(node.id(), 'left')) {
             runWaveFromNode(node, 'children');
         }
@@ -1069,37 +1096,13 @@ function topLevelRowValue(key, value) {
     return escapeHtml(String(value));
 }
 
-function currentDepth() {
-    const raw = document.getElementById('depth')?.value || '4';
-    const parsed = Number.parseInt(raw, 10);
-    return Number.isFinite(parsed) ? parsed : 4;
-}
-
 function currentStartEuid() {
-    return (document.getElementById('start-euid')?.value || '').trim();
-}
-
-function currentMaxNodes() {
-    const raw = document.getElementById('max-nodes')?.value || '200';
-    const parsed = Number.parseInt(raw, 10);
-    return Number.isFinite(parsed) ? parsed : 200;
-}
-
-function currentMaxEdges() {
-    const raw = document.getElementById('max-edges')?.value || '500';
-    const parsed = Number.parseInt(raw, 10);
-    return Number.isFinite(parsed) ? parsed : 500;
+    return document.getElementById('start-euid').value;
 }
 
 function updateHistoryState() {
-    const params = new URLSearchParams();
-    const startEuid = currentStartEuid();
-    params.set('depth', String(currentDepth()));
-    params.set('max_nodes', String(currentMaxNodes()));
-    params.set('max_edges', String(currentMaxEdges()));
-    if (startEuid) {
-        params.set('start_euid', startEuid);
-    }
+    const params = new URLSearchParams(loadedQuery);
+    if (!loadedQuery.start_euid) params.delete('start_euid');
     window.history.replaceState({}, '', `${tapdbUrl('/graph')}?${params.toString()}`);
 }
 
@@ -1195,7 +1198,7 @@ function downloadText(content, filename, mimeType) {
 }
 
 function dagFilenamePrefix() {
-    return (currentStartEuid() || 'graph')
+    return (loadedQuery.start_euid || 'graph')
         .replaceAll(/[^A-Za-z0-9._-]+/g, '-')
         .replaceAll(/^-+|-+$/g, '') || 'graph';
 }
@@ -1211,8 +1214,8 @@ function saveDag() {
         generated_at: new Date().toISOString(),
         request: {
             graph_page_path: tapdbUrl('/graph'),
-            start_euid: currentStartEuid() || null,
-            depth: currentDepth(),
+            ...loadedQuery,
+            start_euid: loadedQuery.start_euid || null,
         },
         meta: {
             ...currentGraphMeta,
@@ -1285,7 +1288,7 @@ function chooseFocusNode(preferredId = '', matches = []) {
     return visibleNodes.eq(randomIndex);
 }
 
-async function ensureGraphSelection(options = {}) {
+function ensureGraphSelection(options = {}) {
     const { preferredId = '', matches = [] } = options;
     const node = chooseFocusNode(preferredId, matches);
     if (!node || node.length === 0) {
@@ -1298,7 +1301,8 @@ async function ensureGraphSelection(options = {}) {
         center: { eles: node },
         zoom: Math.max(cy.zoom(), 1.2),
     }, { duration: 280 });
-    await showNodeInfo(node.data());
+    const data = node.data();
+    renderDetailsPanel({euid: data.id, objectData: data, graphData: data, isNode: true});
     return node;
 }
 
@@ -1578,38 +1582,90 @@ function findAndCenterByEuid(explicitEuid = '') {
     return true;
 }
 
+function renderSnapshotViews() {
+    const nodes = document.getElementById('graph-nodes');
+    const edges = document.getElementById('graph-edges');
+    const json = document.getElementById('tapdb-graph-payload');
+    nodes.replaceChildren();
+    edges.replaceChildren();
+    json.textContent = '';
+    if (!graphSnapshot) return;
+    if (document.getElementById('graph-json').open) {
+        json.textContent = JSON.stringify(graphSnapshot, null, 2);
+    }
+    if (!document.getElementById('graph-tables').open) return;
+
+    function objectCell(row, euid) {
+        const link = document.createElement('a');
+        link.href = tapdbUrl(`/object/${encodeURIComponent(euid)}`);
+        link.textContent = euid;
+        row.insertCell().append(link);
+    }
+    for (const {data} of graphSnapshot.elements.nodes) {
+        const row = nodes.insertRow();
+        objectCell(row, data.euid);
+        row.insertCell().textContent = data.display_label;
+        row.insertCell().textContent = `${data.category}/${data.type}`;
+    }
+    for (const {data} of graphSnapshot.elements.edges) {
+        const row = edges.insertRow();
+        objectCell(row, data.euid);
+        objectCell(row, data.source);
+        objectCell(row, data.target);
+        row.insertCell().textContent = data.relationship_type;
+    }
+}
+
+function invalidateSnapshot() {
+    graphSnapshot = null;
+    currentGraphMeta = {};
+    renderSnapshotViews();
+    const notice = document.getElementById('graph-truncation');
+    notice.hidden = false;
+    notice.textContent = 'Graph edited. Load Graph to refresh the snapshot, tables and JSON.';
+}
+
 async function loadGraph() {
     syncControlStateFromUI();
     persistControls();
 
     const startEuid = currentStartEuid();
-    const depth = String(currentDepth());
-    const maxNodes = String(currentMaxNodes());
-    const maxEdges = String(currentMaxEdges());
+    const query = {
+        start_euid: startEuid,
+        depth: document.getElementById('depth').valueAsNumber,
+        max_nodes: document.getElementById('max-nodes').valueAsNumber,
+        max_edges: document.getElementById('max-edges').valueAsNumber,
+    };
+    const requestId = ++graphRequest;
 
     const container = document.getElementById('tapdb-graph');
+    clearPendingLineageSelection();
+    graphSnapshot = null;
+    renderSnapshotViews();
+    const notice = document.getElementById('graph-truncation');
+    notice.hidden = true;
     renderNoData('Loading graph data...');
 
     try {
-        let url = `${tapdbUrl('/api/graph')}?depth=${encodeURIComponent(depth)}` +
-            `&max_nodes=${encodeURIComponent(maxNodes)}&max_edges=${encodeURIComponent(maxEdges)}`;
-        if (startEuid) {
-            url += '&start_euid=' + encodeURIComponent(startEuid);
-        }
-
+        const url = `${tapdbUrl('/api/graph')}?${new URLSearchParams(query)}`;
         const response = await fetch(url, {
             headers: { Accept: 'application/json' },
         });
         const data = await response.json();
+        if (requestId !== graphRequest) return;
         if (!response.ok) {
-            throw new Error(data.detail || `Failed to load graph data (${response.status})`);
+            throw new Error(typeof data.detail === 'string'
+                ? data.detail : JSON.stringify(data.detail ?? data));
         }
 
-        const elements = data.elements || { nodes: [], edges: [] };
-        const nodes = Array.isArray(elements.nodes) ? elements.nodes.map((node) => {
-            const data = { ...(node.data || {}) };
-            data.id = String(data.id || data.euid || '');
-            data.display_label = data.display_label || data.name || data.euid || data.id;
+        const elements = data.elements;
+        graphSnapshot = data;
+        loadedQuery = query;
+        notice.hidden = !data.meta.truncated;
+        notice.textContent = data.meta.truncated ? `Result truncated: ${data.meta.truncation_reason}` : '';
+        renderSnapshotViews();
+        const nodes = elements.nodes.map((node) => {
+            const data = { ...node.data };
             if (data.traversal_boundary) {
                 const reason = data.traversal_boundary.code === 'unsupported_external_reference'
                     ? 'Unsupported reference' : 'Node error';
@@ -1619,8 +1675,8 @@ async function loadGraph() {
             }
             data.color = data.color || colorForCategory(data.category || data.type || 'unknown');
             return { data };
-        }).filter((node) => node.data.id) : [];
-        const edges = Array.isArray(elements.edges) ? elements.edges : [];
+        });
+        const edges = elements.edges.map(edge => ({data: {...edge.data}}));
         currentGraphMeta = { ...(data.meta || {}) };
 
         if (nodes.length === 0) {
@@ -1647,7 +1703,7 @@ async function loadGraph() {
         applyControlStateToUI();
         applyLayout(false);
         const matches = applyFiltersAndStyles({ centerSearch: !!controlState.searchQuery });
-        await ensureGraphSelection({ preferredId: startEuid, matches });
+        ensureGraphSelection({ preferredId: startEuid, matches });
         renderMermaidSource();
 
         updateHistoryState();
@@ -1674,6 +1730,7 @@ async function loadGraph() {
         }
 
     } catch (error) {
+        if (requestId !== graphRequest) return;
         console.error('Error loading graph:', error);
         renderNoData(`Error loading graph: ${error.message}`);
         setStatus(`Load failed: ${error.message}`, 'error');
@@ -1702,6 +1759,8 @@ function updateLegend(typesInGraph) {
 }
 
 function initGraphPage() {
+    document.getElementById('graph-tables').addEventListener('toggle', renderSnapshotViews);
+    document.getElementById('graph-json').addEventListener('toggle', renderSnapshotViews);
     loadPersistedControls();
     applyControlStateToUI();
     bindControlEvents();

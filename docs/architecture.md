@@ -7,15 +7,19 @@ applications. Each client owns its business rules, authenticated principal
 and access decisions. TapDB applies those decisions within the configured
 database, owner and tenant scope.
 
-### Execution paths in TapDB 17
+### Execution paths in TapDB 18
 
 ```mermaid
 flowchart LR
-  S[Service API or operator CLI] --> C[Explicit target and actor]
+  UI[Administrative console] --> API[Authenticated service API]
+  SC[Service CLI] --> API
+  API --> C[Explicit target and actor]
+  S[Local operator CLI] --> C
   C --> R[Runtime session]
   C --> O[Operator session]
   R --> Q[Windows and audit pages]
   R --> G[Search and scoped graph]
+  G --> J[Bounded lineage and JSONB predicates]
   R --> B[Batch creation]
   B --> T[Objects and lineage]
   T --> A[Audit revisions]
@@ -30,6 +34,14 @@ flowchart LR
 [Timing](debug-timing.md) is scoped to an operation and stays outside the
 audit journal. [Typed migrations](typed-migrations.md) separate compatibility
 decisions from authorized changes.
+
+The console presents results and supplies the revisions the operator saw.
+The service owns permission, validation and transaction boundaries. The
+[service CLI](service-cli.md) sends the same operations to a configured host.
+Local database commands call the shared library with explicit attribution.
+The [combined search contract](combined-search.md) evaluates properties at
+the owner. Only a caller configured with an explicit fleet can compose
+matches across service boundaries.
 
 The current architecture centers on these principles:
 

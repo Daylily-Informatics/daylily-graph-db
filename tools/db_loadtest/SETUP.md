@@ -214,3 +214,29 @@ individual trigger costs. Tracing adds overhead, so use separate untraced
 runs for headline throughput. Keep the framework, flags and target versions
 with each report. No object values, selectors or raw trace events are added
 to the aggregate.
+
+## Population windows
+
+With `--population-timing`, each completed growth interval records UTC start
+and end, client process CPU seconds, commits, driver retries, object and link
+additions, and summed worker flush and commit milliseconds. These totals and
+the per-batch percentiles come from observed native spans. Workers can overlap.
+The driver does not retry failed batches. The zero retry count describes
+the driver only. Failures still stop the load and retain the pending marker.
+`allocation_ms` is null because server-side issuance runs inside the flush
+and has no separate client timing span.
+
+Add `--population-telemetry postgres` to a timed load to use the same extra
+observer connection and PostgreSQL waits, I/O and WAL measurements as the
+request driver. Statistics snapshots bracket the timed interval. Database
+counters may include unrelated work. Compare the same telemetry settings.
+The report exports these intervals to `population.csv`, separate from
+request windows. Join each interval to its complete configuration via the
+run ID. Use `--revision`, `--kit-revision` and `--schema-revision` to retain
+client, measurement and schema identities.
+
+To measure write impact, compare corresponding object ranges on dedicated
+targets with different declared index configurations. Keep writer count,
+bulk mode and pool fixed. Compare objects/s, commit and flush latency,
+index bytes from the [read diagnostic](READS.md#jsonb-and-bounded-lineage)
+and recorded index build time. No measurement command installs an index.

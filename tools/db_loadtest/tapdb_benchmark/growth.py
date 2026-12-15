@@ -111,6 +111,11 @@ def compare(docs):
         first_incomplete = None
         for size in sorted(series):
             row, interval, doc = series[size]
+            if (
+                work.startswith("W-3/")
+                and row["dag_scoring"] != baseline["dag_scoring"]
+            ):
+                raise ValueError("Separate graph studies with different DAG scoring")
             stage = doc["result"]["stages"][0]
             failed = bool(
                 doc["result"]["exit_code"] or stage["errors_including_warmup"]
@@ -152,6 +157,9 @@ def compare(docs):
                     "p99_ms": row.get("total_p99"),
                     "useful": row["useful"],
                     "partial": row["partial"],
+                    "partial_p95_ms": row.get("partial_ms_p95"),
+                    "partial_reasons": row["partial_reasons"],
+                    "dag_scoring": row["dag_scoring"],
                     "unexpected": row["unexpected"],
                     "conflicts": row["conflicts"],
                     "failed": failed,
@@ -268,6 +276,8 @@ def render(result):
         group = result["workloads"][work]
         points = group["points"]
         html.append(f"<h3>{name} · {work}</h3>")
+        if work.startswith("W-3/"):
+            html.append(f"<p>DAG scoring · {report.fmt(points[0]['dag_scoring'])}</p>")
         notes = []
         for key, label in (
             ("rate_drop", "Throughput warning"),
@@ -304,6 +314,8 @@ def render(result):
                     "p95 (ms)",
                     "p99 (ms)",
                     "Partial (count)",
+                    "Partial p95 (ms)",
+                    "Partial reasons (responses)",
                     "Errors (count)",
                     "Blocks read (count)",
                     "Configuration",
@@ -319,6 +331,8 @@ def render(result):
                             "p95_ms",
                             "p99_ms",
                             "partial",
+                            "partial_p95_ms",
+                            "partial_reasons",
                             "unexpected",
                             "blocks_read",
                         )

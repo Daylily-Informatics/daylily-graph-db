@@ -1,4 +1,6 @@
-# TapDB 17 documentation
+# TapDB documentation
+
+**18.0.0 candidate** · [Upgrade and integration changes](tapdb-18-release-notes.md) · [Lineage and JSONB search](combined-search.md) · [Authenticated service commands](service-cli.md)
 
 [Quick start](../README.md) · [Upgrade to 17.0.0](tapdb-17-release-notes.md) · [16.0.0 migration and historical copies](tapdb-16-release-notes.md) · [15.0.2 patch](tapdb-15.0.2-release-notes.md) · [15.0.1 patch](tapdb-15.0.1-release-notes.md) · [15.0.0 release](tapdb-15-release-notes.md) · [Upgrade from 14.x](upgrading-to-15.md)
 

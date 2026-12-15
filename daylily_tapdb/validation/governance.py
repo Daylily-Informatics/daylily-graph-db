@@ -11,7 +11,7 @@ from datetime import UTC, datetime
 from typing import Any, Literal
 
 from daylily_tapdb.euid import EUIDConfig
-from daylily_tapdb.issuance import IssuanceProfile
+from daylily_tapdb.issuance import IssuanceProfile, profile_for_session
 
 DEFAULT_VALIDATOR_REF = "UNIVERSAL_PASS@1"
 DEFAULT_TERMINOLOGY_REF = "TAPDB_EMPTY_TERMINOLOGY@1"
@@ -23,6 +23,7 @@ GOVERNANCE_TERMINOLOGY_TEMPLATE_CODE = "governance/terminology/set/1.0/"
 GOVERNANCE_RELATIONSHIP_TEMPLATE_CODE = "governance/relationship/constraint/1.0/"
 GOVERNANCE_POSITION_TEMPLATE_CODE = "governance/position/scheme/1.0/"
 REPAIR_RECORD_TEMPLATE_CODE = "evidence/repair/record/1.0/"
+REPAIR_RELATIONSHIP = "has_repair_evidence"
 
 AssessmentState = Literal[
     "valid_current",
@@ -325,22 +326,25 @@ def editor_data_for_object(
     }
 
 
-def repair_template(session: Any) -> Any | None:
-    """Return the governed repair-record template when it is seeded."""
+def repair_template(session: Any, *, domain_code: str) -> Any | None:
+    """Resolve the installed repair contract under the transaction's owner."""
 
-    from daylily_tapdb.models.template import generic_template
+    from daylily_tapdb.templates.manager import TemplateManager
 
-    return (
-        session.query(generic_template)
-        .filter_by(
-            category="evidence",
-            type="repair",
-            subtype="record",
-            is_deleted=False,
-        )
-        .order_by(generic_template.version.desc())
-        .first()
+    template = TemplateManager().get_template(
+        session, REPAIR_RECORD_TEMPLATE_CODE, domain_code=domain_code
     )
+    if template is not None and (
+        template.tenant_id is not None
+        or template.bstatus != "active"
+        or template.is_singleton
+        or template.instance_polymorphic_identity != "generic_instance"
+        or not profile_for_session(session).accepts_stored_core_prefix(
+            template, EUIDConfig().CORE_PREFIXES["governance_instance"]
+        )
+    ):
+        raise ValueError("Invalid native repair template for the active scope")
+    return template
 
 
 def create_repair_record(
@@ -356,12 +360,20 @@ def create_repair_record(
 ) -> dict[str, Any]:
     """Create explicit repair evidence without mutating the subject."""
 
+    from daylily_tapdb.factory import InstanceFactory
     from daylily_tapdb.models.instance import generic_instance
+    from daylily_tapdb.revisions import lock_records, require_revision
     from daylily_tapdb.services.object_lookup import find_object_by_euid
+    from daylily_tapdb.services.object_operations import (
+        _reject_saved_definition_mutation,
+    )
+    from daylily_tapdb.templates.manager import TemplateManager
 
     normalized_subject = subject_euid
     if not isinstance(normalized_subject, str) or not normalized_subject.strip():
         raise ValueError("subject_euid is required")
+    if not isinstance(actor, str) or not actor or actor != actor.strip():
+        raise ValueError("actor must be an explicit, unpadded name")
     normalized_reason = str(reason or "").strip()
     if not normalized_reason:
         raise ValueError("reason is required")
@@ -372,26 +384,41 @@ def create_repair_record(
     if subject is None or record_type is None:
         raise LookupError(f"Object not found: {normalized_subject}")
 
-    template = repair_template(session)
+    # The evidence describes the revision the caller observed. A concurrent
+    # edit must not silently change which revision the repair is about.
+    observed_revision = subject.record_revision
+    lock_records(session, [subject])
+    require_revision(subject, observed_revision)
+    if subject.is_deleted or subject.domain_code != domain_code:
+        raise LookupError(f"Object not found in active domain: {normalized_subject}")
+    _reject_saved_definition_mutation(subject, record_type)
+    template = repair_template(session, domain_code=domain_code)
     if template is None:
-        raise LookupError("No evidence/repair/record/1.0 repair template is seeded.")
+        raise LookupError(
+            f"No {REPAIR_RECORD_TEMPLATE_CODE} repair template is seeded."
+        )
+    if template.issuer_app_code != subject.issuer_app_code:
+        raise PermissionError("Repair evidence requires the subject's issuing owner")
 
     validator_ref = validator_ref_for_object(session, subject, record_type)
     context = {
+        **dict(governance_context or {}),
         "repair_model": "explicit_evidence",
         "subject_mutated": False,
         "assessment_persistence": "ephemeral_not_persisted",
-        **dict(governance_context or {}),
     }
     properties = {
-        "actor": str(actor or "").strip(),
+        "actor": actor,
         "recorded_at": datetime.now(UTC).isoformat(),
         "reason": normalized_reason,
         "subject_euid": normalized_subject,
         "subject_record_type": record_type,
+        "subject_record_revision": observed_revision,
         "validator_ref": validator_ref,
         "prior_evidence_ref": normalized_subject,
-        "new_evidence_ref": "",
+        # JSON Pointer into this repair's json_addl. The DB issues the new
+        # object's EUID on insert, so recording it here would need a rewrite.
+        "new_evidence_ref": "#/properties/repair_payload",
         "governance_context": context,
         "approval": dict(approval or {}),
         "repair_payload": dict(repair_payload),
@@ -399,14 +426,10 @@ def create_repair_record(
     }
     instance = generic_instance(
         template_uid=template.uid,
-        domain_code=str(domain_code or "").strip()
-        or getattr(template, "domain_code", None),
-        tenant_id=getattr(subject, "tenant_id", None),
+        domain_code=template.domain_code,
+        tenant_id=subject.tenant_id,
         name=f"Repair record for {normalized_subject}",
-        polymorphic_discriminator=(
-            getattr(template, "instance_polymorphic_identity", None)
-            or "generic_instance"
-        ),
+        polymorphic_discriminator=template.instance_polymorphic_identity,
         category=template.category,
         type=template.type,
         subtype=template.subtype,
@@ -416,12 +439,25 @@ def create_repair_record(
         json_addl={"properties": properties},
         is_deleted=False,
     )
-    session.add(instance)
-    session.flush()
+    # Leave commit to the owning transaction. Roll back both writes even if
+    # an embedding caller catches a link failure and continues its transaction.
+    lineage = None
+    with session.begin_nested():
+        session.add(instance)
+        session.flush()
+        if record_type == "instance":
+            factory = InstanceFactory(TemplateManager(), domain_code=domain_code)
+            lineage = factory.link_instances(
+                session, subject, instance, relationship_type=REPAIR_RELATIONSHIP
+            )
     return {
-        "repair_euid": getattr(instance, "euid", None),
-        "repair_uid": getattr(instance, "uid", None),
+        "repair_euid": instance.euid,
+        "repair_uid": instance.uid,
+        "lineage_euid": lineage.euid if lineage is not None else None,
+        "relationship_type": REPAIR_RELATIONSHIP if lineage is not None else None,
         "subject_euid": normalized_subject,
+        "subject_record_type": record_type,
+        "subject_record_revision": observed_revision,
         "subject_mutated": False,
         "template_code": _template_code(template),
         "properties": properties,

@@ -285,9 +285,85 @@ def _catalog(conn: Connection, request: MigrationRequest, grade: str) -> Documen
     }
 
 
+class _AllocatorConflictError(ValueError):
+    """A live generator would reuse a protected allocation."""
+
+
+_FULL_PATH = (
+    "Use the full db schema migrate path for allocator changes. "
+    "Keep all reservations and the original recovery journal."
+)
+
+
+def _allocator_advice(
+    journal: Path, target: Document, physical: Document, family_state: Document | None
+) -> Document:
+    """Compare journal floors to the last local observation, never a sibling's.
+
+    The journal is ordered locally. The family inventory list is deduplicated
+    by hash, so only its floors are relevant here. A live writer may already
+    have advanced any generator. This is advisory and can never authorize DDL.
+    """
+    retained = recovery.retained_recovery_state(journal, target=target)
+    floors = list(retained["floors"])
+    if family_state is not None:
+        if family_state["pending"]:
+            raise ValueError(
+                "Reconcile pending recovery family operations before planning"
+            )
+        floors.extend(family_state["floors"])
+    last = next(
+        (
+            item
+            for item in reversed(retained["inventories"])
+            if item["target"] == target and item["physical_target"] == physical
+        ),
+        None,
+    )
+    highest: dict[str, int] = {}
+    for floor in floors:
+        name = floor["name"]
+        highest[name] = max(highest.get(name, -1), floor["value"])
+    states = {row["name"]: row for row in last["sequences"]} if last else {}
+    conflicts = []
+    unknown = sorted(highest.keys() - states.keys())
+    for name in sorted(highest.keys() & states.keys()):
+        candidate = sequences.sequence_next_value(states[name])
+        if candidate <= highest[name]:
+            conflicts.append(
+                {
+                    "name": name,
+                    "recorded_next": candidate,
+                    "retained_floor": highest[name],
+                }
+            )
+    return {
+        "live_eligibility": "unknown",
+        "journal_status": "retained-conflict"
+        if conflicts
+        else "unknown"
+        if unknown or not last
+        else "clear-at-observation",
+        "inventory_sha256": last["sha256"] if last else None,
+        "conflicts": conflicts,
+        "unobserved_generators": unknown,
+        "guidance": (
+            "Recorded next values do not exceed retained floors. " + _FULL_PATH
+            if conflicts
+            else "Apply checks current floors before and under the writer fence."
+        ),
+    }
+
+
 @timed("migration.typed_plan")
 def plan_typed_migration(connection: Connection, request: MigrationRequest) -> Document:
     """Inspect catalog and history in a caller-owned repeatable read transaction."""
+    return _plan(connection, request, reviewed=None)
+
+
+def _plan(
+    connection: Connection, request: MigrationRequest, *, reviewed: Document | None
+) -> Document:
     desc = request.descriptor
     grade = _operation(desc, request.minimum_evidence)
     schema = desc["schema_name"]
@@ -312,15 +388,32 @@ def plan_typed_migration(connection: Connection, request: MigrationRequest) -> D
     else:
         raise ValueError("Unsupported engine or PostgreSQL version for typed migration")
     catalog = _catalog(connection, request, grade)
+    family_state = None
     if grade != "M-1" and request.recovery_family:
         family = recovery.validate_recovery_family(
             request.recovery_family, required_directory=request.receipts_dir
         )
-        recovery.require_family_member(
+        family_state = recovery._family_state_for_member(
             family, {"target": target, "physical_target": physical}
         )
     compatibility = grade == "M-1"
     preview = grade == "M-3"
+    point = None if compatibility else _recovery(request, target)
+    advice = None
+    if grade == "M-2" and point is not None:
+        # The sealed advisory describes planning time. Replacing it during
+        # apply would hide a new conflict behind a generic stale-plan error.
+        # The authoritative live checks below always use the current floors.
+        if reviewed is not None:
+            advice = reviewed.get("allocator_eligibility")
+            if not isinstance(advice, dict):
+                raise ValueError(
+                    "Missing allocator advisory. Review a fresh typed plan"
+                )
+        else:
+            advice = _allocator_advice(
+                Path(point["receipts_dir"]), target, physical, family_state
+            )
     sealed: Document = seal_receipt(
         {
             "schema_version": PLAN,
@@ -336,9 +429,10 @@ def plan_typed_migration(connection: Connection, request: MigrationRequest) -> D
             "status": "compatible"
             if compatibility
             else "review-required"
-            if preview
+            if preview or (advice and advice["conflicts"])
             else "planned",
-            "recovery": None if compatibility else _recovery(request, target),
+            "recovery": point,
+            "allocator_eligibility": advice,
             "sequence_mappings_sha256": content_hash(
                 request.target.get("sequence_mappings")
             ),
@@ -364,7 +458,7 @@ def plan_typed_migration(connection: Connection, request: MigrationRequest) -> D
 
 
 def _review(conn: Connection, request: MigrationRequest, plan: Document) -> None:
-    if plan_typed_migration(conn, request) != plan:
+    if _plan(conn, request, reviewed=plan) != plan:
         raise ValueError("Stale typed plan. Review the current target and descriptor")
 
 
@@ -479,9 +573,17 @@ def apply_typed_migration(
                     receipts_dir=journal,
                     writer_fence=gate["fence"],
                 )
+        reason = (
+            str(exc) if isinstance(exc, _AllocatorConflictError) else type(exc).__name__
+        )
+        instruction = (
+            "Reconcile before retry."
+            if state == "uncommitted"
+            else "Do not rerun --apply. Reconcile the recorded outcome before restoring access."
+        )
         raise ValueError(
-            f"Typed migration {state}. Reconcile the original fence and journal {journal} "
-            f"before any retry ({type(exc).__name__})"
+            f"Typed migration {state}. Review the original writer fence and journal {journal}. "
+            f"{instruction} ({reason})"
         ) from exc
     sealed: Document = seal_receipt(
         {
@@ -498,7 +600,24 @@ def apply_typed_migration(
 def _eligible(
     inventory: Document, floors: list[Document], family: Document | None
 ) -> None:
-    if not sequences.verify_sequence_floors(
+    verification = sequences.verify_sequence_floors(
         inventory, floors=floors, recovery_family=family
-    )["ok"]:
-        raise ValueError("Allocator changes require the full migration path")
+    )
+    if verification["ok"]:
+        return
+    violations = verification["violations"]
+    name = violations[0]
+    state = next(s for s in inventory["sequences"] if s["name"] == name)
+    floor = max(
+        [f["value"] for f in verification["floors"] if f["name"] == name]
+        + [
+            state[k]
+            for k in ("allocated_floor", "assigned_floor")
+            if state[k] is not None
+        ]
+    )
+    raise _AllocatorConflictError(
+        f"Allocator conflict in {len(violations)} generator(s). "
+        f"{name} next value {sequences.sequence_next_value(state)} must exceed floor {floor}. "
+        + _FULL_PATH
+    )

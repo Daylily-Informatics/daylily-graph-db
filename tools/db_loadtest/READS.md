@@ -1,6 +1,7 @@
 # Reproduce the independent read diagnostics
 
-Use a dedicated TapDB 15 target and the **tiered** dataset. Supply the exact
+Use a dedicated target and the **tiered** dataset. The original diagnostics
+used TapDB 15. The text and predicate diagnostics require the TapDB 18 candidate. Supply the exact
 current tier as `--size`. These diagnostics explain where time goes during
 individual operations. Use the load runner for throughput and saturation.
 
@@ -30,6 +31,9 @@ zero overflow.
 | Command at 10,000 objects | Measurement |
 | --- | --- |
 | `read-search --size 10000` | W-2 exact, untyped, common, rare and absent searches |
+| `read-graph-plans --size 10000 --repeat 4` | Compare endpoint loading and reverse-edge reuse on the same snapshot |
+| `read-text --size 10000 --repeat 9` | TapDB 18 text predicates on matching pages |
+| `read-predicates --size 10000 --repeat 10` | TapDB 18 JSONB, lineage and combined filters |
 | `read-topology --size 10000` | W-3 cycle and diamond construction followed by three traversal views |
 | `read-revisions --size 10000` | W-4 selected and unrelated revision histories |
 | `read-owners --size 10000` | ID-12 local, directory-restricted, all-target and service-qualified resolution |
@@ -107,3 +111,92 @@ boundary reflects the end of population and excludes subsequent writes.
   through checkin, and `total_ms` spans the web session. These are medians.
   The command uses one graph operation per transaction on the configured
   runtime engine and excludes HTTP handling and web pool initialization.
+
+## JSONB and bounded lineage
+
+Use the candidate with its API extra, the configured runtime role and an
+unchanged tiered fixture. Select `read-predicates --size 10000 --repeat 10`
+as the command in the example above. The repeat count is explicit. Each
+sample uses a fresh read-only repeatable-read transaction with the configured
+tenant scope. No indexes, grants, records or relationships are changed.
+
+| Case | Measurement |
+| --- | --- |
+| `jsonb` | Apply the native property predicate alone to live instances and select up to 50 ordered UIDs plus one pagination lookahead. Only counts leave the worker. |
+| `lineage/direct/unfiltered` and `lineage/multi-hop/unfiltered` | Use the combined service with no endpoint predicates. Follow outgoing `contains` links, capped at 250 nodes, 500 edges and 50 items. |
+| Filtered direct and multi-hop | Repeat those bounded traversals with each endpoint predicate. Positions 30 and 16 in the private index reach position 31 in one and eight hops, respectively. |
+
+Each family uses the fixture’s persisted `properties.payload`. The rare
+case uses exact equality, common uses key existence, and absent compares
+with a non-hex value. Text cases use the first 32 characters, the first
+character and a non-hex fragment. Rare can have more than one match because
+the random stream starts again in the second tier. Read `returned` and
+`has_next_page` alongside the intended selectivity. A next page is normal
+for a bounded page. Traversal truncation contributes only to partial counts
+and latencies. A complete empty page is a successful operation.
+
+The aggregate reports nearest-rank complete and partial p50, p95 and p99
+in milliseconds, median per-table tuple reads, index fetches and scans,
+and complete calls divided by summed call seconds. The latter is a serial
+service rate. It excludes transaction setup and counter reads. Use the
+closed driver for capacity measurements. The JSONB case projects only UIDs.
+Combined cases include traversal and response projection. Compare filtered
+and unfiltered walks at the same depth. Their times cannot be subtracted to
+derive an exact server-side predicate cost.
+
+For index comparisons, use distinct labeled targets with the same client,
+fixture, machine, runtime role and telemetry. Record the selected index
+configuration and the owning migration’s build elapsed time separately.
+`index-storage` reports total index bytes per instance and lineage table.
+Compare those totals across targets alongside [write intervals](SETUP.md#population-windows).
+An index’s presence alone does not establish that a particular predicate
+used it. Keep the index default undecided until the costs have been measured.
+
+## Compare text predicates on TapDB 18
+
+Use the opt-in command below on the unchanged synthetic fixture. Choose a
+multiple of three repetitions to give each strategy equal time in first
+position. The matched 16 and 17 controls continue to use their own libraries.
+
+```sh
+python -m tapdb_benchmark \
+  --config "$TARGET_CONFIG" --environment "$ENVIRONMENT" --state "$PRIVATE_STATE" --out "$RESULTS" \
+  --label text-10000 --revision "$REVISION" --pool 1 \
+  read-text --size 10000 --repeat 9
+```
+
+The diagnostic runs each term with three SQL shapes in the same read-only
+snapshot under the configured runtime role. It compares the first two pages,
+when available, including order and continuation. A disagreement fails the
+diagnostic. Selectors, individual results and cursors remain private.
+
+| `text_strategy` | SQL shape |
+| --- | --- |
+| `candidate` | TapDB 17 default. An index-compatible candidate predicate precedes individual field matching for eligible terms. |
+| `guarded` | TapDB 16 guarded CASE with concat_ws for simple literal terms. |
+| `fields` | Individual ILIKE comparisons without a candidate expression. |
+
+The output separates rare, common, absent, short, wildcard, escaped and Unicode
+terms. Compare pages per second, latency in milliseconds and table-read counters
+by page. These times cover the search call inside the open transaction. They
+exclude connection setup, table counters and result comparison. A fast first
+page does not establish the cost of traversing the entire result set.
+
+The storage cell reports the operator-managed instance trigram index's presence,
+validity and bytes. Presence does not establish that PostgreSQL used it.
+Compare separately labeled runs with and without the index on matched fixtures.
+Record write performance and operator build duration separately. This command
+never installs an index or changes default search behavior.
+
+
+## Compare graph traversal costs
+
+The TapDB 18 diagnostic `read-graph-plans` rotates four combinations of
+joined or select-in endpoint loading, with and without reusing reverse edges.
+Run it only on an explicitly selected synthetic study. Record the revision,
+tier and environment with the output. Compare complete payloads within one
+snapshot, then compare page rows, reused rows, reference reads, SQL count
+and elapsed milliseconds. Encoding and hashing are nested in revision timing.
+Do not sum overlapping spans. A partial or truncated result cannot establish
+a gain in complete graph throughput. Joined endpoint loading with reuse off
+remains the default pending paired measurements.

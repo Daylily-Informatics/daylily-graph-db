@@ -152,6 +152,24 @@ Every repair record must include:
 
 Soft delete, direct JSON overwrite, or status mutation is not repair semantics.
 
+For TapDB 18, see the [preview and attributed write](../runtime-and-cli.md#evidence-validation-and-repair).
+With the absolute target and attribution paths, the persisted subject key,
+the display actor and the approved JSON object in the named variables,
+this command commits a repair.
+
+```bash
+tapdb --config "$TAPDB_CONFIG" --attribution "$ATTRIBUTION" \
+  repair create "$SUBJECT_EUID" --actor "$ACTOR" \
+  --reason "$REASON" --payload-json "$REPAIR_JSON"
+```
+
+The receipt pins the observed subject revision. The repair's
+`new_evidence_ref` identifies `#/properties/repair_payload` in its own
+`json_addl`. Instance repairs also persist a `has_repair_evidence` edge
+in the same transaction. Other subject kinds retain revision evidence
+without a fabricated instance edge. Older JSON-only evidence stays readable
+as evidence and does not establish a relationship.
+
 ## Relationships And Containment
 
 Relationship constraints govern creation of new relationship assertions. They do

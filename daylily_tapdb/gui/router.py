@@ -22,7 +22,6 @@ from fastapi.responses import (
 from jinja2 import ChoiceLoader, Environment, FileSystemLoader, select_autoescape
 from meridian_euid import CodecError
 from pydantic import ValidationError
-from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
@@ -50,26 +49,26 @@ from daylily_tapdb.external_references import (
     TAPDB_OBJECT_TEMPLATE_CODE,
     _canonical_xrf_filter,
     _is_xrf_coordinates,
-    _project_outbound_external_references,
 )
-from daylily_tapdb.factory.instance import _instance_model_for_template
 from daylily_tapdb.governance import GovernanceContext
-from daylily_tapdb.graph_contracts import (
-    attach_v0_edge_metadata,
-    describe_lineage_contract,
-    is_strict_canonical_edge_type,
-)
 from daylily_tapdb.issuance import profile_from_config
-from daylily_tapdb.models.audit import audit_log
-from daylily_tapdb.models.instance import generic_instance
-from daylily_tapdb.models.lineage import generic_instance_lineage
 from daylily_tapdb.models.template import generic_template
-from daylily_tapdb.revisions import RevisionConflict, lock_records, require_revision
+from daylily_tapdb.revisions import RevisionConflict
 from daylily_tapdb.security_context import configured_graph_tenant_scope
-from daylily_tapdb.services.graph_payloads import (
-    GraphLineageReader,
-    build_graph_v2_payload,
-    build_visible_graph_v2_payload,
+from daylily_tapdb.services import gui_admin
+from daylily_tapdb.services.gui_graph import read_graph
+from daylily_tapdb.services.gui_lineage import (
+    LineageInputError,
+    add_object_lineage,
+    object_relationships,
+)
+from daylily_tapdb.services.gui_templates import (
+    _example_template_pack,
+    _record_to_dict,
+    _template_code,
+    creation_template,
+    seed_template_pack,
+    template_catalog,
 )
 from daylily_tapdb.services.object_lookup import find_object_by_euid
 from daylily_tapdb.services.object_operations import (
@@ -94,10 +93,8 @@ from daylily_tapdb.templates.runtime import (
     author_templates,
 )
 from daylily_tapdb.validation.governance import (
-    assess_evidence,
     assess_object,
     editor_data_for_object,
-    normalize_validator_ref,
 )
 from daylily_tapdb.web.bridge import (
     TapdbHostBridge,
@@ -303,127 +300,25 @@ def _render(
     return HTMLResponse(html)
 
 
-def _record_to_dict(obj: Any, record_type: str) -> dict[str, Any]:
-    return {
-        "uid": getattr(obj, "uid", None),
-        "record_revision": getattr(obj, "record_revision", None),
-        "euid": getattr(obj, "euid", None),
-        "record_type": record_type,
-        "name": getattr(obj, "name", None),
-        "category": getattr(obj, "category", None),
-        "type": getattr(obj, "type", None),
-        "subtype": getattr(obj, "subtype", None),
-        "version": getattr(obj, "version", None),
-        "bstatus": getattr(obj, "bstatus", None),
-        "json_addl": getattr(obj, "json_addl", None),
-        "created_dt": getattr(obj, "created_dt", None),
-        "modified_dt": getattr(obj, "modified_dt", None),
-    }
-
-
-def _new_lineage(
-    *,
-    parent: generic_instance,
-    child: generic_instance,
-    relationship_type: str,
-    v0_edge: dict[str, Any] | None = None,
-) -> generic_instance_lineage:
-    rel = (relationship_type or "").strip() or "generic"
-    lineage = generic_instance_lineage(
-        name=f"{parent.euid}->{child.euid}:{rel}",
-        polymorphic_discriminator="generic_instance_lineage",
-        category="lineage",
-        type="lineage",
-        subtype="generic",
-        version="1.0",
-        bstatus="active",
-        parent_instance_uid=parent.uid,
-        child_instance_uid=child.uid,
-        relationship_type=rel,
-        parent_type=parent.polymorphic_discriminator,
-        child_type=child.polymorphic_discriminator,
-        json_addl={},
-    )
-    if v0_edge is not None:
-        attach_v0_edge_metadata(lineage, v0_edge)
-    return lineage
-
-
-def _resolve_instance(session: Any, euid: str, *, label: str) -> generic_instance:
-    obj = session.query(generic_instance).filter_by(euid=euid, is_deleted=False).first()
-    if obj is None:
-        raise HTTPException(status_code=404, detail=f"{label} not found: {euid}")
-    return obj
-
-
-def _object_relationships(
-    obj: Any, record_type: str
-) -> dict[str, list[dict[str, Any]]]:
-    parent_of: list[dict[str, Any]] = []
-    child_of: list[dict[str, Any]] = []
-    if record_type != "instance":
-        return {"parent_of": parent_of, "child_of": child_of}
-    for lineage in obj.parent_of_lineages.filter_by(is_deleted=False).all():
-        child = getattr(lineage, "child_instance", None)
-        parent_of.append(
-            {
-                "lineage_euid": lineage.euid,
-                "related_euid": getattr(child, "euid", None),
-                "related_name": getattr(child, "name", None),
-                "relationship_type": lineage.relationship_type,
-                "v0_edge": describe_lineage_contract(lineage),
-            }
-        )
-    for lineage in obj.child_of_lineages.filter_by(is_deleted=False).all():
-        parent = getattr(lineage, "parent_instance", None)
-        child_of.append(
-            {
-                "lineage_euid": lineage.euid,
-                "related_euid": getattr(parent, "euid", None),
-                "related_name": getattr(parent, "name", None),
-                "relationship_type": lineage.relationship_type,
-                "v0_edge": describe_lineage_contract(lineage),
-            }
-        )
-    return {"parent_of": parent_of, "child_of": child_of}
-
-
-def _audit_rows(session: Any, euid: str, limit: int = 100) -> list[dict[str, Any]]:
-    rows = (
-        session.query(audit_log)
-        .filter_by(rel_table_euid_fk=euid, is_deleted=False)
-        .order_by(audit_log.changed_at.desc())
-        .limit(limit)
-        .all()
-    )
-    return [
-        {
-            "euid": row.euid,
-            "table": row.rel_table_name,
-            "column": row.column_name,
-            "operation": row.operation_type,
-            "old_value": row.old_value,
-            "new_value": row.new_value,
-            "changed_by": row.changed_by,
-            "changed_at": row.changed_at,
-        }
-        for row in rows
-    ]
-
-
 def _object_detail_context(
     session: Any,
     euid: str,
+    *,
+    relationship_limit: int,
+    children_after: int,
+    parents_after: int,
 ) -> dict[str, Any]:
     obj, record_type = find_object_by_euid(session, euid)
     if obj is None or record_type is None:
         raise HTTPException(status_code=404, detail=f"Object not found: {euid}")
     payload = _record_to_dict(obj, record_type)
-    relationships = _object_relationships(obj, record_type)
-    external = (
-        _project_outbound_external_references(obj)
-        if record_type == "instance"
-        else {"external_refs": [], "external_identifiers": []}
+    relationships = object_relationships(
+        session,
+        obj,
+        record_type,
+        relationship_limit=relationship_limit,
+        children_after=children_after,
+        parents_after=parents_after,
     )
     dedicated_definition = _is_xrf_coordinates(obj) or is_saved_definition(obj)
     if record_type == "lineage":
@@ -434,10 +329,7 @@ def _object_detail_context(
     return {
         "obj": payload,
         "record_type": record_type,
-        "relationships": relationships,
-        "audit_rows": _audit_rows(session, euid),
-        "external_refs": external["external_refs"],
-        "external_identifiers": external["external_identifiers"],
+        **relationships,
         "manual_create_allowed": not (
             _is_xrf_coordinates(obj) or is_saved_definition(obj)
         ),
@@ -456,30 +348,6 @@ def _parse_json_object(raw: str, *, label: str) -> dict[str, Any]:
     if not isinstance(payload, dict):
         raise HTTPException(status_code=400, detail=f"{label} must be a JSON object")
     return payload
-
-
-def _parse_evidence_refs(raw: str) -> list[dict[str, Any]]:
-    text = raw
-    if not text:
-        return []
-    try:
-        parsed = json.loads(text)
-    except json.JSONDecodeError:
-        parsed = [
-            item for line in text.splitlines() for item in line.split(",") if item
-        ]
-    if isinstance(parsed, list):
-        refs: list[dict[str, Any]] = []
-        for item in parsed:
-            if isinstance(item, dict):
-                refs.append(item)
-            else:
-                refs.append({"euid": item})
-        return refs
-    raise HTTPException(
-        status_code=400,
-        detail="evidence_refs must be JSON list or comma/newline separated EUIDs",
-    )
 
 
 def _reject_immutable_object_fields(payload: dict[str, Any]) -> None:
@@ -502,14 +370,6 @@ def _reject_unknown_payload_fields(
         raise HTTPException(
             status_code=400,
             detail="Unexpected payload field(s): " + ", ".join(unknown),
-        )
-
-
-def _require_form_apply(form: dict[str, str]) -> None:
-    if form.get("apply") != "true":
-        raise HTTPException(
-            status_code=400,
-            detail="This mutation requires the clicked Apply button (apply=true)",
         )
 
 
@@ -540,42 +400,6 @@ async def _read_optional_json_object(request: Request) -> dict[str, Any]:
     return payload
 
 
-def _template_code(template: Any) -> str:
-    return f"{template.category}/{template.type}/{template.subtype}/{template.version}/"
-
-
-def _template_row(template: generic_template) -> dict[str, Any]:
-    return {
-        "uid": template.uid,
-        "euid": template.euid,
-        "name": template.name,
-        "category": template.category,
-        "type": template.type,
-        "subtype": template.subtype,
-        "version": template.version,
-        "instance_prefix": template.instance_prefix,
-        "validator_ref": normalize_validator_ref(
-            getattr(template, "validator_ref", None)
-        ),
-        "bstatus": template.bstatus,
-        "code": _template_code(template),
-        "manual_create_allowed": not (
-            _is_xrf_coordinates(template) or is_saved_definition(template)
-        ),
-    }
-
-
-def _template_payload_and_code(
-    template: generic_template,
-) -> tuple[dict[str, Any], str]:
-    payload = _record_to_dict(template, "template")
-    code = (
-        f"{payload['category']}/{payload['type']}/"
-        f"{payload['subtype']}/{payload['version']}/"
-    )
-    return payload, code
-
-
 def _template_properties_form_json(template_payload: dict[str, Any]) -> str:
     json_addl = template_payload.get("json_addl")
     if not isinstance(json_addl, dict):
@@ -584,34 +408,6 @@ def _template_properties_form_json(template_payload: dict[str, Any]) -> str:
     if not isinstance(properties, dict):
         return "{}"
     return json.dumps(properties, indent=2, sort_keys=True)
-
-
-def _template_seed_pack(template: generic_template) -> dict[str, Any]:
-    return {
-        "templates": [
-            {
-                "name": template.name,
-                "polymorphic_discriminator": getattr(
-                    template, "polymorphic_discriminator", "generic_template"
-                ),
-                "category": template.category,
-                "type": template.type,
-                "subtype": template.subtype,
-                "version": template.version,
-                "instance_prefix": template.instance_prefix,
-                "instance_polymorphic_identity": _instance_model_for_template(
-                    template
-                ).__mapper__.polymorphic_identity,
-                "validator_ref": normalize_validator_ref(
-                    getattr(template, "validator_ref", None)
-                ),
-                "json_addl": template.json_addl or {},
-                "json_addl_schema": template.json_addl_schema,
-                "bstatus": template.bstatus,
-                "is_singleton": template.is_singleton,
-            }
-        ]
-    }
 
 
 def _builder_value(value: Any) -> str:
@@ -729,40 +525,28 @@ def _create_instance_from_template(
     properties: dict[str, Any],
     create_children: bool,
 ) -> dict[str, Any]:
-    template = (
-        session.query(generic_template)
-        .filter_by(euid=template_euid, is_deleted=False)
-        .first()
-    )
-    if template is None:
-        raise HTTPException(
-            status_code=404, detail=f"Template not found: {template_euid}"
-        )
-    _require_generic_instance_template(template)
+    try:
+        creation = creation_template(session, template_euid=template_euid)
+    except LookupError as exc:
+        raise HTTPException(404, str(exc)) from exc
+    except PermissionError as exc:
+        raise HTTPException(403, str(exc)) from exc
     factory = InstanceFactory(TemplateManager(), domain_code=str(cfg["domain_code"]))
     instance = factory.create_instance(
         session,
-        _template_code(template),
+        creation["template_code"],
         name=name.strip(),
         properties=properties,
         create_children=create_children,
         tenant_id=UUID(str(cfg["tenant_id"])) if cfg.get("tenant_id") else None,
     )
     return {
-        "template_euid": template.euid,
-        "template_code": _template_code(template),
+        "template_euid": creation["template"]["euid"],
+        "template_code": creation["template_code"],
         "instance_euid": instance.euid,
         "record_revision": instance.record_revision,
         "create_children": create_children,
     }
-
-
-def _require_generic_instance_template(template: Any) -> None:
-    if _is_xrf_coordinates(template) or is_saved_definition(template):
-        raise HTTPException(
-            403,
-            "This template requires its dedicated native API",
-        )
 
 
 def _create_object_repair(
@@ -867,100 +651,6 @@ def _update_object_status(
         raise HTTPException(status_code=403, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
-
-
-def _add_object_lineage(
-    session: Any,
-    *,
-    euid: str,
-    related_euid: str,
-    expected_revision: int,
-    related_expected_revision: int,
-    direction: str,
-    relationship_type: str,
-    v0_edge: dict[str, Any] | None = None,
-) -> dict[str, Any]:
-    if direction not in {"parent", "child"}:
-        raise HTTPException(422, "direction must be parent or child")
-    if (
-        not isinstance(relationship_type, str)
-        or not relationship_type.strip()
-        or relationship_type != relationship_type.strip()
-    ):
-        raise HTTPException(422, "relationship_type must be nonblank exact text")
-    current = _resolve_instance(session, euid, label="Object")
-    related = _resolve_instance(session, related_euid, label="Related object")
-    if any(
-        _is_xrf_coordinates(obj) or is_saved_definition(obj)
-        for obj in (current, related)
-    ):
-        raise HTTPException(403, "This relationship requires its dedicated native API")
-    lock_records(session, [current, related])
-    try:
-        require_revision(current, expected_revision)
-        require_revision(related, related_expected_revision)
-    except RevisionConflict as exc:
-        raise HTTPException(409, str(exc)) from exc
-    except ValueError as exc:
-        raise HTTPException(400, str(exc)) from exc
-    if direction == "child":
-        parent, child = current, related
-    else:
-        parent, child = related, current
-    canonical = is_strict_canonical_edge_type(relationship_type)
-    metadata = v0_edge
-    if metadata is None and canonical:
-        raise HTTPException(
-            status_code=400,
-            detail=(
-                "Canonical LSMC v0 edge writes require v0_edge metadata with "
-                "evidence_refs, correlation_id, and causation_id"
-            ),
-        )
-    if metadata is not None:
-        metadata = {
-            **metadata,
-            "edge_type": metadata.get("edge_type") or relationship_type,
-            "semantic_source": metadata.get("semantic_source")
-            or {"euid": parent.euid, "role": "source"},
-            "semantic_target": metadata.get("semantic_target")
-            or {"euid": child.euid, "role": "target"},
-        }
-    try:
-        lineage = _new_lineage(
-            parent=parent,
-            child=child,
-            relationship_type=relationship_type,
-            v0_edge=metadata,
-        )
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-    session.add(lineage)
-    try:
-        session.flush()
-    except IntegrityError as exc:
-        raise HTTPException(
-            status_code=409,
-            detail="Lineage already exists or violates a DB constraint",
-        ) from exc
-    assessment = assess_evidence(
-        subject_ref=f"lineage:{parent.euid}->{child.euid}:{relationship_type}",
-        context={
-            "operation": "create_relationship",
-            "relationship_type": (relationship_type or "").strip() or "generic",
-            "parent_euid": parent.euid,
-            "child_euid": child.euid,
-        },
-    )
-    return {
-        "lineage_euid": getattr(lineage, "euid", None),
-        "record_revision": lineage.record_revision,
-        "parent_euid": parent.euid,
-        "child_euid": child.euid,
-        "relationship_type": (relationship_type or "").strip() or "generic",
-        "v0_edge": describe_lineage_contract(lineage),
-        "assessment": assessment.to_dict(),
-    }
 
 
 def _meridian_validation_payload(
@@ -1104,122 +794,14 @@ def _overview_payload(*, config_path: str, username: str) -> dict[str, Any]:
     with get_db(config_path) as conn:
         conn.app_username = username
         with conn.session_scope() as session:
-            counts = {
-                "templates": session.query(generic_template)
-                .filter_by(is_deleted=False)
-                .count(),
-                "instances": session.query(generic_instance)
-                .filter_by(is_deleted=False)
-                .count(),
-                "lineages": session.query(generic_instance_lineage)
-                .filter_by(is_deleted=False)
-                .count(),
-            }
-    return {"counts": counts, "total": sum(counts.values())}
+            return gui_admin.overview(session)
 
 
 def _inventory_payload(*, config_path: str, username: str) -> dict[str, Any]:
-    """Return a bounded, schema-local PostgreSQL inventory for operators."""
-
-    from daylily_tapdb.schema_inventory import load_live_schema_inventory
-
     with get_db(config_path) as conn:
         conn.app_username = username
         with conn.session_scope() as session:
-            database_name = str(
-                session.execute(text("SELECT current_database() ")).scalar() or ""
-            )
-            active_schema = str(
-                session.execute(text("SELECT current_schema() ")).scalar() or ""
-            ).strip()
-            if not active_schema:
-                raise RuntimeError("Active PostgreSQL schema is not configured")
-            search_path = [
-                str(item)
-                for item in (
-                    session.execute(
-                        text("SELECT current_schemas(false) AS schema_names")
-                    ).scalar()
-                    or []
-                )
-            ]
-            schemas = [
-                str(row["schema_name"])
-                for row in session.execute(
-                    text(
-                        """
-                        SELECT nspname AS schema_name
-                        FROM pg_namespace
-                        WHERE nspname NOT IN ('pg_catalog', 'information_schema')
-                          AND nspname NOT LIKE 'pg_toast%'
-                          AND nspname NOT LIKE 'pg_temp_%'
-                        ORDER BY nspname
-                        """
-                    )
-                ).mappings()
-            ]
-            live = load_live_schema_inventory(session, schema_name=active_schema)
-            views = [
-                str(row["view_name"])
-                for row in session.execute(
-                    text(
-                        """
-                        SELECT viewname AS view_name
-                        FROM pg_views
-                        WHERE schemaname = :schema_name
-                        ORDER BY viewname
-                        """
-                    ),
-                    {"schema_name": active_schema},
-                ).mappings()
-            ]
-            materialized_views = [
-                str(row["view_name"])
-                for row in session.execute(
-                    text(
-                        """
-                        SELECT matviewname AS view_name
-                        FROM pg_matviews
-                        WHERE schemaname = :schema_name
-                        ORDER BY matviewname
-                        """
-                    ),
-                    {"schema_name": active_schema},
-                ).mappings()
-            ]
-    trigger_rows = [
-        {"table": table_name, "name": trigger_name}
-        for table_name, trigger_names in sorted(live.triggers.items())
-        for trigger_name in sorted(trigger_names)
-    ]
-    index_rows = [
-        {"table": table_name, "name": index_name}
-        for table_name, index_names in sorted(live.indexes.items())
-        for index_name in sorted(index_names)
-    ]
-    counts = live.counts() | {
-        "schemas": len(schemas),
-        "views": len(views),
-        "materialized_views": len(materialized_views),
-    }
-    return {
-        "database_name": database_name,
-        "active_schema": active_schema,
-        "search_path": search_path,
-        "schemas": schemas,
-        "counts": counts,
-        "tables": sorted(live.tables),
-        "columns": {
-            table_name: sorted(column_names)
-            for table_name, column_names in sorted(live.columns.items())
-        },
-        "views": views,
-        "materialized_views": materialized_views,
-        "sequences": sorted(live.sequences),
-        "functions": sorted(live.functions),
-        "triggers": trigger_rows,
-        "indexes": index_rows,
-    }
+            return gui_admin.inventory(session)
 
 
 def _audit_payload(
@@ -1230,47 +812,27 @@ def _audit_payload(
     changed_by: str,
     operation_type: str,
     limit: int,
+    cursor: str | None = None,
 ) -> dict[str, Any]:
-    from daylily_tapdb.audit import query_audit_trail
+    from daylily_tapdb.gui.integrity import authenticated_attribution
 
     is_admin = str(user.get("role") or "").strip().lower() == "admin"
     current_identifier = str(user.get("username") or user.get("email") or "").strip()
-    requested_actor = str(changed_by or "").strip()
-    effective_actor = requested_actor if is_admin else current_identifier
-    warning = None
-    if not is_admin and requested_actor and requested_actor != current_identifier:
-        warning = "Non-admin users can view only their own audit activity."
-    normalized_operation = str(operation_type or "").strip().upper()
-    if normalized_operation in {"", "ALL"}:
-        normalized_operation = ""
-    elif normalized_operation not in {"INSERT", "UPDATE", "DELETE"}:
-        raise ValueError("operation_type must be ALL, INSERT, UPDATE, or DELETE")
     with get_db(config_path) as conn:
         conn.app_username = current_identifier
-        from daylily_tapdb.gui.integrity import authenticated_attribution
-
         initiator = authenticated_attribution(user, conn) if not is_admin else None
         with conn.session_scope() as session:
-            entries = query_audit_trail(
+            return gui_admin.audit(
                 session,
-                changed_by=(effective_actor or None) if is_admin else None,
-                actor_issuer=initiator.actor_issuer if initiator else None,
-                actor_subject=initiator.actor_subject if initiator else None,
-                euid=euid or None,
-                operation_type=normalized_operation or None,
+                is_admin=is_admin,
+                current_identifier=current_identifier,
+                initiator=initiator,
+                euid=euid,
+                changed_by=changed_by,
+                operation_type=operation_type,
                 limit=limit,
+                cursor=cursor,
             )
-    return {
-        "items": [asdict(entry) for entry in entries],
-        "filters": {
-            "euid": euid,
-            "changed_by": effective_actor,
-            "operation_type": normalized_operation or "ALL",
-            "limit": limit,
-        },
-        "can_query_any_actor": is_admin,
-        "warning": warning,
-    }
 
 
 def create_tapdb_gui_router(
@@ -1306,6 +868,13 @@ def create_tapdb_gui_router(
             js_path.read_text(encoding="utf-8"), media_type="application/javascript"
         )
 
+    @router.get("/static/tapdb-search.js")
+    async def gui_search_js():
+        path = BASE_DIR / "static" / "js" / "tapdb-search.js"
+        return Response(
+            path.read_text(encoding="utf-8"), media_type="application/javascript"
+        )
+
     @router.get("/static/tapdb-api.js")
     async def gui_api_js():
         path = BASE_DIR / "static" / "js" / "tapdb-api.js"
@@ -1332,17 +901,14 @@ def create_tapdb_gui_router(
         request: Request,
         user: dict[str, Any] = Depends(require_tapdb_gui_user),
     ):
-        overview = _overview_payload(
-            config_path=resolved_config_path,
-            username=str(user.get("username") or ""),
-        )
-        recent = _audit_payload(
-            config_path=resolved_config_path,
+        overview = await overview_api(user=user)
+        recent = await audit_api(
             user=user,
             euid="",
             changed_by="",
             operation_type="ALL",
             limit=10,
+            cursor=None,
         )
         return _render(
             templates,
@@ -1376,25 +942,31 @@ def create_tapdb_gui_router(
         changed_by: str = "",
         operation_type: str = "ALL",
         limit: int = Query(50, ge=1, le=500),
+        cursor: str = "",
         user: dict[str, Any] = Depends(require_tapdb_gui_user),
     ):
-        try:
-            audit = _audit_payload(
-                config_path=resolved_config_path,
-                user=user,
-                euid=euid,
-                changed_by=changed_by,
-                operation_type=operation_type,
-                limit=limit,
-            )
-        except ValueError as exc:
-            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        audit = await audit_api(
+            euid=euid,
+            changed_by=changed_by,
+            operation_type=operation_type,
+            limit=limit,
+            cursor=cursor,
+            user=user,
+        )
+        next_cursor = audit.get("page", {}).get("next_cursor")
         return _render(
             templates,
             request,
             "audit.html",
             user=user,
             audit=audit,
+            next_url=(
+                gui_url_with_query(
+                    request, "/audit", **audit["filters"], cursor=next_cursor
+                )
+                if next_cursor
+                else None
+            ),
         )
 
     @router.get("/api/audit")
@@ -1403,6 +975,7 @@ def create_tapdb_gui_router(
         changed_by: str = "",
         operation_type: str = "ALL",
         limit: int = Query(50, ge=1, le=500),
+        cursor: str | None = "",
         user: dict[str, Any] = Depends(require_tapdb_gui_user),
     ):
         try:
@@ -1414,6 +987,7 @@ def create_tapdb_gui_router(
                     changed_by=changed_by,
                     operation_type=operation_type,
                     limit=limit,
+                    cursor=cursor,
                 )
             )
         except ValueError as exc:
@@ -1434,69 +1008,18 @@ def create_tapdb_gui_router(
     @router.get("/search", response_class=HTMLResponse)
     async def search_page(
         request: Request,
-        q: str = "",
-        name_like: str = "",
-        euid_like: str = "",
-        record_type: str = "all",
-        category: str = "",
-        type: str = "",
-        subtype: str = "",
-        limit: int = Query(25, ge=1, le=100),
-        cursor: str = "",
         user: dict[str, Any] = Depends(require_tapdb_gui_user),
     ):
-        if record_type not in SEARCH_RECORD_TYPES:
-            raise HTTPException(
-                status_code=400, detail=f"Invalid record_type: {record_type}"
-            )
-        cfg = get_db_config(config_path=resolved_config_path)
-        with get_db(resolved_config_path) as conn:
-            conn.app_username = user.get("username")
-            with conn.session_scope() as session:
-                results = search_objects(
-                    session,
-                    service_name=str(cfg.get("client_id") or "tapdb"),
-                    q=q,
-                    name_like=name_like,
-                    euid_like=euid_like,
-                    record_type=record_type,
-                    category=category,
-                    type_name=type,
-                    subtype=subtype,
-                    limit=limit,
-                    cursor=cursor,
-                )
-        query = {
-            "q": q,
-            "name_like": name_like,
-            "euid_like": euid_like,
-            "record_type": record_type,
-            "category": category,
-            "type": type,
-            "subtype": subtype,
-            "limit": limit,
-            "cursor": cursor,
-        }
-        next_cursor = str(results["page"].get("next_cursor") or "")
         return _render(
-            templates,
-            request,
-            "search.html",
-            user=user,
-            results=results,
-            query=query,
-            next_url=(
-                gui_url_with_query(
-                    request, "/search", **{**query, "cursor": next_cursor}
-                )
-                if next_cursor
-                else None
-            ),
+            templates, request, "search.html", user=user, query=request.query_params
         )
 
     @router.get("/api/search")
     async def search_api(
         q: str = "",
+        euid: str = "",
+        tenant_id: str = "",
+        relationship_type: str = "",
         name_like: str = "",
         euid_like: str = "",
         record_type: str = "all",
@@ -1515,73 +1038,70 @@ def create_tapdb_gui_router(
         with get_db(resolved_config_path) as conn:
             conn.app_username = user.get("username")
             with conn.session_scope() as session:
-                return search_objects(
-                    session,
-                    service_name=str(cfg.get("client_id") or "tapdb"),
-                    q=q,
-                    name_like=name_like,
-                    euid_like=euid_like,
-                    record_type=record_type,
-                    category=category,
-                    type_name=type,
-                    subtype=subtype,
-                    limit=limit,
-                    cursor=cursor,
-                )
+                try:
+                    return search_objects(
+                        session,
+                        service_name=cfg["client_id"],
+                        q=q,
+                        euid=euid,
+                        tenant_id=tenant_id,
+                        relationship_type=relationship_type,
+                        name_like=name_like,
+                        euid_like=euid_like,
+                        record_type=record_type,
+                        category=category,
+                        type_name=type,
+                        subtype=subtype,
+                        limit=limit,
+                        cursor=cursor,
+                    )
+                except (CodecError, ValueError) as exc:
+                    raise HTTPException(422, str(exc)) from exc
+
+    @router.get("/api/templates")
+    def templates_api(
+        category: str = "",
+        user: dict[str, Any] = Depends(require_tapdb_gui_user),
+    ):
+        """Return active templates visible to the caller and flag truncation."""
+        with get_db(resolved_config_path) as conn:
+            conn.app_username = user["username"]
+            with conn.session_scope() as session:
+                return template_catalog(session, category=category)
 
     @router.get("/templates", response_class=HTMLResponse)
     async def templates_page(
         request: Request,
-        category: str = "",
         repository_pack: str = "",
         repository_error: str = "",
         user: dict[str, Any] = Depends(require_tapdb_gui_user),
+        catalog: dict[str, Any] = Depends(templates_api),
     ):
-        with get_db(resolved_config_path) as conn:
-            conn.app_username = user.get("username")
-            with conn.session_scope() as session:
-                query = session.query(generic_template).filter_by(is_deleted=False)
-                if category:
-                    query = query.filter_by(category=category)
-                items = (
-                    query.order_by(
-                        generic_template.category,
-                        generic_template.type,
-                        generic_template.subtype,
-                        generic_template.version,
-                    )
-                    .limit(500)
-                    .all()
+        inventory = None
+        if repository_pack and str(user.get("role") or "").lower() == "admin":
+            try:
+                inventory = await templates_repository_status_api(
+                    repository_pack=repository_pack, user=user
                 )
-                rows = [_template_row(item) for item in items]
-                inventory = None
-                if repository_pack and str(user.get("role") or "").lower() == "admin":
-                    cfg = get_db_config(config_path=resolved_config_path)
-                    try:
-                        inventory = repository_inventory(
-                            session,
-                            repository_pack,
-                            domain_code=str(cfg["domain_code"]),
-                            issuer_app_code=str(cfg["owner_repo_name"]),
-                        )
-                    except Exception as exc:
-                        inventory = {"status": "failed", "error": str(exc), "items": []}
-                inventory_by_euid = {
-                    str(item.get("stored_euid")): str(item.get("status") or "failed")
-                    for item in (inventory or {}).get("items", [])
-                    if isinstance(item, dict) and item.get("stored_euid")
-                }
-                for row in rows:
-                    row["repository_status"] = inventory_by_euid.get(
-                        str(row.get("euid")), "pending"
-                    )
+            except HTTPException as exc:
+                inventory = {"status": "failed", "error": exc.detail, "items": []}
+        statuses = {
+            item["stored_euid"]: item["status"]
+            for item in (inventory or {}).get("items", [])
+            if item.get("stored_euid")
+        }
+        rows = [
+            {**row, "repository_status": statuses.get(row["euid"], "pending")}
+            for row in catalog["items"]
+        ]
         return _render(
             templates,
             request,
             "templates.html",
             user=user,
             items=rows,
-            category=category,
+            category=catalog["category"],
+            truncated=catalog["truncated"],
             repository_pack=repository_pack,
             repository_inventory=inventory,
             repository_error=repository_error,
@@ -1703,44 +1223,41 @@ def create_tapdb_gui_router(
                 except Exception as exc:
                     raise HTTPException(status_code=400, detail=str(exc)) from exc
 
-    @router.get("/templates/new", response_class=HTMLResponse)
-    async def template_new_page(
-        request: Request,
+    @router.get("/api/templates/seed")
+    def template_seed_api(
         seed_euid: str = "",
         user: dict[str, Any] = Depends(require_tapdb_gui_admin),
     ):
-        cfg = get_db_config(config_path=resolved_config_path)
-        payload = _example_template_pack(
-            instance_prefix=profile_from_config(cfg).prefix or ""
-        )
-        seed_template = None
-        if seed_euid:
-            with get_db(resolved_config_path) as conn:
-                conn.app_username = user.get("username")
-                with conn.session_scope() as session:
-                    template = (
-                        session.query(generic_template)
-                        .filter_by(
-                            euid=seed_euid,
-                            is_deleted=False,
-                        )
-                        .first()
-                    )
-                    if template is None:
-                        raise HTTPException(
-                            status_code=404,
-                            detail=f"Template seed not found: {seed_euid}",
-                        )
-                    payload = _template_seed_pack(template)
-                    seed_template = _template_row(template)
+        """Return an editable pack from a seed template or the issuance profile."""
+        if not seed_euid:
+            cfg = get_db_config(config_path=resolved_config_path)
+            payload = _example_template_pack(
+                instance_prefix=profile_from_config(cfg).prefix or ""
+            )
+            return {"payload": payload, "seed_template": None}
+        with get_db(resolved_config_path) as conn:
+            conn.app_username = user["username"]
+            with conn.session_scope() as session:
+                try:
+                    return seed_template_pack(session, seed_euid=seed_euid)
+                except LookupError as exc:
+                    raise HTTPException(404, str(exc)) from exc
+                except (CodecError, ValueError) as exc:
+                    raise HTTPException(422, str(exc)) from exc
+
+    @router.get("/templates/new", response_class=HTMLResponse)
+    async def template_new_page(
+        request: Request,
+        user: dict[str, Any] = Depends(require_tapdb_gui_admin),
+        seed: dict[str, Any] = Depends(template_seed_api),
+    ):
         return _render(
             templates,
             request,
             "template_editor.html",
             user=user,
             **_template_editor_context(
-                payload,
-                seed_template=seed_template,
+                seed["payload"], seed_template=seed["seed_template"]
             ),
             issues=[],
             saved=None,
@@ -1750,6 +1267,7 @@ def create_tapdb_gui_router(
     async def template_validate_get_page(
         request: Request,
         user: dict[str, Any] = Depends(require_tapdb_gui_admin),
+        seed: dict[str, Any] = Depends(template_seed_api),
     ):
         return _render(
             templates,
@@ -1757,12 +1275,7 @@ def create_tapdb_gui_router(
             "template_editor.html",
             user=user,
             **_template_editor_context(
-                _example_template_pack(
-                    instance_prefix=profile_from_config(
-                        get_db_config(config_path=resolved_config_path)
-                    ).prefix
-                    or "",
-                ),
+                seed["payload"], seed_template=seed["seed_template"]
             ),
             issues=[
                 ConfigIssue(
@@ -1856,36 +1369,41 @@ def create_tapdb_gui_router(
         except (ValueError, KeyError, OSError, RuntimeError) as exc:
             raise HTTPException(422, str(exc)) from exc
 
-    @router.get("/create/{template_euid}", response_class=HTMLResponse)
-    async def create_page(
-        request: Request,
+    @router.get("/api/create/{template_euid}")
+    def creation_template_api(
         template_euid: str,
         user: dict[str, Any] = Depends(require_tapdb_gui_admin),
     ):
+        """Read the exact template and code allowed for generic instance creation."""
         with get_db(resolved_config_path) as conn:
-            conn.app_username = user.get("username")
+            conn.app_username = user["username"]
             with conn.session_scope() as session:
-                template = (
-                    session.query(generic_template)
-                    .filter_by(euid=template_euid, is_deleted=False)
-                    .first()
-                )
-                if template is None:
-                    raise HTTPException(
-                        status_code=404, detail=f"Template not found: {template_euid}"
+                try:
+                    return jsonable_encoder(
+                        creation_template(session, template_euid=template_euid)
                     )
-                _require_generic_instance_template(template)
-                template_payload, template_code = _template_payload_and_code(template)
+                except LookupError as exc:
+                    raise HTTPException(404, str(exc)) from exc
+                except PermissionError as exc:
+                    raise HTTPException(403, str(exc)) from exc
+                except (CodecError, ValueError) as exc:
+                    raise HTTPException(422, str(exc)) from exc
+
+    @router.get("/create/{template_euid}", response_class=HTMLResponse)
+    async def create_page(
+        request: Request,
+        user: dict[str, Any] = Depends(require_tapdb_gui_admin),
+        creation: dict[str, Any] = Depends(creation_template_api),
+    ):
         return _render(
             templates,
             request,
             "create.html",
             user=user,
-            template=template_payload,
-            template_code=template_code,
+            **creation,
             error=None,
             form={
-                "properties_json": _template_properties_form_json(template_payload),
+                "properties_json": _template_properties_form_json(creation["template"])
             },
         )
 
@@ -1935,65 +1453,6 @@ def create_tapdb_gui_router(
                 "Instance creation violates a native identity or lineage constraint",
             ) from exc
 
-    def _graph_payload(
-        session: Any,
-        *,
-        service_id: str,
-        start_euid: str,
-        depth: int,
-        max_nodes: int,
-        max_edges: int,
-        tenant_scope: frozenset[str | None] | None,
-    ) -> dict[str, Any]:
-        exact_start = start_euid
-        if exact_start:
-            obj, record_type = find_object_by_euid(session, exact_start)
-            if obj is None or record_type is None:
-                raise HTTPException(
-                    status_code=404, detail=f"Object not found: {exact_start}"
-                )
-            return build_graph_v2_payload(
-                obj,
-                record_type=record_type,
-                service_id=service_id,
-                depth=depth,
-                max_nodes=max_nodes,
-                max_edges=max_edges,
-                tenant_scope=tenant_scope,
-                lineage_reader=GraphLineageReader(session),
-            )
-
-        instances = (
-            session.query(generic_instance)
-            .filter_by(is_deleted=False)
-            .order_by(generic_instance.uid.asc())
-            .limit(max_nodes + 1)
-            .all()
-        )
-        visible_uids = [int(row.uid) for row in instances[:max_nodes]]
-        if visible_uids:
-            lineages = (
-                session.query(generic_instance_lineage)
-                .filter(
-                    generic_instance_lineage.is_deleted.is_(False),
-                    generic_instance_lineage.parent_instance_uid.in_(visible_uids),
-                    generic_instance_lineage.child_instance_uid.in_(visible_uids),
-                )
-                .order_by(generic_instance_lineage.uid.asc())
-                .limit(max_edges + 1)
-                .all()
-            )
-        else:
-            lineages = []
-        return build_visible_graph_v2_payload(
-            instances,
-            lineages,
-            service_id=service_id,
-            max_nodes=max_nodes,
-            max_edges=max_edges,
-            tenant_scope=tenant_scope,
-        )
-
     @router.get("/graph", response_class=HTMLResponse)
     def graph_page(
         request: Request,
@@ -2003,21 +1462,6 @@ def create_tapdb_gui_router(
         max_edges: int = Query(500, ge=1, le=5_000),
         user: dict[str, Any] = Depends(require_tapdb_gui_user),
     ):
-        cfg = get_db_config(config_path=resolved_config_path)
-        with get_db(resolved_config_path) as conn:
-            conn.app_username = user.get("username")
-            with conn.session_scope(
-                isolation_level="REPEATABLE READ", read_only=True
-            ) as session:
-                graph = _graph_payload(
-                    session,
-                    service_id=str(cfg.get("client_id") or "tapdb"),
-                    start_euid=start_euid,
-                    depth=depth,
-                    max_nodes=max_nodes,
-                    max_edges=max_edges,
-                    tenant_scope=configured_graph_tenant_scope(cfg),
-                )
         return _render(
             templates,
             request,
@@ -2027,7 +1471,6 @@ def create_tapdb_gui_router(
             depth=depth,
             max_nodes=max_nodes,
             max_edges=max_edges,
-            graph=graph,
         )
 
     @router.get("/api/graph")
@@ -2044,15 +1487,20 @@ def create_tapdb_gui_router(
             with conn.session_scope(
                 isolation_level="REPEATABLE READ", read_only=True
             ) as session:
-                return _graph_payload(
-                    session,
-                    service_id=str(cfg.get("client_id") or "tapdb"),
-                    start_euid=start_euid,
-                    depth=depth,
-                    max_nodes=max_nodes,
-                    max_edges=max_edges,
-                    tenant_scope=configured_graph_tenant_scope(cfg),
-                )
+                try:
+                    return read_graph(
+                        session,
+                        service_id=cfg["client_id"],
+                        start_euid=start_euid,
+                        depth=depth,
+                        max_nodes=max_nodes,
+                        max_edges=max_edges,
+                        tenant_scope=configured_graph_tenant_scope(cfg),
+                    )
+                except LookupError as exc:
+                    raise HTTPException(404, str(exc)) from exc
+                except (CodecError, ValueError) as exc:
+                    raise HTTPException(422, str(exc)) from exc
 
     @router.get("/object/{euid}/graph", response_class=HTMLResponse)
     def object_graph_page(
@@ -2061,27 +1509,6 @@ def create_tapdb_gui_router(
         depth: int = Query(4, ge=0, le=10),
         user: dict[str, Any] = Depends(require_tapdb_gui_user),
     ):
-        cfg = get_db_config(config_path=resolved_config_path)
-        with get_db(resolved_config_path) as conn:
-            conn.app_username = user.get("username")
-            with conn.session_scope(
-                isolation_level="REPEATABLE READ", read_only=True
-            ) as session:
-                obj, record_type = find_object_by_euid(session, euid)
-                if obj is None or record_type is None:
-                    raise HTTPException(
-                        status_code=404, detail=f"Object not found: {euid}"
-                    )
-                graph = build_graph_v2_payload(
-                    obj,
-                    record_type=record_type,
-                    service_id=str(cfg.get("client_id") or "tapdb"),
-                    depth=depth,
-                    max_nodes=1_000,
-                    max_edges=500,
-                    tenant_scope=configured_graph_tenant_scope(cfg),
-                    lineage_reader=GraphLineageReader(session),
-                )
         return _render(
             templates,
             request,
@@ -2091,7 +1518,6 @@ def create_tapdb_gui_router(
             depth=depth,
             max_nodes=1_000,
             max_edges=500,
-            graph=graph,
         )
 
     @router.get("/api/object/{euid}/graph")
@@ -2100,27 +1526,44 @@ def create_tapdb_gui_router(
         depth: int = Query(4, ge=0, le=10),
         user: dict[str, Any] = Depends(require_tapdb_gui_user),
     ):
-        cfg = get_db_config(config_path=resolved_config_path)
+        return graph_api(
+            start_euid=euid, depth=depth, max_nodes=1_000, max_edges=500, user=user
+        )
+
+    @router.get("/api/object/{euid}")
+    async def object_api(
+        euid: str,
+        relationship_limit: int = Query(25, ge=1, le=100),
+        children_after: int = Query(0, ge=0),
+        parents_after: int = Query(0, ge=0),
+        user: dict[str, Any] = Depends(require_tapdb_gui_user),
+    ):
+        """Page active lineages by exclusive UID. References follow the children page."""
         with get_db(resolved_config_path) as conn:
             conn.app_username = user.get("username")
-            with conn.session_scope(
-                isolation_level="REPEATABLE READ", read_only=True
-            ) as session:
-                obj, record_type = find_object_by_euid(session, euid)
-                if obj is None or record_type is None:
-                    raise HTTPException(
-                        status_code=404, detail=f"Object not found: {euid}"
+            with conn.session_scope() as session:
+                try:
+                    from daylily_tapdb.gui.integrity import authenticated_attribution
+
+                    context = _object_detail_context(
+                        session,
+                        euid,
+                        relationship_limit=relationship_limit,
+                        children_after=children_after,
+                        parents_after=parents_after,
                     )
-                return build_graph_v2_payload(
-                    obj,
-                    record_type=record_type,
-                    service_id=str(cfg.get("client_id") or "tapdb"),
-                    depth=depth,
-                    max_nodes=1_000,
-                    max_edges=500,
-                    tenant_scope=configured_graph_tenant_scope(cfg),
-                    lineage_reader=GraphLineageReader(session),
-                )
+                    is_admin = str(user.get("role") or "").strip().lower() == "admin"
+                    context["audit_rows"] = gui_admin.object_audit(
+                        session,
+                        euid,
+                        is_admin=is_admin,
+                        initiator=None
+                        if is_admin
+                        else authenticated_attribution(user, conn),
+                    )
+                    return jsonable_encoder(context)
+                except (CodecError, ValueError) as exc:
+                    raise HTTPException(422, str(exc)) from exc
 
     @router.get("/object/{euid}", response_class=HTMLResponse)
     async def object_page(
@@ -2128,39 +1571,20 @@ def create_tapdb_gui_router(
         euid: str,
         notice: str = "",
         user: dict[str, Any] = Depends(require_tapdb_gui_user),
+        context: dict[str, Any] = Depends(object_api),
     ):
-        with get_db(resolved_config_path) as conn:
-            conn.app_username = user.get("username")
-            with conn.session_scope() as session:
-                context = _object_detail_context(session, euid)
+        # FastAPI resolves the same authenticated API in-process for HTML.
         return _render(
             templates,
             request,
             "object.html",
             user=user,
-            obj=context["obj"],
-            relationships=context["relationships"],
-            audit_rows=context["audit_rows"],
-            external_refs=context["external_refs"],
-            external_identifiers=context["external_identifiers"],
-            manual_create_allowed=context["manual_create_allowed"],
-            dedicated_definition=context["dedicated_definition"],
-            editor=context["editor"],
+            **context,
             notice=notice,
             json_text=json.dumps(
                 context["obj"]["json_addl"] or {}, indent=2, sort_keys=True
             ),
         )
-
-    @router.get("/api/object/{euid}")
-    async def object_api(
-        euid: str,
-        user: dict[str, Any] = Depends(require_tapdb_gui_user),
-    ):
-        with get_db(resolved_config_path) as conn:
-            conn.app_username = user.get("username")
-            with conn.session_scope() as session:
-                return jsonable_encoder(_object_detail_context(session, euid))
 
     @router.patch("/api/objects/{euid}")
     async def governed_object_update_api(
@@ -2493,11 +1917,11 @@ def create_tapdb_gui_router(
 
             conn.attribution = authenticated_attribution(user, conn)
             with conn.session_scope(commit=True) as session:
-                return jsonable_encoder(
-                    _add_object_lineage(
+                try:
+                    result = add_object_lineage(
                         session,
                         euid=euid,
-                        related_euid=str(payload.get("related_euid") or ""),
+                        related_euid=payload.get("related_euid"),
                         expected_revision=payload.get("expected_revision"),
                         related_expected_revision=payload.get(
                             "related_expected_revision"
@@ -2506,7 +1930,21 @@ def create_tapdb_gui_router(
                         relationship_type=payload.get("relationship_type"),
                         v0_edge=payload.get("v0_edge"),
                     )
-                )
+                    return jsonable_encoder(result)
+                except LineageInputError as exc:
+                    raise HTTPException(422, str(exc)) from exc
+                except LookupError as exc:
+                    raise HTTPException(404, str(exc)) from exc
+                except PermissionError as exc:
+                    raise HTTPException(403, str(exc)) from exc
+                except RevisionConflict as exc:
+                    raise HTTPException(409, str(exc)) from exc
+                except IntegrityError as exc:
+                    raise HTTPException(
+                        409, "Lineage already exists or violates a DB constraint"
+                    ) from exc
+                except (CodecError, ValueError) as exc:
+                    raise HTTPException(400, str(exc)) from exc
 
     @router.get("/admin/readiness", response_class=HTMLResponse)
     async def readiness_page(
@@ -2518,9 +1956,7 @@ def create_tapdb_gui_router(
             request,
             "readiness.html",
             user=user,
-            readiness=_readiness_payload(
-                config_path=resolved_config_path, username=user["username"]
-            ),
+            readiness=await readiness_api(user=user),
         )
 
     @router.get("/api/admin/readiness")
@@ -2539,14 +1975,11 @@ def create_tapdb_gui_router(
         user: dict[str, Any] = Depends(require_tapdb_gui_admin),
     ):
         try:
-            inventory = _inventory_payload(
-                config_path=resolved_config_path,
-                username=str(user.get("username") or ""),
-            )
+            inventory = await inventory_api(user=user)
             error = None
-        except Exception as exc:
+        except HTTPException as exc:
             inventory = None
-            error = str(exc)
+            error = exc.detail
         return _render(
             templates,
             request,
@@ -2636,9 +2069,7 @@ def create_tapdb_gui_router(
         limit: int = Query(5000, ge=1, le=50000),
         user: dict[str, Any] = Depends(require_tapdb_gui_admin),
     ):
-        metrics = build_metrics_page_context(
-            "target", limit=limit, config_path=resolved_config_path
-        )
+        metrics = await metrics_api(limit=limit, user=user)
         return _render(
             templates,
             request,
@@ -2665,17 +2096,12 @@ def create_tapdb_gui_router(
         request: Request,
         user: dict[str, Any] = Depends(require_tapdb_gui_admin),
     ):
-        from daylily_tapdb.runtime_info import build_runtime_info
-
         return _render(
             templates,
             request,
             "runtime.html",
             user=user,
-            runtime_info=build_runtime_info(
-                config_path=resolved_config_path,
-                resolved_config=get_db_config(config_path=resolved_config_path),
-            ),
+            runtime_info=await runtime_info_api(user=user),
         )
 
     @router.get("/api/admin/runtime")
@@ -2730,83 +2156,10 @@ def create_tapdb_gui_router(
         except ValueError as exc:
             raise HTTPException(status_code=400, detail="invalid_backup_ref") from exc
 
-    def _backups_context() -> dict[str, Any]:
-        from daylily_tapdb.backup import views as backup_views
-
-        cfg, settings = _backup_env()
-        return backup_views.inventory_context(cfg, settings)
-
-    @router.get("/admin/backups", response_class=HTMLResponse)
-    async def backups_page(
-        request: Request,
-        notice: str = "",
-        error: str = "",
-        user: dict[str, Any] = Depends(require_tapdb_gui_admin),
-    ):
-        return _render(
-            templates,
-            request,
-            "backups.html",
-            user=user,
-            backups=_backups_context(),
-            notice=notice,
-            error=error,
-            create_url=gui_url(request, "/api/admin/backups"),
-            verify_url_for=lambda ref: gui_url(
-                request, f"/api/admin/backups/{ref}/verify"
-            ),
-            rehearse_url_for=lambda ref: gui_url(
-                request, f"/api/admin/backups/{ref}/rehearse"
-            ),
-            restore_url_for=lambda ref: gui_url(
-                request, f"/admin/backups/{ref}/restore"
-            ),
-            receipt_url_for=lambda rid: gui_url(
-                request, f"/admin/backups/receipts/{rid}"
-            ),
-        )
-
-    @router.get("/admin/backups/receipts/{receipt_id}", response_class=HTMLResponse)
-    async def backups_receipt(
-        request: Request,
-        receipt_id: str,
-        user: dict[str, Any] = Depends(require_tapdb_gui_admin),
-    ):
-        """Render one receipt, including the checks that were actually run.
-
-        This is the evidence page. Operations used to redirect here-less, with
-        a one-word notice, discarding the verification results entirely.
-        """
-        from daylily_tapdb.backup import service as backup_service
-        from daylily_tapdb.backup.receipts import read_receipts
-
-        _cfg, settings = _backup_env()
-        wanted = _validated_backup_ref(receipt_id)
-        match = next(
-            (
-                r
-                for r in read_receipts(backup_service.receipts_directory(settings))
-                if r.receipt_id == wanted
-            ),
-            None,
-        )
-        if match is None:
-            raise HTTPException(status_code=404, detail="no such receipt")
-
-        checks = list(match.detail.get("checks") or [])
-        return _render(
-            templates,
-            request,
-            "backup_receipt.html",
-            user=user,
-            receipt=match,
-            checks=checks,
-            failed_checks=[c for c in checks if c.get("status") == "fail"],
-            backups_url=gui_url(request, "/admin/backups"),
-        )
-
+    # FastAPI runs synchronous handlers in its worker pool. Read request bodies
+    # asynchronously first, then return the service's terminal result and receipts.
     @router.get("/api/admin/backups")
-    async def backups_api(
+    def backups_api(
         backup_class: str | None = Query(None, alias="class"),
         limit: int | None = Query(None, ge=0, le=1_000),
         user: dict[str, Any] = Depends(require_tapdb_gui_admin),
@@ -2824,8 +2177,71 @@ def create_tapdb_gui_router(
             )
         )
 
+    @router.get("/admin/backups", response_class=HTMLResponse)
+    def backups_page(
+        request: Request,
+        notice: str = "",
+        error: str = "",
+        user: dict[str, Any] = Depends(require_tapdb_gui_admin),
+        backups: dict[str, Any] = Depends(backups_api),
+    ):
+        return _render(
+            templates,
+            request,
+            "backups.html",
+            user=user,
+            backups=backups,
+            notice=notice,
+            error=error,
+            create_url=gui_url(request, "/api/admin/backups"),
+            verify_url_for=lambda ref: gui_url(
+                request, f"/api/admin/backups/{ref}/verify"
+            ),
+            rehearse_url_for=lambda ref: gui_url(
+                request, f"/api/admin/backups/{ref}/rehearse"
+            ),
+            restore_url_for=lambda ref: gui_url(
+                request, f"/admin/backups/{ref}/restore"
+            ),
+            receipt_url_for=lambda rid: gui_url(
+                request, f"/admin/backups/receipts/{rid}"
+            ),
+        )
+
+    @router.get("/api/admin/backups/receipts/{receipt_id}")
+    def backup_receipt_api(
+        receipt_id: str,
+        user: dict[str, Any] = Depends(require_tapdb_gui_admin),
+    ):
+        """Read one persisted backup service receipt, including its recorded checks."""
+        _cfg, settings = _backup_env()
+        try:
+            return gui_admin.backup_receipt(settings, receipt_id)
+        except LookupError as exc:
+            raise HTTPException(404, str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(400, "invalid_backup_ref") from exc
+
+    @router.get("/admin/backups/receipts/{receipt_id}", response_class=HTMLResponse)
+    def backups_receipt(
+        request: Request,
+        user: dict[str, Any] = Depends(require_tapdb_gui_admin),
+        receipt: dict[str, Any] = Depends(backup_receipt_api),
+    ):
+        checks = list(receipt["detail"].get("checks") or [])
+        return _render(
+            templates,
+            request,
+            "backup_receipt.html",
+            user=user,
+            receipt=receipt,
+            checks=checks,
+            failed_checks=[c for c in checks if c.get("status") == "fail"],
+            backups_url=gui_url(request, "/admin/backups"),
+        )
+
     @router.get("/api/admin/backups/status")
-    async def backups_status_api(
+    def backups_status_api(
         user: dict[str, Any] = Depends(require_tapdb_gui_admin),
     ):
         del user
@@ -2835,7 +2251,7 @@ def create_tapdb_gui_router(
         return jsonable_encoder(backup_views.status_context(cfg, settings))
 
     @router.get("/api/admin/backups/health")
-    async def backups_health_api(
+    def backups_health_api(
         user: dict[str, Any] = Depends(require_tapdb_gui_admin),
     ):
         """Return the same recovery-health verdict as the backup CLI."""
@@ -2846,7 +2262,7 @@ def create_tapdb_gui_router(
         return jsonable_encoder(backups_api.health_payload(cfg, settings))
 
     @router.get("/api/admin/backups/plan")
-    async def backups_plan_api(
+    def backups_plan_api(
         backup_class: str | None = Query(None, alias="class"),
         strict: bool = Query(False),
         user: dict[str, Any] = Depends(require_tapdb_gui_admin),
@@ -2866,9 +2282,10 @@ def create_tapdb_gui_router(
         )
 
     @router.post("/api/admin/backups", status_code=201)
-    async def backups_create_api(
+    def backups_create_api(
         request: Request,
         user: dict[str, Any] = Depends(require_tapdb_gui_admin),
+        body: dict[str, Any] = Depends(_read_optional_json_object),
     ):
         """Create a backup through the canonical GUI JSON surface."""
         del user
@@ -2879,23 +2296,23 @@ def create_tapdb_gui_router(
             backups_api.create_payload(
                 cfg,
                 settings,
-                body=await _read_optional_json_object(request),
+                body=body,
                 actor=backups_api.api_actor(request),
             )
         )
 
     @router.post("/api/admin/backups/{ref}/verify")
-    async def backups_verify_api(
+    def backups_verify_api(
         request: Request,
         ref: str,
         user: dict[str, Any] = Depends(require_tapdb_gui_admin),
+        body: dict[str, Any] = Depends(_read_optional_json_object),
     ):
         """Verify one backup and return its complete evidence payload."""
         del user
         from admin import backups as backups_api
 
         cfg, settings = _backup_env()
-        body = await _read_optional_json_object(request)
         return jsonable_encoder(
             backups_api.verify_payload(
                 cfg,
@@ -2907,10 +2324,11 @@ def create_tapdb_gui_router(
         )
 
     @router.post("/api/admin/backups/{ref}/restore/stage")
-    async def backups_restore_stage_api(
+    def backups_restore_stage_api(
         request: Request,
         ref: str,
         user: dict[str, Any] = Depends(require_tapdb_gui_admin),
+        body: dict[str, Any] = Depends(_read_optional_json_object),
     ):
         """Stage a restore and return the fingerprint; never mutates the target."""
         del user
@@ -2922,15 +2340,16 @@ def create_tapdb_gui_router(
                 cfg,
                 settings,
                 ref=ref,
-                body=await _read_optional_json_object(request),
+                body=body,
             )
         )
 
     @router.post("/api/admin/backups/{ref}/restore/apply")
-    async def backups_restore_apply_api(
+    def backups_restore_apply_api(
         request: Request,
         ref: str,
         user: dict[str, Any] = Depends(require_tapdb_gui_admin),
+        body: dict[str, Any] = Depends(_read_optional_json_object),
     ):
         """Apply an exactly staged restore through the shared recovery view."""
         del user
@@ -2942,16 +2361,17 @@ def create_tapdb_gui_router(
                 cfg,
                 settings,
                 ref=ref,
-                body=await _read_optional_json_object(request),
+                body=body,
                 actor=backups_api.api_actor(request),
             )
         )
 
     @router.post("/api/admin/backups/{ref}/rehearse")
-    async def backups_rehearse_api(
+    def backups_rehearse_api(
         request: Request,
         ref: str,
         user: dict[str, Any] = Depends(require_tapdb_gui_admin),
+        body: dict[str, Any] = Depends(_read_optional_json_object),
     ):
         """Rehearse a restore into a throwaway target and return receipts."""
         del user
@@ -2963,44 +2383,13 @@ def create_tapdb_gui_router(
                 cfg,
                 settings,
                 ref=ref,
-                body=await _read_optional_json_object(request),
+                body=body,
                 actor=backups_api.api_actor(request),
             )
         )
 
-    def _review(request: Request, ref: str, mode: str) -> dict[str, Any]:
-        from daylily_tapdb.backup import verify as backup_verify
-        from daylily_tapdb.backup import views as backup_views
-
-        cfg, settings = _backup_env()
-        options = backup_verify.RestoreOptions(mode=mode or "isolated")
-        return backup_views.restore_review_context(
-            cfg, settings, backup_id=_validated_backup_ref(ref), options=options
-        )
-
-    @router.get("/admin/backups/{ref}/restore", response_class=HTMLResponse)
-    async def backups_restore_review(
-        request: Request,
-        ref: str,
-        mode: str = "isolated",
-        error: str = "",
-        user: dict[str, Any] = Depends(require_tapdb_gui_admin),
-    ):
-        return _render(
-            templates,
-            request,
-            "restore_review.html",
-            user=user,
-            review=_review(request, ref, mode),
-            error=error,
-            apply_url=gui_url(request, f"/api/admin/backups/{ref}/restore/apply"),
-            stage_url=gui_url(request, f"/api/admin/backups/{ref}/restore/stage"),
-            review_url=gui_url(request, f"/admin/backups/{ref}/restore"),
-            backups_url=gui_url(request, "/admin/backups"),
-        )
-
     @router.get("/api/admin/backups/{ref}/restore")
-    async def backups_restore_review_api(
+    def backups_restore_review_api(
         ref: str,
         mode: str = "isolated",
         user: dict[str, Any] = Depends(require_tapdb_gui_admin),
@@ -3017,6 +2406,27 @@ def create_tapdb_gui_router(
                 backup_id=_validated_backup_ref(ref),
                 options=backup_verify.RestoreOptions(mode=mode or "isolated"),
             )
+        )
+
+    @router.get("/admin/backups/{ref}/restore", response_class=HTMLResponse)
+    def backups_restore_review(
+        request: Request,
+        ref: str,
+        error: str = "",
+        user: dict[str, Any] = Depends(require_tapdb_gui_admin),
+        review: dict[str, Any] = Depends(backups_restore_review_api),
+    ):
+        return _render(
+            templates,
+            request,
+            "restore_review.html",
+            user=user,
+            review=review,
+            error=error,
+            apply_url=gui_url(request, f"/api/admin/backups/{ref}/restore/apply"),
+            stage_url=gui_url(request, f"/api/admin/backups/{ref}/restore/stage"),
+            review_url=gui_url(request, f"/admin/backups/{ref}/restore"),
+            backups_url=gui_url(request, "/admin/backups"),
         )
 
     from daylily_tapdb.web.saved_queries import saved_queries_router
@@ -3189,22 +2599,3 @@ def create_tapdb_gui_app(
     if host_bridge is not None and host_bridge.auth_mode == "host_session":
         return TapdbHostBridgeMount(app, host_bridge)
     return app
-
-
-def _example_template_pack(*, instance_prefix: str) -> dict[str, Any]:
-    """Visible authoring starter; canonical mode requires an explicit prefix."""
-    return {
-        "templates": [
-            {
-                "name": "New Template",
-                "polymorphic_discriminator": "generic_template",
-                "category": "object",
-                "type": "generic",
-                "subtype": "generic",
-                "version": "1.0",
-                "instance_prefix": instance_prefix,
-                "instance_polymorphic_identity": "generic_instance",
-                "json_addl": {"properties": {}, "instantiation_layouts": []},
-            }
-        ],
-    }

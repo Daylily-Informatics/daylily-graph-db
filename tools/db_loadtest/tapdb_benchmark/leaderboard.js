@@ -322,11 +322,11 @@ function measurements(d,r) {
     ["Useful","useful"],["p50 ms","total_p50"],["p95 ms","total_p95"],["p99 ms","total_p99"],
     ...(probe?[["Other p95 ms","nonuseful_ms_p95"]]:[]),
     [open?"Queue p95 ms":"Checkout p95 ms",open?"queue_p95":"checkout_p95"],["SQL p95 ms","sql_p95"],
-    ...(probe?[]:[["Pending","unfinished"]]),["Partial","partial"],["Errors","unexpected"],["Conflicts","conflicts"]
+    ...(probe?[]:[["Pending","unfinished"]]),["Partial","partial"],["Partial p95 ms","partial_ms_p95"],["Reasons","partial_reasons"],["Errors","unexpected"],["Conflicts","conflicts"]
   ];
   table(parent,columns,open ? series : active,idOf(r));
   const method = open ? "Latency starts at the scheduled arrival. Pending work carries into the next phase. " :
-    probe ? "A partial graph does not count as a complete result. " :
+    probe ? "Sequential samples. " :
       "Pending counts include requests in flight when the window ended. Component percentiles overlap. ";
   const findings = stage.findings;
   const recovery = findings ? join("Reference Q "+fmt(stage.q,4)+"/s",
@@ -334,7 +334,7 @@ function measurements(d,r) {
     findings.capacity ? "Capacity bracket "+findings.capacity.map(x=>fmt(x)).join("–")+"/s" : "No capacity bracket",
     findings.recovery_s == null ? "Recovery criterion not met" : "Recovery after "+fmt(findings.recovery_s)+" s",
     "Final drain "+fmt(stage.drain_s)+" s") : "";
-  el("method").textContent = method + join("Latency sample · "+r.latency_population,recovery);
+  el("method").textContent = method + join("Latency sample · "+r.latency_population,"DAG scoring · "+r.dag_scoring,recovery);
 }
 function auxiliary(d) {
   const s = operations[d.run];

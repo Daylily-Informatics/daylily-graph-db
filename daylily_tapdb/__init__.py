@@ -121,6 +121,11 @@ from daylily_tapdb.models.template import (
 )
 from daylily_tapdb.performance import PostgreSQLTuning
 from daylily_tapdb.query_window import QueryWindow
+from daylily_tapdb.services.combined_search import (
+    CombinedSearchRequest,
+    PropertyFilter,
+    search_combined,
+)
 from daylily_tapdb.templates.loader import (
     ConfigIssue,
     SeedSummary,
@@ -158,6 +163,9 @@ __all__ = [
     "TAPDBConnection",
     "ExecutionConfig",
     "QueryWindow",
+    "CombinedSearchRequest",
+    "PropertyFilter",
+    "search_combined",
     "debug_timing",
     "PostgreSQLTuning",
     "TemplateManager",

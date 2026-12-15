@@ -43,6 +43,7 @@ _HISTORY_ROWS = """(
     FROM tapdb_history_baseline
 ) history_rows"""
 _MUTABLE = {"name", "bstatus", "json_addl", "is_deleted"}
+_MAX_GRAPH_EDGES = 10000
 
 
 def _canonical(value: Any) -> str:
@@ -178,6 +179,10 @@ class HistoryService:
             outer.append(
                 "((json_addl->'after'->>'parent_instance_uid')::bigint = ANY(CAST(:endpoints AS bigint[])) OR (json_addl->'after'->>'child_instance_uid')::bigint = ANY(CAST(:endpoints AS bigint[])))"
             )
+            # Only graph traversal requests endpoints. Retirements must win
+            # the revision rank, then drop out before consuming the edge limit.
+            # Exact history reads still return the retirement itself.
+            outer.append("(json_addl->'after'->>'is_deleted')::boolean IS FALSE")
         rows = self.session.execute(
             text(
                 """SELECT * FROM (SELECT DISTINCT ON (domain_code,issuer_app_code,rel_table_uid_fk,rel_table_euid_fk)
@@ -321,15 +326,14 @@ class HistoryService:
                 token,
                 record_table="generic_instance_lineage",
                 endpoints=sorted(frontier),
-                limit=10001,
+                limit=_MAX_GRAPH_EDGES + 1,
             )
             edges.update({e["euid"]: e for e in adjacent})
-            if len(adjacent) > 10000 or len(edges) > 10000:
+            if len(adjacent) > _MAX_GRAPH_EDGES or len(edges) > _MAX_GRAPH_EDGES:
                 raise HistoryError("bounded historical edge limit exceeded")
-            active = [e for e in adjacent if not e["state"]["is_deleted"]]
             neighbors = {
                 uid
-                for edge in active
+                for edge in adjacent
                 for uid in (
                     edge["state"]["parent_instance_uid"],
                     edge["state"]["child_instance_uid"],
@@ -363,8 +367,7 @@ class HistoryService:
         edges = {
             e["euid"]: e
             for e in edges.values()
-            if not e["state"]["is_deleted"]
-            and e["state"]["parent_instance_uid"] in nodes
+            if e["state"]["parent_instance_uid"] in nodes
             and e["state"]["child_instance_uid"] in nodes
         }
         return {

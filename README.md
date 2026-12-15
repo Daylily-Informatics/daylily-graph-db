@@ -32,13 +32,28 @@ actor, scope and revision that created it.
 | Trace where an object came from | Directed lineage, revisions and audit evidence | [Object model](#object-model) |
 | Connect records owned by different services | A typed external reference and a lineage edge | [External references](#canonical-external-references) |
 | Explore a bounded graph | Authenticated search, exact lookup and traversal | [DAG v2](#discoverable-dag-v2) |
+| Find matching specimens through intermediate objects | Bounded lineage plus JSONB predicates | [Combined search in 18](docs/combined-search.md) |
+| Reconstruct a transfer before and after a repair | Two local historical boundaries and typed evidence | [Specimen example](docs/tapdb-18-release-notes.md#trace-a-specimen-at-two-boundaries) |
 | Add an operator console | Native sign-in or a verified host session | [Embedding](#web-and-gui-embedding) |
 | Prepare a database change | Explicit operator credentials, receipts and rehearsed recovery | [Operations](docs/operator-migrations.md) |
 
 **First visit** · [Install](#install) → [Run the example](#quick-start) → [Design a template](docs/template-authoring.md)  
-**Existing service** · [Upgrade to 17](docs/tapdb-17-release-notes.md) → [Migration](docs/upgrading-to-15.md) → [Service acceptance](docs/service-readiness.md)
+**Existing service** · [Review changes in 18](docs/tapdb-18-release-notes.md) → [Choose a migration](docs/typed-migrations.md) → [Service acceptance](docs/service-readiness.md)
 
-## TapDB 17.0.0
+## TapDB 18.0.0 candidate
+
+This checkout includes the **unreleased 18 API**. The published install examples
+below still select 17.0.0. Read the [upgrade guide](docs/tapdb-18-release-notes.md)
+before adopting grouped reads, repair evidence or new migration plans.
+
+Use [combined search](docs/combined-search.md) to follow selected relationship
+types and filter matching instances by nested properties. A nonmatching
+intermediate object can lead to a match. Local reads stay local. A caller can
+explicitly admit remote owners through the [federation client](docs/combined-search.md#explicit-federation).
+The admin console uses authenticated service operations. Its interactive state
+is never a prerequisite for the [service CLI](docs/service-cli.md).
+
+## Upgrading through 17.0.0
 
 **Check future EUIDs before upgrading.** A package or schema upgrade preserves
 the selected issuer. Profile 1 still issues three-hyphen keys, including in
@@ -149,6 +164,10 @@ but never becomes the relationship authority.
 ## Install
 
 Use Python 3.12 or newer. The base distribution includes the database CLI.
+To evaluate this candidate in a dedicated virtual environment, set
+`TAPDB_SOURCE` to the absolute root of the 18 checkout and run
+`python -m pip install -e "${TAPDB_SOURCE}[api,gui]"`.
+For the published 17.0.0 package, use the following commands.
 
 ```bash
 python -m pip install "daylily-tapdb==17.0.0"
@@ -256,8 +275,11 @@ The core pack includes these substrate types. Federated references have separate
 | `governance/relationship/constraint` | Lineage constraint |
 | `governance/position/scheme` | Position scheme |
 | `evidence/repair/record` | Explicit repair evidence |
-| `reference/external_identifier/tapdb_object` | Typed external object reference |
+| `reference/external_identifier/tapdb_object` | Template 2.0 for Meridian 1.0.1 targets and 3.0 for declared 2.0.0 targets |
 | `reference/external_identifier/opaque` | Scoped non-federated external identifier |
+| `reference/annotation/generic` | Evidence about an external reference |
+| `governance/correction_receipt/generic` | Correction receipt |
+| `query/saved/generic` and `view/dag/generic` | Saved query and separately versioned DAG view |
 | `message/webhook/event` | Transactional webhook event |
 
 Application-specific templates belong in the consuming repository and are

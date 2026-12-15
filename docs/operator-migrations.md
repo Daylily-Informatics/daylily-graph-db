@@ -1,4 +1,4 @@
-# Native operator migrations for TapDB 17
+# Native operator migrations for TapDB
 
 For in-place work, start with [typed migration eligibility](typed-migrations.md).
 A compatible service can stop at M-1. M-2 handles one eligible metadata change.

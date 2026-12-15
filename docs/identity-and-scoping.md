@@ -76,7 +76,7 @@ the operator configuration on the old profile through plan and apply.
 
 ### Review an EUID format change
 
-TapDB 17 pins the Python distribution `meridian-euid==2.1.0`. Its Base23
+TapDB 17 and 18 pin the Python distribution `meridian-euid==2.1.0`. Its Base23
 wire specification is `2.0.0`. A package update installs support. The database
 continues allocating under its bound issuer profile. The word `canonical`
 alone cannot tell you which format a writer uses.

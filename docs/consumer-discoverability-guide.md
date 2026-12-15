@@ -1,6 +1,10 @@
 # Consumer Discoverability Guide
 
-This guide explains how a TapDB 15 service becomes discoverable and how a
+The TapDB 18 candidate adds [combined lineage and property search](combined-search.md)
+as a separately authenticated capability. The DAG v2 manifest stays unchanged.
+A v2 advertisement alone does not establish support for combined search.
+
+This guide explains how a TapDB service becomes discoverable and how a
 fleet consumer performs trustworthy search and DAG traversal. The companion
 [external-reference and federation guide](external-references-and-federation.md)
 covers the full XRF lifecycle and tagged-service migration map.
@@ -189,8 +193,7 @@ reconciliation, list, and exact reverse lookup. It never owns the outer
 transaction.
 
 Do not use removed legacy writer types, generic factory creation, raw XRF
-mutation, copied EUID fields, or URL-bearing graph payloads. Those paths are not
-TapDB 15 contracts.
+mutation, copied EUID fields, or URL-bearing graph payloads. Only the scoped reference service owns these operations.
 
 ## Canonical GUI and visualizers
 

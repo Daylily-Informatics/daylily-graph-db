@@ -128,7 +128,10 @@ def test_cli_install_and_apply(installed, tmp_path, output_failure, monkeypatch)
     review = runner.invoke(framework_app, [*args, "--dry-run", "--receipt", pre])
     assert review.exit_code == 0, (review.output, review.exception)
     assert "three hyphens" in review.stderr
-    assert json.loads(Path(pre).read_text())["row_verification_passes"] == 0
+    initial = json.loads(Path(pre).read_text())
+    assert initial["row_verification_passes"] == 0
+    assert initial["allocator_eligibility"]["journal_status"] == "unknown"
+    assert initial["allocator_eligibility"]["live_eligibility"] == "unknown"
     if output_failure:
 
         def unavailable(*_):
@@ -178,6 +181,56 @@ def test_cli_install_and_apply(installed, tmp_path, output_failure, monkeypatch)
     checked = runner.invoke(framework_app, [*base, "--dry-run", "--receipt", decision])
     assert checked.exit_code == 0, checked.output
     assert json.loads(Path(decision).read_text())["status"] == "compatible"
+
+    # A successful no-advance transaction reserves every exposed next value.
+    # A subsequent column plan can explain those conflicts from the journal.
+    second = {
+        **req.descriptor,
+        "operation": dict(req.descriptor["operation"], add_nullable="extra_label"),
+        "dependencies": compatible["dependencies"],
+    }
+    save("descriptor", second)
+    save("point", dict(req.recovery_point, asset_sha256=typed.content_hash(second)))
+    next_plan = str(tmp_path / "next-plan")
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            typed.sequences,
+            "capture_sequence_inventory",
+            lambda *a, **kw: pytest.fail("planning must not scan generators"),
+        )
+        followup = runner.invoke(
+            framework_app, [*args, "--dry-run", "--receipt", next_plan]
+        )
+    assert followup.exit_code == 0, followup.output
+    warning = json.loads(Path(next_plan).read_text())
+    assert warning["status"] == "review-required"
+    advice = warning["allocator_eligibility"]
+    assert advice["journal_status"] == "retained-conflict"
+    assert advice["live_eligibility"] == "unknown"
+    assert "full db schema migrate" in advice["guidance"]
+    assert advice["conflicts"]
+    assert all(
+        row["recorded_next"] == row["retained_floor"] for row in advice["conflicts"]
+    )
+    monkeypatch.setattr(
+        typed.sequences,
+        "acquire_database_writer_fence",
+        lambda *a, **kw: pytest.fail("conflict must be detected before fencing"),
+    )
+    with case.owner_session() as owner, case.control_session() as control:
+        request = replace(
+            req,
+            descriptor=second,
+            recovery_point=dict(
+                req.recovery_point, asset_sha256=typed.content_hash(second)
+            ),
+        )
+        with pytest.raises(
+            ValueError, match="must exceed floor.*full db schema migrate"
+        ):
+            typed.apply_typed_migration(
+                owner, request, warning, control_connection=control
+            )
     schema = case.cfg["schema_name"]
     with operator_connection(case.cfg) as conn:
         assert conn.exec_driver_sql(
@@ -334,11 +387,61 @@ def test_uncertain_operations_fail_closed(monkeypatch):
     monkeypatch.setattr(typed.legacy, "_migration_assets", lambda _: [])
     with pytest.raises(ValueError, match="Missing packaged"):
         typed.packaged_assets()
+
+
+def test_journal_advice_never_uses_a_sibling_position(monkeypatch, tmp_path):
+    target = {"database": "fixture"}
+    physical = {"database_oid": 1}
+    row = {
+        "name": "fixture_seq",
+        "increment_by": 2,
+        "last_value": 7,
+        "is_called": True,
+        "start_value": 1,
+        "min_value": 1,
+        "max_value": 101,
+        "cycle": False,
+        "cache_size": 1,
+    }
+    previous = {
+        "target": target,
+        "physical_target": physical,
+        "sequences": [row],
+        "sha256": "local",
+    }
+    sibling = {
+        **previous,
+        "physical_target": {"database_oid": 2},
+        "sequences": [dict(row, last_value=21)],
+        "sha256": "sibling",
+    }
+    retained = {
+        "inventories": [previous, sibling],
+        "floors": [{"name": "fixture_seq", "value": 7, "source": "observed"}],
+    }
     monkeypatch.setattr(
-        typed.sequences, "verify_sequence_floors", lambda *args, **kwargs: {"ok": False}
+        typed.recovery, "retained_recovery_state", lambda *a, **kw: retained
     )
-    with pytest.raises(ValueError, match="Allocator"):
-        typed._eligible({}, [], None)
+    state = typed._allocator_advice(tmp_path, target, physical, None)
+    assert state["journal_status"] == "clear-at-observation"
+    family = {
+        "pending": {},
+        "floors": [{"name": "fixture_seq", "value": 9, "source": "family"}],
+    }
+    state = typed._allocator_advice(tmp_path, target, physical, family)
+    assert state["inventory_sha256"] == "local"
+    assert state["conflicts"] == [
+        {"name": "fixture_seq", "recorded_next": 9, "retained_floor": 9}
+    ]
+    assert len(retained["floors"]) == 1
+    retained["inventories"] = [sibling]
+    state = typed._allocator_advice(tmp_path, target, physical, family)
+    assert state["journal_status"] == "unknown"
+    assert state["unobserved_generators"] == ["fixture_seq"]
+    with pytest.raises(ValueError, match="pending recovery family"):
+        typed._allocator_advice(
+            tmp_path, target, physical, dict(family, pending={"a": 1})
+        )
 
 
 @pytest.mark.parametrize("failure", ["before_sql", "ambiguous", "after_commit"])
@@ -379,8 +482,11 @@ def test_failure_preserves_journal_and_gate(installed, monkeypatch, failure):
     ):
         with owner.begin():
             plan = typed.plan_typed_migration(owner, req)
-        with pytest.raises(ValueError, match=f"migration {expected}.*journal"):
+        with pytest.raises(ValueError, match=f"migration {expected}.*journal") as error:
             typed.apply_typed_migration(owner, req, plan, control_connection=control)
+        if failure != "before_sql":
+            assert "Do not rerun --apply" in str(error.value)
+            assert str(case.journal) in str(error.value)
         with owner.begin():
             assert not owner.exec_driver_sql(
                 "SELECT datallowconn FROM pg_database WHERE datname=current_database()"

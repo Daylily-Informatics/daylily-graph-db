@@ -172,6 +172,13 @@ def test_canonical_graph_ui_retains_valid_admin_features_without_v1_proxying():
     assert "/api/object/${encodeURIComponent(childId)}/lineage" in script
     assert "/api/objects/${encodeURIComponent(objectId)}?apply=true" in script
     assert "window.confirm" in script
+    assert "expected_revision=${expected}" in script
+    assert "expected_revision: displayedRevision(child)" in script
+    assert "related_expected_revision: displayedRevision(parent)" in script
+    assert "record_revision: payload.record_revision" in script
+    assert "response.status === 409" in script
+    assert "graph | tojson" not in template
+
     assert not (ROOT / "admin/main.py").exists()
     assert not (ROOT / "daylily_tapdb/web/dag.py").exists()
 
@@ -578,13 +585,6 @@ def test_canonical_rooted_graph_forwards_the_requested_edge_limit(
         "get_db",
         lambda _path: _GuiConnection(_GuiSession()),
     )
-    monkeypatch.setattr(
-        gui_router,
-        "find_object_by_euid",
-        lambda _session, euid: (
-            (root, "instance") if euid == root.euid else (None, None)
-        ),
-    )
 
     def build_graph(_obj, **kwargs):
         captured.update(kwargs)
@@ -593,7 +593,7 @@ def test_canonical_rooted_graph_forwards_the_requested_edge_limit(
             "meta": {"effective_limits": {"max_edges": kwargs["max_edges"]}},
         }
 
-    monkeypatch.setattr(gui_router, "build_graph_v2_payload", build_graph)
+    monkeypatch.setattr(gui_router, "read_graph", build_graph)
 
     response = canonical_gui_client.get(
         "/api/graph",
@@ -601,6 +601,7 @@ def test_canonical_rooted_graph_forwards_the_requested_edge_limit(
     )
 
     assert response.status_code == 200
+    assert captured["start_euid"] == root.euid
     assert captured["max_edges"] == 1
     assert captured["tenant_scope"] == frozenset(
         {
@@ -701,7 +702,7 @@ def test_canonical_gui_rejects_unknown_mutation_and_invalid_search_template_inpu
     assert getattr(raised.value, "status_code", None) == 400
     assert "unexpected" in str(getattr(raised.value, "detail", ""))
 
-    invalid_search = canonical_gui_client.get("/search?record_type=unknown")
+    invalid_search = canonical_gui_client.get("/api/search?record_type=unknown")
     assert invalid_search.status_code == 400
     invalid_template = canonical_gui_client.post("/api/templates/validate", json={})
     assert invalid_template.status_code == 200
@@ -741,14 +742,20 @@ def test_canonical_search_retains_combined_advanced_filters_and_forward_paginati
     assert 'name="name_like" value="Sample"' in response.text
     assert 'name="euid_like" value="ABC"' in response.text
     assert "Next page" in response.text
-    assert "cursor=next-cursor" in response.text
-    assert captured[-1]["name_like"] == "Sample"
-    assert captured[-1]["euid_like"] == "ABC"
+    assert captured == []
+    assert 'data-api="/api/search"' in response.text
+    assert 'action="/api/dag/combined/v1/search"' in response.text
+    for name in ("euid", "tenant_id", "relationship_type", "limit"):
+        assert f'name="{name}"' in response.text
 
     api = canonical_gui_client.get(
         "/api/search?record_type=instance&name_like=Sample&euid_like=ABC"
+        "&tenant_id=00000000-0000-0000-0000-000000000001&relationship_type=contains"
     )
     assert api.status_code == 200
+    assert api.json()["page"]["next_cursor"] == "next-cursor"
+    assert captured[-1]["tenant_id"] == "00000000-0000-0000-0000-000000000001"
+    assert captured[-1]["relationship_type"] == "contains"
     assert captured[-1]["name_like"] == "Sample"
     assert captured[-1]["euid_like"] == "ABC"
 
