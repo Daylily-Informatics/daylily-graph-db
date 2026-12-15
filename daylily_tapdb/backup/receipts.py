@@ -18,6 +18,7 @@ import fcntl
 import json
 import os
 import tempfile
+from collections.abc import Callable
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -25,7 +26,7 @@ from pathlib import Path
 from typing import Any, Optional, cast
 
 from daylily_tapdb.backup.errors import BackupVerificationError
-from daylily_tapdb.backup.manifest import canonical_bytes, sha256_hex
+from daylily_tapdb.backup.manifest import canonical_bytes, canonical_sha256
 
 RECEIPTS_DIRNAME = "receipts"
 
@@ -159,7 +160,7 @@ class Receipt:
 
     def checksum(self) -> str:
         """Return this receipt's SHA-256, which its successor records."""
-        return sha256_hex(canonical_bytes(self.to_payload()))
+        return canonical_sha256(self.to_payload())
 
     @property
     def succeeded(self) -> bool:
@@ -207,10 +208,12 @@ def _sequence_from_name(path: Path) -> int:
         return -1
 
 
-def _try_parse(path: Path) -> Optional[Receipt]:
+def _try_parse(
+    path: Path, *, decode: Callable[[str], Any] = json.loads
+) -> Optional[Receipt]:
     """Parse one receipt file, or return None if it is not a valid receipt."""
     try:
-        payload = json.loads(path.read_bytes().decode("utf-8"))
+        payload = decode(path.read_bytes().decode("utf-8"))
         return Receipt.from_payload(payload, path=path)
     except (ValueError, KeyError, TypeError, OSError):
         return None
@@ -224,10 +227,12 @@ def _receipt_paths(directory: Path) -> list[Path]:
     return sorted(base.glob("*.json"), key=_sequence_from_name)
 
 
-def _parse_receipts(paths: list[Path]) -> tuple[list[Receipt], list[str]]:
+def _parse_receipts(
+    paths: list[Path], reader: Callable[[Path], Optional[Receipt]]
+) -> tuple[list[Receipt], list[str]]:
     receipts, unreadable = [], []
     for path in paths:
-        receipt = _try_parse(path)
+        receipt = reader(path)
         if receipt is None:
             unreadable.append(path.name)
         else:
@@ -243,7 +248,7 @@ def read_receipts(directory: Path) -> list[Receipt]:
     listing genuinely need. The write path deliberately does not use it -- see
     ``last_receipt``.
     """
-    return _parse_receipts(_receipt_paths(directory))[0]
+    return _parse_receipts(_receipt_paths(directory), _try_parse)[0]
 
 
 @dataclass(frozen=True)
@@ -258,9 +263,15 @@ class JournalSnapshot:
 
 def read_journal(directory: Path) -> JournalSnapshot:
     """Read numbered entries and their head together under the writer lock."""
+    return _read_journal(directory, _try_parse)
+
+
+def _read_journal(
+    directory: Path, reader: Callable[[Path], Optional[Receipt]]
+) -> JournalSnapshot:
     with journal_publication(directory):
         paths = _receipt_paths(directory)
-        receipts, unreadable = _parse_receipts(paths)
+        receipts, unreadable = _parse_receipts(paths, reader)
         return JournalSnapshot(
             receipts=receipts,
             head=read_head(directory),
@@ -424,7 +435,7 @@ def _append_receipt(
         tmp = Path(tmp_name)
         try:
             with os.fdopen(handle, "wb") as stream:
-                stream.write(canonical_bytes(receipt.to_payload()))
+                digest = canonical_sha256(receipt.to_payload(), stream=stream)
                 stream.flush()
                 os.fsync(stream.fileno())
             os.chmod(tmp, 0o400)
@@ -438,7 +449,7 @@ def _append_receipt(
             tmp.unlink(missing_ok=True)
 
         receipt.path = target
-        if _write_head(base, receipt):
+        if _write_head(base, receipt, digest):
             pending.unlink()
         _sync_directory(base)
         mirror_receipt(receipt, receipt_mirror or {})
@@ -574,7 +585,7 @@ class ChainVerification:
 HEAD_FILENAME = ".head"
 
 
-def _write_head(directory: Path, receipt: Receipt) -> bool:
+def _write_head(directory: Path, receipt: Receipt, digest: str | None = None) -> bool:
     """Record the newest receipt, atomically and best-effort.
 
     Never raises: a receipt that was published successfully must not be
@@ -587,7 +598,7 @@ def _write_head(directory: Path, receipt: Receipt) -> bool:
             {
                 "sequence": receipt.sequence,
                 "receipt_id": receipt.receipt_id,
-                "sha256": receipt.checksum(),
+                "sha256": receipt.checksum() if digest is None else digest,
             }
         )
         handle, tmp_name = tempfile.mkstemp(

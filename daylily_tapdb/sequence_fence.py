@@ -16,6 +16,10 @@ from typing import Any, NoReturn
 from sqlalchemy import text
 
 from daylily_tapdb import community_observer
+from daylily_tapdb.backup.source_contract import (
+    QuarantineInventory,
+    source_contract_from_capture,
+)
 from daylily_tapdb.identity_inventory import (
     InventoryLimits,
     capture_identity_inventory,
@@ -46,14 +50,23 @@ def _fail(message: str) -> NoReturn:
 
 
 def read_fence_history(directory: Path) -> tuple[list[Any], Any]:
+    return _read_fence_history(directory)
+
+
+def _read_fence_history(
+    directory: Path, reader: Callable[[Path], Any] | None = None
+) -> tuple[list[Any], Any]:
     from daylily_tapdb.backup.receipts import (
+        _read_journal,
         read_journal,
         verify_receipt_chain,
     )
 
     if not directory.is_absolute():
         _fail("Fence reconciliation requires an absolute external receipt directory")
-    journal = read_journal(directory)
+    journal = (
+        read_journal(directory) if reader is None else _read_journal(directory, reader)
+    )
     receipts, head = journal.receipts, journal.head
     if (
         not verify_receipt_chain(receipts, head=head).ok
@@ -62,6 +75,31 @@ def read_fence_history(directory: Path) -> tuple[list[Any], Any]:
     ):
         _fail("Fence reconciliation receipt chain is incomplete or corrupt")
     return receipts, head
+
+
+def _quarantine_journal_head(directory: Path, expected: Mapping[str, Any]) -> Any:
+    """Compare full receipts as they are decoded, then keep only epoch evidence."""
+    from daylily_tapdb.backup.recovery import _read_allocator_entry
+
+    matched = False
+
+    def compare(receipt: Any) -> None:
+        nonlocal matched
+        matched = receipt == expected
+
+    def read(path: Path) -> Any:
+        return _read_allocator_entry(path, inspect_receipt=None if matched else compare)
+
+    # The match is usable only after the existing chain and epoch checks.
+    history, head = _read_fence_history(directory, read)
+    epoch = active_epoch(history, expected["target"])
+    if (
+        epoch is None
+        or epoch.receipt_id != expected["intent_receipt_id"]
+        or not matched
+    ):
+        _fail("Quarantine receipt is not the exact latest journal-bound epoch")
+    return head
 
 
 def control_state(connection: Any, target: Mapping[str, Any]) -> dict[str, Any]:
@@ -995,12 +1033,16 @@ def apply_writer_fence_takeover(
     *,
     target_connection_factory: Callable[[], AbstractContextManager[Any]],
     receipts_dir: Path,
+    final_inventory: QuarantineInventory | None = None,
 ) -> dict[str, Any]:
     """Leave explicit durable operator-only quarantine for a NEW human review.
 
     This does not infer whether an old migration committed. All original intent
     floors remain reserved; no allocator is advanced and no runtime ACL is
     restored. An interrupted phase is explicitly replanned from its new intent.
+
+    A requested final inventory receives the source contract from this
+    takeover's snapshot only after the quarantine succeeds.
     """
     from daylily_tapdb.sequences import (
         build_sequence_advance_plan,
@@ -1012,6 +1054,9 @@ def apply_writer_fence_takeover(
         _fail(
             "An unchanged reviewed takeover plan and its exact external journal are required"
         )
+    if final_inventory is not None and "recovery_family" not in plan:
+        _fail("A final inventory requires the reviewed recovery family")
+    final_contract = None
     target = dict(plan["target"], sequence_mappings=plan["sequence_mappings"])
     if "inventory_mode" in plan:
         from daylily_tapdb.audit_inventory import validate_mode
@@ -1152,6 +1197,13 @@ def apply_writer_fence_takeover(
             )
             # Also refuses missing generators/definitions and incompatible old floors.
             build_sequence_advance_plan(inventory, floors=plan["retained_floors"])
+            if final_inventory is not None:
+                final_contract = source_contract_from_capture(
+                    identity_inventory=identity,
+                    sequence_inventory=inventory,
+                    source_version=final_inventory.source_version,
+                    recovery_family=plan["recovery_family"],
+                )
             census(
                 connection,
                 database=target["database"],
@@ -1247,6 +1299,8 @@ def apply_writer_fence_takeover(
             unlock_session(connection)
         with control_connection.begin():
             unlock_session(control_connection)
+    if final_inventory is not None and final_contract is not None:
+        final_inventory.contract = final_contract
     return receipt
 
 
@@ -1629,16 +1683,7 @@ def validate_writer_quarantine(
         state = control_state(control_connection, target)
         _verify_origin(state, quarantine_receipt)
         lock_session(control_connection, state["database_oid"])
-        history, head = read_fence_history(receipts_dir)
-        epoch = active_epoch(history, target)
-        if (
-            epoch is None
-            or epoch.receipt_id != quarantine_receipt["intent_receipt_id"]
-            or not any(
-                item.detail.get("receipt") == quarantine_receipt for item in history
-            )
-        ):
-            _fail("Quarantine receipt is not the exact latest journal-bound epoch")
+        head = _quarantine_journal_head(receipts_dir, quarantine_receipt)
         if (
             state["datallowconn"] is not True
             or acl_snapshot(control_connection, state["database_oid"])["entries"]

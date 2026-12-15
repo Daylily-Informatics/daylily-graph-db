@@ -18,8 +18,9 @@ import hashlib
 import json
 import re
 from dataclasses import dataclass, field
+from itertools import batched
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, BinaryIO, Optional
 
 MANIFEST_SCHEMA_VERSION = 2
 
@@ -61,14 +62,29 @@ _FORBIDDEN_KEY_FRAGMENTS = (
 _URI_USERINFO = re.compile(r"^[a-zA-Z][a-zA-Z0-9+.-]*://[^/@]*@")
 
 
+def _canonical_encoder() -> json.JSONEncoder:
+    return json.JSONEncoder(indent=2, sort_keys=True)
+
+
 def canonical_json(payload: Any) -> str:
     """Serialize a payload to the one canonical form used for hashing."""
-    return json.dumps(payload, indent=2, sort_keys=True)
+    return _canonical_encoder().encode(payload)
 
 
 def canonical_bytes(payload: Any) -> bytes:
     """Return the exact bytes written to ``manifest.json``."""
     return canonical_json(payload).encode("utf-8")
+
+
+def canonical_sha256(payload: Any, *, stream: BinaryIO | None = None) -> str:
+    """Hash the existing canonical encoding, optionally writing those same bytes."""
+    digest = hashlib.sha256()
+    for tokens in batched(_canonical_encoder().iterencode(payload), 4096):
+        chunk = "".join(tokens).encode("utf-8")
+        if stream is not None:
+            stream.write(chunk)
+        digest.update(chunk)
+    return digest.hexdigest()
 
 
 def sha256_hex(data: bytes) -> str:

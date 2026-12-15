@@ -7,6 +7,7 @@ application version or used to waive a physical inventory mismatch.
 from __future__ import annotations
 
 import re
+from pathlib import Path
 from typing import Any, Mapping
 
 from daylily_tapdb.backup.errors import BackupVerificationError
@@ -23,6 +24,58 @@ def contract_hash(payload: Mapping[str, Any]) -> str:
     )
 
 
+def validate_source_version(source_version: str) -> None:
+    """Require the operator's explicit historical version before capture."""
+    if not re.fullmatch(
+        r"\d+\.\d+\.\d+(?:(?:a|b|rc)\d+|[.-][A-Za-z0-9.-]+)?", source_version
+    ):
+        raise BackupVerificationError(
+            "source_version must be an explicit exact version"
+        )
+
+
+class QuarantineInventory:
+    """Keep the optional source contract separate from the takeover journal."""
+
+    def __init__(
+        self,
+        *,
+        source_version: str | None,
+        final_inventory: Path | None,
+        receipt: Path,
+        quarantine_apply: bool,
+    ) -> None:
+        if not quarantine_apply or source_version is None or final_inventory is None:
+            raise ValueError(
+                "Use --source-version and --final-inventory together on a "
+                "quarantine --apply with --recovery-family"
+            )
+        if (
+            not final_inventory.is_absolute()
+            or final_inventory.exists()
+            or final_inventory.resolve() == receipt.resolve()
+        ):
+            raise ValueError("--final-inventory must name a distinct new absolute file")
+        validate_source_version(source_version)
+        self.source_version = source_version
+        self.path = final_inventory
+        self.receipt = receipt
+        self.contract: dict[str, Any]
+
+    def publish(self, quarantine: Mapping[str, Any]) -> dict[str, Any]:
+        """Publish after the ordinary receipt and report both without copying rows."""
+        from daylily_tapdb.migration_identity import write_json_receipt
+
+        write_json_receipt(self.path, self.contract)
+        return {
+            "phase": quarantine["phase"],
+            "receipt": str(self.receipt),
+            "sha256": quarantine["sha256"],
+            "final_inventory": str(self.path),
+            "source_contract_sha256": self.contract["sha256"],
+        }
+
+
 def capture_source_contract(
     connection: Any,
     *,
@@ -35,12 +88,7 @@ def capture_source_contract(
     from daylily_tapdb.identity_inventory import capture_identity_inventory
     from daylily_tapdb.sequences import capture_sequence_inventory
 
-    if not re.fullmatch(
-        r"\d+\.\d+\.\d+(?:(?:a|b|rc)\d+|[.-][A-Za-z0-9.-]+)?", source_version
-    ):
-        raise BackupVerificationError(
-            "source_version must be an explicit exact version"
-        )
+    validate_source_version(source_version)
     return source_contract_from_capture(
         identity_inventory=capture_identity_inventory(
             connection, schema_name=schema_name, target=target
@@ -66,12 +114,7 @@ def source_contract_from_capture(
     evidence. The migration caller already owns both captures and subsequently
     runs the existing source-contract comparison.
     """
-    if not re.fullmatch(
-        r"\d+\.\d+\.\d+(?:(?:a|b|rc)\d+|[.-][A-Za-z0-9.-]+)?", source_version
-    ):
-        raise BackupVerificationError(
-            "source_version must be an explicit exact version"
-        )
+    validate_source_version(source_version)
     payload: dict[str, Any] = {
         "schema_version": SOURCE_CONTRACT_VERSION,
         "source_version": source_version,

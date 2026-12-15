@@ -8,10 +8,64 @@ import pytest
 
 from daylily_tapdb import identity_inventory as identity
 from daylily_tapdb import sequence_fence as fence
+from daylily_tapdb.backup import recovery
+from daylily_tapdb.backup.receipts import Actor, write_receipt
 from daylily_tapdb.identity_inventory import seal_receipt
 from daylily_tapdb.sequences import SequenceProtectionError
 from tests.test_sequence_protection import inventory
 from tests.test_sequence_protection_fence import Result
+
+
+@pytest.mark.parametrize("match", ["both", "second", "neither"])
+def test_quarantine_matches_full_nested_evidence_before_discarding_it(
+    tmp_path, monkeypatch, match
+):
+    target = inventory()["target"]
+
+    def publish(phase, **detail):
+        return write_receipt(
+            tmp_path,
+            operation="sequence_writer_fence",
+            status="intent" if phase.endswith("_intent") else "succeeded",
+            actor=Actor(surface="cli"),
+            detail={"phase": phase, "target": target, **detail},
+        )
+
+    epoch = publish("takeover_intent")
+    expected = seal_receipt(
+        {
+            "schema_version": fence.TAKEOVER_VERSION,
+            "phase": "quarantined",
+            "target": target,
+            "intent_receipt_id": epoch.receipt_id,
+            "identity_inventory": {"tables": {"history": {"label": "original"}}},
+        }
+    )
+    # An inner digest copied from another inventory cannot authorize a match.
+    other = {**expected, "identity_inventory": {"tables": {}}}
+    publish("quarantine_open_intent", receipt=expected if match == "both" else other)
+    publish("quarantined", receipt=other if match == "neither" else expected)
+    public, head = fence.read_fence_history(tmp_path)
+    assert "identity_inventory" in public[-1].detail["receipt"]
+    active = fence.active_epoch
+
+    def inspect(rows, target):
+        assert all(
+            "identity_inventory" not in r.detail.get("receipt", {}) for r in rows
+        )
+        return active(rows, target)
+
+    monkeypatch.setattr(fence, "active_epoch", inspect)
+    with recovery._recovery_reads():
+        recovery._allocator_history(tmp_path)
+        if match == "neither":
+            with pytest.raises(SequenceProtectionError, match="exact latest"):
+                fence._quarantine_journal_head(tmp_path, expected)
+            return
+        assert fence._quarantine_journal_head(tmp_path, expected) == head
+        publish("takeover_intent")
+        with pytest.raises(SequenceProtectionError, match="exact latest"):
+            fence._quarantine_journal_head(tmp_path, expected)
 
 
 def test_active_control_transactions_and_unknown_intents_cannot_reconcile(tmp_path):

@@ -53,6 +53,7 @@ from daylily_tapdb.backup.manifest import (
     PROVENANCE_RESTORE,
     BackupManifest,
     canonical_bytes,
+    canonical_sha256,
     sha256_hex,
 )
 from daylily_tapdb.backup.owner_policy import OwnerTransition
@@ -65,6 +66,7 @@ from daylily_tapdb.backup.receipts import (
     Actor,
     write_receipt,
 )
+from daylily_tapdb.backup.recovery import _recovery_reads
 from daylily_tapdb.backup.service import (
     STATUS_FAIL,
     STATUS_PASS,
@@ -1004,22 +1006,20 @@ def compute_plan_fingerprint(
     one domain's data over another's. Anything that can turn a blocking check
     into a passing one changes what apply does and belongs in the hash.
     """
-    return sha256_hex(
-        canonical_bytes(
-            {
-                "manifest_checksum": manifest.checksum(),
-                "backup_id": manifest.backup_id,
-                "target_label": target_label,
-                "mode": mode,
-                "target_database": target_database,
-                "target_schema": target_schema,
-                "tables": sorted(tables),
-                "allow_identity_mismatch": bool(allow_identity_mismatch),
-                "allow_unknown_migrations": bool(allow_unknown_migrations),
-                "allow_unclaimable_prefixes": bool(allow_unclaimable_prefixes),
-                "recovery_evidence": dict(recovery_evidence or {}),
-            }
-        )
+    return canonical_sha256(
+        {
+            "manifest_checksum": manifest.checksum(),
+            "backup_id": manifest.backup_id,
+            "target_label": target_label,
+            "mode": mode,
+            "target_database": target_database,
+            "target_schema": target_schema,
+            "tables": sorted(tables),
+            "allow_identity_mismatch": bool(allow_identity_mismatch),
+            "allow_unknown_migrations": bool(allow_unknown_migrations),
+            "allow_unclaimable_prefixes": bool(allow_unclaimable_prefixes),
+            "recovery_evidence": dict(recovery_evidence or {}),
+        }
     )
 
 
@@ -1237,6 +1237,7 @@ def _restore_plan_session(
             yield session
 
 
+@_recovery_reads()
 def plan_restore(
     cfg: dict[str, Any],
     settings: dict[str, Any],
@@ -1743,6 +1744,7 @@ def _require_confirmation(cfg: dict[str, Any], confirm_target: Optional[str]) ->
 # ---------------------------------------------------------------------------
 
 
+@_recovery_reads()
 def restore_backup(
     cfg: dict[str, Any],
     settings: dict[str, Any],
@@ -1995,6 +1997,10 @@ def restore_backup(
                     recovery_family=family,
                 )
                 verify_source_contract(source, actual)
+                # No later step uses the live table inventory. Retain its
+                # allocator evidence while the reviewed contract stays intact.
+                actual_sequences = actual["sequence_inventory"]
+                del actual
                 if quarantine_receipt is not None:
                     source_proof = validate_writer_quarantine(
                         connection,
@@ -2008,15 +2014,13 @@ def restore_backup(
                     recovery_evidence["source_quarantine_verification"] = source_proof
                 else:
                     assert isinstance(source_fence, Mapping)
-                    validate_writer_fence(
-                        connection, actual["sequence_inventory"], source_fence
-                    )
+                    validate_writer_fence(connection, actual_sequences, source_fence)
                 source_history = recovery.source_recovery_state(
-                    source_receipts_dir, target=actual["sequence_inventory"]["target"]
+                    source_receipts_dir, target=actual_sequences["target"]
                 )
                 source_floors.extend(source_history["floors"])
                 inventories.extend(source_history["inventories"])
-                inventories.append(actual["sequence_inventory"])
+                inventories.append(actual_sequences)
                 recovery_evidence["source_recovery_state_sha256"] = source_history[
                     "state_sha256"
                 ]
