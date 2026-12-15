@@ -27,13 +27,13 @@ TapDB 17 adds [opt-in bulk population and phase timing](SETUP.md#compare-growth-
 
 This is an opt-in workload, outside the test suite and CI. The supplied commands run only when you invoke them. Run this version against PostgreSQL 18.6. Keep the original 16.13 local series separate. Managed database results belong in a separate series.
 
-1. From the checkout, enter `tools/db_loadtest`. Use Python 3.12 and the pinned TapDB 17.0.0 client. Record the exact database backend, server patch and schema revision separately from the client version. Platform and transitive dependencies may vary.
+1. From the checkout, enter `tools/db_loadtest`. Use Python 3.12 and the pinned TapDB 18.0.0 client. Record the exact database backend, server patch and schema revision separately from the client version. Platform and transitive dependencies may vary.
 
    ```sh
    python3.12 -m venv .venv
    . .venv/bin/activate
    python -m pip install -r requirements.txt
-   export REVISION=17.0.0
+   export REVISION=18.0.0
    ```
 
 2. Set `ENVIRONMENT` to the absolute path of the [public deployment descriptor](SETUP.md#deployment-descriptor). Set `TARGET_CONFIG`, `PRIVATE_STATE`, `RESULTS`, `PACK_DIR` and `INSTANCE_PREFIX` for your installation. Follow [setup](SETUP.md) to provision and seed a dedicated target and populate **1,000** objects. Use only the assigned prefix for the benchmark templates. Start Python in the kit directory for each command.
@@ -89,7 +89,10 @@ PostgreSQL tuning are separate experiments. All workload commands remain opt-in.
 
 ## Offline report tests
 
-With the kit dependencies installed, run `python -m unittest discover -s tests -v`
+The predicate cases require the TapDB 18 with the API extra.
+For a historical 17.0.0 control, use a separate environment and change only
+the TapDB requirement in a private copy of the dependency list. Record the
+actual installed version for each run. In the 18.0.0 environment, run `python -m unittest discover -s tests -v`
 from the kit directory. The report, configuration and backend-specific telemetry
 tests use no database or cloud credentials. Live workloads remain opt-in.
 
@@ -111,6 +114,32 @@ tests use no database or cloud credentials. Live workloads remain opt-in.
 W-6 two-prefix runs require the native `set/generic/generic/1.0` template and a distinct assigned prefix. W-8 needs TapDB's external-reference templates. The read and write guides cover extended cases with separate commands.
 
 **Mixed traffic writes data.** `mixed` repeats a fixed 20-operation cycle. It uses 40% typed reads, 15% exact searches, 15% current graphs, 5% historical graphs, 10% fresh claims, and 5% each of eight-child layouts, rotating updates and single external links. `mixed-complete` substitutes depth-eight chains for depth-one hubs. `maintenance` is 80% typed reads and 20% rotating updates. Start with the individual families so one expensive operation cannot hide in a mixed average.
+
+## Graph scoring and additional diagnostics
+
+New captures record `dag_scoring=dag-v2/2`. W-3, mixed operations, topology
+and snapshot diagnostics count a graph as partial when either
+`meta.partial` or `meta.truncated` is true. A cycle blocked without a depth
+cap therefore counts once as partial. Both flags together also count once.
+Warnings by themselves do not determine completeness. W-4 still uses
+the history response’s `complete` field.
+
+Useful throughput counts complete successes by completion time. The primary
+latency percentiles cover complete successes by intended time. Successful
+partial responses have their own `partial_ms` percentiles. Failure and
+conflict latencies remain in `nonuseful_ms`. Reason counts are per response,
+so a blocked relationship and a node limit can both appear for one graph.
+No response text or selectors enter reason labels.
+
+Historical aggregates retain their recorded rates, latency populations and
+partial counts. An unversioned driver could count a partial-only graph as
+useful. Its aggregates cannot establish the corrected rate. Compare W-3
+growth checkpoints within one scoring version. The W-1 matched protocol
+and fixture generation are unchanged.
+
+See [read diagnostics](READS.md#jsonb-and-bounded-lineage) for the opt-in
+TapDB 18 search comparison and [growth timing](SETUP.md#population-windows)
+for write and storage costs.
 
 ## Driver behavior
 

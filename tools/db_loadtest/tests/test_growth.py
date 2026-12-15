@@ -290,3 +290,66 @@ class GrowthTests(unittest.TestCase):
         self.assertEqual(
             result["result"]["growth_intervals"], [{"end_objects": 100_000}]
         )
+
+    def test_population_observer_joins_real_batch_spans_by_interval(self):
+        from tapdb_benchmark.report import _population_row
+
+        def observe(rt, db, selection, window):
+            self.assertEqual(selection, "postgres")
+            window["postgresql"] = {"blocks_read": 35, "wait_samples": {"on_cpu": 3}}
+            return nullcontext()
+
+        def measured(write, rt, db, begin, stop):
+            return list(range(begin, min(begin + 160, stop))), {
+                "transaction_ms": 90,
+                "session.commit_calls": 1,
+                "session.commit_ms": 2,
+                "factory.flush_instances_ms": 11,
+                "factory.flush_links_ms": 13,
+                "factory.flush_instances_statements": 2,
+                "factory.flush_links_statements": 3,
+            }
+
+        intervals = []
+        with (
+            patch.object(dataset, "_write_timed", side_effect=measured),
+            patch("tapdb_benchmark.runner.telemetry", side_effect=observe) as observer,
+        ):
+            list(
+                dataset._growth_rows(
+                    self.rt,
+                    None,
+                    10000,
+                    20400,
+                    4,
+                    timing=intervals,
+                    population_telemetry="postgres",
+                )
+            )
+        self.assertEqual(observer.call_count, 2)
+        self.assertEqual(sum(row["commits"] for row in intervals), 65)
+        self.assertEqual(sum(row["driver_retries"] for row in intervals), 0)
+        self.assertEqual(sum(row["commit_ms"] for row in intervals), 130)
+        self.assertEqual(sum(row["flush_ms"] for row in intervals), 65 * 24)
+        self.assertEqual(
+            sum(row["instance_flush_statements"] for row in intervals), 65 * 2
+        )
+        self.assertEqual(sum(row["link_flush_statements"] for row in intervals), 65 * 3)
+        for row in intervals:
+            self.assertIsNone(row["allocation_ms"])
+            self.assertEqual(row["phase"], "population")
+            self.assertLessEqual(row["started_utc"], row["ended_utc"])
+            self.assertGreaterEqual(row["client_cpu_s"], 0)
+            self.assertEqual(row["observer_connections"], 1)
+            doc = dict(
+                run="intervals",
+                label="load",
+                revision="candidate",
+                command="populate",
+                pool=4,
+                backend="local",
+            )
+            flat = _population_row(doc, row)
+            self.assertEqual(flat["revision"], "candidate")
+            self.assertEqual(flat["postgresql_blocks_read"], 35)
+            self.assertEqual(flat["per_batch_transaction_ms_p95"], 90)

@@ -32,6 +32,8 @@ from daylily_tapdb.services.object_operations import (
 )
 from daylily_tapdb.services.object_search import search_objects
 
+from .scoring import graph_score
+
 WORK = re.compile(
     r"W-1/(?:typed|untyped|cold|scope|skew|payload|independent)"
     r"|W-2/(?:exact|untyped|rare|common|absent)"
@@ -302,7 +304,8 @@ class Operations:
                     max_edges=500,
                     lineage_reader=GraphLineageReader(s),
                 )
-                rec["partial"] = int(doc["meta"]["truncated"])
+                for name, value in graph_score(doc).items():
+                    rec[name] = value
                 rec["warnings"] = len(doc["warnings"])
                 rows = doc["elements"]
             else:
@@ -310,6 +313,8 @@ class Operations:
                     [key], boundary=self.boundary, max_nodes=250, max_depth=depth
                 )
                 rec["partial"] = int(not doc["complete"])
+                if rec["partial"]:
+                    rec["partial_reasons"] = ["history_incomplete"]
                 rows = doc
             rec["nodes"] = len(rows["nodes"])
             rec["edges"] = len(rows["edges"])

@@ -70,6 +70,9 @@ def _connection(actor: str):
 @objects_app.command("search")
 def objects_search(
     q: str = typer.Option("", "--query", "-q"),
+    text_strategy: str = typer.Option("candidate", "--text-strategy"),
+    name_like: str = typer.Option("", "--name-like"),
+    euid_like: str = typer.Option("", "--euid-like"),
     euid: str = typer.Option("", "--euid"),
     record_type: str = typer.Option("all", "--record-type"),
     category: str = typer.Option("", "--category"),
@@ -93,6 +96,9 @@ def objects_search(
                 session,
                 service_name=cfg["client_id"],
                 q=q,
+                text_strategy=text_strategy,
+                name_like=name_like,
+                euid_like=euid_like,
                 euid=euid,
                 record_type=record_type,
                 category=category,
@@ -104,6 +110,125 @@ def objects_search(
                 cursor=cursor,
             )
     _emit(payload)
+
+
+@objects_app.command("link")
+def objects_link(
+    actor: str = typer.Option(..., "--actor"),
+    euid: str = typer.Option(..., "--euid"),
+    related_euid: str = typer.Option(..., "--related-euid"),
+    expected_revision: int = typer.Option(..., min=1),
+    related_expected_revision: int = typer.Option(..., min=1),
+    direction: str = typer.Option(..., "--direction"),
+    relationship_type: str = typer.Option(..., "--relationship-type"),
+    v0_edge: Path | None = typer.Option(None, "--v0-edge", exists=True, dir_okay=False),
+    apply: bool = typer.Option(False, "--apply"),
+) -> None:
+    """Link two local instances. Both displayed revisions are required."""
+    from daylily_tapdb.services.gui_lineage import add_object_lineage
+
+    if not apply or _dry_run_requested():
+        raise typer.BadParameter(
+            "objects link requires --apply and cannot run in dry-run mode"
+        )
+    ctx = invocation_attribution()
+    if ctx is None:
+        raise typer.BadParameter("root --attribution is required for writes")
+    with (
+        _tapdb_connection_for_env(
+            Environment.target,
+            app_username=_actor(actor),
+            attribution=ctx,
+        ) as conn,
+        conn.session_scope(commit=True) as session,
+    ):
+        receipt = add_object_lineage(
+            session,
+            euid=euid,
+            related_euid=related_euid,
+            expected_revision=expected_revision,
+            related_expected_revision=related_expected_revision,
+            direction=direction,
+            relationship_type=relationship_type,
+            v0_edge=json.loads(v0_edge.read_text()) if v0_edge else None,
+        )
+    _emit(receipt)
+
+
+@objects_app.command("graph")
+def objects_graph(
+    actor: str = typer.Option(..., "--actor"),
+    start_euid: str = typer.Option("", "--start-euid"),
+    depth: int = typer.Option(2, min=0, max=10),
+    max_nodes: int = typer.Option(200, min=1, max=1000),
+    max_edges: int = typer.Option(500, min=1, max=5000),
+) -> None:
+    """Read the live management graph, including truncation and boundary flags."""
+    from daylily_tapdb.security_context import configured_graph_tenant_scope
+    from daylily_tapdb.services.gui_graph import read_graph
+
+    cfg = get_db_config()
+    with (
+        _connection(_actor(actor)) as conn,
+        conn.session_scope(read_snapshot=True) as session,
+    ):
+        result = read_graph(
+            session,
+            service_id=cfg["client_id"],
+            start_euid=start_euid,
+            depth=depth,
+            max_nodes=max_nodes,
+            max_edges=max_edges,
+            tenant_scope=configured_graph_tenant_scope(cfg),
+        )
+    _emit(result)
+
+
+@objects_app.command("federated-search")
+def federated_search(
+    request: Path = typer.Option(..., "--request", exists=True, dir_okay=False),
+    fleet: Path = typer.Option(..., "--fleet", exists=True, dir_okay=False),
+    service_id: str = typer.Option(..., "--service-id"),
+    partial: bool = typer.Option(False, "--partial"),
+) -> None:
+    """Search explicitly admitted services, following only typed references."""
+    import asyncio
+
+    from pydantic import TypeAdapter
+
+    from daylily_tapdb.cli.remote import ServiceEndpoint, federated_pages
+    from daylily_tapdb.services.combined_search import CombinedSearchRequest
+
+    query = CombinedSearchRequest.model_validate_json(request.read_bytes())
+    endpoints = TypeAdapter(list[ServiceEndpoint]).validate_json(fleet.read_bytes())
+    _emit(asyncio.run(federated_pages(endpoints, service_id, query, partial=partial)))
+
+
+@objects_app.command("combined-search")
+def combined_search(
+    request: Path = typer.Option(..., "--request", exists=True, dir_okay=False),
+    actor: str = typer.Option(..., "--actor"),
+) -> None:
+    """Find matching instances reachable via bounded, active local lineage."""
+    from daylily_tapdb.security_context import configured_graph_tenant_scope
+    from daylily_tapdb.services.combined_search import (
+        CombinedSearchRequest,
+        search_combined,
+    )
+
+    query = CombinedSearchRequest.model_validate_json(request.read_bytes())
+    cfg = get_db_config()
+    with (
+        _connection(_actor(actor)) as conn,
+        conn.session_scope(read_snapshot=True) as session,
+    ):
+        result = search_combined(
+            session,
+            request=query,
+            service_name=cfg["client_id"],
+            tenant_scope=configured_graph_tenant_scope(cfg),
+        )
+    _emit(result)
 
 
 def _selector_options(

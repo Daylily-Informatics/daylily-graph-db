@@ -10,6 +10,7 @@ from sqlalchemy.exc import DBAPIError
 from daylily_tapdb.audit import query_audit_trail
 from daylily_tapdb.external_references import TAPDB_OBJECT_TEMPLATE_CODE
 from daylily_tapdb.factory import BatchInstance, BatchLink, InstanceFactory
+from daylily_tapdb.factory.instance import IdentityClaimOutcome, IdentityScope
 from daylily_tapdb.models.instance import generic_instance
 from daylily_tapdb.models.lineage import generic_instance_lineage
 from daylily_tapdb.templates.manager import TemplateManager
@@ -45,6 +46,13 @@ def test_batch_orders_dependencies_and_uses_native_evidence(db):
                 for x in trace.events
                 if x["phase"].startswith("factory.flush")
             ] == [3, 2]
+            for phase in ("factory.flush_instances", "factory.flush_links"):
+                statements = trace.report()[phase]["statements"]
+                assert statements > 0
+                assert statements == sum(
+                    event["phase"] == "sql.execute" and event["parent"] == phase
+                    for event in trace.events
+                )
             assert [item.name for item in objects] == ["C", "A", "B"]
             assert [
                 (
@@ -150,3 +158,30 @@ def test_batch_commit_belongs_to_the_caller(db):
             identity = rows[0].euid
         with conn.session_scope() as session:
             assert query_audit_trail(session, euid=identity) == []
+
+
+def test_identity_claim_hydrates_the_inserted_instance_without_a_lookup(db):
+    writer = factory()
+    key = f"batch:{uuid4()}"
+    with connection(db) as conn, conn.session_scope() as session:
+        statements = []
+
+        def capture(_conn, _cursor, stmt, *_args):
+            statements.append(stmt.strip().upper())
+
+        event.listen(session.connection(), "before_cursor_execute", capture)
+        result = writer.claim_instance_by_identity(
+            session,
+            template_code=TEMPLATE,
+            identity_key=key,
+            name="claim",
+            scope=IdentityScope.GLOBAL,
+        )
+        assert result.outcome is IdentityClaimOutcome.CREATED
+        assert result.instance.euid and result.instance.uid
+        assert result.instance.record_revision == 1
+        assert result.instance.identity_key == key
+        assert result.instance in session
+        insert = next(i for i, sql in enumerate(statements) if sql.startswith("INSERT"))
+        assert "RETURNING" in statements[insert]
+        assert not any(sql.startswith("SELECT") for sql in statements[insert + 1 :])

@@ -1,12 +1,14 @@
 # TapDB GUI Inclusion Guide
 
-TapDB 15 exposes one complete web stack from `daylily_tapdb.gui`. It can run
+TapDB exposes one complete web stack from `daylily_tapdb.gui`. It can run
 standalone or be mounted by a host; both forms contain the same features.
 
 ## Install
 
+Before installing TapDB 18.0.0, review the [management API changes](tapdb-18-release-notes.md#update-an-administration-client).
+
 ~~~bash
-python -m pip install "daylily-tapdb[gui]==17.0.0"
+python -m pip install "daylily-tapdb[gui]==18.0.0"
 ~~~
 
 The `gui` extra includes FastAPI, Uvicorn, Jinja, form/session support,
@@ -73,7 +75,7 @@ waves, neighborhoods, administrator lineage creation and soft deletion,
 details, JSON download, and Mermaid output.
 
 DAG v1 proxy/merge and the duplicate external-link writer are not features of
-TapDB 15.
+TapDB.
 
 ## Authentication
 

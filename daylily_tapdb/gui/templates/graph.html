@@ -321,9 +321,8 @@
 {% else %}
 <h1 style="margin-bottom: 0.35rem;">TapDB Graph Explorer</h1>
 {% endif %}
-{% set graph_meta = graph.get("meta", {}) %}
 <p style="margin-top: 0;">Canonical DAG v2: persisted lineage only. Leave Start EUID blank to inspect the bounded graph visible to your database role.</p>
-{% if graph_meta.get("truncated") %}<p class="notice warning">Initial bounded result: {{ graph_meta.get("truncation_reason") }}</p>{% endif %}
+<p id="graph-truncation" class="notice warning" hidden></p>
 
 <div id="graph-layout">
     <div id="cy-container">
@@ -464,36 +463,28 @@
 </div>
 
 <section class="band">
-  <details>
+  <details id="graph-tables">
     <summary>Nodes and edges</summary>
     <div class="grid2">
       <div>
         <h2>Nodes</h2>
-        <table><thead><tr><th>EUID</th><th>Name</th><th>Type</th></tr></thead><tbody>
-        {% for node in graph.elements.nodes %}
-        <tr><td><a href="{{ tapdb_gui_url(request, '/object/' ~ node.data.euid) }}">{{ node.data.euid }}</a></td><td>{{ node.data.display_label }}</td><td>{{ node.data.category }}/{{ node.data.type }}</td></tr>
-        {% endfor %}
-        </tbody></table>
+        <table><thead><tr><th>EUID</th><th>Name</th><th>Type</th></tr></thead><tbody id="graph-nodes"></tbody></table>
       </div>
       <div>
         <h2>Edges</h2>
-        <table><thead><tr><th>EUID</th><th>Parent</th><th>Child</th><th>Type</th></tr></thead><tbody>
-        {% for edge in graph.elements.edges %}
-        <tr><td><a href="{{ tapdb_gui_url(request, '/object/' ~ edge.data.euid) }}">{{ edge.data.euid }}</a></td><td><a href="{{ tapdb_gui_url(request, '/object/' ~ edge.data.source) }}">{{ edge.data.source }}</a></td><td><a href="{{ tapdb_gui_url(request, '/object/' ~ edge.data.target) }}">{{ edge.data.target }}</a></td><td>{{ edge.data.relationship_type }}</td></tr>
-        {% endfor %}
-        </tbody></table>
+        <table><thead><tr><th>EUID</th><th>Parent</th><th>Child</th><th>Type</th></tr></thead><tbody id="graph-edges"></tbody></table>
       </div>
     </div>
   </details>
 </section>
 
 <section class="band">
-  <details>
+  <details id="graph-json">
     <summary>Payload JSON</summary>
-    <pre>{{ graph | tojson(indent=2) }}</pre>
+    <pre id="tapdb-graph-payload"></pre>
   </details>
 </section>
-<script type="application/json" id="tapdb-graph-payload">{{ graph | tojson }}</script>
+
 
 {% if user.role|lower == 'admin' %}
 <dialog id="relationship-dialog">
@@ -522,7 +513,7 @@
 <script>
     window.TAPDB_GRAPH_CAN_MUTATE = {{ (user.role|lower == 'admin') | tojson }};
 </script>
-<script src="{{ tapdb_gui_url(request, '/static/tapdb-graph.js') }}?v=10.0.0"></script>
+<script src="{{ tapdb_gui_url(request, '/static/tapdb-graph.js') }}?v={{ tapdb_version }}"></script>
 <script>
     document.addEventListener('DOMContentLoaded', function() {
         initGraphPage();

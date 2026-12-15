@@ -13,6 +13,7 @@ from sqlalchemy.exc import IntegrityError
 from daylily_tapdb.gui import router
 from daylily_tapdb.models.instance import generic_instance
 from daylily_tapdb.models.template import generic_template
+from daylily_tapdb.services import gui_lineage
 from daylily_tapdb.web.bridge import TapdbHostBridge
 
 
@@ -50,6 +51,10 @@ class _Query:
 
     def limit(self, value):
         return _Query(self.rows[: int(value)])
+
+    def one_or_none(self):
+        assert len(self.rows) <= 1
+        return self.first()
 
     def first(self):
         return self.rows[0] if self.rows else None
@@ -225,30 +230,17 @@ def test_branch_campaign_gui_user_fallback_and_admin_guards(monkeypatch):
 
 
 def test_branch_campaign_relationship_projection_and_legacy_writer_removal(monkeypatch):
-    parent = _instance(1, "persisted-parent")
-    child = _instance(2, "persisted-child", category="external_identifier")
-    lineage = SimpleNamespace(
-        euid="persisted-lineage",
-        relationship_type="contains",
-        parent_instance=parent,
-        child_instance=child,
-        is_deleted=False,
+    result = gui_lineage.object_relationships(
+        object(),
+        _template(),
+        "template",
+        relationship_limit=5,
+        children_after=0,
+        parents_after=0,
     )
-    parent.parent_of_lineages.rows.append(lineage)
-    child.child_of_lineages.rows.append(lineage)
-    monkeypatch.setattr(
-        router, "describe_lineage_contract", lambda _row: {"edge": "ok"}
-    )
-    relationships = router._object_relationships(parent, "instance")
-    assert relationships["parent_of"][0]["related_euid"] == "persisted-child"
-    assert router._object_relationships(parent, "template") == {
-        "parent_of": [],
-        "child_of": [],
-    }
-    assert (
-        router._object_relationships(child, "instance")["child_of"][0]["related_euid"]
-        == "persisted-parent"
-    )
+    assert result["relationships"] == {"parent_of": [], "child_of": []}
+    assert result["relationship_page"]["next_children_after"] is None
+    assert result["relationship_page"]["next_parents_after"] is None
 
     assert not hasattr(router, "external_ref_payloads")
     assert not hasattr(router, "_lineage_external_refs")
@@ -258,25 +250,21 @@ def test_branch_campaign_relationship_projection_and_legacy_writer_removal(monke
 def test_branch_campaign_object_and_json_input_guards(monkeypatch):
     monkeypatch.setattr(router, "find_object_by_euid", lambda *_args: (None, None))
     with pytest.raises(HTTPException) as missing:
-        router._object_detail_context(object(), "missing-object")
+        router._object_detail_context(
+            object(),
+            "missing-object",
+            relationship_limit=5,
+            children_after=0,
+            parents_after=0,
+        )
     assert missing.value.status_code == 404
 
     with pytest.raises(HTTPException, match="invalid JSON"):
         router._parse_json_object("{", label="payload")
     with pytest.raises(HTTPException, match="JSON object"):
         router._parse_json_object("[]", label="payload")
-    assert router._parse_evidence_refs("") == []
-    assert router._parse_evidence_refs("one,two\nthree") == [
-        {"euid": "one"},
-        {"euid": "two"},
-        {"euid": "three"},
-    ]
-    assert router._parse_evidence_refs('[{"euid":"evidence"}, "other"]') == [
-        {"euid": "evidence"},
-        {"euid": "other"},
-    ]
-    with pytest.raises(HTTPException, match="must be JSON list"):
-        router._parse_evidence_refs('{"euid":"bad"}')
+    assert not hasattr(router, "_parse_evidence_refs")
+    assert not hasattr(router, "_require_form_apply")
 
 
 def test_branch_campaign_request_body_readers_reject_wrong_shapes():
@@ -348,9 +336,8 @@ def test_branch_campaign_template_builder_and_validator_cover_malformed_layouts(
 
 def test_branch_campaign_create_helpers_reject_missing_objects(monkeypatch):
     session = _Session({generic_instance: [], generic_template: []})
-    with pytest.raises(HTTPException) as missing_instance:
-        router._resolve_instance(session, "missing", label="Object")
-    assert missing_instance.value.status_code == 404
+    with pytest.raises(LookupError, match="Object not found"):
+        gui_lineage._resolve_instance(session, "missing", label="Object")
     assert not hasattr(router, "_create_external_link")
     with pytest.raises(HTTPException, match="Template not found"):
         router._create_instance_from_template(
@@ -417,24 +404,27 @@ def test_branch_campaign_lineage_direction_and_integrity_error(monkeypatch):
     current = _instance(1, "persisted-current")
     related = _instance(2, "persisted-related")
     monkeypatch.setattr(
-        router,
+        gui_lineage,
         "_resolve_instance",
         lambda _session, euid, **_kwargs: current if euid == current.euid else related,
     )
-    monkeypatch.setattr(router, "is_strict_canonical_edge_type", lambda _value: False)
+    monkeypatch.setattr(
+        gui_lineage, "is_strict_canonical_edge_type", lambda _value: False
+    )
     session = _Session()
     session.flush_error = IntegrityError("insert", {}, RuntimeError("duplicate"))
-    with pytest.raises(HTTPException) as exc_info:
-        router._add_object_lineage(
-            session,
-            euid=current.euid,
-            related_euid=related.euid,
-            expected_revision=1,
-            related_expected_revision=1,
-            direction="child",
-            relationship_type="related",
-        )
-    assert exc_info.value.status_code == 409
+    client = _client(monkeypatch, session)
+    response = client.post(
+        f"/api/object/{current.euid}/lineage",
+        json={
+            "related_euid": related.euid,
+            "expected_revision": 1,
+            "related_expected_revision": 1,
+            "direction": "child",
+            "relationship_type": "related",
+        },
+    )
+    assert response.status_code == 409
     lineage = session.added[0]
     assert lineage.parent_instance_uid == current.uid
     assert lineage.child_instance_uid == related.uid

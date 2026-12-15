@@ -94,27 +94,34 @@
     <h2>Children</h2>
     <table><thead><tr><th>Lineage</th><th>Object</th><th>Relationship</th></tr></thead><tbody>
     {% for row in relationships.parent_of %}
-    <tr><td><a href="{{ tapdb_gui_url(request, '/object/' ~ row.lineage_euid) }}">{{ row.lineage_euid }}</a></td><td><a href="{{ tapdb_gui_url(request, '/object/' ~ row.related_euid) }}">{{ row.related_euid }}</a> {{ row.related_name or "" }}</td><td>{{ row.v0_edge.edge_type or row.relationship_type }} <small>{{ row.v0_edge.compliance_status }}</small></td></tr>
+    <tr><td><a href="{{ tapdb_gui_url(request, '/object/' ~ row.lineage_euid) }}">{{ row.lineage_euid }}</a></td><td>{% if row.related_euid %}<a href="{{ tapdb_gui_url(request, '/object/' ~ row.related_euid) }}">{{ row.related_euid }}</a> {{ row.related_name or "" }}{% else %}Unavailable{% endif %}</td><td>{{ row.v0_edge.edge_type or row.relationship_type }} <small>{{ row.v0_edge.compliance_status }}</small></td></tr>
     {% endfor %}
     </tbody></table>
+    {% if relationship_page.next_children_after is not none %}
+    <a class="button" href="?relationship_limit={{ relationship_page.relationship_limit }}&amp;children_after={{ relationship_page.next_children_after }}&amp;parents_after={{ relationship_page.parents_after }}">Next children</a>
+    {% endif %}
   </div>
   <div>
     <h2>Parents</h2>
     <table><thead><tr><th>Lineage</th><th>Object</th><th>Relationship</th></tr></thead><tbody>
     {% for row in relationships.child_of %}
-    <tr><td><a href="{{ tapdb_gui_url(request, '/object/' ~ row.lineage_euid) }}">{{ row.lineage_euid }}</a></td><td><a href="{{ tapdb_gui_url(request, '/object/' ~ row.related_euid) }}">{{ row.related_euid }}</a> {{ row.related_name or "" }}</td><td>{{ row.v0_edge.edge_type or row.relationship_type }} <small>{{ row.v0_edge.compliance_status }}</small></td></tr>
+    <tr><td><a href="{{ tapdb_gui_url(request, '/object/' ~ row.lineage_euid) }}">{{ row.lineage_euid }}</a></td><td>{% if row.related_euid %}<a href="{{ tapdb_gui_url(request, '/object/' ~ row.related_euid) }}">{{ row.related_euid }}</a> {{ row.related_name or "" }}{% else %}Unavailable{% endif %}</td><td>{{ row.v0_edge.edge_type or row.relationship_type }} <small>{{ row.v0_edge.compliance_status }}</small></td></tr>
     {% endfor %}
     </tbody></table>
+    {% if relationship_page.next_parents_after is not none %}
+    <a class="button" href="?relationship_limit={{ relationship_page.relationship_limit }}&amp;parents_after={{ relationship_page.next_parents_after }}&amp;children_after={{ relationship_page.children_after }}">Next parents</a>
+    {% endif %}
   </div>
 </section>
 
 <section class="band">
   <h2>Federated TapDB References</h2>
+  <p>References and opaque identifiers below cover this page of children.</p>
   <table><thead><tr><th>Service</th><th>Target EUID</th><th>Relationship</th><th>Authority</th><th>Assertion</th></tr></thead><tbody>
   {% for ref in external_refs %}
   <tr><td>{{ ref.target_service_id }}</td><td><code>{{ ref.target_object_euid }}</code></td><td>{{ ref.relationship_type }}</td><td>{{ ref.assertion_authority }}</td><td>{{ ref.asserted_at }}<br><small>{{ ref.assertion_provenance }}</small></td></tr>
   {% endfor %}
-  {% if not external_refs %}<tr><td colspan="5">No canonical federated references.</td></tr>{% endif %}
+  {% if not external_refs %}<tr><td colspan="5">No canonical federated references on this page.</td></tr>{% endif %}
   </tbody></table>
 </section>
 
@@ -124,7 +131,7 @@
   {% for ref in external_identifiers %}
   <tr><td>{{ ref.namespace }}</td><td>{{ ref.kind }}</td><td><code>{{ ref.value }}</code></td><td>{{ ref.scope }}</td><td>{{ ref.relationship_type }}</td><td>{% if ref.canonical_uri and ref.canonical_uri.startswith('https://') %}<a href="{{ ref.canonical_uri }}" target="_blank" rel="noreferrer">Open</a>{% else %}-{% endif %}</td></tr>
   {% endfor %}
-  {% if not external_identifiers %}<tr><td colspan="6">No canonical opaque identifiers.</td></tr>{% endif %}
+  {% if not external_identifiers %}<tr><td colspan="6">No canonical opaque identifiers on this page.</td></tr>{% endif %}
   </tbody></table>
 </section>
 

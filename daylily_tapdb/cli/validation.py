@@ -8,8 +8,10 @@ from typing import Optional
 import typer
 from cli_core_yo import ccyo_out
 
-from daylily_tapdb.cli.db_config import get_config_path, get_db_config
-from daylily_tapdb.cli.output import emit_document
+from daylily_tapdb.cli.db import Environment, _tapdb_connection_for_env
+from daylily_tapdb.cli.db_config import get_config_path
+from daylily_tapdb.cli.output import dry_run_requested, emit_document
+from daylily_tapdb.security_context import invocation_attribution
 from daylily_tapdb.validation import (
     assess_object,
     create_repair_record,
@@ -153,30 +155,36 @@ def create(
         help="Repair payload JSON object; the subject is not mutated",
     ),
     actor: str = typer.Option(
-        "tapdb-cli",
+        ...,
         "--actor",
-        help="Actor identifier recorded on the repair evidence object",
+        help="Display actor for the evidence. Root --attribution is required.",
     ),
 ) -> None:
     """Create an explicit repair evidence object without mutating the subject."""
 
+    if dry_run_requested():
+        raise typer.BadParameter("Use objects repair without --apply for a preview")
+    if not actor or actor != actor.strip():
+        raise typer.BadParameter("--actor must be an explicit, unpadded name")
     repair_payload = _read_json_object(payload_json, label="payload_json")
-    config_path = str(get_config_path())
-    cfg = get_db_config(config_path=config_path)
-    with get_db(config_path) as conn:
-        conn.app_username = actor
+    attribution = invocation_attribution()
+    if attribution is None:
+        raise typer.BadParameter("root --attribution is required for writes")
+    with _tapdb_connection_for_env(
+        Environment.target, app_username=actor, attribution=attribution
+    ) as conn:
         with conn.session_scope(commit=True) as session:
             try:
                 result = create_repair_record(
                     session,
-                    domain_code=str(cfg.get("domain_code") or ""),
+                    domain_code=conn.domain_code,
                     subject_euid=euid,
                     actor=actor,
                     reason=reason,
                     repair_payload=repair_payload,
                     governance_context={"surface": "tapdb_cli"},
                 )
-            except (LookupError, ValueError) as exc:
+            except (LookupError, PermissionError, ValueError) as exc:
                 ccyo_out.error(str(exc))
                 raise typer.Exit(1) from exc
     _print_payload(result)

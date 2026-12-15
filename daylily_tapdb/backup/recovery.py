@@ -412,11 +412,20 @@ def require_family_member(
     family: Mapping[str, Any], inventory: Mapping[str, Any]
 ) -> None:
     """Require an exact original or previously observed physical member."""
+    _family_state_for_member(family, inventory)
+
+
+def _family_state_for_member(
+    family: Mapping[str, Any], inventory: Mapping[str, Any]
+) -> dict[str, Any]:
+    """Share the member check's existing journal snapshot with migration planning."""
     member = _member_identity(inventory)
-    if member not in recovery_family_state(family, require_terminal=False)["members"]:
+    state = recovery_family_state(family, require_terminal=False)
+    if member not in state["members"]:
         raise BackupVerificationError(
             "physical target is not an evidenced recovery family member"
         )
+    return state
 
 
 def inventory_floors(

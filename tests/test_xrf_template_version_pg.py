@@ -34,8 +34,7 @@ from daylily_tapdb.templates import (
 )
 from daylily_tapdb.templates.mutation import allow_template_mutations
 from tests.test_runtime_principal_pg import _context, _install_schema
-
-pytest_plugins = ["tests.test_runtime_principal_pg"]
+from tests.test_runtime_principal_pg import principal_database as principal_database
 
 
 @pytest.mark.parametrize("deleted", [False, True])

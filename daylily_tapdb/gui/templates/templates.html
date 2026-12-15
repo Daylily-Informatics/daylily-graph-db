@@ -36,6 +36,7 @@
   {% endif %}
 </section>
 <section class="band">
+  {% if truncated %}<p class="notice warning">Showing the first 500 templates. Filter by category to narrow the list.</p>{% endif %}
   <table>
     <thead><tr><th>EUID</th><th>Name</th><th>Code</th><th>Instance Prefix</th><th>Validator</th><th>Repository</th><th></th><th></th></tr></thead>
     <tbody>

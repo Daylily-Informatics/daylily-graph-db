@@ -1,6 +1,6 @@
 # Search and graph performance
 
-TapDB 17 projects only the columns returned by object search. It leaves the
+TapDB projects only the columns returned by object search. It leaves the
 session identity map free of search-result entities. Graph reads use a
 request-local frontier and hydrate retained objects after traversal. Both
 operations use the caller's database session, row-level security (RLS) and
@@ -14,6 +14,7 @@ tenant scope.
 | Find text across visible objects | `GET /api/dag/v2/search?q=…` | PostgreSQL case-insensitive matching in each searchable field |
 | Get a detailed local record | `GET /api/dag/v2/object/{euid}` | Exact ownership lookup and typed public properties |
 | Follow lineage | `GET /api/dag/v2/data?start_euid=…` | Bounded graph with warnings, truncation reasons and revision |
+| Filter reachable instances by nested properties | [Combined search](combined-search.md) | Owner-evaluated predicates, bounded multi-hop traversal and optional federation |
 
 Use an EUID returned by the owning service. [DAG v2](dag_spec.md) describes
 mounting, authentication and limits. The Python example uses the host's
@@ -41,9 +42,26 @@ Keep filters stable across pages and pass back `page["page"]["next_cursor"]`
 until it is null. Ordering is by template, instance, lineage, then ascending
 UID within a kind. The `relationship_type` filter selects lineage alone.
 
+## Text strategy selection
+
+In 18, the Python `text_strategy` keyword on `search_objects`,
+`objects search --text-strategy` and the DAG v2 search parameter
+`text_strategy` select a SQL predicate for free text. Keep the same scope,
+terms and page order when comparing choices.
+
+| Strategy | Behavior |
+| --- | --- |
+| `candidate` (default) | Uses the 17 index-compatible prefilter for eligible terms and retains the individual field tests. |
+| `guarded` | Uses the 16 guarded expression for printable ASCII literals before matching fields. |
+| `fields` | Tests searchable fields directly without a concatenated candidate. |
+
+Use the [opt-in benchmark kit](../tools/db_loadtest/README.md) to compare
+these strategies. The `read-text` diagnostic and index creation are separate
+operations. Changing a strategy creates no database index.
+
 ## Optional substring index
 
-For printable ASCII literals with at least three consecutive letters or
+With `candidate`, for printable ASCII literals with at least three consecutive letters or
 digits and no wildcard or escape characters, PostgreSQL gets an additional
 candidate predicate. The query and optional GIN index share the same
 immutable expression over active rows. Each candidate must still match a

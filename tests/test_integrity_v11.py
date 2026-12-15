@@ -641,6 +641,170 @@ def test_historical_graph_keeps_cycle_and_is_local(db):
         assert len(small["nodes"]) == 1 and small["complete"] is False
 
 
+def test_history_graph_limits_only_active_edges_at_the_boundary(db, monkeypatch):
+    from daylily_tapdb.history import HistoryError, HistoryService
+    from daylily_tapdb.services.object_operations import (
+        ObjectSelector,
+        soft_delete_object,
+    )
+
+    # Exercise the production limit and its sentinel with three native edges.
+    monkeypatch.setattr("daylily_tapdb.history._MAX_GRAPH_EDGES", 1)
+    factory = InstanceFactory(TemplateManager(), domain_code="Z")
+    with connection(db) as conn:
+        with conn.session_scope(commit=True) as s:
+            parent = create(s)
+            root = parent.euid
+            links = [factory.link_instances(s, parent, create(s)) for _ in range(3)]
+            retired = [(edge.euid, edge.record_revision) for edge in links[:2]]
+            kept = links[-1].euid
+        with conn.session_scope() as s:
+            before = HistoryService(s).capture_boundary()
+        with conn.session_scope(commit=True) as s:
+            for euid, revision in retired:
+                soft_delete_object(
+                    s,
+                    ObjectSelector(euid=euid, record_type="lineage"),
+                    actor="qualification",
+                    dry_run=False,
+                    expected_revision=revision,
+                )
+        with conn.session_scope() as s:
+            history = HistoryService(s)
+            after = history.capture_boundary()
+            with pytest.raises(HistoryError, match="edge limit"):
+                history.graph_at([root], boundary=before)
+            graph = history.graph_at([root], boundary=after)
+            assert graph["complete"] and len(graph["nodes"]) == 2
+            assert [edge["euid"] for edge in graph["edges"]] == [kept]
+            for euid, _ in retired:
+                state = history.object_at(euid, record_type="lineage", boundary=after)
+                assert state["state"]["is_deleted"]
+
+
+def test_repair_cli_pins_subject_and_attributes_both_writes(db, tmp_path):
+    import json
+
+    from daylily_tapdb.history import HistoryService
+
+    with connection(db) as conn, conn.session_scope(commit=True) as s:
+        subject = create(s)
+        key, revision = subject.euid, subject.record_revision
+        # Older records named a subject in JSON without a durable link. The
+        # new write must neither change them nor reinterpret them as edges.
+        prior = InstanceFactory(TemplateManager(), domain_code="Z").create_instance(
+            s,
+            "evidence/repair/record/1.0/",
+            "Historical repair",
+            properties={"subject_euid": key, "reason": "historical observation"},
+        )
+        prior_key = prior.euid
+    with connection(db) as conn, conn.session_scope() as s:
+        before = HistoryService(s).capture_boundary()
+
+    attribution = context("reviewer")
+    auth = tmp_path / "attribution.json"
+    auth.write_text(attribution.to_json())
+    result = CliRunner().invoke(
+        app,
+        [
+            "--config",
+            str(db["config_path"]),
+            "--attribution",
+            str(auth),
+            "repair",
+            "create",
+            key,
+            "--actor",
+            "display-only",
+            "--reason",
+            "record proposed correction",
+            "--payload-json",
+            '{"color":"blue"}',
+        ],
+    )
+    assert result.exit_code == 0, result.output + repr(result.exception)
+    receipt = json.loads(result.output)
+    assert receipt["subject_record_revision"] == revision
+    assert receipt["template_code"] == "evidence/repair/record/1.0/"
+    with connection(db) as conn, conn.session_scope() as s:
+        history = HistoryService(s)
+        after = history.capture_boundary()
+        assert history.graph_at([key], boundary=before)["edges"] == []
+        graph = history.graph_at([key], boundary=after)
+        nodes = {row["euid"]: row["state"] for row in graph["nodes"]}
+        assert prior_key not in nodes
+        assert history.object_at(
+            prior_key, record_type="instance", boundary=before
+        ) == history.object_at(prior_key, record_type="instance", boundary=after)
+        assert nodes[key]["record_revision"] == revision
+        record = nodes[receipt["repair_euid"]]
+        assert record["json_addl"]["properties"]["subject_record_revision"] == revision
+        (edge,) = graph["edges"]
+        assert edge["euid"] == receipt["lineage_euid"]
+        assert edge["state"]["relationship_type"] == "has_repair_evidence"
+        assert edge["state"]["parent_instance_uid"] == nodes[key]["uid"]
+        assert edge["state"]["child_instance_uid"] == record["uid"]
+        audits = query_audit_trail(s, operation_id=attribution.operation_id)
+        assert {row.euid for row in audits} == {
+            receipt["repair_euid"],
+            receipt["lineage_euid"],
+        }
+        assert all(row.attribution["actor_subject"] == "reviewer" for row in audits)
+
+
+def test_repair_retains_record_revision_for_non_instance_subjects(db):
+    from daylily_tapdb.validation import create_repair_record
+
+    manager = TemplateManager()
+    factory = InstanceFactory(manager, domain_code="Z")
+    with connection(db) as conn, conn.session_scope() as s:
+        template = manager.get_template(
+            s, "message/webhook/event/1.0/", domain_code="Z"
+        )
+        edge = factory.link_instances(s, create(s), create(s))
+        for kind, subject in (("template", template), ("lineage", edge)):
+            revision = subject.record_revision
+            receipt = create_repair_record(
+                s,
+                domain_code="Z",
+                subject_euid=subject.euid,
+                actor="reviewer",
+                reason="review historical definition",
+                repair_payload={},
+            )
+            assert receipt["properties"]["subject_record_type"] == kind
+            assert receipt["properties"]["subject_record_revision"] == revision
+            assert receipt["lineage_euid"] is None
+            assert receipt["relationship_type"] is None
+
+
+def test_repair_link_failure_leaves_no_unlinked_record(db, monkeypatch):
+    from daylily_tapdb.validation import create_repair_record
+
+    attempted = []
+
+    def reject(self, session, parent, child, *, relationship_type):
+        attempted.append(child.euid)
+        raise ValueError("link rejected")
+
+    monkeypatch.setattr(InstanceFactory, "link_instances", reject)
+    with connection(db) as conn, conn.session_scope() as s:
+        subject = create(s)
+        with pytest.raises(ValueError, match="link rejected"):
+            create_repair_record(
+                s,
+                domain_code="Z",
+                subject_euid=subject.euid,
+                actor="reviewer",
+                reason="proposed correction",
+                repair_payload={},
+            )
+        (record_euid,) = attempted
+        assert query_audit_trail(s, euid=record_euid) == []
+        assert len(query_audit_trail(s, euid=subject.euid)) == 1
+
+
 def test_history_frontier_obeys_snapshot_across_retirement_and_missing_seeds(db):
     from daylily_tapdb.history import HistoryError, HistoryService
     from daylily_tapdb.services.object_operations import (

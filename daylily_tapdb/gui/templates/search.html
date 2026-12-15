@@ -3,43 +3,73 @@
 {% block content %}
 <section class="band">
   <h1>Search</h1>
-  <form method="get" action="{{ tapdb_gui_url(request, '/search') }}" class="toolbar">
+  <form id="object-search" data-api="{{ tapdb_gui_url(request, '/api/search') }}" method="get" action="{{ tapdb_gui_url(request, '/search') }}" class="toolbar">
     <input name="q" value="{{ query.q }}" placeholder="EUID, name, type, status">
     <select name="record_type">
       {% for kind in ["all", "template", "instance", "lineage"] %}
       <option value="{{ kind }}" {% if query.record_type == kind %}selected{% endif %}>{{ kind }}</option>
       {% endfor %}
     </select>
+    <input name="euid" value="{{ query.euid }}" placeholder="exact EUID">
+    <input name="tenant_id" value="{{ query.tenant_id }}" placeholder="tenant UUID">
+    <input name="relationship_type" value="{{ query.relationship_type }}" placeholder="relationship type">
     <input name="name_like" value="{{ query.name_like }}" placeholder="name contains">
     <input name="euid_like" value="{{ query.euid_like }}" placeholder="EUID contains">
     <input name="category" value="{{ query.category }}" placeholder="category">
     <input name="type" value="{{ query.type }}" placeholder="type">
     <input name="subtype" value="{{ query.subtype }}" placeholder="subtype">
+    <label>Page size <input name="limit" type="number" min="1" max="100" required value="{{ query.get('limit', '25') }}"></label>
     <button type="submit">Search</button>
   </form>
 </section>
 
 <section class="band">
-  <h2>Results</h2>
-  <table>
-    <thead><tr><th>EUID</th><th>Kind</th><th>Name</th><th>Type</th><th>Status</th></tr></thead>
-    <tbody>
-      {% for item in results["items"] %}
-      <tr>
-        <td><a href="{{ tapdb_gui_url(request, '/object/' ~ item.euid) }}">{{ item.euid }}</a></td>
-        <td>{{ item.record_type }}</td>
-        <td>{{ item.name or "-" }}</td>
-        <td>{{ item.category }}/{{ item.type }}/{{ item.subtype }}</td>
-        <td>{{ item.bstatus or "-" }}</td>
-      </tr>
-      {% endfor %}
-      {% if not results["items"] %}
-      <tr><td colspan="5">No matching TapDB objects.</td></tr>
-      {% endif %}
-    </tbody>
-  </table>
-  {% if next_url %}
-  <p><a class="button" href="{{ next_url }}">Next page</a></p>
-  {% endif %}
+  <details>
+    <summary>Search related objects by property</summary>
+    <p>Start at an instance and follow persisted lineage. Filters apply to results, including nested JSON values matched with the contains operator.</p>
+    <form id="lineage-search" method="post" action="{{ tapdb_gui_url(request, '/api/dag/combined/v1/search') }}" class="stack">
+      <div class="toolbar">
+        <label>Start EUID <input name="root_euid" value="{{ query.euid }}" required></label>
+        <label>Direction
+          <select name="direction">
+            <option value="parent_to_child">Children</option>
+            <option value="child_to_parent">Parents</option>
+            <option value="both">Both</option>
+          </select>
+        </label>
+        <label>Depth <input type="number" name="max_depth" value="1" min="1" max="8" required></label>
+        <label>Max nodes <input type="number" name="max_nodes" value="200" min="1" max="1000" required></label>
+        <label>Max edges <input type="number" name="max_edges" value="500" min="1" max="5000" required></label>
+        <label>Page size <input type="number" name="limit" value="50" min="1" max="100" required></label>
+      </div>
+      <div class="toolbar">
+        {% for field in ["category", "type", "subtype", "version", "bstatus"] %}
+        <label>{{ 'Status' if field == 'bstatus' else field|capitalize }} <input name="{{ field }}"></label>
+        {% endfor %}
+      </div>
+      <label>Relationship types (JSON array, empty for all)
+        <textarea name="relationship_types" rows="1" required>[]</textarea>
+      </label>
+      <label>Property filters (JSON array)
+        <textarea name="filters" rows="4" aria-describedby="filter-example" required>[]</textarea>
+      </label>
+      <small id="filter-example">Example <code>[{"key":"location","op":"contains","value":{"room":"A"}}]</code></small>
+      <button type="submit">Search related objects</button>
+    </form>
+  </details>
 </section>
+<section class="band" id="search-results" data-object-url="{{ tapdb_gui_url(request, '/object/') }}">
+  <h2>Results</h2>
+  <p role="status">Loading results…</p>
+  <noscript>JavaScript is required to display search results.</noscript>
+  <table>
+    <thead><tr><th>EUID</th><th>Kind</th><th>Name</th><th>Type</th><th>Status</th><th id="depth-heading" hidden>Depth</th></tr></thead>
+    <tbody></tbody>
+  </table>
+  <p><a id="next-search" class="button" hidden>Next page</a>
+     <button id="next-lineage" type="button" hidden>Next related objects</button></p>
+</section>
+{% endblock %}
+{% block scripts %}
+<script src="{{ tapdb_gui_url(request, '/static/tapdb-search.js') }}?v={{ tapdb_version }}"></script>
 {% endblock %}

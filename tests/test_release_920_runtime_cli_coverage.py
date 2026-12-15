@@ -13,6 +13,7 @@ import typer
 
 import daylily_tapdb.cli.admin_server as admin_server
 import daylily_tapdb.cli.validation as validation_cli
+from daylily_tapdb.security_context import Attribution
 
 
 class _Connection:
@@ -126,14 +127,20 @@ def test_validation_lookup_failures_exit_one(
 def test_repair_create_success_and_governed_failure(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    connection = _install_validation_database(monkeypatch)
+    connection = _Connection()
+    connection.domain_code = "Z"
+    attribution = Attribution("human", "issuer", "operator", "cli", "req", "op")
+
+    def writer(env, *, app_username, attribution):
+        assert env == validation_cli.Environment.target
+        assert attribution.actor_subject == "operator"
+        connection.app_username = app_username
+        return _DatabaseContext(connection)
+
     emitted: list[dict] = []
     captured: dict = {}
-    monkeypatch.setattr(
-        validation_cli,
-        "get_db_config",
-        lambda **kwargs: {"domain_code": "Z"},
-    )
+    monkeypatch.setattr(validation_cli, "invocation_attribution", lambda: attribution)
+    monkeypatch.setattr(validation_cli, "_tapdb_connection_for_env", writer)
     monkeypatch.setattr(validation_cli, "_print_payload", emitted.append)
 
     def _create(session, **kwargs):
@@ -176,6 +183,23 @@ def test_repair_create_success_and_governed_failure(
         )
     assert caught.value.exit_code == 1
     assert errors == ["denied"]
+
+
+def test_repair_rejects_unattributed_or_preview_writes_before_connecting(monkeypatch):
+    def run(actor):
+        validation_cli.create(
+            "persisted-euid", reason="correction", payload_json="{}", actor=actor
+        )
+
+    monkeypatch.setattr(validation_cli, "invocation_attribution", lambda: None)
+    monkeypatch.setattr(validation_cli, "dry_run_requested", lambda: False)
+    with pytest.raises(typer.BadParameter, match="--attribution"):
+        run("operator")
+    with pytest.raises(typer.BadParameter, match="--actor"):
+        run(" operator")
+    monkeypatch.setattr(validation_cli, "dry_run_requested", lambda: True)
+    with pytest.raises(typer.BadParameter, match="preview"):
+        run("operator")
 
 
 def test_admin_context_reader_and_app_builder(

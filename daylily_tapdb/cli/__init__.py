@@ -290,6 +290,7 @@ def build_app():
     )
     from daylily_tapdb.cli.objects import objects_app
     from daylily_tapdb.cli.pg import pg_app, pg_init, pg_start_local
+    from daylily_tapdb.cli.service import service_app
     from daylily_tapdb.cli.templates import templates_app
     from daylily_tapdb.cli.user import user_app
     from daylily_tapdb.cli.validation import repair_app, validation_app
@@ -383,6 +384,7 @@ def build_app():
     app.add_typer(cognito_app, name="cognito")
     app.add_typer(templates_app, name="templates")
     app.add_typer(objects_app, name="objects")
+    app.add_typer(service_app, name="service")
     from daylily_tapdb.cli.integrity import adoption_app, history_app, references_app
 
     app.add_typer(history_app, name="history")

@@ -32,6 +32,7 @@ from sqlalchemy.orm import sessionmaker
 
 from . import dataset
 from .runtime import Runtime
+from .scoring import graph_score, latency_summary
 
 
 def _private_file(value: str) -> Path:
@@ -41,9 +42,16 @@ def _private_file(value: str) -> Path:
     return path.resolve()
 
 
-def add_commands(subparsers):
+def add_commands(subparsers, positive):
     groups = (
         ("read-search", _search, "Measure native search latency and table reads"),
+        (
+            "read-graph-plans",
+            _graph_plans,
+            "Compare joined, select-in and reverse-edge reuse",
+        ),
+        ("read-text", _text, "Compare TapDB 18 text predicate strategies"),
+        ("read-predicates", _predicates, "Measure JSONB and bounded lineage search"),
         (
             "read-topology",
             _topology,
@@ -59,6 +67,8 @@ def add_commands(subparsers):
         parser = subparsers.add_parser(name, help=help_text, description=help_text)
         sizes = dataset.TIERS[1:] if name == "read-snapshot" else dataset.TIERS
         parser.add_argument("--size", required=True, type=int, choices=sizes)
+        if name in {"read-text", "read-predicates", "read-graph-plans"}:
+            parser.add_argument("--repeat", required=True, type=positive)
         if name in {"read-capture", "read-asof"}:
             parser.add_argument("--boundary", required=True, type=_private_file)
         parser.set_defaults(func=run, sampler=sampler)
@@ -86,7 +96,19 @@ def run(rt: Runtime, args) -> dict:
 
 
 def _summary(operation, samples):
-    metrics = {key: median(row[key] for row in samples) for key in samples[0]}
+    keys = set(samples[0])
+    metrics = {}
+    if "partial_reasons" in keys:
+        metrics.update(latency_summary(samples))
+        keys -= {"partial", "partial_reasons"}
+        for field in sorted(key for key in keys if key.endswith("_ms")):
+            keys.remove(field)
+            for flag, prefix in ((0, ""), (1, "partial_")):
+                values = [row[field] for row in samples if row["partial"] == flag]
+                if values:
+                    metrics[prefix + field] = median(values)
+    for key in sorted(keys):
+        metrics[key] = median(row[key] for row in samples)
     return {"operation": operation, "samples": len(samples), **metrics}
 
 
@@ -218,7 +240,7 @@ def _topology(rt, db, objects, boundary, args):
                         sample = {
                             "nodes": len(doc["elements"]["nodes"]),
                             "edges": len(doc["elements"]["edges"]),
-                            "partial": int(doc["meta"]["truncated"]),
+                            **graph_score(doc),
                             "warnings": len(doc["warnings"]),
                         }
                 sample["total_ms"] = (perf_counter() - start) * 1000
@@ -444,20 +466,38 @@ def _timing_events(engine):
     return signals
 
 
-def _snapshot(rt, db, objects, boundary, args):
-    from daylily_tapdb.services.object_lookup import find_object_by_euid
-    from daylily_tapdb.web.runtime import RuntimeBundle, RuntimeDBConnection
+def _runtime_bundle(rt, db):
+    from daylily_tapdb.web.runtime import RuntimeBundle
 
-    settings = _scope(db)
-    scope = configured_graph_tenant_scope(settings)
-    bundle = RuntimeBundle(
+    return RuntimeBundle(
         config_path=str(rt.config),
         target_name="target",
         engine=db.engine,
         SessionFactory=sessionmaker(bind=db.engine),
-        cfg=settings,
+        cfg=_scope(db),
         schema_name=rt.schema,
     )
+
+
+def _text(rt, db, objects, boundary, args):
+    from .text_search import measure_text
+
+    yield from measure_text(rt, db, args.repeat)
+
+
+def _predicates(rt, db, objects, boundary, args):
+    # Keep the matched control arms independent of the TapDB 18 imports.
+    from .predicates import measure_predicates
+
+    yield from measure_predicates(rt, _runtime_bundle(rt, db), objects, args.repeat)
+
+
+def _snapshot(rt, db, objects, boundary, args):
+    from daylily_tapdb.services.object_lookup import find_object_by_euid
+    from daylily_tapdb.web.runtime import RuntimeDBConnection
+
+    bundle = _runtime_bundle(rt, db)
+    scope = configured_graph_tenant_scope(bundle.cfg)
     signals = _timing_events(db.engine)
     modes = {
         "default": {},
@@ -489,8 +529,14 @@ def _snapshot(rt, db, objects, boundary, args):
                         "statements": signals["statements"],
                         "nodes": len(doc["elements"]["nodes"]),
                         "edges": len(doc["elements"]["edges"]),
-                        "partial": int(doc["meta"]["truncated"]),
+                        **graph_score(doc),
                     }
                 )
         for mode, observations in samples.items():
             yield dict(_summary(f"F-13/{shape}/{mode}", observations), depth=depth)
+
+
+def _graph_plans(*args):
+    from .graph_reads import measure_graph
+
+    yield from measure_graph(*args)

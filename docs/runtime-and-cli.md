@@ -171,6 +171,12 @@ The root command is `tapdb`. The current help surface shows these top-level grou
 - `db`
 - `templates`
 - `objects`
+- `service`
+- `history`
+- `references`
+- `integrity-adopt`
+- `repair`
+- `validation`
 - `backup`
 - `pg`
 - `users`
@@ -191,8 +197,16 @@ That split is deliberate:
   from receipt-bound schema and immutable-scope binding.
 - `templates` exports, validates/imports, and inventories one explicit
   repository-owned template pack.
-- `objects` provides governed search, exact lookup, narrow updates, repair, and
-  soft deletion.
+- `objects` provides governed search, exact lookup, graph traversal,
+  narrow updates, lineage writes, repair and soft deletion. See the
+  [local and federated search contracts](combined-search.md).
+- `service` calls [authenticated service APIs](service-cli.md) for saved
+  queries, DAG views and runtime templates. The host controls access.
+- `history` captures local boundaries and supports scoped reads and
+  reviewed forward corrections. `references` manages typed external
+  assertions. `integrity-adopt` supports explicit adoption of history.
+- `validation` assesses evidence. `repair` records evidence about an
+  existing object.
 - `backup` is the backup and recovery lifecycle: `plan`, `create`, `verify`,
   `list`, `restore-plan`, `restore`, `rehearse`. See
   [`docs/backup-and-recovery.md`](backup-and-recovery.md). The older
@@ -280,7 +294,7 @@ under [`daylily_tapdb/etc`](../daylily_tapdb/etc). They are useful for docs
 examples, tests, and isolated TapDB-only bootstrap flows.
 
 This example uses the historical canonical issuance policy explicitly.
-TapDB 17 pins `meridian-euid==2.1.0`. The new Base23 contract has
+TapDB 17 and 18 pin `meridian-euid==2.1.0`. The new Base23 contract has
 specification version `2.0.0`. A package install does not change the active
 issuer. See [Upgrading to TapDB 15](upgrading-to-15.md) for the policy inputs,
 registry revision, role assignments and the reviewed transition.
@@ -317,14 +331,33 @@ tapdb --config <path> validation revalidate <EUID>
 tapdb --config <path> validation editor-data <EUID>
 ```
 
-Repairs are explicit evidence objects. Creating a repair does not mutate the
-subject object:
+Repairs are explicit evidence objects. Creating a repair leaves the subject
+unchanged. Set `TAPDB_CONFIG` and `ATTRIBUTION` to absolute paths for the
+target config and authenticated attribution JSON. Use the exact
+`SUBJECT_EUID` from the owning service and an explicit display `ACTOR`.
+Preview without writing first if you need to review the proposed repair.
 
 ```bash
-tapdb --config <path> repair create <EUID> \
+tapdb --config "$TAPDB_CONFIG" objects repair \
+  --actor "$ACTOR" --euid "$SUBJECT_EUID" \
+  --reason "correct observed metadata" \
+  --repair-json '{"properties":{"example":"value"}}'
+```
+
+The next command **writes immediately**. Use it only after any required
+review. Omit it if you already submitted the repair via `objects repair --apply`.
+
+```bash
+tapdb --config "$TAPDB_CONFIG" --attribution "$ATTRIBUTION" \
+  repair create "$SUBJECT_EUID" --actor "$ACTOR" \
   --reason "correct observed metadata" \
   --payload-json '{"properties":{"example":"value"}}'
 ```
+
+The authenticated attribution supplies the audit identity. A display name
+confers no authority. Keep the returned `repair_euid`, `subject_record_revision`
+and, for an instance, `lineage_euid`. The instance and its repair evidence
+are connected by `has_repair_evidence`. See [historical examples](tapdb-18-release-notes.md#trace-a-specimen-at-two-boundaries).
 
 Template validator lookup is taxonomy-first through the database template row.
 `generic_template.validator_ref` is physical schema state; validator behavior is

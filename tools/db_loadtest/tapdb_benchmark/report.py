@@ -30,6 +30,7 @@ METRICS = (
     "items",
     "targets",
     "nonuseful_ms",
+    "partial_ms",
     "new_orm_rows",
     "dirty_orm_rows",
     "adjacency",
@@ -62,6 +63,10 @@ def point(doc, stage, row, phase):
         useful_s=row["goodput"],
         unfinished=row.get("unfinished"),
         partial=row.get("partial"),
+        partial_reasons=json.dumps(row["partial_reasons"], sort_keys=True)
+        if row.get("partial_reasons")
+        else None,
+        dag_scoring=doc.get("dag_scoring", "historical (unversioned)"),
         unexpected=row.get("unexpected"),
         conflicts=row.get("outcomes", {}).get("conflict", 0),
         connects=row.get("connects"),
@@ -266,6 +271,9 @@ def document(title, docs, rows, minutes, other, annotations, *, summary=""):
                     fmt(row["phase"]),
                     fmt(row["run"]),
                     fmt(row["stage"]),
+                    fmt(row["dag_scoring"]),
+                    fmt(row.get("partial_ms_p95")),
+                    fmt(row["partial_reasons"]),
                 ]
             )
         sections.append(
@@ -293,13 +301,19 @@ def document(title, docs, rows, minutes, other, annotations, *, summary=""):
                     "Phase",
                     "Run",
                     "Stage",
+                    "DAG scoring",
+                    "Partial p95 ms",
+                    "Partial reasons (responses)",
                 ],
                 body,
                 "stages",
             )
         )
         sections.append("""<p class="note">A dash means unmeasured or inapplicable. Timings are milliseconds.
-        Partial graphs are excluded from useful throughput. Historical point-driver latency includes successful partial graphs. See the latency population in the stage CSV.
+        DAG scoring dag-v2/2 excludes partial or truncated graphs from useful throughput and complete latency.
+        One partial response can have several reasons. Historical scores retain the original rules.
+        Older drivers could count a partial-only graph as useful. Historical point-driver latency includes successful partial graphs.
+        See the latency population in the stage CSV.
         A cohort can still have unfinished work at the end even when the final drain completes.</p>""")
     if annotations:
         sections.append(
@@ -333,6 +347,8 @@ def document(title, docs, rows, minutes, other, annotations, *, summary=""):
                 ],
             )
         )
+    if any(d["result"].get("growth_intervals") for d in docs):
+        links.append("<a href='population.csv'>Population intervals</a>")
     if other:
         links.append("<a href='operations.csv'>Operating measurements</a>")
         sections.append(
@@ -458,6 +474,30 @@ def document(title, docs, rows, minutes, other, annotations, *, summary=""):
     )
 
 
+def _population_row(doc, interval):
+    """Keep write windows separate from the scored measurement tables."""
+    row = {
+        **head(doc),
+        "kit_revision": doc.get("kit_revision"),
+        "schema_revision": doc.get("schema_revision"),
+    }
+    for key, value in interval.items():
+        if key == "per_batch":
+            for name, summary in value.items():
+                for statistic, observation in summary.items():
+                    row[f"per_batch_{name}_{statistic}"] = observation
+        elif isinstance(value, dict):
+            for name, metric in value.items():
+                row[f"{key}_{name}"] = (
+                    json.dumps(metric, sort_keys=True)
+                    if isinstance(metric, dict)
+                    else metric
+                )
+        else:
+            row[key] = value
+    return row
+
+
 def export(docs, dest, title, *, summary=""):
     if not docs:
         raise ValueError("No aggregate results supplied")
@@ -513,9 +553,12 @@ def export(docs, dest, title, *, summary=""):
                     (
                         head(d),
                         {
-                            k: v
+                            k: json.dumps(v, sort_keys=True)
+                            if k == "partial_reasons"
+                            else v
                             for k, v in cell.items()
                             if isinstance(v, (int, float, str, bool))
+                            or (k == "partial_reasons" and v)
                         },
                     )
                 )
@@ -547,6 +590,14 @@ def export(docs, dest, title, *, summary=""):
                 **{f"package_{k}": v for k, v in d["versions"].items()},
             }
             for d in docs
+        ],
+    )
+    csv_file(
+        dest / "population.csv",
+        [
+            _population_row(d, interval)
+            for d in docs
+            for interval in d["result"].get("growth_intervals", [])
         ],
     )
     csv_file(dest / "stages.csv", rows)

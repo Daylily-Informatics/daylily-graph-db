@@ -10,14 +10,18 @@ from daylily_tapdb.models.audit import audit_log
 from daylily_tapdb.models.instance import generic_instance
 from daylily_tapdb.models.lineage import generic_instance_lineage
 from daylily_tapdb.models.template import generic_template
+from daylily_tapdb.revisions import RevisionConflict
+from daylily_tapdb.templates.manager import TemplateManager
 from daylily_tapdb.validation.governance import (
     DEFAULT_VALIDATOR_REF,
+    REPAIR_RECORD_TEMPLATE_CODE,
     assess_object,
     create_repair_record,
     editor_data,
     editor_data_for_object,
     ensure_core_governance_objects,
     normalize_validator_ref,
+    repair_template,
     validator_ref_for_object,
 )
 
@@ -56,7 +60,14 @@ class _Session:
     def __init__(self, rows):
         self.rows = rows
         self.added = []
+        self.info = {"tapdb.issuance_profile": IssuanceProfile(1, "canonical")}
         self.bind = SimpleNamespace(dialect=SimpleNamespace(name="postgresql"))
+
+    def begin_nested(self):
+        return nullcontext()
+
+    def refresh(self, obj, *, with_for_update):
+        assert with_for_update is True
 
     def query(self, model):
         return _Query(self.rows.get(model, []))
@@ -90,11 +101,15 @@ def _template(
         euid=euid,
         name=f"{category}/{type_name}/{subtype}",
         domain_code="Z",
+        issuer_app_code="daylily-tapdb",
+        tenant_id=None,
+        bstatus="active",
+        is_singleton=False,
         category=category,
         type=type_name,
         subtype=subtype,
         version="1.0",
-        instance_prefix="GVR" if category == "governance" else "SMP",
+        instance_prefix="GVR" if category in {"governance", "evidence"} else "SMP",
         instance_polymorphic_identity="generic_instance",
         validator_ref=validator_ref,
         is_deleted=False,
@@ -103,8 +118,13 @@ def _template(
 
 def _instance():
     return SimpleNamespace(
+        __table__=generic_instance.__table__,
         uid=10,
         euid="stored-subject",
+        issuer_app_code="daylily-tapdb",
+        domain_code="Z",
+        record_revision=7,
+        polymorphic_discriminator="generic_instance",
         name="Sample",
         template_uid=1,
         tenant_id=None,
@@ -238,7 +258,7 @@ def test_ensure_core_governance_objects_skips_non_postgres_sessions():
 
 def test_create_repair_record_creates_evidence_without_mutating_subject(monkeypatch):
     subject = _instance()
-    repair_template = _template(
+    template = _template(
         uid=99,
         euid="repair-template",
         category="evidence",
@@ -247,13 +267,20 @@ def test_create_repair_record_creates_evidence_without_mutating_subject(monkeypa
     )
     session = _Session(
         {
-            generic_template: [_template(), repair_template],
+            generic_template: [_template(), template],
             generic_instance: [subject],
             generic_instance_lineage: [],
             audit_log: [],
         }
     )
 
+    def resolve(manager, target, code, *, domain_code):
+        assert target is session
+        assert code == REPAIR_RECORD_TEMPLATE_CODE
+        assert domain_code == "Z"
+        return template
+
+    monkeypatch.setattr(TemplateManager, "get_template", resolve)
     monkeypatch.setattr(
         "daylily_tapdb.services.object_lookup.find_object_by_euid",
         lambda _session, euid: (
@@ -270,6 +297,16 @@ def test_create_repair_record_creates_evidence_without_mutating_subject(monkeypa
     )
 
     assert result["subject_euid"] == "stored-subject"
+    assert result["subject_record_revision"] == 7
+    record, edge = session.added
+    assert record.json_addl["properties"]["subject_record_revision"] == 7
+    assert result["lineage_euid"] == edge.euid
+    assert edge.relationship_type == "has_repair_evidence"
+    assert (edge.parent_instance_uid, edge.child_instance_uid) == (
+        subject.uid,
+        record.uid,
+    )
+    assert result["properties"]["new_evidence_ref"] == "#/properties/repair_payload"
     assert result["subject_mutated"] is False
     assert result["template_code"] == "evidence/repair/record/1.0/"
     assert session.added[0].json_addl["properties"]["repair_payload"] == {
@@ -287,6 +324,15 @@ def test_create_repair_record_creates_evidence_without_mutating_subject(monkeypa
 def test_create_repair_record_rejects_invalid_inputs(monkeypatch):
     session = _Session({generic_template: [], generic_instance: []})
 
+    with pytest.raises(ValueError, match="actor"):
+        create_repair_record(
+            session,
+            domain_code="Z",
+            subject_euid="stored-subject",
+            actor=" ",
+            reason="fix",
+            repair_payload={},
+        )
     with pytest.raises(ValueError, match="subject_euid is required"):
         create_repair_record(
             session,
@@ -338,6 +384,7 @@ def test_create_repair_record_requires_seeded_repair_template(monkeypatch):
         lambda _session, _euid: (subject, "instance"),
     )
 
+    monkeypatch.setattr(TemplateManager, "get_template", lambda *args, **kwargs: None)
     with pytest.raises(LookupError, match="repair template is seeded"):
         create_repair_record(
             session,
@@ -347,3 +394,82 @@ def test_create_repair_record_requires_seeded_repair_template(monkeypatch):
             reason="fix",
             repair_payload={},
         )
+
+
+def test_repair_will_not_retarget_a_newer_revision(monkeypatch):
+    session = _Session({})
+    subject = _instance()
+    monkeypatch.setattr(
+        "daylily_tapdb.services.object_lookup.find_object_by_euid",
+        lambda *_: (subject, "instance"),
+    )
+
+    def concurrent_edit(obj, *, with_for_update):
+        assert with_for_update
+        obj.record_revision += 1
+
+    monkeypatch.setattr(session, "refresh", concurrent_edit)
+    with pytest.raises(RevisionConflict):
+        create_repair_record(
+            session,
+            domain_code="Z",
+            subject_euid=subject.euid,
+            actor="tester",
+            reason="fix",
+            repair_payload={},
+        )
+    assert not session.added
+
+
+@pytest.mark.parametrize(
+    ("field", "value", "error"),
+    [
+        ("domain_code", "other", LookupError),
+        ("issuer_app_code", "other", PermissionError),
+        ("is_deleted", True, LookupError),
+    ],
+)
+def test_repair_rejects_out_of_scope_or_retired_subject(
+    monkeypatch, field, value, error
+):
+    session = _Session({})
+    subject = _instance()
+    setattr(subject, field, value)
+    template = _template(category="evidence", type_name="repair", subtype="record")
+    monkeypatch.setattr(
+        "daylily_tapdb.services.object_lookup.find_object_by_euid",
+        lambda *_: (subject, "instance"),
+    )
+    monkeypatch.setattr(
+        TemplateManager, "get_template", lambda *args, **kwargs: template
+    )
+    with pytest.raises(error):
+        create_repair_record(
+            session,
+            domain_code="Z",
+            subject_euid=subject.euid,
+            actor="tester",
+            reason="fix",
+            repair_payload={},
+        )
+    assert not session.added
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("bstatus", "inactive"),
+        ("is_singleton", True),
+        ("instance_prefix", "SMP"),
+        ("instance_polymorphic_identity", "container_instance"),
+        ("tenant_id", "private"),
+    ],
+)
+def test_repair_rejects_invalid_core_template(monkeypatch, field, value):
+    template = _template(category="evidence", type_name="repair", subtype="record")
+    setattr(template, field, value)
+    monkeypatch.setattr(
+        TemplateManager, "get_template", lambda *args, **kwargs: template
+    )
+    with pytest.raises(ValueError, match="Invalid native repair template"):
+        repair_template(_Session({}), domain_code="Z")

@@ -46,6 +46,7 @@ class Window:
     def __init__(self):
         self.counts = Counter()
         self.outcomes = Counter()
+        self.partial_reasons = Counter()
         self.values = defaultdict(lambda: array("d"))
 
     def add(self, field, row, full=False):
@@ -53,12 +54,17 @@ class Window:
         good = row["result"] == "ok" and not row.get("partial")
         if field == "intended":
             self.outcomes[row["result"]] += 1
-            self.counts["partial"] += row.get("partial", 0)
+            if row["result"] == "ok" and row.get("partial"):
+                self.counts["partial"] += 1
+                self.partial_reasons.update(row["partial_reasons"])
+                self.values["partial_ms"].append(row["total"])
             self.counts["connects"] += row.get("connects", 0)
             self.counts["created"] += row.get("created", 0)
             self.counts["existing"] += row.get("existing", 0)
-            if not good:
+            if row["result"] != "ok":
                 self.values["nonuseful_ms"].append(row["total"])
+            elif not good:
+                return
             elif not full:
                 self.values["total"].append(row["total"])
             else:
@@ -91,6 +97,7 @@ class Window:
             useful=c["useful"],
             goodput=round(c["useful"] / seconds, 4),
             partial=c["partial"],
+            partial_reasons=dict(self.partial_reasons),
             connects=c["connects"],
             unexpected=c["unexpected"],
             created=c["created"],

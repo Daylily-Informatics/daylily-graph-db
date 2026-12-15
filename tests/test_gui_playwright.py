@@ -339,6 +339,7 @@ def _object_context(state, euid):
     return {
         "obj": row,
         "relationships": {"parent_of": parent_of, "child_of": child_of},
+        "relationship_page": {"next_children_after": None, "next_parents_after": None},
         "audit_rows": state.audit_rows,
         "external_refs": [],
         "external_identifiers": [],
@@ -389,7 +390,7 @@ def gui_server(monkeypatch):
     monkeypatch.setattr(
         router_mod,
         "search_objects",
-        lambda session, service_name, q, record_type, name_like, euid_like, category, type_name, subtype, limit, cursor: {
+        lambda session, service_name, q, record_type, name_like, euid_like, category, type_name, subtype, limit, cursor, **filters: {
             "items": [
                 _record_to_item(obj, kind)
                 for obj, kind in [
@@ -410,7 +411,7 @@ def gui_server(monkeypatch):
     monkeypatch.setattr(
         router_mod,
         "_object_detail_context",
-        lambda session, euid: _object_context(state, euid),
+        lambda session, euid, **pagination: _object_context(state, euid),
     )
     monkeypatch.setattr(
         router_mod,
@@ -419,8 +420,8 @@ def gui_server(monkeypatch):
     )
     monkeypatch.setattr(
         router_mod,
-        "build_graph_v2_payload",
-        lambda obj, *, record_type, service_id, depth, max_nodes, max_edges=None, lineage_reader=None, tenant_scope=None: {
+        "read_graph",
+        lambda session, *, start_euid, service_id, depth, max_nodes, max_edges, tenant_scope: {
             "elements": {
                 "nodes": [
                     {"data": _record_to_item(item, "instance")}
@@ -429,9 +430,11 @@ def gui_server(monkeypatch):
                 "edges": [
                     {
                         "data": {
+                            "id": item.euid,
                             "euid": item.euid,
-                            "source": item.child_euid,
-                            "target": item.parent_euid,
+                            "record_revision": item.record_revision,
+                            "source": item.parent_euid,
+                            "target": item.child_euid,
                             "relationship_type": item.relationship_type,
                         }
                     }
@@ -547,7 +550,7 @@ def gui_server(monkeypatch):
 
     monkeypatch.setattr(router_mod, "author_templates", author_templates)
     monkeypatch.setattr(router_mod, "_create_instance_from_template", create_instance)
-    monkeypatch.setattr(router_mod, "_add_object_lineage", add_lineage)
+    monkeypatch.setattr(router_mod, "add_object_lineage", add_lineage)
     monkeypatch.setattr(
         router_mod,
         "_readiness_payload",
@@ -661,7 +664,7 @@ def test_playwright_create_detail_graph_and_object_mutations(browser, gui_server
     page = _page(browser)
     page.goto(f"{gui_server.base_url}/search", wait_until="networkidle")
     page.get_by_placeholder("EUID, name, type, status").fill("Sample 1")
-    page.get_by_role("button", name="Search").click()
+    page.get_by_role("button", name="Search", exact=True).click()
     sync_api.expect(page.get_by_text("sample-one-row")).to_be_visible()
 
     page.goto(f"{gui_server.base_url}/templates", wait_until="networkidle")
@@ -673,12 +676,24 @@ def test_playwright_create_detail_graph_and_object_mutations(browser, gui_server
     sync_api.expect(page.get_by_text("Browser Plate_well_1")).to_be_visible()
     plate_url = page.url
 
+    graph_reads = []
+    page.on(
+        "request",
+        lambda req: graph_reads.append(req.url) if "/api/graph?" in req.url else None,
+    )
     page.get_by_role("main").get_by_role("link", name="Graph").click()
     sync_api.expect(page.get_by_text("Graph:")).to_be_visible()
     sync_api.expect(page.locator("[data-testid='tapdb-graph']")).to_be_visible()
     page.wait_for_selector("#tapdb-graph canvas", state="visible", timeout=10000)
     page.locator("summary", has_text="Nodes and edges").click()
-    sync_api.expect(page.get_by_text("contains").first).to_be_visible()
+    sync_api.expect(
+        page.locator("#graph-edges").get_by_text("contains").first
+    ).to_be_visible()
+    page.locator("#graph-json summary").click()
+    sync_api.expect(page.locator("#tapdb-graph-payload")).to_contain_text(
+        "record_revision"
+    )
+    assert len(graph_reads) == 1
 
     page.goto(plate_url, wait_until="networkidle")
     page.locator("form[action$='/name'] input[name='name']").fill(

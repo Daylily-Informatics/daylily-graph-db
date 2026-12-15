@@ -34,5 +34,6 @@
       {% if not audit["items"] %}<tr><td colspan="7">No matching audit entries.</td></tr>{% endif %}
     </tbody>
   </table>
+  {% if next_url %}<p><a class="button" href="{{ next_url }}">Next page</a></p>{% endif %}
 </section>
 {% endblock %}

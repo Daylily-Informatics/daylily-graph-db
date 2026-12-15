@@ -208,6 +208,7 @@ def _template(
     return SimpleNamespace(
         euid_spec_version=None,
         __table__=generic_template.__table__,
+        tenant_id=None,
         issuer_app_code="daylily-tapdb",
         record_revision=1,
         uid=uid,
@@ -396,8 +397,13 @@ def test_gui_search_page_uses_host_css_and_root_safe_links(monkeypatch):
 
     assert response.status_code == 200
     assert "/static/host.css" in response.text
-    assert "/object/persisted-sample-euid" in response.text
-    assert "Sample 1" in response.text
+    assert 'data-api="/api/search"' in response.text
+    assert 'data-object-url="/object/"' in response.text
+    assert 'value="sample"' in response.text
+    assert "Sample 1" not in response.text
+    result = client.get("/api/search?q=sample")
+    assert result.status_code == 200
+    assert any(row["name"] == "Sample 1" for row in result.json()["items"])
 
 
 def test_gui_shell_deduplicates_host_and_builtin_nav_links(monkeypatch):
@@ -427,65 +433,21 @@ def test_gui_shell_deduplicates_host_and_builtin_nav_links(monkeypatch):
 
 
 def test_gui_graph_page_includes_visual_viewer(monkeypatch):
-    root = _instance("persisted-sample-euid", "Sample 1")
-    child = _instance("child-row", "Child 1")
-
-    monkeypatch.setattr(
-        "daylily_tapdb.gui.router.find_object_by_euid",
-        lambda session, euid: (root if euid == root.euid else None, "instance"),
-    )
-    monkeypatch.setattr(
-        "daylily_tapdb.gui.router.build_graph_v2_payload",
-        lambda obj, record_type, service_id, depth, max_nodes, max_edges, lineage_reader, tenant_scope: {
-            "elements": {
-                "nodes": [
-                    {
-                        "data": {
-                            "id": root.euid,
-                            "euid": root.euid,
-                            "display_label": root.name,
-                            "name": root.name,
-                            "category": root.category,
-                            "type": root.type,
-                            "subtype": root.subtype,
-                            "bstatus": root.bstatus,
-                        }
-                    },
-                    {
-                        "data": {
-                            "id": child.euid,
-                            "euid": child.euid,
-                            "display_label": child.name,
-                            "name": child.name,
-                            "category": child.category,
-                            "type": child.type,
-                            "subtype": child.subtype,
-                            "bstatus": child.bstatus,
-                        }
-                    },
-                ],
-                "edges": [
-                    {
-                        "data": {
-                            "id": "lineage-row",
-                            "euid": "lineage-row",
-                            "source": child.euid,
-                            "target": root.euid,
-                            "relationship_type": "contains",
-                        }
-                    }
-                ],
-            }
-        },
-    )
     client = _client(monkeypatch)
+    monkeypatch.setattr(
+        "daylily_tapdb.gui.router.get_db",
+        lambda *_args: pytest.fail("Graph page must not read the database"),
+    )
 
     response = client.get("/object/persisted-sample-euid/graph")
 
     assert response.status_code == 200
     assert 'data-testid="tapdb-graph"' in response.text
     assert "cytoscape@3.28.1" in response.text
-    assert 'id="tapdb-graph-payload"' in response.text
+    assert '<pre id="tapdb-graph-payload"></pre>' in response.text
+    assert 'type="application/json"' not in response.text
+    assert 'id="graph-nodes"></tbody>' in response.text
+    assert client.get("/graph").status_code == 200
     assert "<summary>Payload JSON</summary>" in response.text
     assert "No selection" in response.text
 
@@ -1224,14 +1186,25 @@ def test_gui_object_editor_data_assessment_and_revalidation_are_ephemeral(monkey
 
 
 def test_gui_repair_api_previews_then_applies_without_mutating_subject(monkeypatch):
+    from contextlib import nullcontext
+
+    from daylily_tapdb.issuance import IssuanceProfile
+    from daylily_tapdb.templates.manager import TemplateManager
+
     source = _instance("persisted-sample-euid", "Sample 1")
+    template = _repair_template()
     session = _Session(
         {
-            generic_template: [_template(), _repair_template()],
+            generic_template: [_template(), template],
             generic_instance: [source],
             generic_instance_lineage: [],
             audit_log: [],
         }
+    )
+    session.begin_nested = nullcontext
+    session.info = {"tapdb.issuance_profile": IssuanceProfile(1, "canonical")}
+    monkeypatch.setattr(
+        TemplateManager, "get_template", lambda *args, **kwargs: template
     )
     client = _client(monkeypatch, session=session)
 
@@ -1273,6 +1246,11 @@ def test_gui_repair_api_previews_then_applies_without_mutating_subject(monkeypat
     assert session.added[0].json_addl["properties"]["repair_payload"] == {
         "properties": {"color": "green"}
     }
+    evidence = payload["changes"]["repair_record"]
+    assert evidence["subject_record_revision"] == source.record_revision == 1
+    assert evidence["lineage_euid"] == session.added[1].euid
+    assert session.added[1].parent_instance_uid == source.uid
+    assert session.added[1].child_instance_uid == evidence["repair_uid"]
     assert source.json_addl == {"properties": {"color": "blue"}}
 
 

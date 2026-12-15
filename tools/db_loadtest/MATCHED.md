@@ -13,10 +13,12 @@ requires the same conditions in both arms. It produces a separate score.
 Use a dedicated, non-production [tiered dataset](SETUP.md) of 10,000 objects.
 Keep the server, schema, issuer, tenant, role, data, placement and telemetry
 unchanged. Use the same runner with two isolated Python environments. Install
-the 16.0.0 release in A and an exact candidate wheel in B. Use the same Python
-version and dependency pins. For A, change only the client requirement in a private copy of the kit requirements from 17.0.0 to 16.0.0.
-Use the pinned 17.0.0 requirements in B or replace that client line with the exact candidate wheel. Run both from the same kit
-checkout.
+16.0.0 in A for the historical comparison below and 18.0.0 in B. Use the
+same Python version, dependency pins and kit checkout. For A, change only
+the TapDB pin in a private copy of the kit requirements. For B, use the
+pinned requirements or supply the exact wheel under evaluation. A separate
+17.0.0 control needs its own matching release record. Keep that comparison
+separate from the 16.0.0 reference below.
 
 The Virginia reference used `W-1/typed`, release 16.0.0 at
 `178896dd8ee4eafdf40a99e2e7e7261b3e3b2ce9` and kit revision

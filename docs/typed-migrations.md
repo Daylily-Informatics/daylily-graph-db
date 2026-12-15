@@ -1,4 +1,4 @@
-# Typed in-place migrations in TapDB 17
+# Typed in-place migrations in TapDB
 
 Use `tapdb db schema typed-migration` to answer “does this service need a change?” before stopping it. The author supplies a versioned descriptor. TapDB checks eligibility and reports the evidence, locks and work required. The only executable change in this command adds one nullable column without a default.
 
@@ -10,6 +10,23 @@ Use `tapdb db schema typed-migration` to answer “does this service need a chan
 | M-4 | Historical SQL, conversions, identity, lineage, sequence or policy changes | Use [the full migration workflow](operator-migrations.md). The typed command refuses these changes. Existing drift and preservation checks remain in force. |
 
 **Zero migration verification passes does not mean zero table reads.** M-2 still uses TapDB's native writer fence, generator inventory, floor checks and committed-state release. These operations can scan assigned identifier columns more than once on large tables. A logical backup can read all rows too. An approved Aurora point can replace that backup for an eligible change. It cannot replace allocator protection. No wall-time improvement is guaranteed.
+
+### Read an M-2 allocator advisory in TapDB 18
+
+Regenerate unexecuted 17.x plans under 18 and review them again. The sealed
+`allocator_eligibility` section uses existing journal observations. It adds no
+row inventory. Its `live_eligibility` is always `unknown` at plan time.
+
+| `journal_status` | Operator interpretation |
+| --- | --- |
+| `retained-conflict` | The observed next value was at or below a retained reservation. The plan reports `review-required`. Inspect each generator's `name`, `recorded_next` and `retained_floor`. Follow the [full migration workflow](operator-migrations.md) if the conflict remains. Preserve the reservations. |
+| `clear-at-observation` | The earlier observation showed no conflict. It gives no assurance about today's generators. |
+| `unknown` | Journal evidence is incomplete. Inspect `unobserved_generators`. No reservation is released. |
+
+The current floor checks before and under the writer fence decide live
+eligibility. If the outcome is committed or uncertain, keep the original
+journal and follow [recovery](backup-and-recovery.md). Never rerun the
+migration to recreate its receipt.
 
 ```mermaid
 flowchart TD

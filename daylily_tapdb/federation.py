@@ -14,10 +14,20 @@ import json
 import re
 from dataclasses import asdict, dataclass
 from graphlib import CycleError, TopologicalSorter
-from typing import Any, Mapping, Protocol, Sequence, runtime_checkable
+from typing import (
+    TYPE_CHECKING,
+    Any,
+    Literal,
+    Mapping,
+    Protocol,
+    Sequence,
+    runtime_checkable,
+)
 from urllib.parse import urlsplit
 
+from daylily_tapdb.dag_contract import validate_dag_v2_manifest
 from daylily_tapdb.euid import exact_euid_key, parse_euid
+from daylily_tapdb.services.combined_search import CombinedSearchRequest
 from daylily_tapdb.services.graph_errors import (
     NODE_ERROR_MESSAGES,
     RELATIONSHIP_ERROR_MESSAGES,
@@ -27,7 +37,9 @@ from daylily_tapdb.services.graph_errors import (
     retain_acyclic_edges,
     stop_node,
 )
-from daylily_tapdb.web.dag_v2 import validate_dag_v2_manifest
+
+if TYPE_CHECKING:
+    from daylily_tapdb.combined_federation import CombinedWalk
 
 _SERVICE_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 _SEARCH_FILTERS = {
@@ -196,6 +208,27 @@ class DagV2Transport(Protocol):
     ) -> Mapping[str, Any]: ...
 
 
+@runtime_checkable
+class CombinedTransport(DagV2Transport, Protocol):
+    """Caller-owned authenticated access to the separate dag:combined:v1 contract."""
+
+    def combined_scope(self, target: DagServiceTarget) -> str:
+        """Current principal, tenant and permission binding, never credentials."""
+        ...
+
+    async def combined_capabilities(
+        self, target: DagServiceTarget
+    ) -> Mapping[str, Any]:
+        """GET /api/dag/combined/v1/capabilities."""
+        ...
+
+    async def combined_search(
+        self, target: DagServiceTarget, *, request: Mapping[str, Any]
+    ) -> Mapping[str, Any]:
+        """POST /api/dag/combined/v1/search with the structured local request."""
+        ...
+
+
 def _failure(service_id: str, operation: str, exc: BaseException) -> dict[str, Any]:
     return {
         "service_id": service_id,
@@ -263,6 +296,57 @@ class DagV2FederationClient:
             raise ValueError("transport must implement the DagV2Transport protocol")
         self.targets = dict(sorted(indexed.items()))
         self.transport = transport
+        self._combined: CombinedWalk | None = None
+        self._combined_lock = asyncio.Lock()
+
+    async def combined_search(
+        self,
+        *,
+        service_id: str,
+        request: CombinedSearchRequest,
+        mode: Literal["strict", "partial"] = "strict",
+        continuation: str | None = None,
+    ) -> dict[str, Any]:
+        """Start or continue one explicit federated walk on this caller-scoped client.
+
+        Retain this client for page.next_cursor. Starting another search retires the
+        old cursor. Each page consumes its token. Never share clients between users.
+        """
+        from daylily_tapdb.combined_federation import CombinedWalk
+
+        async with self._combined_lock:
+            self._target(service_id)
+            if not isinstance(self.transport, CombinedTransport):
+                raise FederationContractError("combined transport is required")
+            if not isinstance(request, CombinedSearchRequest) or request.cursor:
+                raise ValueError("use a CombinedSearchRequest without a local cursor")
+            if (
+                request.limit > self.limits.search_limit
+                or request.max_nodes > self.limits.max_nodes
+            ):
+                raise ValueError("request exceeds federation limits")
+            if mode not in ("strict", "partial"):
+                raise ValueError("mode must be strict or partial")
+            walk = self._combined
+            if continuation is None:
+                walk = CombinedWalk(self, self.transport, service_id, request, mode)
+            elif walk is None or not walk.matches(
+                continuation, service_id, request, mode
+            ):
+                raise FederationContractError(
+                    "expired or mismatched combined continuation"
+                )
+            self._combined = None
+            try:
+                async with asyncio.timeout(self.limits.deadline_seconds):
+                    result: dict[str, Any] = await walk.page()
+            except TimeoutError as exc:
+                raise FederationOperationError(
+                    "combined search deadline exceeded"
+                ) from exc
+            if result["page"]["next_cursor"]:
+                self._combined = walk
+            return result
 
     def _target(self, service_id: str) -> DagServiceTarget:
         try:

@@ -20,7 +20,7 @@ from daylily_tapdb.issuance import owner_for_session
 from daylily_tapdb.models.instance import generic_instance
 from daylily_tapdb.models.lineage import generic_instance_lineage
 from daylily_tapdb.models.template import generic_template
-from daylily_tapdb.timing import phase, timed
+from daylily_tapdb.timing import enabled, instrument, phase, timed
 from daylily_tapdb.validation.instantiation_layouts import (
     format_validation_error,
     normalize_template_code_str,
@@ -383,6 +383,9 @@ class InstanceFactory:
             for index in (edge.parent_index, edge.child_index):
                 if type(index) is not int or not 0 <= index < len(nodes):
                     raise ValueError("BatchLink endpoint must index this batch")
+        # Tracing may have started *inside* a caller-owned transaction.
+        if enabled():
+            instrument(session.connection())
         resolved: dict[tuple, generic_template] = {}
         with session.begin_nested(), session.no_autoflush:
             created = [
@@ -613,14 +616,14 @@ class InstanceFactory:
                 index_elements=index_elements,
                 index_where=index_where,
             )
-            .returning(generic_instance.uid)
+            .returning(*generic_instance.__table__.c)
         )
+        # PostgreSQL returns the inserted row including the trigger-assigned
+        # identity. Hydrate the mapped subclass without a second lookup.
+        returning = select(generic_instance).from_statement(statement)
         with session.begin_nested():
-            inserted_uid = session.execute(statement).scalar_one_or_none()
-            if inserted_uid is not None:
-                instance = session.execute(
-                    select(generic_instance).where(generic_instance.uid == inserted_uid)
-                ).scalar_one()
+            instance = session.execute(returning).scalar_one_or_none()
+            if instance is not None:
                 if create_children:
                     self._create_children(
                         session, instance, template, 0, {normalized_template_code}

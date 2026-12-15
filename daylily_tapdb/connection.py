@@ -326,6 +326,7 @@ class TAPDBConnection:
             pool_timeout=pool_timeout,
             pool_recycle=pool_recycle,
             pool_pre_ping=True,
+            poolclass=timing.TracedQueuePool,
             **engine_options(tuning, query_cache_size),
         )
         self._provider_args = (
@@ -459,16 +460,15 @@ class TAPDBConnection:
         tuning: PostgreSQLTuning | None = None,
     ) -> list[dict[str, Any]]:
         """One caller and one read transaction, preserving order and duplicate selectors."""
-        from daylily_tapdb.services.object_operations import get_object
+        from daylily_tapdb.services.object_operations import get_grouped_objects
 
         if not selectors:
             return []
         with self.session_scope(tuning=tuning) as session:
             with timing.phase("reader.group", batch_size=len(selectors)):
-                return [
-                    get_object(session, selector, include_deleted=include_deleted)
-                    for selector in selectors
-                ]
+                return get_grouped_objects(
+                    session, selectors, include_deleted=include_deleted
+                )
 
     @staticmethod
     def _is_postgresql_session(session: Session) -> bool:
@@ -514,7 +514,11 @@ class TAPDBConnection:
 
     @contextmanager
     def session_scope(
-        self, commit: bool = False, *, tuning: PostgreSQLTuning | None = None
+        self,
+        commit: bool = False,
+        *,
+        tuning: PostgreSQLTuning | None = None,
+        read_snapshot: bool = False,
     ) -> Generator[Session, None, None]:
         """
         Context manager for scoped session operations.
@@ -530,18 +534,20 @@ class TAPDBConnection:
                 session.add(obj)
                 # Auto-commits on success, rolls back on exception
         """
+        if read_snapshot and commit:
+            raise ValueError("read_snapshot cannot commit writes")
         if self._debug_timing and not timing.enabled():
             with (
                 timing.debug_timing(retain_events=False),
-                self._session(commit, tuning) as active,
+                self._session(commit, tuning, read_snapshot) as active,
             ):
                 yield active
         else:
-            with self._session(commit, tuning) as active:
+            with self._session(commit, tuning, read_snapshot) as active:
                 yield active
 
     @contextmanager
-    def _session(self, commit, tuning):
+    def _session(self, commit, tuning, read_snapshot=False):
         # Reserve the pool generation under the lock. Construct the ORM session
         # outside it so one caller's constructor cannot serialize all readers.
         with timing.phase("session.reserve"), self._allocation_lock:
@@ -558,9 +564,20 @@ class TAPDBConnection:
                     raise ValueError(
                         "schema_name is required for PostgreSQL TAPDB sessions."
                     )
-                if timing.enabled():
+                if read_snapshot or timing.enabled():
                     with timing.phase("session.checkout"):
-                        timing.instrument(session.connection())
+                        conn = (
+                            session.connection(
+                                execution_options={
+                                    "isolation_level": "REPEATABLE READ",
+                                    "postgresql_readonly": True,
+                                }
+                            )
+                            if read_snapshot
+                            else session.connection()
+                        )
+                        if timing.enabled():
+                            timing.instrument(conn)
                 with timing.phase("session.context"):
                     self.install_transaction_context(session, tuning=tuning)
             yield session

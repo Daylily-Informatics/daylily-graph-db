@@ -2,6 +2,7 @@
 
 import json
 from concurrent.futures import ThreadPoolExecutor
+from uuid import uuid4
 
 import pytest
 from sqlalchemy import text
@@ -61,8 +62,12 @@ def test_timed_reads(db):
             == report["session.rollback"]["calls"]
             == 1
         )
-        assert report["object.resolve"]["calls"] == 2
-        assert report["sql.execute"]["calls"] == 3
+        # Both selectors now share one typed query, plus one context statement.
+        assert report["object.resolve"]["calls"] == 1
+        assert report["object.query"]["statements"] == 1
+        assert report["object.materialize"]["calls"] == 1
+        assert report["sql.execute"]["calls"] == 2
+        assert records[0]["json_addl"] is not records[1]["json_addl"]
         assert "sensitive" not in str(trace.events) and "SELECT" not in str(
             trace.events
         )
@@ -143,3 +148,68 @@ def test_isolated_workers():
         ) as pool:
             assert not pool.submit(timing.enabled).result()
     assert not outer.events
+
+
+def test_grouped_typed_selectors_scoped_order_and_errors(db):
+    with connection(db) as conn:
+        with conn.session_scope(commit=True) as session:
+            left = create(session, "left")
+            right = create(session, "right")
+            identifier = uuid4()
+            left.machine_uuid = identifier
+            first = ObjectSelector(euid=left.euid, record_type="instance")
+            second = ObjectSelector(euid=right.euid, record_type="instance")
+            untyped = ObjectSelector(euid=right.euid)
+            machine = ObjectSelector(machine_uuid=identifier)
+            uid = ObjectSelector(uid=left.uid, record_type="instance")
+        with debug_timing() as trace:
+            items = conn.read_objects([second, first, second, machine, uid, untyped])
+        assert [row["name"] for row in items] == [
+            "right",
+            "left",
+            "right",
+            "left",
+            "left",
+            "right",
+        ]
+        assert items[0] == items[2] == items[5]
+        assert items[1] == items[3] == items[4]
+        assert conn.read_objects([first]) == [items[1]]
+        # Three typed groups. One independent ambiguity check across three tables.
+        assert trace.report()["object.query"]["statements"] == 6
+        with pytest.raises(LookupError, match="machine_uuid"):
+            conn.read_objects([machine, ObjectSelector(machine_uuid=uuid4())])
+        with conn.session_scope(commit=True) as session:
+            from daylily_tapdb.services.object_operations import resolve_object
+
+            row, _ = resolve_object(session, first)
+            row.is_deleted = True
+        with pytest.raises(LookupError, match="soft-deleted"):
+            conn.read_objects([second, first])
+        assert conn.read_objects([second, first], include_deleted=True)[1]["is_deleted"]
+
+
+def test_pool_wait_is_distinct_from_ping_and_keeps_timeout():
+    from sqlalchemy.exc import TimeoutError as PoolTimeout
+
+    class Resource:
+        def rollback(self):
+            pass
+
+        def close(self):
+            pass
+
+    pool = timing.TracedQueuePool(Resource, pool_size=1, max_overflow=0, timeout=0)
+    held = pool.connect()
+    try:
+        with debug_timing() as trace, pytest.raises(PoolTimeout):
+            pool.connect()
+        assert [(event["phase"], event["outcome"]) for event in trace.events] == [
+            ("session.pool_wait", "error")
+        ]
+    finally:
+        held.close()
+    with debug_timing() as trace:
+        pool.connect().close()
+    assert trace.report()["session.pool_wait"]["calls"] == 1
+    pool.dispose()
