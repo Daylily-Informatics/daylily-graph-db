@@ -7,12 +7,38 @@ from uuid import uuid4
 import yaml
 from typer.testing import CliRunner
 
+from daylily_tapdb.backup.recovery import run_writer_handoff
 from daylily_tapdb.cli import framework_app
 from daylily_tapdb.cli.db_config import get_db_config
 from daylily_tapdb.runtime_principal import operator_connection
 from daylily_tapdb.sequence_fence import control_state
 from tests.postgres_fences import disposable_postgres_target
 from tests.test_community_observer_pg import observed, observer_target  # noqa: F401
+
+
+def test_handoff_preview_skips_sessions_and_publication(monkeypatch, tmp_path):
+    def unexpected_session():
+        raise AssertionError("A preview must not open a writer session")
+
+    plan = {"phase": "planned"}
+    monkeypatch.setattr(
+        "daylily_tapdb.sequences.plan_writer_handoff", lambda **inputs: plan
+    )
+    receipt = tmp_path / "preview.json"
+    result = run_writer_handoff(
+        receipt=receipt,
+        receipts_dir=tmp_path,
+        target={},
+        control={},
+        source_contract={},
+        provider_contract=None,
+        sessions=unexpected_session,
+        apply=True,
+        dry_run=True,
+        reviewed_plan=None,
+    )
+    assert result == plan
+    assert not receipt.exists()
 
 
 def _handoff(cfg, control, tmp_path, observer=None):
@@ -66,6 +92,9 @@ def _handoff(cfg, control, tmp_path, observer=None):
     invoke(*prepare, *issuer, "--receipt", closed, "--apply", success=False)
     assert not closed.exists()
     invoke(*prepare, *issuer, "--receipt", before)
+    reviewed = [*prepare, *issuer, "--apply", "--preflight-receipt", before]
+    invoke(*reviewed, "--receipt", before, success=False)
+    invoke(*reviewed, "--receipt", tmp_path / "missing" / "closed.json", success=False)
     stale = tmp_path / "stale.json"
     stale.write_text("{}", encoding="utf-8")
     invoke(
@@ -80,9 +109,7 @@ def _handoff(cfg, control, tmp_path, observer=None):
     )
     if issuer:
         invoke(*prepare, "--receipt", closed, success=False)
-    invoke(
-        *prepare, *issuer, "--receipt", closed, "--apply", "--preflight-receipt", before
-    )
+    invoke(*reviewed, "--receipt", closed)
     receipt = json.loads(closed.read_text())
     assert receipt["phase"] == "closed_for_relocation"
     assert receipt["plan_sha256"] == json.loads(before.read_text())["sha256"]

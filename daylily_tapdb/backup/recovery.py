@@ -8,6 +8,8 @@ including failures. An unresolved operation must be reconciled before retry.
 
 from __future__ import annotations
 
+from collections.abc import Callable
+from contextlib import AbstractContextManager
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 from uuid import UUID, uuid4
@@ -25,6 +27,53 @@ from daylily_tapdb.backup.receipts import (
 OPERATION_RECOVERY = "identity_recovery"
 RECOVERY_VERSION = "tapdb-recovery-floor/v1"
 RECOVERY_FAMILY_VERSION = "tapdb-recovery-family/v1"
+
+
+def run_writer_handoff(
+    *,
+    receipt: Path,
+    receipts_dir: Path,
+    target: Mapping[str, Any],
+    control: Mapping[str, Any],
+    source_contract: Mapping[str, Any],
+    provider_contract: Mapping[str, Any] | None,
+    sessions: Callable[[], AbstractContextManager[tuple[Any, Any]]],
+    apply: bool,
+    dry_run: bool,
+    reviewed_plan: Mapping[str, Any] | None,
+) -> dict[str, Any]:
+    """Validate the destination before closing a writer and publish after session exit."""
+    from daylily_tapdb.migration_identity import write_json_receipt
+    from daylily_tapdb.sequences import handoff_database_writer, plan_writer_handoff
+
+    if not receipt.is_absolute() or receipt.exists() or not receipt.parent.is_dir():
+        raise ValueError(
+            "--receipt must name a new absolute file in an existing directory"
+        )
+    if not receipts_dir.is_absolute() or not receipts_dir.is_dir():
+        raise ValueError("Use the existing absolute source journal directory")
+    inputs: dict[str, Any] = dict(
+        target=target,
+        control=control,
+        source_contract=source_contract,
+        receipts_dir=receipts_dir,
+        provider_contract=provider_contract,
+    )
+    if apply and not dry_run:
+        if reviewed_plan is None:
+            raise ValueError("--apply requires the reviewed --preflight-receipt")
+        with sessions() as (source, control_connection):
+            payload = handoff_database_writer(
+                source,
+                control_connection=control_connection,
+                plan=reviewed_plan,
+                **inputs,
+            )
+    else:
+        payload = plan_writer_handoff(**inputs)
+    if not dry_run:
+        write_json_receipt(receipt, payload)
+    return payload
 
 
 def _history(directory: Path) -> list[Receipt]:

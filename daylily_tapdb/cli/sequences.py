@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
-from contextlib import AbstractContextManager
+from collections.abc import Iterator
+from contextlib import AbstractContextManager, contextmanager
 from pathlib import Path
 from typing import Annotated, Any
 
 import typer
 
+from daylily_tapdb.backup.recovery import run_writer_handoff
 from daylily_tapdb.cli.db_config import get_db_config
 from daylily_tapdb.cli.identity import _fail, _read, _resolve
 from daylily_tapdb.cli.output import dry_run_requested, emit_document, preview_or_emit
@@ -21,8 +23,6 @@ from daylily_tapdb.sequences import (
     build_sequence_advance_plan,
     build_writer_fence_takeover_plan,
     capture_sequence_inventory,
-    handoff_database_writer,
-    plan_writer_handoff,
     reconcile_original_acl_restoration,
     reconcile_writer_fence_release,
     record_sequence_advance_outcome,
@@ -93,49 +93,45 @@ def handoff(
 ) -> dict[str, Any] | None:
     """Plan offline or close the original writer for reviewed relocation quarantine."""
     try:
-        if not receipt.is_absolute() or receipt.exists() or not receipt.parent.is_dir():
-            raise ValueError(
-                "--receipt must name a new absolute file in an existing directory"
-            )
         if not control_config.is_absolute() or not control_config.is_file():
             raise ValueError("Use an explicit absolute control configuration")
-        if not receipts_dir.is_absolute() or not receipts_dir.is_dir():
-            raise ValueError("Use the existing absolute source journal directory")
         _validate_observer_options(observer_config, control_config, provider_contract)
-        effective_apply = apply and not dry_run_requested()
-        if effective_apply and preflight_receipt is None:
-            raise ValueError("--apply requires the reviewed --preflight-receipt")
+        dry_run = dry_run_requested()
         cfg, target = _resolve()
         control_cfg = get_db_config(config_path=control_config)
         if (cfg["engine_type"] == "compose") != (observer_config is not None):
             raise ValueError(
                 "Only the split-owner Compose source requires --observer-config"
             )
-        inputs: dict[str, Any] = dict(
-            target={**target, "operator_user": cfg["operator_user"]},
-            control=control_cfg,
-            source_contract=_read(source_contract),
-            receipts_dir=receipts_dir,
-            provider_contract=_read(provider_contract) if provider_contract else None,
-        )
-        if effective_apply and preflight_receipt is not None:
-            reviewed = _read(preflight_receipt)
+        provider = _read(provider_contract) if provider_contract else None
+
+        @contextmanager
+        def sessions() -> Iterator[tuple[Any, Any]]:
             with (
                 operator_session(cfg, isolation_level="REPEATABLE READ") as source,
                 operator_session(
                     control_cfg, isolation_level="REPEATABLE READ"
                 ) as control,
-                _observer_scope(
-                    observer_config, cfg, control_cfg, inputs["provider_contract"]
-                ),
+                _observer_scope(observer_config, cfg, control_cfg, provider),
             ):
-                payload = handoff_database_writer(
-                    source, control_connection=control, plan=reviewed, **inputs
-                )
-        else:
-            payload = plan_writer_handoff(**inputs)
-        if not dry_run_requested():
-            write_json_receipt(receipt, payload)
+                yield source, control
+
+        payload = run_writer_handoff(
+            receipt=receipt,
+            receipts_dir=receipts_dir,
+            target={**target, "operator_user": cfg["operator_user"]},
+            control=control_cfg,
+            source_contract=_read(source_contract),
+            provider_contract=provider,
+            sessions=sessions,
+            apply=apply,
+            dry_run=dry_run,
+            reviewed_plan=(
+                _read(preflight_receipt)
+                if apply and not dry_run and preflight_receipt is not None
+                else None
+            ),
+        )
     except Exception as exc:
         _fail(exc)
         return None
