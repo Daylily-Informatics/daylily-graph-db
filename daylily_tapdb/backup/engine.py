@@ -25,9 +25,15 @@ import re
 import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Mapping, Optional, Sequence
+from typing import TYPE_CHECKING, Any, Mapping, Optional, Sequence
 
-from daylily_tapdb.backup.errors import BackupVersionMismatchError
+from daylily_tapdb.backup.errors import (
+    BackupVerificationError,
+    BackupVersionMismatchError,
+)
+
+if TYPE_CHECKING:
+    from daylily_tapdb.backup.owner_policy import OwnerTransition
 
 ENGINE_LOCAL = "local"
 ENGINE_COMPOSE = "compose"
@@ -474,6 +480,132 @@ def build_pg_restore_command(
         cmd.extend(["--no-owner", "--no-acl"])
     cmd.append(str(archive_path))
     return cmd
+
+
+def restore_eckman_archive(
+    operator: Mapping[str, Any],
+    *,
+    archive_path: Path,
+    database: str,
+    owner_transition: OwnerTransition,
+) -> None:
+    """Import only the approved Eckman archive."""
+    from daylily_tapdb.backup import eckman_owner
+
+    if type(owner_transition) is not eckman_owner.OwnerTransition:
+        raise BackupVerificationError("Expected the original Eckman transition")
+    _restore_owner_archive(
+        operator,
+        archive_path=archive_path,
+        database=database,
+        owner_transition=owner_transition,
+    )
+
+
+def restore_simulation_archive(
+    operator: Mapping[str, Any],
+    *,
+    archive_path: Path,
+    database: str,
+    owner_transition: OwnerTransition,
+) -> None:
+    """Import only the approved Zebra simulation archive."""
+    from daylily_tapdb.backup import simulation_owner
+
+    if type(owner_transition) is not simulation_owner.OwnerTransition:
+        raise BackupVerificationError("Expected the original simulation transition")
+    _restore_owner_archive(
+        operator,
+        archive_path=archive_path,
+        database=database,
+        owner_transition=owner_transition,
+    )
+
+
+def _restore_owner_archive(
+    operator: Mapping[str, Any],
+    *,
+    archive_path: Path,
+    database: str,
+    owner_transition: OwnerTransition,
+) -> None:
+    """Import and recreate the selected policies in one destination transaction.
+
+    pg_restore --role changes the executing role, never a policy grantee.
+    Stream the selected TOC directly into psql. Only this controller sends
+    COMMIT, after pg_restore succeeds and the mapped policies are installed.
+    An interrupted renderer simply closes the uncommitted session. Rows and
+    credentials never enter the command log or a second archive.
+    """
+    from daylily_tapdb.security_context import operator_role_assertion_sql
+
+    if (
+        database != owner_transition.database
+        or operator["user"] != owner_transition.destination
+    ):
+        raise BackupVerificationError("Unexpected owner import identity")
+    listing = run_command(build_pg_restore_list_command(archive_path))
+    if not listing.ok:
+        raise BackupVerificationError("Could not select operator policy entries")
+    use_list = archive_path.with_name("owner-relocation.list")
+    with use_list.open("x", encoding="utf-8") as handle:
+        handle.write(owner_transition.restore_list(listing.stdout))
+    restore = [
+        "pg_restore",
+        "--exit-on-error",
+        "--no-owner",
+        "--no-acl",
+        "--use-list",
+        str(use_list),
+        "--file",
+        "-",
+        str(archive_path),
+    ]
+    start = f"""BEGIN;
+DO $owner$ BEGIN
+    IF current_database() <> '{owner_transition.database}' OR session_user <> '{owner_transition.destination}'
+       OR current_user <> session_user THEN
+        RAISE EXCEPTION 'Unexpected owner restore session';
+    END IF;
+END $owner$;
+"""
+    authority = operator_role_assertion_sql(
+        schema_name=owner_transition.schema, operator_user=owner_transition.destination
+    )
+    end = f"\n{owner_transition.policy_ddl()}\n{authority};\nCOMMIT;\n"
+    # A failed COPY can include row data in diagnostic output. Forward only
+    # the failing program and exit status, without rendering its data.
+    try:
+        with subprocess.Popen(
+            build_psql_command(operator, database=database),
+            stdin=subprocess.PIPE,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            env=client_env(operator),
+        ) as importer:
+            assert importer.stdin is not None
+            importer.stdin.write(start.encode())
+            importer.stdin.flush()
+            rendered = subprocess.run(
+                restore,
+                stdout=importer.stdin,
+                stderr=subprocess.DEVNULL,
+                env=sanitized_libpq_environment(),
+                check=False,
+            )
+            if rendered.returncode:
+                raise BackupVerificationError(
+                    f"Owner migration pg_restore failed with status {rendered.returncode}"
+                )
+            importer.stdin.write(end.encode())
+            importer.stdin.close()
+            status = importer.wait()
+    except OSError as exc:
+        raise BackupVerificationError("Owner import stream interrupted") from exc
+    if status:
+        raise BackupVerificationError(
+            f"Owner migration psql failed with status {status}"
+        )
 
 
 def build_psql_command(

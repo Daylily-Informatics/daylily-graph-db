@@ -210,6 +210,9 @@ authority check is a hard failure.
 
 ### 3. Back up and restore with explicit recovery authority
 
+For a move from PostgreSQL 16, follow the [source provider and quarantine
+requirements](pg16-relocation.md) alongside these steps.
+
 Plan and capture from the unchanged source contract and recovery family:
 
 ```bash

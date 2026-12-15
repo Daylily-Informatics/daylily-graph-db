@@ -66,9 +66,26 @@ def _read_control_config(path: Path | None) -> dict[str, Any] | None:
 
 
 def _read_relocation(
-    source: Path | None, control: Path | None, provider: Path | None
+    source: Path | None,
+    control: Path | None,
+    provider: Path | None,
+    observer: Path | None = None,
+    local_socket_dir: Path | None = None,
+    map_eckman_operator: str | None = None,
+    map_simulation_operator: str | None = None,
 ) -> verify.RelocationSource | None:
-    if source is None and control is None and provider is None:
+    if all(
+        value is None
+        for value in (
+            source,
+            control,
+            provider,
+            observer,
+            local_socket_dir,
+            map_eckman_operator,
+            map_simulation_operator,
+        )
+    ):
         return None
     source_cfg = _read_control_config(source)
     control_cfg = _read_control_config(control)
@@ -76,7 +93,22 @@ def _read_relocation(
         raise ValueError(
             "Relocation requires both --source-config and --source-control-config"
         )
-    return verify.RelocationSource(source_cfg, control_cfg, _read_evidence(provider))
+    if observer is not None and (
+        not observer.is_absolute()
+        or not observer.is_file()
+        or observer.samefile(control)
+        or observer.samefile(source)
+    ):
+        raise ValueError("Use a separate absolute --source-observer-config file")
+    return verify.RelocationSource(
+        source_cfg,
+        control_cfg,
+        _read_evidence(provider),
+        observer,
+        local_socket_dir,
+        map_eckman_operator,
+        map_simulation_operator,
+    )
 
 
 def _restore_inputs(
@@ -445,7 +477,35 @@ def backup_restore_plan(
         Optional[Path],
         typer.Option(
             "--source-provider-contract",
-            help="Absolute original Aurora provider contract",
+            help="Absolute original Aurora or Compose observer contract",
+        ),
+    ] = None,
+    source_observer_config: Annotated[
+        Optional[Path],
+        typer.Option(
+            "--source-observer-config",
+            help="Read-only administrator config on the original Compose control database",
+        ),
+    ] = None,
+    source_local_socket_dir: Annotated[
+        Optional[Path],
+        typer.Option(
+            "--source-local-socket-dir",
+            help="Owner-private Unix socket directory for isolated local PostgreSQL 16.16 source proof",
+        ),
+    ] = None,
+    map_eckman_operator: Annotated[
+        Optional[str],
+        typer.Option(
+            "--map-eckman-operator",
+            help="Only for the isolated Eckman PG16 move, eckman_app_operator:dayhoff",
+        ),
+    ] = None,
+    map_simulation_operator: Annotated[
+        Optional[str],
+        typer.Option(
+            "--map-simulation-operator",
+            help="Only for the local Zebra simulation PG16 move, simulation_owner:dayhoff",
         ),
     ] = None,
     provider_contract: Annotated[
@@ -455,6 +515,20 @@ def backup_restore_plan(
     quarantine_receipt: Annotated[
         Optional[Path],
         typer.Option("--quarantine-receipt", help="Absolute source quarantine receipt"),
+    ] = None,
+    resume_restore_receipt_id: Annotated[
+        Optional[str],
+        typer.Option(
+            "--resume-restore-receipt-id",
+            help="Failed PG16 backup_restore receipt ID after the audit role lookup failure",
+        ),
+    ] = None,
+    destination_quarantine_receipt: Annotated[
+        Optional[Path],
+        typer.Option(
+            "--destination-quarantine-receipt",
+            help="Absolute reviewed destination takeover receipt for audit continuation",
+        ),
     ] = None,
 ) -> None:
     """Stage a restore and print exactly what it would do. Never mutates."""
@@ -479,8 +553,18 @@ def backup_restore_plan(
             control_cfg=control,
             provider_contract=_read_evidence(provider_contract),
             quarantine_receipt=_read_evidence(quarantine_receipt),
+            resume_restore_receipt_id=resume_restore_receipt_id,
+            destination_quarantine_receipt=_read_evidence(
+                destination_quarantine_receipt
+            ),
             relocation=_read_relocation(
-                source_config, source_control_config, source_provider_contract
+                source_config,
+                source_control_config,
+                source_provider_contract,
+                source_observer_config,
+                source_local_socket_dir,
+                map_eckman_operator,
+                map_simulation_operator,
             ),
         )
     except Exception as exc:
@@ -700,7 +784,35 @@ def backup_restore(
         Optional[Path],
         typer.Option(
             "--source-provider-contract",
-            help="Absolute original Aurora provider contract",
+            help="Absolute original Aurora or Compose observer contract",
+        ),
+    ] = None,
+    source_observer_config: Annotated[
+        Optional[Path],
+        typer.Option(
+            "--source-observer-config",
+            help="Read-only administrator config on the original Compose control database",
+        ),
+    ] = None,
+    source_local_socket_dir: Annotated[
+        Optional[Path],
+        typer.Option(
+            "--source-local-socket-dir",
+            help="Owner-private Unix socket directory for isolated local PostgreSQL 16.16 source proof",
+        ),
+    ] = None,
+    map_eckman_operator: Annotated[
+        Optional[str],
+        typer.Option(
+            "--map-eckman-operator",
+            help="Only for the isolated Eckman PG16 move, eckman_app_operator:dayhoff",
+        ),
+    ] = None,
+    map_simulation_operator: Annotated[
+        Optional[str],
+        typer.Option(
+            "--map-simulation-operator",
+            help="Only for the local Zebra simulation PG16 move, simulation_owner:dayhoff",
         ),
     ] = None,
     provider_contract: Annotated[
@@ -710,6 +822,20 @@ def backup_restore(
     quarantine_receipt: Annotated[
         Optional[Path],
         typer.Option("--quarantine-receipt", help="Absolute source quarantine receipt"),
+    ] = None,
+    resume_restore_receipt_id: Annotated[
+        Optional[str],
+        typer.Option(
+            "--resume-restore-receipt-id",
+            help="Failed PG16 backup_restore receipt ID after the audit role lookup failure",
+        ),
+    ] = None,
+    destination_quarantine_receipt: Annotated[
+        Optional[Path],
+        typer.Option(
+            "--destination-quarantine-receipt",
+            help="Absolute reviewed destination takeover receipt for audit continuation",
+        ),
     ] = None,
 ) -> dict[str, Any] | None:
     """Restore a backup.
@@ -749,8 +875,18 @@ def backup_restore(
             control_cfg=control,
             provider_contract=_read_evidence(provider_contract),
             quarantine_receipt=_read_evidence(quarantine_receipt),
+            resume_restore_receipt_id=resume_restore_receipt_id,
+            destination_quarantine_receipt=_read_evidence(
+                destination_quarantine_receipt
+            ),
             relocation=_read_relocation(
-                source_config, source_control_config, source_provider_contract
+                source_config,
+                source_control_config,
+                source_provider_contract,
+                source_observer_config,
+                source_local_socket_dir,
+                map_eckman_operator,
+                map_simulation_operator,
             ),
         )
     except Exception as exc:
