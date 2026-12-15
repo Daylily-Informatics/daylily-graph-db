@@ -40,8 +40,7 @@ def original(tmp_path):
 
 def test_local_source_option_is_part_of_reviewed_plan(original, monkeypatch):
     by_path = {
-        Path(data["config_path"]): data
-        for data in (original.config, original.control)
+        Path(data["config_path"]): data for data in (original.config, original.control)
     }
     monkeypatch.setattr(backup, "_read_control_config", by_path.__getitem__)
     source, control = by_path
@@ -65,14 +64,16 @@ def test_local_source_option_is_part_of_reviewed_plan(original, monkeypatch):
         )
 
     assert fingerprint(direct) != fingerprint(result)
-    assert fingerprint(replace(result, local_socket_dir=source.parent / "other")) != fingerprint(
-        result
-    )
+    assert fingerprint(
+        replace(result, local_socket_dir=source.parent / "other")
+    ) != fingerprint(result)
 
 
 def test_option_does_not_replace_source_authority(original):
     with pytest.raises(ValueError, match="both"):
-        backup._read_relocation(None, None, None, local_socket_dir=original.local_socket_dir)
+        backup._read_relocation(
+            None, None, None, local_socket_dir=original.local_socket_dir
+        )
     family = {"family_id": "fixture"}
     contract = {"recovery_family": family, "sha256": "final"}
     supplied = dict(
@@ -98,7 +99,11 @@ def test_option_does_not_replace_source_authority(original):
         {"quarantine_receipt": None},
         {"manifest": SimpleNamespace(postgres={"server_version_num": 160013})},
         {"relocation": replace(original, observer_config=original.local_socket_dir)},
-        {"relocation": replace(original, provider_contract={"engine_version": "16.13"})},
+        {
+            "relocation": replace(
+                original, provider_contract={"engine_version": "16.13"}
+            )
+        },
     ):
         with pytest.raises(BackupVerificationError):
             verify._require_pg16_relocation(**{**supplied, **change})
