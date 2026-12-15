@@ -7,13 +7,18 @@ import os
 import subprocess
 import sys
 from contextlib import contextmanager
+from uuid import uuid4
 
 import pytest
 from sqlalchemy import text
 
-from daylily_tapdb.backup.receipts import read_receipts
+from daylily_tapdb import sequence_fence
+from daylily_tapdb.backup.receipts import Actor, read_receipts, write_receipt
+from daylily_tapdb.backup.recovery import build_recovery_family
+from daylily_tapdb.backup.source_contract import QuarantineInventory
 from daylily_tapdb.sequence_fence import acl_snapshot
 from daylily_tapdb.sequences import (
+    SequenceProtectionError,
     acquire_database_writer_fence,
     apply_sequence_advance_plan,
     apply_writer_fence_takeover,
@@ -88,18 +93,97 @@ def kill_owner(engine, target, control_connection, directory, phase):
     )
 
 
+@pytest.mark.parametrize(
+    ("change", "reason"),
+    [
+        ("no_family", "A final inventory requires the reviewed recovery family"),
+        ("before_apply", "Stale takeover plan"),
+        ("after_replan", "Takeover journal changed while acquiring its epoch lock"),
+    ],
+)
+def test_final_inventory_requires_the_reviewed_family_and_unchanged_journal(
+    allocator, control_connection, tmp_path, monkeypatch, change, reason
+):
+    engine, target = allocator
+    directory = tmp_path / "journal"
+    directory.mkdir()
+    with engine.connect() as owner, control_connection.engine.connect() as control:
+        with owner.begin():
+            original = capture(owner, target)
+        family = None
+        if change != "no_family":
+            family = build_recovery_family(
+                family_id=str(uuid4()),
+                origin_inventory=original,
+                receipts_dirs=[directory],
+            )
+        acquired = acquire_database_writer_fence(
+            owner,
+            control_connection=control,
+            inventory=original,
+            receipts_dir=directory,
+            recovery_family=family,
+        )
+    reviewed = build_writer_fence_takeover_plan(
+        control_connection,
+        target=target,
+        receipts_dir=directory,
+        fence_intent_receipt_id=acquired["intent_receipt_id"],
+        recovery_family=family,
+    )
+    final = QuarantineInventory(
+        source_version="0.0.0-fixture",
+        final_inventory=tmp_path / "inventory.json",
+        receipt=tmp_path / "quarantine.json",
+        quarantine_apply=True,
+    )
+
+    def append_evidence():
+        # Advance the journal without replacing the active writer epoch.
+        write_receipt(
+            directory,
+            operation="backup_verify",
+            status="succeeded",
+            actor=Actor(surface="cli"),
+        )
+
+    if change == "before_apply":
+        append_evidence()
+    elif change == "after_replan":
+
+        def replan(*args, **kwargs):
+            plan = build_writer_fence_takeover_plan(*args, **kwargs)
+            append_evidence()
+            return plan
+
+        monkeypatch.setattr(sequence_fence, "build_writer_fence_takeover_plan", replan)
+
+    with pytest.raises(SequenceProtectionError, match=reason):
+        apply_writer_fence_takeover(
+            control_connection,
+            reviewed,
+            receipts_dir=directory,
+            target_connection_factory=lambda: pytest.fail(
+                "Unexpected target connection"
+            ),
+            final_inventory=final,
+        )
+    assert not hasattr(final, "contract")
+    assert not any(
+        row.detail.get("phase") == "takeover_intent" for row in read_receipts(directory)
+    )
+
+
 def test_reconcile_original_acl_requires_an_observed_open_gate_and_stable_review(
     allocator, control_connection, tmp_path
 ):
     from daylily_tapdb.audit_inventory import MODE, validate_summary
-    from daylily_tapdb.backup.recovery import build_recovery_family
     from daylily_tapdb.identity_inventory import InventoryLimits
     from daylily_tapdb.sequence_fence import (
         control_state,
         reconcile_original_acl_restoration,
         restore_acl,
     )
-    from daylily_tapdb.sequences import SequenceProtectionError
 
     engine, target = allocator
     with engine.connect() as owner, control_connection.engine.connect() as control:
