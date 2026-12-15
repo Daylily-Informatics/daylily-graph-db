@@ -1,10 +1,14 @@
 # Adopting TapDB 18.0.0
 
-**Unreleased candidate.** These changes describe the 18 source checkout.
-Use [the candidate install instructions](../README.md#install) in an isolated
+Use [the installation instructions](../README.md#install) in an isolated
 environment. Follow [the 17 guide](tapdb-17-release-notes.md) for the
 preceding release. No performance claim or permission to deploy follows
 from these changes.
+
+TapDB 18 retains the PostgreSQL 18.6 and Aurora PostgreSQL 18.6.2 targets.
+A library upgrade does not upgrade an Aurora cluster. The native restore
+checks the source engine version, so plan a separate engine migration for
+a 16.13 source before using this restore path.
 
 ## Decide what needs to change
 

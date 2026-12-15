@@ -1,6 +1,6 @@
 # Consumer Discoverability Guide
 
-The TapDB 18 candidate adds [combined lineage and property search](combined-search.md)
+TapDB 18 adds [combined lineage and property search](combined-search.md)
 as a separately authenticated capability. The DAG v2 manifest stays unchanged.
 A v2 advertisement alone does not establish support for combined search.
 

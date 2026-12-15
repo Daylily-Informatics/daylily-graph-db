@@ -40,10 +40,9 @@ actor, scope and revision that created it.
 **First visit** · [Install](#install) → [Run the example](#quick-start) → [Design a template](docs/template-authoring.md)  
 **Existing service** · [Review changes in 18](docs/tapdb-18-release-notes.md) → [Choose a migration](docs/typed-migrations.md) → [Service acceptance](docs/service-readiness.md)
 
-## TapDB 18.0.0 candidate
+## TapDB 18.0.0
 
-This checkout includes the **unreleased 18 API**. The published install examples
-below still select 17.0.0. Read the [upgrade guide](docs/tapdb-18-release-notes.md)
+Read the [upgrade guide](docs/tapdb-18-release-notes.md)
 before adopting grouped reads, repair evidence or new migration plans.
 
 Use [combined search](docs/combined-search.md) to follow selected relationship
@@ -164,22 +163,22 @@ but never becomes the relationship authority.
 ## Install
 
 Use Python 3.12 or newer. The base distribution includes the database CLI.
-To evaluate this candidate in a dedicated virtual environment, set
+To install from source in a dedicated virtual environment, set
 `TAPDB_SOURCE` to the absolute root of the 18 checkout and run
 `python -m pip install -e "${TAPDB_SOURCE}[api,gui]"`.
-For the published 17.0.0 package, use the following commands.
+To install TapDB 18.0.0 from PyPI, run the following command.
 
 ```bash
-python -m pip install "daylily-tapdb==17.0.0"
+python -m pip install "daylily-tapdb==18.0.0"
 tapdb --help
 ```
 
 | Optional capability | Package selector |
 | --- | --- |
-| Cognito management without the GUI | `daylily-tapdb[cli]==17.0.0` |
-| Reusable FastAPI routes | `daylily-tapdb[api]==17.0.0` |
-| Standalone or embedded console | `daylily-tapdb[gui]==17.0.0` |
-| Aurora management with web support | `daylily-tapdb[aurora,gui]==17.0.0` |
+| Cognito management without the GUI | `daylily-tapdb[cli]==18.0.0` |
+| Reusable FastAPI routes | `daylily-tapdb[api]==18.0.0` |
+| Standalone or embedded console | `daylily-tapdb[gui]==18.0.0` |
+| Aurora management with web support | `daylily-tapdb[aurora,gui]==18.0.0` |
 
 Use a distinct config for each database and credential policy. The
 [operator guide](docs/operator-migrations.md) covers schema changes and

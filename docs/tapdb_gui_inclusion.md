@@ -5,12 +5,10 @@ standalone or be mounted by a host; both forms contain the same features.
 
 ## Install
 
-For the 18 candidate use the [source install](../README.md#install) and
-review the [management API changes](tapdb-18-release-notes.md#update-an-administration-client).
-The following pin selects the published 17 release.
+Before installing TapDB 18.0.0, review the [management API changes](tapdb-18-release-notes.md#update-an-administration-client).
 
 ~~~bash
-python -m pip install "daylily-tapdb[gui]==17.0.0"
+python -m pip install "daylily-tapdb[gui]==18.0.0"
 ~~~
 
 The `gui` extra includes FastAPI, Uvicorn, Jinja, form/session support,
