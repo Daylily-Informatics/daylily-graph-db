@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from copy import deepcopy
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -317,6 +318,66 @@ def test_core_governance_audit_and_application_lineage_can_coexist(core_history)
 def test_core_history_rejects_mixed_or_unproven_bindings(core_history, prefix, changes):
     core_history.rows[prefix].update(changes)
     assert _check(core_history, _contract(core_history)).failed
+
+
+@pytest.fixture
+def unsampled_template(core_history):
+    core_history.manifest.representative_objects.remove(core_history.samples["TPX"])
+    return core_history
+
+
+@pytest.mark.parametrize("direct", [True, False])
+def test_resolve_unsampled_core_template_without_claiming_it(unsampled_template, direct):
+    history = unsampled_template
+    if direct:
+        template = history.rows["TPX"]
+        history.rows["ADT"].update(
+            rel_table_name="generic_template",
+            rel_table_uid_fk=template["uid"],
+            rel_table_euid_fk=template["euid"],
+        )
+    result = _check(history, _contract(history))
+    assert result.status == "pass", result.data
+    assert set(result.data["retained_core"]) == {"ADT", "GVR", "EDG"}
+    assert "TPX" not in result.data["prefixes"]
+
+
+def test_only_audit_sample_can_resolve_the_template_it_names(unsampled_template):
+    history = unsampled_template
+    history.manifest.representative_objects = [history.samples["ADT"]]
+    template = history.rows["TPX"]
+    history.rows["ADT"].update(
+        rel_table_name="generic_template",
+        rel_table_uid_fk=template["uid"],
+        rel_table_euid_fk=template["euid"],
+    )
+    result = _check(history, _contract(history))
+    assert result.status == "pass", result.data
+    assert result.data["retained_core"] == {"ADT": "audit_log"}
+
+
+@pytest.mark.parametrize(
+    "alteration", ["issuer", "tenant", "definition", "registry", "missing"]
+)
+def test_referenced_template_still_requires_original_proof(
+    unsampled_template, alteration
+):
+    history = unsampled_template
+    template = history.rows["TPX"]
+    if alteration == "issuer":
+        template["issuer_app_code"] = "other-owner"
+    elif alteration == "tenant":
+        template["tenant_id"] = "tenant"
+    elif alteration == "definition":
+        template["json_addl"] = {"changed": True}
+    elif alteration == "registry":
+        registry = Path(history.cfg["prefix_ownership_registry_path"])
+        data = json.loads(registry.read_text(encoding="utf-8"))
+        data["ownership"]["Z"]["TPX"]["issuer_app_code"] = "other-owner"
+        registry.write_text(json.dumps(data), encoding="utf-8")
+    else:
+        del history.rows["TPX"]
+    assert _check(history, _contract(history)).failed
 
 
 def test_missing_audit_subject_names_the_rejected_table(core_history):
