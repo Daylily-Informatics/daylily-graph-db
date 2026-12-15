@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
-from contextlib import AbstractContextManager
+from collections.abc import Iterator
+from contextlib import AbstractContextManager, contextmanager
 from pathlib import Path
 from typing import Annotated, Any
 
 import typer
 
+from daylily_tapdb.backup.recovery import run_writer_handoff
 from daylily_tapdb.cli.db_config import get_db_config
 from daylily_tapdb.cli.identity import _fail, _read, _resolve
 from daylily_tapdb.cli.output import dry_run_requested, emit_document, preview_or_emit
@@ -72,6 +74,68 @@ def _observer_scope(
             "Observation requires a different control database on the same server"
         )
     return community_observer(observer_config, control_cfg, provider)
+
+
+@sequences_app.command("handoff")
+def handoff(
+    source_contract: Annotated[Path, typer.Option("--source-contract")],
+    control_config: Annotated[Path, typer.Option("--control-config")],
+    receipts_dir: Annotated[Path, typer.Option("--receipts-dir")],
+    receipt: Annotated[Path, typer.Option("--receipt")],
+    provider_contract: Annotated[
+        Path | None, typer.Option("--provider-contract")
+    ] = None,
+    observer_config: Annotated[Path | None, typer.Option("--observer-config")] = None,
+    preflight_receipt: Annotated[
+        Path | None, typer.Option("--preflight-receipt")
+    ] = None,
+    apply: Annotated[bool, typer.Option("--apply")] = False,
+) -> dict[str, Any] | None:
+    """Plan offline or close the original writer for reviewed relocation quarantine."""
+    try:
+        if not control_config.is_absolute() or not control_config.is_file():
+            raise ValueError("Use an explicit absolute control configuration")
+        _validate_observer_options(observer_config, control_config, provider_contract)
+        dry_run = dry_run_requested()
+        cfg, target = _resolve()
+        control_cfg = get_db_config(config_path=control_config)
+        if (cfg["engine_type"] == "compose") != (observer_config is not None):
+            raise ValueError(
+                "Only the split-owner Compose source requires --observer-config"
+            )
+        provider = _read(provider_contract) if provider_contract else None
+
+        @contextmanager
+        def sessions() -> Iterator[tuple[Any, Any]]:
+            with (
+                operator_session(cfg, isolation_level="REPEATABLE READ") as source,
+                operator_session(
+                    control_cfg, isolation_level="REPEATABLE READ"
+                ) as control,
+                _observer_scope(observer_config, cfg, control_cfg, provider),
+            ):
+                yield source, control
+
+        payload = run_writer_handoff(
+            receipt=receipt,
+            receipts_dir=receipts_dir,
+            target={**target, "operator_user": cfg["operator_user"]},
+            control=control_cfg,
+            source_contract=_read(source_contract),
+            provider_contract=provider,
+            sessions=sessions,
+            apply=apply,
+            dry_run=dry_run,
+            reviewed_plan=(
+                _read(preflight_receipt)
+                if apply and not dry_run and preflight_receipt is not None
+                else None
+            ),
+        )
+    except Exception as exc:
+        _fail(exc)
+        return None
+    return preview_or_emit(payload)
 
 
 @sequences_app.command("advance")
@@ -358,7 +422,7 @@ def reconcile(
         str | None,
         typer.Option(
             "--fence-intent-receipt-id",
-            help="Exact latest stalled fence intent to take over",
+            help="Exact source handoff or stalled fence intent to take over",
         ),
     ] = None,
     release_intent_receipt_id: Annotated[
