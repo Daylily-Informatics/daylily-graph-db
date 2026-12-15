@@ -21,6 +21,8 @@ from daylily_tapdb.sequences import (
     build_sequence_advance_plan,
     build_writer_fence_takeover_plan,
     capture_sequence_inventory,
+    handoff_database_writer,
+    plan_writer_handoff,
     reconcile_original_acl_restoration,
     reconcile_writer_fence_release,
     record_sequence_advance_outcome,
@@ -72,6 +74,72 @@ def _observer_scope(
             "Observation requires a different control database on the same server"
         )
     return community_observer(observer_config, control_cfg, provider)
+
+
+@sequences_app.command("handoff")
+def handoff(
+    source_contract: Annotated[Path, typer.Option("--source-contract")],
+    control_config: Annotated[Path, typer.Option("--control-config")],
+    receipts_dir: Annotated[Path, typer.Option("--receipts-dir")],
+    receipt: Annotated[Path, typer.Option("--receipt")],
+    provider_contract: Annotated[
+        Path | None, typer.Option("--provider-contract")
+    ] = None,
+    observer_config: Annotated[Path | None, typer.Option("--observer-config")] = None,
+    preflight_receipt: Annotated[
+        Path | None, typer.Option("--preflight-receipt")
+    ] = None,
+    apply: Annotated[bool, typer.Option("--apply")] = False,
+) -> dict[str, Any] | None:
+    """Plan offline or close the original writer for reviewed relocation quarantine."""
+    try:
+        if not receipt.is_absolute() or receipt.exists() or not receipt.parent.is_dir():
+            raise ValueError(
+                "--receipt must name a new absolute file in an existing directory"
+            )
+        if not control_config.is_absolute() or not control_config.is_file():
+            raise ValueError("Use an explicit absolute control configuration")
+        if not receipts_dir.is_absolute() or not receipts_dir.is_dir():
+            raise ValueError("Use the existing absolute source journal directory")
+        _validate_observer_options(observer_config, control_config, provider_contract)
+        effective_apply = apply and not dry_run_requested()
+        if effective_apply and preflight_receipt is None:
+            raise ValueError("--apply requires the reviewed --preflight-receipt")
+        cfg, target = _resolve()
+        control_cfg = get_db_config(config_path=control_config)
+        if (cfg["engine_type"] == "compose") != (observer_config is not None):
+            raise ValueError(
+                "Only the split-owner Compose source requires --observer-config"
+            )
+        inputs: dict[str, Any] = dict(
+            target={**target, "operator_user": cfg["operator_user"]},
+            control=control_cfg,
+            source_contract=_read(source_contract),
+            receipts_dir=receipts_dir,
+            provider_contract=_read(provider_contract) if provider_contract else None,
+        )
+        if effective_apply and preflight_receipt is not None:
+            reviewed = _read(preflight_receipt)
+            with (
+                operator_session(cfg, isolation_level="REPEATABLE READ") as source,
+                operator_session(
+                    control_cfg, isolation_level="REPEATABLE READ"
+                ) as control,
+                _observer_scope(
+                    observer_config, cfg, control_cfg, inputs["provider_contract"]
+                ),
+            ):
+                payload = handoff_database_writer(
+                    source, control_connection=control, plan=reviewed, **inputs
+                )
+        else:
+            payload = plan_writer_handoff(**inputs)
+        if not dry_run_requested():
+            write_json_receipt(receipt, payload)
+    except Exception as exc:
+        _fail(exc)
+        return None
+    return preview_or_emit(payload)
 
 
 @sequences_app.command("advance")
@@ -358,7 +426,7 @@ def reconcile(
         str | None,
         typer.Option(
             "--fence-intent-receipt-id",
-            help="Exact latest stalled fence intent to take over",
+            help="Exact source handoff or stalled fence intent to take over",
         ),
     ] = None,
     release_intent_receipt_id: Annotated[

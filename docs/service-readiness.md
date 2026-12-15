@@ -53,6 +53,7 @@ The service-readiness CLI groups are:
 | Catalog-complete identity/source evidence | `tapdb db identity inventory` |
 | Preservation comparison | `tapdb db identity verify` |
 | Allocator plan/apply | `tapdb db sequences advance` |
+| [Close the source for an explicit relocation](writer-handoff.md) | `tapdb db sequences handoff` |
 | Final allocator floor check | `tapdb db sequences verify` |
 | Stalled fence or lost-acknowledgement reconciliation | `tapdb db sequences reconcile` |
 | Offline runtime-principal plan and CONNECT-only preparation | `tapdb db runtime-principal bootstrap` |
