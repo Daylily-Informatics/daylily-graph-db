@@ -13,7 +13,7 @@ from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 from time import perf_counter
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import text
 from sqlalchemy.engine import Connection
@@ -21,6 +21,9 @@ from sqlalchemy.exc import DBAPIError
 
 from daylily_tapdb.inventory_execution import DEFAULT_ROWS_PER_FETCH, current_execution
 from daylily_tapdb.timing import timed
+
+if TYPE_CHECKING:
+    from daylily_tapdb.backup.eckman_owner import OwnerTransition
 
 LEGACY_INVENTORY_VERSION = "tapdb-identity-inventory/v1"
 INVENTORY_VERSION = "tapdb-identity-inventory/v2"
@@ -1236,6 +1239,19 @@ def verify_identity_inventory(
     conversion_manifest: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Compare exhaustive rows; explicit conversions never waive immutable identity."""
+    return _compare_inventories(
+        before, after, conversion_manifest=conversion_manifest, owner_transition=None
+    )
+
+
+def _compare_inventories(
+    before: Mapping[str, Any],
+    after: Mapping[str, Any],
+    *,
+    conversion_manifest: Mapping[str, Any] | None,
+    owner_transition: OwnerTransition | None,
+) -> dict[str, Any]:
+    """Apply a relocation projection only after validating the original receipts."""
     from daylily_tapdb import audit_inventory as audit
 
     mode = before.get("inventory_mode")
@@ -1253,6 +1269,8 @@ def verify_identity_inventory(
     inventories = (before,) if before is after else (before, after)
     for inventory in inventories:
         validate_receipt(inventory, version)
+    if owner_transition is not None:
+        owner_transition.require_comparison(before, after, conversion_manifest)
     if mode is not None:
         for inventory in inventories:
             if "limits" not in inventory or "audit_log" not in inventory["tables"]:
@@ -1344,6 +1362,8 @@ def verify_identity_inventory(
             violations.append(f"{name}:table_missing")
             continue
         original = _ordered_dependencies(original)
+        if owner_transition is not None:
+            original = owner_transition.expected_table(original)
         current = _ordered_dependencies(after["tables"][name])
         contract = declared.get(name, {})
         if mode is not None and name == "audit_log":

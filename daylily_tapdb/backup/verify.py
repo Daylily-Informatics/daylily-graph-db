@@ -22,6 +22,8 @@ state is needed, which keeps it correct under multiple workers.
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -31,7 +33,7 @@ from uuid import uuid4
 from sqlalchemy import text
 
 from daylily_tapdb import community_observer
-from daylily_tapdb.backup import engine, historical, introspect, service
+from daylily_tapdb.backup import eckman_owner, engine, historical, introspect, service
 from daylily_tapdb.backup.errors import (
     BackupPolicyBlockedError,
     BackupVerificationError,
@@ -97,6 +99,8 @@ class RelocationSource:
     control: Mapping[str, Any]
     provider_contract: Mapping[str, Any] | None = None
     observer_config: Path | None = None
+    local_socket_dir: Path | None = None
+    map_eckman_operator: str | None = None
 
     def binding(self) -> dict[str, Any]:
         # Project explicit identities only. Connection secrets must never be
@@ -106,6 +110,16 @@ class RelocationSource:
             "operator": self.config["operator_user"],
             "control_target": service.inventory_target(self.control),
             "control_operator": self.control["operator_user"],
+            **(
+                {"local_socket_dir": str(self.local_socket_dir)}
+                if self.local_socket_dir is not None
+                else {}
+            ),
+            **(
+                {"map_eckman_operator": self.map_eckman_operator}
+                if self.map_eckman_operator is not None
+                else {}
+            ),
             "provider_contract": dict(self.provider_contract)
             if self.provider_contract is not None
             else None,
@@ -217,6 +231,7 @@ class RestorePlan:
     checks: list[CheckResult] = field(default_factory=list)
     options: dict[str, Any] = field(default_factory=dict)
     recovery: dict[str, Any] = field(default_factory=dict)
+    owner_transition: eckman_owner.OwnerTransition | None = None
 
     @property
     def blocking(self) -> list[CheckResult]:
@@ -690,6 +705,8 @@ def _check_rls_roles(
     manifest: BackupManifest,
     *,
     archive_path: Optional[Path] = None,
+    require_resolution: bool = False,
+    owner_transition: eckman_owner.OwnerTransition | None = None,
 ) -> CheckResult:
     """When the archive carries policies, the roles they name must exist.
 
@@ -705,6 +722,8 @@ def _check_rls_roles(
     counts = manifest.content_inventory.get("counts_by_kind") or {}
     policy_count = int(counts.get("POLICY") or 0)
     if not policy_count:
+        if owner_transition is not None:
+            raise BackupVerificationError("Missing original Eckman policies")
         return CheckResult(
             id="rls.roles",
             status=STATUS_SKIP,
@@ -713,7 +732,7 @@ def _check_rls_roles(
     if archive_path is None:
         return CheckResult(
             id="rls.roles",
-            status=STATUS_WARN,
+            status=STATUS_FAIL if require_resolution else STATUS_WARN,
             detail=f"{policy_count} policies present but the archive was not read",
         )
 
@@ -723,11 +742,15 @@ def _check_rls_roles(
     if not rendered.ok:
         return CheckResult(
             id="rls.roles",
-            status=STATUS_WARN,
+            status=STATUS_FAIL if require_resolution else STATUS_WARN,
             detail=f"could not render policy statements: {rendered.output[:160]}",
         )
 
-    required = engine.policy_roles(rendered.stdout)
+    required = (
+        owner_transition.required_roles(rendered.stdout)
+        if owner_transition is not None
+        else engine.policy_roles(rendered.stdout)
+    )
     if not required:
         return CheckResult(
             id="rls.roles",
@@ -849,7 +872,9 @@ def _check_active_connections(session: Any, database: str) -> CheckResult:
     )
 
 
-def _check_createdb_privilege(session: Any, *, mode: str) -> CheckResult:
+def _check_createdb_privilege(
+    session: Any, *, mode: str, require_new: bool = False
+) -> CheckResult:
     """An isolated restore creates a database, which needs the privilege."""
     if mode == MODE_IN_PLACE:
         return CheckResult(id="target.createdb", status=STATUS_SKIP)
@@ -858,7 +883,17 @@ def _check_createdb_privilege(session: Any, *, mode: str) -> CheckResult:
             text("SELECT rolcreatedb FROM pg_roles WHERE rolname = current_user")
         ).scalar()
     except Exception as exc:  # pragma: no cover - permission dependent
-        return CheckResult(id="target.createdb", status=STATUS_WARN, detail=str(exc))
+        return CheckResult(
+            id="target.createdb",
+            status=STATUS_FAIL if require_new else STATUS_WARN,
+            detail=str(exc),
+        )
+    if require_new and not allowed:
+        return CheckResult(
+            id="target.createdb",
+            status=STATUS_FAIL,
+            detail="relocation requires CREATEDB to create the new isolated database",
+        )
     return CheckResult(
         id="target.createdb",
         status=STATUS_PASS if allowed else STATUS_FAIL,
@@ -1020,6 +1055,12 @@ def _require_pg16_relocation(
     engine_type = relocation.config.get("engine_type")
     original = relocation.provider_contract
     version = manifest.postgres.get("server_version_num")
+    if relocation.local_socket_dir is not None:
+        from daylily_tapdb.backup.local_proof import validate_source
+
+        validate_source(
+            relocation.local_socket_dir, relocation.config, relocation.control
+        )
     if engine_type == "compose":
         if (
             version != 160013
@@ -1074,6 +1115,27 @@ def _require_pg16_relocation(
         )
 
 
+@contextmanager
+def _restore_plan_session(
+    cfg: dict[str, Any], *, pg16_relocation: bool
+) -> Iterator[Any]:
+    """Read the destination catalog without opening an uncreated service schema."""
+    if pg16_relocation:
+        from daylily_tapdb.runtime_principal import operator_connection
+
+        # The admitted relocation targets an existing maintenance database. Its
+        # catalog must be read as the exact operator before creating the separate
+        # database that will own the service schema and FORCE-RLS policies.
+        with operator_connection(cfg, read_only=True) as connection:
+            yield connection
+        return
+    with service.open_session(
+        cfg, app_username="tapdb_restore_plan", connection_role="operator"
+    ) as conn:
+        with conn.session_scope(commit=False) as session:
+            yield session
+
+
 def plan_restore(
     cfg: dict[str, Any],
     settings: dict[str, Any],
@@ -1100,6 +1162,10 @@ def plan_restore(
             "Historical configuration cannot authorize a writer"
         )
     if relocation is not None:
+        if "eckman_owner_transition" in (recovery_source or {}):
+            raise BackupVerificationError(
+                "Owner transition evidence is generated by restore only"
+            )
         if (
             (recovery_source or {}).get("purpose") != "fenced_source_recovery"
             or relocation.config["database"] == relocation.control["database"]
@@ -1150,8 +1216,10 @@ def plan_restore(
     prefix = service.find_backup_prefix(cfg, storage, backup_id)
     manifest = service._load_manifest(storage, prefix)
 
+    pg16_relocation = False
     if relocation is not None and (
         manifest.postgres.get("server_version_num") in (160013, 160016)
+        or relocation.local_socket_dir is not None
         or relocation.observer_config is not None
         or (relocation.provider_contract or {}).get("engine_version") == "16.13"
     ):
@@ -1163,6 +1231,7 @@ def plan_restore(
             recovery_source,
             quarantine_receipt,
         )
+        pg16_relocation = True
 
     source_schema = str(manifest.target_identity.get("schema_name") or "")
     target_schema = str(resolved.target_schema or source_schema)
@@ -1172,6 +1241,24 @@ def plan_restore(
     else:
         target_database = str(
             resolved.target_database or isolated_database_name(cfg, backup_id=backup_id)
+        )
+
+    owner_transition = None
+    if relocation is not None and relocation.map_eckman_operator is not None:
+        if not pg16_relocation or not relocation.observer_config:
+            raise BackupVerificationError(
+                "Owner mapping requires an admitted isolated Eckman PG16 relocation"
+            )
+        owner_transition = eckman_owner.admit(
+            pair=relocation.map_eckman_operator,
+            source=relocation.config,
+            source_control=relocation.control,
+            observer=relocation.provider_contract or {},
+            destination=cfg,
+            target_database=target_database,
+            target_schema=target_schema,
+            source_contract=(recovery_source or {})["source_contract"],
+            descriptor=manifest.source_contract or {},
         )
 
     checks: list[CheckResult] = []
@@ -1243,21 +1330,24 @@ def plan_restore(
                 archive_path = None
 
         try:
-            with service.open_session(
-                cfg,
-                app_username="tapdb_restore_plan",
-                connection_role="operator",
-            ) as conn:
-                with conn.session_scope(commit=False) as session:
-                    versions = introspect.server_version(session)
-                    checks.append(_check_version_compatibility(manifest, versions))
-                    checks.append(
-                        _check_rls_roles(session, manifest, archive_path=archive_path)
+            with _restore_plan_session(cfg, pg16_relocation=pg16_relocation) as session:
+                versions = introspect.server_version(session)
+                checks.append(_check_version_compatibility(manifest, versions))
+                checks.append(
+                    _check_rls_roles(
+                        session,
+                        manifest,
+                        archive_path=archive_path,
+                        require_resolution=pg16_relocation,
+                        owner_transition=owner_transition,
                     )
-                    checks.append(_check_createdb_privilege(session, mode=mode))
-                    checks.append(
-                        _check_active_connections(session, str(cfg["database"]))
+                )
+                checks.append(
+                    _check_createdb_privilege(
+                        session, mode=mode, require_new=pg16_relocation
                     )
+                )
+                checks.append(_check_active_connections(session, str(cfg["database"])))
         except Exception as exc:
             raise _PreflightSessionError(str(exc)) from exc
     except _PreflightSessionError as exc:
@@ -1315,6 +1405,7 @@ def plan_restore(
                 target_schema=target_schema,
                 keep_superseded=resolved.keep_superseded,
                 source_schema=source_schema,
+                owner_transition=owner_transition,
             )
         )
         + (
@@ -1327,6 +1418,7 @@ def plan_restore(
         checks=checks,
         options=resolved.to_payload(),
         recovery=recovery_evidence,
+        owner_transition=owner_transition,
     )
 
 
@@ -1402,6 +1494,7 @@ def _describe_steps(
     target_schema: str,
     keep_superseded: bool,
     source_schema: str = "",
+    owner_transition: eckman_owner.OwnerTransition | None = None,
 ) -> list[str]:
     """Human-readable account of exactly what apply will do."""
     if source_schema and source_schema != target_schema:
@@ -1411,7 +1504,13 @@ def _describe_steps(
     if mode == MODE_ISOLATED:
         steps = [
             f"CREATE DATABASE {target_database} TEMPLATE template0",
-            f"pg_restore --single-transaction into {target_database}",
+            (
+                f"import into {target_database} and transfer "
+                f"{len(owner_transition.policy_tables)} canonical owner policies "
+                f"from {eckman_owner.SOURCE} to {eckman_owner.DESTINATION} in one transaction"
+                if owner_transition is not None
+                else f"pg_restore --single-transaction into {target_database}"
+            ),
         ]
         steps += [
             "run post-restore verification",
@@ -1596,6 +1695,8 @@ def restore_backup(
     inventories: list[dict[str, Any]] = []
     source_floors: list[dict[str, Any]] = []
     recovery_evidence = dict(recovery_source)
+    if plan.owner_transition is not None:
+        recovery_evidence["eckman_owner_transition"] = plan.owner_transition.receipt()
     family = recovery_source.get("recovery_family")
     if manifest.source_contract.get("recovery_family") != family:
         raise BackupVerificationError(
@@ -1668,8 +1769,17 @@ def restore_backup(
             raise BackupVerificationError(
                 "quarantined source capture requires an explicit different control database"
             )
+        source_session = operator_session
+        if relocation is not None and relocation.local_socket_dir is not None:
+            from functools import partial
+
+            from daylily_tapdb.backup.local_proof import proof_session
+
+            source_session = partial(
+                proof_session, socket_dir=relocation.local_socket_dir
+            )
         control_context = (
-            operator_session(source_control_cfg, isolation_level="REPEATABLE READ")
+            source_session(source_control_cfg, isolation_level="REPEATABLE READ")
             if source_control_cfg is not None
             else nullcontext(None)
         )
@@ -1686,9 +1796,7 @@ def restore_backup(
         with (
             source_observer,
             control_context as source_control,
-            operator_session(
-                source_cfg, isolation_level="REPEATABLE READ"
-            ) as connection,
+            source_session(source_cfg, isolation_level="REPEATABLE READ") as connection,
         ):
             with connection.begin():
                 if quarantine_receipt is not None:
@@ -1911,6 +2019,7 @@ def _restore_archive(
     *,
     backup_id: str,
     database: str,
+    owner_transition: eckman_owner.OwnerTransition | None = None,
 ) -> None:
     """Fetch the artifact and run pg_restore into ``database``."""
     import shutil as _shutil
@@ -1930,6 +2039,14 @@ def _restore_archive(
         asset = manifest.included_assets[0]
         local = storage.get_file(f"{prefix}/{asset.name}", staged / asset.name)
         operator_cfg = service.connection_config_for_role(cfg, "operator")
+        if owner_transition is not None:
+            engine.restore_eckman_archive(
+                operator_cfg,
+                archive_path=local,
+                database=database,
+                owner_transition=owner_transition,
+            )
+            return
         result = engine.run_command(
             engine.build_pg_restore_command(
                 operator_cfg, archive_path=local, database=database
@@ -2018,7 +2135,13 @@ def _restore_isolated(
         observe_recovery(
             connection, service.receipts_directory(settings), journal, actor=actor
         )
-    _restore_archive(cfg, settings, backup_id=backup_id, database=database)
+    _restore_archive(
+        cfg,
+        settings,
+        backup_id=backup_id,
+        database=database,
+        owner_transition=plan.owner_transition,
+    )
     _rename_restored_schema(
         cfg,
         database=database,
@@ -2035,6 +2158,7 @@ def _restore_isolated(
         writer_fence=writer_fence,
         control_cfg=maintenance_cfg if new_database else None,
         provider_contract=provider_contract,
+        owner_transition=plan.owner_transition,
     )
     return RestoreResult(
         backup_id=backup_id,
@@ -2375,6 +2499,7 @@ def _finalize_restored_target(
     writer_fence: Optional[Mapping[str, Any]],
     control_cfg: Optional[Mapping[str, Any]] = None,
     provider_contract: Optional[Mapping[str, Any]] = None,
+    owner_transition: eckman_owner.OwnerTransition | None = None,
 ) -> tuple[list[CheckResult], dict[str, Any]]:
     """Fence, advance, commit and verify on one retained physical connection."""
     from daylily_tapdb.backup import postrestore, recovery
@@ -2505,6 +2630,7 @@ def _finalize_restored_target(
                 database=str(cfg["database"]),
                 schema=schema,
                 connection=connection,
+                owner_transition=owner_transition,
             )
             observed = capture_sequence_inventory(
                 connection, schema_name=schema, target=target
@@ -2591,6 +2717,7 @@ def _post_restore_checks(
     database: str,
     schema: str,
     connection: Any = None,
+    owner_transition: eckman_owner.OwnerTransition | None = None,
 ) -> list[CheckResult]:
     """Run the full post-restore suite against a restored schema.
 
@@ -2631,7 +2758,12 @@ def _post_restore_checks(
         raise BackupVerificationError("identity inventory differs from source contract")
     if connection is not None:
         return postrestore.run_all(
-            connection, probe_cfg, manifest, schema=schema, identity_inventory=identity
+            connection,
+            probe_cfg,
+            manifest,
+            schema=schema,
+            identity_inventory=identity,
+            owner_transition=owner_transition,
         )
     with operator_connection(probe_cfg, isolation_level="REPEATABLE READ") as session:
         return postrestore.run_all(

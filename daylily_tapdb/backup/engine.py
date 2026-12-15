@@ -25,9 +25,15 @@ import re
 import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Mapping, Optional, Sequence
+from typing import TYPE_CHECKING, Any, Mapping, Optional, Sequence
 
-from daylily_tapdb.backup.errors import BackupVersionMismatchError
+from daylily_tapdb.backup.errors import (
+    BackupVerificationError,
+    BackupVersionMismatchError,
+)
+
+if TYPE_CHECKING:
+    from daylily_tapdb.backup.eckman_owner import OwnerTransition
 
 ENGINE_LOCAL = "local"
 ENGINE_COMPOSE = "compose"
@@ -474,6 +480,88 @@ def build_pg_restore_command(
         cmd.extend(["--no-owner", "--no-acl"])
     cmd.append(str(archive_path))
     return cmd
+
+
+def restore_eckman_archive(
+    operator: Mapping[str, Any],
+    *,
+    archive_path: Path,
+    database: str,
+    owner_transition: OwnerTransition,
+) -> None:
+    """Import and recreate the selected policies in one destination transaction.
+
+    pg_restore --role changes the executing role, never a policy grantee.
+    Stream the selected TOC directly into psql. Only this controller sends
+    COMMIT, after pg_restore succeeds and the mapped policies are installed.
+    An interrupted renderer simply closes the uncommitted session. Rows and
+    credentials never enter the command log or a second archive.
+    """
+    from daylily_tapdb.backup.eckman_owner import DATABASE, DESTINATION, SCHEMA
+    from daylily_tapdb.security_context import operator_role_assertion_sql
+
+    if database != DATABASE or operator["user"] != DESTINATION:
+        raise BackupVerificationError("Unexpected Eckman import identity")
+    listing = run_command(build_pg_restore_list_command(archive_path))
+    if not listing.ok:
+        raise BackupVerificationError("Could not select Eckman policy entries")
+    use_list = archive_path.with_name("owner-relocation.list")
+    with use_list.open("x", encoding="utf-8") as handle:
+        handle.write(owner_transition.restore_list(listing.stdout))
+    restore = [
+        "pg_restore",
+        "--exit-on-error",
+        "--no-owner",
+        "--no-acl",
+        "--use-list",
+        str(use_list),
+        "--file",
+        "-",
+        str(archive_path),
+    ]
+    start = f"""BEGIN;
+DO $owner$ BEGIN
+    IF current_database() <> '{DATABASE}' OR session_user <> '{DESTINATION}'
+       OR current_user <> session_user THEN
+        RAISE EXCEPTION 'Unexpected Eckman restore session';
+    END IF;
+END $owner$;
+"""
+    authority = operator_role_assertion_sql(
+        schema_name=SCHEMA, operator_user=DESTINATION
+    )
+    end = f"\n{owner_transition.policy_ddl()}\n{authority};\nCOMMIT;\n"
+    # A failed COPY can include row data in diagnostic output. Forward only
+    # the failing program and exit status, without rendering its data.
+    try:
+        with subprocess.Popen(
+            build_psql_command(operator, database=database),
+            stdin=subprocess.PIPE,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            env=client_env(operator),
+        ) as importer:
+            assert importer.stdin is not None
+            importer.stdin.write(start.encode())
+            importer.stdin.flush()
+            rendered = subprocess.run(
+                restore,
+                stdout=importer.stdin,
+                stderr=subprocess.DEVNULL,
+                env=sanitized_libpq_environment(),
+                check=False,
+            )
+            if rendered.returncode:
+                raise BackupVerificationError(
+                    f"Eckman pg_restore failed with status {rendered.returncode}"
+                )
+            importer.stdin.write(end.encode())
+            importer.stdin.close()
+            status = importer.wait()
+    except OSError as exc:
+        raise BackupVerificationError("Eckman import stream interrupted") from exc
+    if status:
+        raise BackupVerificationError(f"Eckman psql failed with status {status}")
 
 
 def build_psql_command(

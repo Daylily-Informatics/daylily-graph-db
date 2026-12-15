@@ -347,6 +347,15 @@ def operator_session(
     """
     target = _target(cfg)
     engine = _operator_engine(cfg, target, isolation_level)
+    with _verified_session(engine, target, read_only=read_only) as connection:
+        yield connection
+
+
+@contextmanager
+def _verified_session(
+    engine: Engine, target: Mapping[str, Any], *, read_only: bool
+) -> Iterator[Connection]:
+    """Apply identical authentication and cleanup to each retained operator session."""
     try:
         with engine.connect() as connection:
             timing.instrument(connection)
