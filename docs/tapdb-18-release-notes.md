@@ -1,4 +1,15 @@
-# Adopting TapDB 18.0.0
+# Adopting TapDB 18
+
+## 18.0.1 · Explore a loaded graph
+
+The [reusable browser](graph-browser.md) ships as static package assets. Select
+**Explore loaded lineage** to enter the read-only view. In the classic explorer,
+selecting a record now uses its snapshot. **Load full details** requests the
+current record. Use **View Details** for navigation. Double-tapping a node
+no longer opens the record. Existing write operations remain in the classic
+explorer. Upgrading from 18.0.0 requires no data migration or change of grants.
+
+## 18.0.0 · Breaking changes
 
 Use [the installation instructions](../README.md#install) in an isolated
 environment. Follow [the 17 guide](tapdb-17-release-notes.md) for the

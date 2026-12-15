@@ -859,7 +859,13 @@ def create_tapdb_gui_router(
     @router.get("/static/tapdb-gui.css")
     async def gui_css():
         css_path = BASE_DIR / "static" / "css" / "tapdb-gui.css"
-        return HTMLResponse(css_path.read_text(encoding="utf-8"), media_type="text/css")
+        graph_css = css_path.with_name("tapdb-graph-browser.css")
+        return HTMLResponse(
+            css_path.read_text(encoding="utf-8")
+            + "\n"
+            + graph_css.read_text(encoding="utf-8"),
+            media_type="text/css",
+        )
 
     @router.get("/static/lsmc-ui.js")
     async def gui_lsmc_ui_js():
@@ -891,9 +897,18 @@ def create_tapdb_gui_router(
 
     @router.get("/static/tapdb-graph.js")
     async def gui_graph_js():
-        js_path = BASE_DIR / "static" / "js" / "tapdb-graph.js"
+        # Keep one static asset request. Embedded clients can also consume
+        # the read-only modules directly from the package without this page.
+        directory = BASE_DIR / "static" / "js"
+        assets = (
+            "tapdb-graph-model.js",
+            "tapdb-graph-renderers.js",
+            "tapdb-graph-browser.js",
+            "tapdb-graph.js",
+        )
         return HTMLResponse(
-            js_path.read_text(encoding="utf-8"), media_type="application/javascript"
+            ";\n".join((directory / name).read_text(encoding="utf-8") for name in assets),
+            media_type="application/javascript",
         )
 
     @router.get("/", response_class=HTMLResponse)

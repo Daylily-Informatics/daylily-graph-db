@@ -24,6 +24,8 @@ let neighborhoodAnchorId = null;
 let neighborhoodDepth = 1;
 let currentGraphMeta = {};
 let graphSnapshot = null;
+let browserView = null;
+let detailRequest = 0;
 let graphRequest = 0;
 let loadedQuery = null;
 const tapTracker = new Map();
@@ -379,6 +381,7 @@ function installKeyboardHandlers() {
     keyboardHandlersInstalled = true;
 
     document.addEventListener('keydown', (evt) => {
+        if (browserView || evt.target.closest?.('input, textarea, select, [contenteditable]')) return;
         const key = (evt.key || '').toLowerCase();
         if (key === 'd' && CAN_MUTATE) {
             keyState.d = true;
@@ -459,9 +462,10 @@ function collectWaveLevels(startNode, direction) {
         let next = cy.collection();
 
         frontier.forEach((node) => {
+            if (!node.visible() || node.data('traversal_boundary')) return;
             const neighbors = direction === 'children'
-                ? node.outgoers('edge').targets()
-                : node.incomers('edge').sources();
+                ? node.outgoers('edge:visible').targets(':visible')
+                : node.incomers('edge:visible').sources(':visible');
 
             neighbors.forEach((neighbor) => {
                 const nid = neighbor.id();
@@ -1057,12 +1061,7 @@ function initCytoscape(container, elements) {
         showEdgeInfo(edge.data());
     });
 
-    // Double-click to navigate.
-    cy.on('dbltap', 'node', function(evt) {
-        const euid = evt.target.data('id');
-        window.location.href = tapdbUrl(`/object/${encodeURIComponent(euid)}`);
-    });
-
+    // Opening a record is explicit. Repeated taps are reserved for traversal.
     setStatus('Ready.', '');
     return cy;
 }
@@ -1302,7 +1301,7 @@ function ensureGraphSelection(options = {}) {
         zoom: Math.max(cy.zoom(), 1.2),
     }, { duration: 280 });
     const data = node.data();
-    renderDetailsPanel({euid: data.id, objectData: data, graphData: data, isNode: true});
+    showNodeInfo(data);
     return node;
 }
 
@@ -1363,7 +1362,9 @@ function renderExternalIdentifiers(identifiers) {
     return `<div class="details-section-title">Opaque External Identifiers (non-expandable)</div>${rows}`;
 }
 
-function renderDetailsPanel({ euid, objectData, graphData, isNode }) {
+function renderDetailsPanel({ euid, objectData, graphData, isNode, full = false }) {
+    ++detailRequest;
+    const snapshot = graphSnapshot;
     const content = document.getElementById('node-info-content');
     if (!content) {
         return;
@@ -1419,11 +1420,8 @@ function renderDetailsPanel({ euid, objectData, graphData, isNode }) {
     const actions = `
         <div style="display: flex; gap: 0.5rem; flex-wrap: wrap; margin-bottom: 0.8rem;">
             <a href="${tapdbUrl(`/object/${encodeURIComponent(euid)}`)}" class="btn">View Details</a>
-            ${
-                isNode
-                    ? `<button onclick="centerOnNode('${escapeHtml(graphNodeId)}')" class="btn">Center on Node</button>`
-                    : ''
-            }
+            ${isNode ? '<button type="button" data-center class="btn">Center on Node</button>' : ''}
+            ${full ? '' : '<button type="button" data-details class="btn">Load full details</button>'}
         </div>
     `;
 
@@ -1432,7 +1430,7 @@ function renderDetailsPanel({ euid, objectData, graphData, isNode }) {
         ${diagnosticSection}
         <div class="details-section-title">Top-Level Properties</div>
         <div class="details-grid">${topLevelRows || '<span style="color: var(--text-muted);">No properties.</span>'}</div>
-        <div class="details-section-title">Raw Object JSON</div>
+        <div class="details-section-title">${full ? 'Raw Object JSON' : 'Loaded snapshot'}</div>
         <pre class="json-block">${escapeHtml(prettyJson(rawObjectPayload))}</pre>
         ${externalRefSection}
         ${externalIdentifierSection}
@@ -1441,6 +1439,25 @@ function renderDetailsPanel({ euid, objectData, graphData, isNode }) {
         <div class="details-section-title">Graph Payload</div>
         <pre class="json-block">${escapeHtml(prettyJson(graphPayload))}</pre>
     `;
+    content.querySelector('[data-center]')?.addEventListener('click', () => centerOnNode(graphNodeId));
+    const load = content.querySelector('[data-details]');
+    if (!load) return;
+    load.addEventListener('click', async () => {
+        if (browserView || snapshot !== graphSnapshot || load.disabled) return;
+        const request = ++detailRequest;
+        const isCurrent = () => request === detailRequest && snapshot === graphSnapshot && load.isConnected;
+        load.disabled = true;
+        try {
+            const details = await fetchObjectData(euid);
+            if (!isCurrent()) return;
+            renderDetailsPanel({euid, objectData: details, graphData, isNode, full: true});
+            content.querySelector('a')?.focus({preventScroll: true});
+        } catch (error) {
+            if (!isCurrent()) return;
+            load.disabled = false;
+            setStatus(error.message, 'error');
+        }
+    });
 }
 
 async function fetchObjectData(euid) {
@@ -1455,65 +1472,12 @@ async function fetchObjectData(euid) {
     return response.json();
 }
 
-async function showNodeInfo(data) {
-    const content = document.getElementById('node-info-content');
-    if (content) {
-        content.innerHTML = '<p style="color: var(--text-muted);">Loading node details...</p>';
-    }
-    try {
-        const objectData = await fetchObjectData(data.id);
-        renderDetailsPanel({
-            euid: data.id,
-            objectData,
-            graphData: data,
-            isNode: true,
-        });
-    } catch (error) {
-        console.error('Failed to load node details:', error);
-        renderDetailsPanel({
-            euid: data.id,
-            objectData: {
-                euid: data.id,
-                name: data.name,
-                category: data.category,
-                type: data.type,
-                subtype: data.subtype,
-            },
-            graphData: data,
-            isNode: true,
-        });
-        setStatus(`Could not load full node details: ${error.message}`, 'warn');
-    }
+function showNodeInfo(data) {
+    renderDetailsPanel({euid: data.id, objectData: data, graphData: data, isNode: true});
 }
 
-async function showEdgeInfo(data) {
-    const content = document.getElementById('node-info-content');
-    if (content) {
-        content.innerHTML = '<p style="color: var(--text-muted);">Loading edge details...</p>';
-    }
-    try {
-        const objectData = await fetchObjectData(data.id);
-        renderDetailsPanel({
-            euid: data.id,
-            objectData,
-            graphData: data,
-            isNode: false,
-        });
-    } catch (error) {
-        console.error('Failed to load edge details:', error);
-        renderDetailsPanel({
-            euid: data.id,
-            objectData: {
-                euid: data.id,
-                source: data.source,
-                target: data.target,
-                relationship_type: data.relationship_type || 'related',
-            },
-            graphData: data,
-            isNode: false,
-        });
-        setStatus(`Could not load full edge details: ${error.message}`, 'warn');
-    }
+function showEdgeInfo(data) {
+    renderDetailsPanel({euid: data.id, objectData: data, graphData: data, isNode: false});
 }
 
 function centerOnNode(nodeId) {
@@ -1616,8 +1580,59 @@ function renderSnapshotViews() {
     }
 }
 
+function closeBrowser() {
+    ++detailRequest;
+    if (browserView) {
+        browserView.destroy();
+        browserView = null;
+        document.getElementById('graph-browser').hidden = true;
+        document.getElementById('graph-layout').hidden = false;
+        cy?.resize();
+        const details = document.querySelector('#node-info-content [data-details]');
+        if (details) details.disabled = false;
+    }
+    const toggle = document.getElementById('graph-browse');
+    toggle.disabled = !graphSnapshot;
+    toggle.textContent = 'Explore loaded lineage';
+    toggle.setAttribute('aria-expanded', 'false');
+}
+
+function toggleBrowser() {
+    const toggle = document.getElementById('graph-browse');
+    if (browserView) {
+        closeBrowser();
+        toggle.focus();
+        return;
+    }
+    if (!graphSnapshot) return;
+    ++detailRequest;
+    for (const key of Object.keys(keyState)) keyState[key] = false;
+    clearPendingLineageSelection();
+    const host = document.getElementById('graph-browser');
+    const root = loadedQuery?.start_euid;
+    host.hidden = false;
+    try {
+        const nodes = graphSnapshot.elements.nodes;
+        const snapshot = graphSnapshot;
+        browserView = TapDBGraphBrowser.mount(host, snapshot, {
+            root: nodes.some(item => item.data.id === root) ? root : undefined,
+            onOpen: item => {
+                if (snapshot !== graphSnapshot || item.owner !== snapshot.meta.service_id) return;
+                window.location.assign(tapdbUrl('/object/' + encodeURIComponent(item.euid)));
+            },
+        });
+        document.getElementById('graph-layout').hidden = true;
+        toggle.textContent = 'Back to Graph Explorer';
+        toggle.setAttribute('aria-expanded', 'true');
+    } catch (error) {
+        host.hidden = true;
+        setStatus('Cannot display lineage. ' + error.message, 'error');
+    }
+}
+
 function invalidateSnapshot() {
     graphSnapshot = null;
+    closeBrowser();
     currentGraphMeta = {};
     renderSnapshotViews();
     const notice = document.getElementById('graph-truncation');
@@ -1641,6 +1656,7 @@ async function loadGraph() {
     const container = document.getElementById('tapdb-graph');
     clearPendingLineageSelection();
     graphSnapshot = null;
+    closeBrowser();
     renderSnapshotViews();
     const notice = document.getElementById('graph-truncation');
     notice.hidden = true;
@@ -1661,8 +1677,11 @@ async function loadGraph() {
         const elements = data.elements;
         graphSnapshot = data;
         loadedQuery = query;
-        notice.hidden = !data.meta.truncated;
-        notice.textContent = data.meta.truncated ? `Result truncated: ${data.meta.truncation_reason}` : '';
+        document.getElementById('graph-browse').disabled = false;
+        notice.hidden = !(data.meta.partial || data.meta.truncated);
+        notice.textContent = data.meta.truncated
+            ? 'Result truncated. ' + (data.meta.truncation_reason || 'Showing only the loaded graph.')
+            : data.meta.partial ? 'Partial graph. Some branches could not be traversed.' : '';
         renderSnapshotViews();
         const nodes = elements.nodes.map((node) => {
             const data = { ...node.data };
@@ -1680,8 +1699,9 @@ async function loadGraph() {
         currentGraphMeta = { ...(data.meta || {}) };
 
         if (nodes.length === 0) {
-            renderNoData('No graph data found for this query.');
-            setStatus('No graph data found for this query.', 'warn');
+            const message = notice.hidden ? 'No graph data found for this query.' : notice.textContent;
+            renderNoData(message);
+            setStatus(message, 'warn');
             updateHistoryState();
             return;
         }
@@ -1759,6 +1779,7 @@ function updateLegend(typesInGraph) {
 }
 
 function initGraphPage() {
+    document.getElementById('graph-browse').addEventListener('click', toggleBrowser);
     document.getElementById('graph-tables').addEventListener('toggle', renderSnapshotViews);
     document.getElementById('graph-json').addEventListener('toggle', renderSnapshotViews);
     loadPersistedControls();

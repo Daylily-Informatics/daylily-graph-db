@@ -40,7 +40,18 @@ actor, scope and revision that created it.
 **First visit** · [Install](#install) → [Run the example](#quick-start) → [Design a template](docs/template-authoring.md)  
 **Existing service** · [Review changes in 18](docs/tapdb-18-release-notes.md) → [Choose a migration](docs/typed-migrations.md) → [Service acceptance](docs/service-readiness.md)
 
-## TapDB 18.0.0
+## TapDB 18.0.1
+
+Select **Explore loaded lineage** in Graph Explorer to trace parent and child
+paths, inspect parallel links or replay recorded event times. The browser
+works from the authorized response already on the page. The original explorer
+remains available for administration. Selecting a record shows its snapshot.
+Use **Load full details** to request the current owner record.
+
+[Embed the read-only browser](docs/graph-browser.md) with the stock renderer,
+a host theme or an independent SVG renderer. See the
+[host contract](docs/graph-host-contract.md) for owner permissions and limits.
+This patch requires no SQL, index or migration change from 18.0.0.
 
 Read the [upgrade guide](docs/tapdb-18-release-notes.md)
 before adopting grouped reads, repair evidence or new migration plans.
@@ -166,19 +177,19 @@ Use Python 3.12 or newer. The base distribution includes the database CLI.
 To install from source in a dedicated virtual environment, set
 `TAPDB_SOURCE` to the absolute root of the 18 checkout and run
 `python -m pip install -e "${TAPDB_SOURCE}[api,gui]"`.
-To install TapDB 18.0.0 from PyPI, run the following command.
+To install TapDB 18.0.1 from PyPI, run the following command.
 
 ```bash
-python -m pip install "daylily-tapdb==18.0.0"
+python -m pip install "daylily-tapdb==18.0.1"
 tapdb --help
 ```
 
 | Optional capability | Package selector |
 | --- | --- |
-| Cognito management without the GUI | `daylily-tapdb[cli]==18.0.0` |
-| Reusable FastAPI routes | `daylily-tapdb[api]==18.0.0` |
-| Standalone or embedded console | `daylily-tapdb[gui]==18.0.0` |
-| Aurora management with web support | `daylily-tapdb[aurora,gui]==18.0.0` |
+| Cognito management without the GUI | `daylily-tapdb[cli]==18.0.1` |
+| Reusable FastAPI routes | `daylily-tapdb[api]==18.0.1` |
+| Standalone or embedded console | `daylily-tapdb[gui]==18.0.1` |
+| Aurora management with web support | `daylily-tapdb[aurora,gui]==18.0.1` |
 
 Use a distinct config for each database and credential policy. The
 [operator guide](docs/operator-migrations.md) covers schema changes and
@@ -479,7 +490,7 @@ embedded forms share the same auth/account, overview, search, template,
 object, lineage, repair, audit, inventory, readiness, Meridian, metrics,
 runtime, backup/recovery, and graph features. The graph explorer retains
 search, filters, layouts, neighborhood and lineage gestures, detail inspection,
-JSON export, and Mermaid export; it consumes canonical DAG v2 only.
+JSON export and Mermaid export. It consumes the canonical DAG v2 snapshot.
 
 `TapdbHostBridge` supplies host identity, navigation, and styling without
 giving TapDB authority over application policy:
