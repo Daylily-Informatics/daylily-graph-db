@@ -8,15 +8,22 @@ including failures. An unresolved operation must be reconciled before retry.
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
+from copy import deepcopy
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 from uuid import UUID, uuid4
 
 from daylily_tapdb.backup.errors import BackupVerificationError
-from daylily_tapdb.backup.manifest import canonical_bytes
+from daylily_tapdb.backup.manifest import canonical_bytes, sha256_file
 from daylily_tapdb.backup.receipts import (
     Actor,
     Receipt,
+    _read_journal,
+    _try_parse,
     read_journal,
     verify_receipt_chain,
     write_receipt,
@@ -27,14 +34,106 @@ RECOVERY_VERSION = "tapdb-recovery-floor/v1"
 RECOVERY_FAMILY_VERSION = "tapdb-recovery-family/v1"
 
 
+@dataclass(kw_only=True)
+class _AllocatorReceipt(Receipt):
+    """Private allocator view. Its digest covers the complete journal record."""
+
+    original_sha256: str
+
+    @classmethod
+    def for_allocator(cls, row: Receipt, digest: str) -> _AllocatorReceipt:
+        projection = cls(**vars(row), original_sha256=digest)
+        if row.operation == OPERATION_RECOVERY:
+            projection.detail = {
+                key: value for key, value in row.detail.items() if key != "evidence"
+            }
+        else:
+            # Both takeover envelopes contain the same sealed quarantine. Keep
+            # the nested digest, targets, sequence evidence and all other fields.
+            # Do not reseal the view or use it for full quarantine comparisons.
+            nested = dict(row.detail["receipt"])
+            nested.pop("identity_inventory", None)
+            projection.detail = {**row.detail, "receipt": nested}
+        return projection
+
+    def checksum(self) -> str:
+        return self.original_sha256
+
+    def to_payload(self) -> dict[str, Any]:
+        raise TypeError("Allocator projections cannot be published as receipts")
+
+
+_allocator_rows: ContextVar[dict[Path, _AllocatorReceipt] | None] = ContextVar(
+    "recovery_allocator_rows", default=None
+)
+
+
+@contextmanager
+def _recovery_reads() -> Iterator[None]:
+    """Share only content-bound projections during one synchronous operation."""
+    if _allocator_rows.get() is not None:
+        yield
+        return
+    token = _allocator_rows.set({})
+    try:
+        yield
+    finally:
+        _allocator_rows.reset(token)
+
+
+def _read_allocator_entry(path: Path) -> Receipt | None:
+    # The directory publication lock is held. File names only select a candidate.
+    # Hash the current bytes in place of decoding and re-encoding an unchanged
+    # canonical record. A different encoding still gets normal JSON semantics.
+    cache = _allocator_rows.get()
+    known = cache.get(path) if cache is not None else None
+    if known is not None:
+        try:
+            if sha256_file(path) == known.original_sha256:
+                return deepcopy(known)
+        except OSError:
+            return None
+    # Discard the table inventory before decoding the next journal record.
+    # The regular chain walk checks this exact full-payload digest below.
+    row = _try_parse(path)
+    if row is not None and _can_project(row):
+        return _AllocatorReceipt.for_allocator(row, row.checksum())
+    return row
+
+
+def _can_project(row: Receipt) -> bool:
+    phase = row.detail.get("phase")
+    if not isinstance(phase, str):
+        return False
+    if row.operation == OPERATION_RECOVERY:
+        return phase == "intent"
+    return (
+        row.operation == "sequence_writer_fence"
+        and phase in ("quarantine_open_intent", "quarantined")
+        and isinstance(row.detail.get("receipt"), dict)
+    )
+
+
 def _history(directory: Path) -> list[Receipt]:
+    # Continuation compares the complete original evidence against the request.
+    return _journal_snapshot(directory, full=True)[0]
+
+
+def _allocator_history(directory: Path) -> list[Receipt]:
     return _journal_snapshot(directory)[0]
 
 
-def _journal_snapshot(directory: Path) -> tuple[list[Receipt], dict[str, Any] | None]:
+def _journal_snapshot(
+    directory: Path, *, full: bool = False
+) -> tuple[list[Receipt], dict[str, Any] | None]:
     if not directory.is_absolute():
         raise BackupVerificationError("recovery receipts directory must be absolute")
-    journal = read_journal(directory)
+    cache = _allocator_rows.get()
+    journal = (
+        _read_journal(directory, _read_allocator_entry)
+        if not full
+        else read_journal(directory)
+    )
     receipts, head = journal.receipts, journal.head
     if journal.numbered_files != len(receipts) or (receipts and not head):
         raise BackupVerificationError(
@@ -48,6 +147,26 @@ def _journal_snapshot(directory: Path) -> tuple[list[Receipt], dict[str, Any] | 
         )
     if receipts and head is not None and int(head["sequence"]) != receipts[-1].sequence:
         raise BackupVerificationError("recovery receipt head is stale")
+    if cache is not None and head is not None:
+        # The ordinary chain walk just established these exact digests. Never
+        # keep a receipt from an incomplete publication or cache a journal head.
+        for index, row in enumerate(receipts):
+            if row.path is None or not _can_project(row):
+                continue
+            if isinstance(row, _AllocatorReceipt):
+                cache[row.path] = deepcopy(row)
+            else:
+                # A complete continuation read can also seed subsequent
+                # allocator reads from the already verified successor link.
+                digest = (
+                    receipts[index + 1].prev_receipt_sha256
+                    if index + 1 < len(receipts)
+                    else str(head.get("sha256") or "")
+                )
+                if digest:
+                    cache[row.path] = deepcopy(
+                        _AllocatorReceipt.for_allocator(row, digest)
+                    )
     return receipts, head
 
 
@@ -126,7 +245,7 @@ def validate_recovery_family(
             raise BackupVerificationError(
                 "recovery family roots must be existing canonical absolute directories"
             )
-        _history(path)
+        _allocator_history(path)
     if required_directory is not None and str(Path(required_directory)) not in roots:
         raise BackupVerificationError(
             "receipts directory is outside the explicit recovery family"
@@ -180,6 +299,7 @@ def _validated_floors(values: Any) -> list[dict[str, Any]]:
     return list(values)
 
 
+@_recovery_reads()
 def recovery_family_state(
     family: Mapping[str, Any], *, require_terminal: bool = True
 ) -> dict[str, Any]:
@@ -456,7 +576,9 @@ def retained_recovery_state(
     directory: Path, *, target: Mapping[str, Any], require_terminal: bool = True
 ) -> dict[str, Any]:
     return _retained_state(
-        _history(Path(directory)), target=target, require_terminal=require_terminal
+        _allocator_history(Path(directory)),
+        target=target,
+        require_terminal=require_terminal,
     )
 
 
@@ -554,7 +676,7 @@ def source_recovery_state(
 
 
 def _append(directory: Path, *, actor: Actor, detail: dict[str, Any]) -> Receipt:
-    _history(directory)
+    _allocator_history(directory)
     receipt = write_receipt(
         directory,
         operation=OPERATION_RECOVERY,
@@ -562,7 +684,7 @@ def _append(directory: Path, *, actor: Actor, detail: dict[str, Any]) -> Receipt
         actor=actor,
         detail=detail,
     )
-    _history(directory)
+    _allocator_history(directory)
     return receipt
 
 
@@ -579,6 +701,7 @@ def _distinct_evidence(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return list(reversed(unique.values()))
 
 
+@_recovery_reads()
 def begin_recovery(
     directory: Path,
     *,
@@ -646,6 +769,7 @@ def begin_recovery(
     }
 
 
+@_recovery_reads()
 def observe_recovery(
     connection: Any,
     directory: Path,
@@ -661,7 +785,7 @@ def observe_recovery(
     """
     from daylily_tapdb.identity_inventory import physical_target
 
-    history = _history(directory)
+    history = _allocator_history(directory)
     state = _retained_state(history, target=intent["target"], require_terminal=False)
     saved = next(
         (
@@ -703,6 +827,7 @@ def observe_recovery(
     return _append(directory, actor=actor, detail=detail)
 
 
+@_recovery_reads()
 def finish_recovery(
     directory: Path,
     intent: Mapping[str, Any],
@@ -715,7 +840,7 @@ def finish_recovery(
 ) -> Receipt:
     if phase not in {"committed", "aborted", "ambiguous", "reconciled"}:
         raise BackupVerificationError("invalid recovery outcome phase")
-    history = _history(directory)
+    history = _allocator_history(directory)
     state = _retained_state(history, target=intent["target"], require_terminal=False)
     if intent["operation_id"] not in state["pending"]:
         raise BackupVerificationError("recovery intent is not pending")
@@ -760,6 +885,7 @@ def finish_recovery(
     return _append(Path(directory), actor=actor, detail=detail)
 
 
+@_recovery_reads()
 def reconcile_recovery(
     connection: Any,
     *,
@@ -779,7 +905,7 @@ def reconcile_recovery(
         verify_sequence_floors,
     )
 
-    history = _history(directory)
+    history = _allocator_history(directory)
     saved = next(
         (
             receipt
@@ -810,6 +936,7 @@ def reconcile_recovery(
     )
 
 
+@_recovery_reads()
 def reconcile_recovery_observed(
     connection: Any,
     *,
@@ -839,7 +966,7 @@ def reconcile_recovery_observed(
         raise BackupVerificationError(
             "recovery observation requires a fresh same-session quarantine proof"
         )
-    history = _history(directory)
+    history = _allocator_history(directory)
     quarantine = next(
         (
             row.detail["receipt"]
