@@ -255,9 +255,20 @@ def historical_roles(
     # One pass over the archived identities accounts for mixed uses that the
     # representative rows alone could not distinguish. No database is opened.
     core_owner = profile.core_prefix_owner(cfg["owner_repo_name"])
+    # An audit can reference a bundled template even if the manifest sampled
+    # only application templates. Resolve that foreign key against the archived
+    # table under the original registry. Keep the claimed roles unchanged.
+    lookup_tables = dict(tables)
+    template_prefix = roles["generic_template"]
+    if {"audit_log", "generic_instance"}.intersection(
+        tables.values()
+    ) and governance.prefix_ownership.get(
+        (cfg["domain_code"], template_prefix)
+    ) == core_owner:
+        lookup_tables[template_prefix] = "generic_template"
     definitions = (
         _definitions()
-        if {"generic_template", "generic_instance"}.intersection(tables.values())
+        if {"generic_template", "generic_instance"}.intersection(lookup_tables.values())
         else {}
     )
     authenticated: dict[tuple[int, str], tuple[str, ...]] = {}
@@ -276,7 +287,7 @@ def historical_roles(
                         entry,
                         owner=core_owner,
                         domain=cfg["domain_code"],
-                        shared=tables,
+                        shared=lookup_tables,
                         source=inventory["tables"],
                         definitions=definitions,
                     )

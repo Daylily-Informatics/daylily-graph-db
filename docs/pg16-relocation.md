@@ -53,6 +53,12 @@ It gives the target application no right to issue new IDs for that role.
 | Governance instance (`GVR`) | Original global template, matching discriminator and matching validator, terminology, relationship or position definition |
 | Audit entry (`ADT`) | Original native table, primary key and EUID of one of those records in the same domain, with the same global scope |
 
+An audit row or governance instance can refer to a template missing from the
+manifest sample. The operator follows the original key into the archived
+template table. The registry must assign the prefix to TapDB, and the original
+issuer, scope and template definition must match. Resolving this reference
+leaves the manifest sample and application prefix claims unchanged.
+
 Application-issued lineage (`EDG`) still requires the application issuer.
 The planner evaluates the shared roles together, so an unresolved record can
 block the entire group. Inspect the named prefix and table in the finding.
