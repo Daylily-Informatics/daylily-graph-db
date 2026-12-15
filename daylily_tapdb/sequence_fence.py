@@ -160,9 +160,7 @@ def _require_aurora_version(connection: Any, server: int, patch: str) -> str:
         text("SELECT pg_catalog.aurora_version()")
     ).scalar_one()
     if aurora_version != patch:
-        _fail(
-            f"Aurora writer must report patch {patch}, " f"received {aurora_version!r}"
-        )
+        _fail(f"Aurora writer must report patch {patch}, received {aurora_version!r}")
     return str(aurora_version)
 
 
