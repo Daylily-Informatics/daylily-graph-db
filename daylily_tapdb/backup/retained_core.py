@@ -14,7 +14,11 @@ from typing import Any
 from daylily_tapdb.backup.introspect import NATIVE_EUID_TABLES
 from daylily_tapdb.backup.manifest import BackupManifest
 from daylily_tapdb.backup.source_contract import SOURCE_CONTRACT_VERSION
-from daylily_tapdb.euid import HISTORICAL_SPEC_VERSION, EUIDConfig
+from daylily_tapdb.euid import (
+    EXTERNAL_REFERENCE_PREFIX,
+    HISTORICAL_SPEC_VERSION,
+    EUIDConfig,
+)
 from daylily_tapdb.governance import GovernanceContext
 from daylily_tapdb.identity_inventory import INVENTORY_VERSION, content_hash
 from daylily_tapdb.issuance import IssuanceProfile, profile_from_config
@@ -39,6 +43,13 @@ _ARCHIVED_SIGNATURES = MappingProxyType(
             "a21bd4f5303351dd8455abffb6dbb0bcdb9bdfc156c07d637018410593c2b3f2"
         ),
     }
+)
+# db3d4af827fbda8674ea505034c9e6d4f26a0204, system/external_reference.json.
+# 7eccfe1 changed only the version to 2.0. The earlier TapDB-issued template
+# above shares the coordinates but has a different name, payload and schema.
+_APP_REFERENCE = ("reference", "external_identifier", "tapdb_object", "1.0")
+_APP_REFERENCE_SIGNATURE = (
+    "c210ce45436441cf9ce35a21e060f66ef7637ffa1b96a2050f2f2ca3bc6ec029"
 )
 _GOVERNANCE_TEMPLATES = frozenset(
     {
@@ -96,6 +107,29 @@ def _require_template(
         raise ValueError("Template differs from the packaged core definition")
 
 
+def _template_signature(entry: Mapping[str, Any]) -> str:
+    template = entry["identity"]
+    columns = {
+        key: entry["columns"][key]
+        for key in (
+            "name",
+            "instance_polymorphic_identity",
+            "validator_ref",
+            "json_addl",
+            "json_addl_schema",
+            "is_singleton",
+        )
+    }
+    return content_hash(
+        [
+            _coordinates(template),
+            template["instance_prefix"],
+            template["polymorphic_discriminator"],
+            columns,
+        ]
+    )
+
+
 def _require_bundled_template(
     entry: Mapping[str, Any], definitions: Mapping[tuple[str, ...], dict[str, Any]]
 ) -> None:
@@ -103,21 +137,7 @@ def _require_bundled_template(
     coordinates = _coordinates(template)
     prefix = template["instance_prefix"]
     if coordinates in _ARCHIVED_SIGNATURES:
-        columns = {
-            key: entry["columns"][key]
-            for key in (
-                "name",
-                "instance_polymorphic_identity",
-                "validator_ref",
-                "json_addl",
-                "json_addl_schema",
-                "is_singleton",
-            )
-        }
-        signature = content_hash(
-            [coordinates, prefix, template["polymorphic_discriminator"], columns]
-        )
-        if signature != _ARCHIVED_SIGNATURES[coordinates]:
+        if _template_signature(entry) != _ARCHIVED_SIGNATURES[coordinates]:
             raise ValueError("Template differs from the archived core definition")
     else:
         _require_template(entry, definitions[coordinates], prefix)
@@ -331,13 +351,37 @@ def historical_roles(
                     templates["primary_key"] != ["uid"]
                     or template["uid"] != uid
                     or not _historical_row(template, cfg)
-                    or coordinates not in definitions
                 ):
-                    raise ValueError("Unresolved original core template binding")
-                _require_template(parent, definitions[coordinates], prefix)
+                    raise ValueError(
+                        f"{prefix} has no original application template at uid {uid}"
+                    )
+                if coordinates == _APP_REFERENCE:
+                    if (
+                        prefix != EXTERNAL_REFERENCE_PREFIX
+                        or template["tenant_id"] is not None
+                        or governance.prefix_ownership.get(
+                            (cfg["domain_code"], template["euid_prefix"])
+                        )
+                        != cfg["owner_repo_name"]
+                        or _template_signature(parent) != _APP_REFERENCE_SIGNATURE
+                    ):
+                        raise ValueError(
+                            "Unrecognized archived application reference template"
+                        )
+                elif coordinates in definitions:
+                    _require_template(parent, definitions[coordinates], prefix)
+                else:
+                    raise ValueError(
+                        f"{prefix} has an unknown original template at uid {uid}"
+                    )
                 authenticated[uid, prefix] = coordinates
             if _coordinates(row) != authenticated[uid, prefix]:
                 raise ValueError("Instance and original core template differ")
+            if (
+                authenticated[uid, prefix] == _APP_REFERENCE
+                and row["polymorphic_discriminator"] != "generic_instance"
+            ):
+                raise ValueError("Archived reference has a different instance type")
     if pending:
         raise ValueError("Historical sample absent from the original table")
     return tables
