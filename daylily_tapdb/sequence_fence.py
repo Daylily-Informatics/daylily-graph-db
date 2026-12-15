@@ -143,10 +143,14 @@ def role_catalog(connection: Any) -> tuple[list[dict[str, Any]], list[dict[str, 
 
 def require_aurora_version(connection: Any) -> str:
     """Check the server version and Aurora patch on the authenticated writer."""
+    return _require_aurora_version(connection, POSTGRES_VERSION_NUM, AURORA_VERSION)
+
+
+def _require_aurora_version(connection: Any, server: int, patch: str) -> str:
     version = connection.execute(
         text("SELECT current_setting('server_version_num')::int")
     ).scalar_one()
-    if version != POSTGRES_VERSION_NUM:
+    if version != server:
         _fail(
             "The live server does not corroborate the pinned Aurora provider identity"
         )
@@ -155,10 +159,9 @@ def require_aurora_version(connection: Any) -> str:
     aurora_version = connection.execute(
         text("SELECT pg_catalog.aurora_version()")
     ).scalar_one()
-    if aurora_version != AURORA_VERSION:
+    if aurora_version != patch:
         _fail(
-            f"Aurora writer must report patch {AURORA_VERSION}, "
-            f"received {aurora_version!r}"
+            f"Aurora writer must report patch {patch}, " f"received {aurora_version!r}"
         )
     return str(aurora_version)
 
@@ -171,10 +174,43 @@ def provider_evidence(
     provider_contract: Mapping[str, Any] | None,
 ) -> dict[str, Any]:
     """Authenticate the explicit provider, never a role-name heuristic."""
+    return _provider_evidence(
+        connection,
+        target=target,
+        operator_role=operator_role,
+        provider_contract=provider_contract,
+        relocation_source=None,
+    )
+
+
+def _provider_evidence(
+    connection: Any,
+    *,
+    target: Mapping[str, Any],
+    operator_role: str,
+    provider_contract: Mapping[str, Any] | None,
+    relocation_source: Mapping[str, Any] | None,
+) -> dict[str, Any]:
+    # Only the read-only proof of an existing quarantine can supply the
+    # previously authenticated patch. All writer operations retain their pin.
+    if relocation_source is not None and (
+        relocation_source.get("provider_contract") != provider_contract
+        or (
+            target["engine_type"] not in {"aurora", "local"}
+            and not community_observer.selected(provider_contract)
+        )
+    ):
+        _fail("Relocation requires the original journal-bound provider")
     roles, memberships = role_catalog(connection)
     operator = next((role for role in roles if role["rolname"] == operator_role), None)
     if operator is None or not operator["rolcanlogin"]:
         _fail("Fence operator is not an exact existing LOGIN principal")
+    if (
+        relocation_source is not None
+        and target["engine_type"] == "local"
+        and (provider_contract is not None or not operator["rolsuper"])
+    ):
+        _fail("A local relocation requires its sole PostgreSQL administrator")
     provider = None
     metadata = None
     aurora_version = None
@@ -196,7 +232,8 @@ def provider_evidence(
             or set(provider_contract) != fields
             or provider_contract["schema_version"] != PROVIDER_VERSION
             or provider_contract["engine"] != "aurora-postgresql"
-            or provider_contract["engine_version"] != POSTGRES_VERSION
+            or provider_contract["engine_version"]
+            != ("16.13" if relocation_source is not None else POSTGRES_VERSION)
             or provider_contract["writer_endpoint"] != target["host"]
             or provider_contract["sslmode"] != "verify-full"
             or any(
@@ -260,10 +297,20 @@ def provider_evidence(
             _fail(
                 "Aurora provider/operator role attributes or memberships are unsupported"
             )
-        aurora_version = require_aurora_version(connection)
+        if relocation_source is None:
+            aurora_version = require_aurora_version(connection)
+        else:
+            patch = relocation_source.get("aurora_version")
+            if not isinstance(patch, str) or not patch.startswith("16.13."):
+                _fail("Relocation requires a journal-bound Aurora 16.13 patch")
+            aurora_version = _require_aurora_version(connection, 160013, patch)
     elif community_observer.selected(provider_contract):
         provider = community_observer.provider(
-            connection, target, operator_role, provider_contract
+            connection,
+            target,
+            operator_role,
+            provider_contract,
+            relocation_source=relocation_source is not None,
         )
         if provider not in roles:
             _fail("The observer and owner disagree on the privileged role")
@@ -1398,6 +1445,7 @@ def validate_writer_quarantine(
     receipts_dir: Path,
     provider_contract: Mapping[str, Any] | None = None,
     recovery_family: Mapping[str, Any] | None = None,
+    relocation_source_16: bool = False,
 ) -> dict[str, Any]:
     """Read-only source fence proof; retain both sessions around source capture.
 
@@ -1449,12 +1497,28 @@ def validate_writer_quarantine(
             != quarantine_receipt["quarantine_acl"]["entries"]
         ):
             _fail("The original operator-only quarantine ACL/gate has changed")
-        provider = provider_evidence(
-            control_connection,
-            target=target,
-            operator_role=role,
-            provider_contract=provider_contract,
-        )
+        if relocation_source_16:
+            server = 160016 if target["engine_type"] == "local" else 160013
+            if (
+                recovery_family is None
+                or state["server_version_num"] != server
+                or state["owner_role"] != role
+            ):
+                _fail("Relocation requires its exact owner, source version and family")
+            provider = _provider_evidence(
+                control_connection,
+                target=target,
+                operator_role=role,
+                provider_contract=provider_contract,
+                relocation_source=quarantine_receipt["provider_evidence"],
+            )
+        else:
+            provider = provider_evidence(
+                control_connection,
+                target=target,
+                operator_role=role,
+                provider_contract=provider_contract,
+            )
         if (
             provider["provider_role"]
             != quarantine_receipt["provider_evidence"]["provider_role"]

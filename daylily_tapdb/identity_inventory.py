@@ -655,7 +655,7 @@ def catalog_columns(connection: Connection, oid: int) -> list[dict[str, Any]]:
 
 # PostgreSQL 16 represents a column NOT NULL only through attnotnull.
 # 18 also creates a constraint and an automatic dependency on that column.
-# Use the old representation solely for a 16.13 restore into 18.6. Unvalidated,
+# Use the old representation for 16.13 and 16.16 restores into 18.6. Unvalidated,
 # inherited, non-enforced and NO INHERIT constraints must remain visible.
 _PG16_COLUMN_NOT_NULL = (
     "c.contype='n' AND c.convalidated AND c.conenforced AND c.conislocal "
@@ -1031,7 +1031,7 @@ def capture_identity_inventory(
             limits=limits,
             progress=progress,
             pg16_columns=(
-                restore_source_version == 160013
+                restore_source_version in (160013, 160016)
                 and connection.dialect.server_version_info == (18, 6)
             ),
         )
