@@ -1,0 +1,60 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1080 500" role="img" aria-labelledby="title"><title id="title">TapDB 18.0.0 versus 16.0.1.dev4 at 10,000 objects on Aurora PostgreSQL 18.6.2</title><rect width="1080" height="500" fill="#f4f8fa"/><g font-family="Arial, sans-serif">
+<text x="32" y="42" font-size="27" font-weight="700" text-anchor="start" fill="#173447" >How TapDB 18.0.0 changed read performance at 10,000 objects</text>
+<text x="32" y="74" font-size="17" font-weight="450" text-anchor="start" fill="#173447" >Reference   16.0.1.dev4    /    Aurora PostgreSQL 18.6.2    /    16 clients    /    300 seconds per workload</text>
+<g transform="translate(18 100)"><rect width="516" height="370" rx="10" fill="#ffffff"/>
+<text x="22" y="36" font-size="21" font-weight="700" text-anchor="start" fill="#173447" >Completed reads per second</text>
+<text x="22" y="61" font-size="15" font-weight="500" text-anchor="start" fill="#49677a" >Higher is better</text>
+<path d="M196.0 85 V295" stroke="#e1e8ed" stroke-width="1.5"/>
+<text x="196.0" y="317" font-size="14" font-weight="500" text-anchor="middle" fill="#173447" >-150</text>
+<path d="M261.0 85 V295" stroke="#e1e8ed" stroke-width="1.5"/>
+<text x="261.0" y="317" font-size="14" font-weight="500" text-anchor="middle" fill="#173447" >-75</text>
+<path d="M326.0 85 V295" stroke="#748798" stroke-width="1.5"/>
+<text x="326.0" y="317" font-size="14" font-weight="500" text-anchor="middle" fill="#173447" >0</text>
+<path d="M391.0 85 V295" stroke="#e1e8ed" stroke-width="1.5"/>
+<text x="391.0" y="317" font-size="14" font-weight="500" text-anchor="middle" fill="#173447" >75</text>
+<path d="M456.0 85 V295" stroke="#e1e8ed" stroke-width="1.5"/>
+<text x="456.0" y="317" font-size="14" font-weight="500" text-anchor="middle" fill="#173447" >150</text>
+<text x="326" y="350" font-size="16" font-weight="650" text-anchor="middle" fill="#173447" >Throughput change (%)</text>
+<text x="-189" y="23" font-size="14" font-weight="600" text-anchor="middle" fill="#173447" transform="rotate(-90)">Workload (category)</text>
+<text x="42" y="116" font-size="15" font-weight="550" text-anchor="start" fill="#173447" >Typed lookup</text>
+<rect x="309.5437333333333" y="99" width="16.456266666666693" height="24" fill="#ad4124" rx="3"/>
+<text x="334" y="116" font-size="15" font-weight="700" text-anchor="start" fill="#ad4124" >-19.0%</text>
+<text x="42" y="168" font-size="15" font-weight="550" text-anchor="start" fill="#173447" >Exact search</text>
+<rect x="326" y="151" width="19.740066666666678" height="24" fill="#087767" rx="3"/>
+<text x="318" y="168" font-size="15" font-weight="700" text-anchor="end" fill="#087767" >+22.8%</text>
+<text x="42" y="220" font-size="15" font-weight="550" text-anchor="start" fill="#173447" >Depth-32 graph</text>
+<rect x="326" y="203" width="102.661" height="24" fill="#087767" rx="3"/>
+<text x="318" y="220" font-size="15" font-weight="700" text-anchor="end" fill="#087767" >+118.5%</text>
+<text x="42" y="272" font-size="15" font-weight="550" text-anchor="start" fill="#173447" >Rare text</text>
+<rect x="289.42926666666665" y="255" width="36.57073333333335" height="24" fill="#ad4124" rx="3"/>
+<text x="334" y="272" font-size="15" font-weight="700" text-anchor="start" fill="#ad4124" >-42.2%</text>
+</g>
+<g transform="translate(545 100)"><rect width="516" height="370" rx="10" fill="#ffffff"/>
+<text x="22" y="36" font-size="21" font-weight="700" text-anchor="start" fill="#173447" >95th percentile response time</text>
+<text x="22" y="61" font-size="15" font-weight="500" text-anchor="start" fill="#49677a" >Lower is better</text>
+<path d="M196.0 85 V295" stroke="#e1e8ed" stroke-width="1.5"/>
+<text x="196.0" y="317" font-size="14" font-weight="500" text-anchor="middle" fill="#173447" >-80</text>
+<path d="M261.0 85 V295" stroke="#e1e8ed" stroke-width="1.5"/>
+<text x="261.0" y="317" font-size="14" font-weight="500" text-anchor="middle" fill="#173447" >-40</text>
+<path d="M326.0 85 V295" stroke="#748798" stroke-width="1.5"/>
+<text x="326.0" y="317" font-size="14" font-weight="500" text-anchor="middle" fill="#173447" >0</text>
+<path d="M391.0 85 V295" stroke="#e1e8ed" stroke-width="1.5"/>
+<text x="391.0" y="317" font-size="14" font-weight="500" text-anchor="middle" fill="#173447" >40</text>
+<path d="M456.0 85 V295" stroke="#e1e8ed" stroke-width="1.5"/>
+<text x="456.0" y="317" font-size="14" font-weight="500" text-anchor="middle" fill="#173447" >80</text>
+<text x="326" y="350" font-size="16" font-weight="650" text-anchor="middle" fill="#173447" >p95 latency change (%)</text>
+<text x="-189" y="23" font-size="14" font-weight="600" text-anchor="middle" fill="#173447" transform="rotate(-90)">Workload (category)</text>
+<text x="42" y="116" font-size="15" font-weight="550" text-anchor="start" fill="#173447" >Typed lookup</text>
+<rect x="326" y="99" width="50.227125" height="24" fill="#ad4124" rx="3"/>
+<text x="318" y="116" font-size="15" font-weight="700" text-anchor="end" fill="#ad4124" >+30.9%</text>
+<text x="42" y="168" font-size="15" font-weight="550" text-anchor="start" fill="#173447" >Exact search</text>
+<rect x="281.969" y="151" width="44.031000000000006" height="24" fill="#087767" rx="3"/>
+<text x="334" y="168" font-size="15" font-weight="700" text-anchor="start" fill="#087767" >-27.1%</text>
+<text x="42" y="220" font-size="15" font-weight="550" text-anchor="start" fill="#173447" >Depth-32 graph</text>
+<rect x="235.8905" y="203" width="90.1095" height="24" fill="#087767" rx="3"/>
+<text x="334" y="220" font-size="15" font-weight="700" text-anchor="start" fill="#087767" >-55.5%</text>
+<text x="42" y="272" font-size="15" font-weight="550" text-anchor="start" fill="#173447" >Rare text</text>
+<rect x="326" y="255" width="65.59637499999997" height="24" fill="#ad4124" rx="3"/>
+<text x="318" y="272" font-size="15" font-weight="700" text-anchor="end" fill="#ad4124" >+40.4%</text>
+</g>
+</g></svg>

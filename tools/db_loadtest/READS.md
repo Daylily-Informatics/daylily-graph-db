@@ -1,7 +1,10 @@
 # Reproduce the independent read diagnostics
 
+[Recorded diagnostics and plan nodes](results/index-2026-12/README.md)
+show the distinction between a single-client median and sustained throughput.
+
 Use a dedicated target and the **tiered** dataset. The original diagnostics
-used TapDB 15. The text and predicate diagnostics require the TapDB 18. Supply the exact
+used TapDB 15. The text and predicate diagnostics require TapDB 18. Supply the exact
 current tier as `--size`. These diagnostics explain where time goes during
 individual operations. Use the load runner for throughput and saturation.
 

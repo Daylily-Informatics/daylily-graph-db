@@ -1,5 +1,13 @@
 # Adopting TapDB 18
 
+## 18.0.2 · Documentation and benchmark archive
+
+This Git tag adds the [performance guide](performance.md), [PDF report](../tools/db_loadtest/results/TapDB-benchmarks-2026-12.pdf)
+and [recorded experiments](../tools/db_loadtest/results/README.md). The
+measurements identify their actual client versions. The latest measured
+client is 18.0.0. The installation examples use the 18.0.1 distribution.
+There are no SQL, schema, index, pool default or runtime changes in this tag.
+
 ## 18.0.1 · Explore a loaded graph
 
 The [reusable browser](graph-browser.md) ships as static package assets. Select

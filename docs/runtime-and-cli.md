@@ -2,7 +2,7 @@
 
 This guide lives in the `daylily-tapdb` repository. The Python import package is `daylily_tapdb`.
 
-This document describes how TAPDB is operated today: config-first, namespace-scoped, and CLI-driven. It is intentionally about the substrate layer, not about any one application domain.
+Select the target and namespace in a configuration file. Pass the same file to the CLI and runtime client.
 
 ## Operating Model
 
@@ -22,12 +22,16 @@ Config initialization requires `--config` and writes the single target that late
 
 ### Check the configured EUID format
 
-`tapdb --config "$TARGET_CONFIG" info --json` reports the Meridian library
+`tapdb --config "$TARGET_CONFIG" --json info` reports the Meridian library
 version separately from `meridian.configured_issuance`. Schema migration
 reports the selected profile and warns when future issuance remains historical.
 For a format-changing apply review [the acceptance procedure](identity-and-scoping.md#review-an-euid-format-change).
 
 ### Runtime read settings
+
+[Budget connections across processes](performance.md#budget-connections-per-application-process)
+before choosing pool sizes. The [concurrency sweep](../tools/db_loadtest/results/earlier-2026-12/README.md#concurrency-and-queueing)
+shows what happened when callers outnumbered available connections.
 
 Use [scoped timing](debug-timing.md) to distinguish pre-ping, transaction
 setup and query time. Use [query windows](query-windows.md) for explicit

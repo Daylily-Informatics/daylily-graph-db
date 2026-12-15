@@ -1,8 +1,6 @@
-# TapDB documentation
+# TapDB 18 documentation
 
-**18.0.0** · [Upgrade and integration changes](tapdb-18-release-notes.md) · [Lineage and JSONB search](combined-search.md) · [Authenticated service commands](service-cli.md)
-
-[Quick start](../README.md) · [Upgrade to 17.0.0](tapdb-17-release-notes.md) · [16.0.0 migration and historical copies](tapdb-16-release-notes.md) · [15.0.2 patch](tapdb-15.0.2-release-notes.md) · [15.0.1 patch](tapdb-15.0.1-release-notes.md) · [15.0.0 release](tapdb-15-release-notes.md) · [Upgrade from 14.x](upgrading-to-15.md)
+[Install](../README.md#install) · [First transaction](../README.md#quick-start) · [Architecture](architecture.md) · [Upgrade to 18](tapdb-18-release-notes.md) · [Performance](performance.md) · [Benchmark data](../tools/db_loadtest/results/README.md)
 
 Start with your use case. The Python library, command line and web console
 share one typed persistence model and one explicit database target.
@@ -11,7 +9,11 @@ share one typed persistence model and one explicit database target.
 | --- | --- | --- |
 | Decide if a migration is needed | [Typed migrations](typed-migrations.md) | [Recovery](backup-and-recovery.md) |
 | Page through recent history | [Query windows](query-windows.md) | [Search and graph](search-and-graph.md) |
-| Investigate latency | [Debug timing](debug-timing.md) | [Benchmark kit](../tools/db_loadtest/README.md) |
+| Size a connection pool | [Connection budget](performance.md#budget-connections-per-application-process) | [Worker allocation](runtime-and-cli.md#runtime-read-settings) |
+| Investigate latency | [Debug timing](debug-timing.md) | [Growth and query plans](performance.md) |
+| Compare recorded experiments | [Illustrated report (PDF)](../tools/db_loadtest/results/TapDB-benchmarks-2026-12.pdf) | [Measurements and hardware](../tools/db_loadtest/results/README.md) |
+| Search lineage and properties | [Combined graph and JSONB search](combined-search.md) | [Authenticated service commands](service-cli.md) |
+| Display a graph already loaded | [Read-only browser](graph-browser.md) | [Host contract](graph-host-contract.md) |
 | Insert related records together | [Batch creation](bulk-creation.md) | [Object model](architecture.md) |
 | Install and create a record | [Choose a package](../README.md#install) | [Complete first transaction](../examples/readme/20_python_api.py) |
 | Understand a write | [Architecture](architecture.md) | [Identity and scoping](identity-and-scoping.md) |
@@ -32,6 +34,10 @@ share one typed persistence model and one explicit database target.
 2. Make writes with a verified actor, explicit tenant scope and approved issuer.
 3. Plan schema changes, recovery and new issuance independently. A client install changes none of them.
 
-Earlier release notes and repository reviews describe the versions named
-in their titles. Use the [15.0.0 upgrade procedure](upgrading-to-15.md)
-for current configuration, reader compatibility and issuer transitions.
+## Earlier releases
+
+[Upgrade to 17.0.0](tapdb-17-release-notes.md) · [16.0.0 migration and historical copies](tapdb-16-release-notes.md) · [15.0.2 patch](tapdb-15.0.2-release-notes.md) · [15.0.1 patch](tapdb-15.0.1-release-notes.md) · [15.0.0 release](tapdb-15-release-notes.md) · [Upgrade from 14.x](upgrading-to-15.md)
+
+Use the guide for the version being crossed. The [TapDB 18 adoption guide](tapdb-18-release-notes.md)
+covers the current API and migration decisions. Earlier reviews and measurements
+describe their named versions.

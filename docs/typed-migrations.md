@@ -1,5 +1,10 @@
 # Typed in-place migrations in TapDB
 
+[Measured migration times](../tools/db_loadtest/results/earlier-2026-12/README.md#migration-and-recovery)
+separate compatibility checks, nullable-column changes and full apply.
+The worker comparison used local synthetic copies. Measure the backup,
+writer fence, apply and service restart separately for your own change.
+
 Use `tapdb db schema typed-migration` to answer “does this service need a change?” before stopping it. The author supplies a versioned descriptor. TapDB checks eligibility and reports the evidence, locks and work required. The only executable change in this command adds one nullable column without a default.
 
 | Class | When to use it | Work and outcome |

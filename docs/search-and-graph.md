@@ -44,6 +44,12 @@ UID within a kind. The `relationship_type` filter selects lineage alone.
 
 ## Text strategy selection
 
+In the [100k-object index comparison](../tools/db_loadtest/results/index-2026-12/README.md),
+the default rare substring query scanned the table with and without the
+trigram index. The guarded query used a primary-key scan and filtered the
+same number of rows. Compare the selected plans and response completeness
+before changing strategy.
+
 In 18, the Python `text_strategy` keyword on `search_objects`,
 `objects search --text-strategy` and the DAG v2 search parameter
 `text_strategy` select a SQL predicate for free text. Keep the same scope,

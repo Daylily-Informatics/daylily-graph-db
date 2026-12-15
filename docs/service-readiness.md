@@ -3,7 +3,7 @@
 This is the operator contract for preparing an existing TapDB-backed service
 for inventory, recovery, schema migration, and service acceptance.
 
-Read the [18.0.0 changes](tapdb-18-release-notes.md) or
+Read the [TapDB 18 changes](tapdb-18-release-notes.md) or
 [17 upgrade guide](tapdb-17-release-notes.md) for your target before changing a service
 pin. A historical copy is for operator inspection only. Skip principal binding
 and application startup for that copy. TapDB 17 and 18 target community PostgreSQL 18.6 and Aurora PostgreSQL

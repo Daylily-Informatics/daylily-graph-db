@@ -1,0 +1,5520 @@
+[
+  {
+    "format": "tapdb-benchmark/2",
+    "environment": {
+      "runner_provider": "aws",
+      "runner_region": "us-east-1",
+      "runner_zone": "us-east-1a",
+      "runner_instance_type": "t3.2xlarge",
+      "runner_credit_mode": "unlimited",
+      "runner_cpu_model": "Intel Xeon Platinum 8259CL 2.50GHz",
+      "runner_storage": "gp3 4608 GiB 6000 IOPS 250 MiB per second",
+      "database_provider": "aws",
+      "database_service": "aurora-postgresql",
+      "database_region": "us-east-1",
+      "database_zone": "us-east-1a",
+      "database_instance_type": "db.r8g.large",
+      "database_capacity_mode": "provisioned",
+      "database_storage": "aurora",
+      "database_readers": 0,
+      "database_encrypted": true,
+      "placement": "same-zone",
+      "runner_kernel": "7.0.0-1021-aws",
+      "runner_os": "Linux",
+      "runner_architecture": "x86_64",
+      "runner_logical_cpus": 8,
+      "runner_ram_mib": 31718,
+      "runner_distribution": "Ubuntu 24.04.5 LTS",
+      "postgresql_version": "18.6",
+      "max_connections": 1706,
+      "shared_buffers": "1301015",
+      "work_mem": "4MB",
+      "max_parallel_workers_per_gather": 0,
+      "jit": "off",
+      "wal_level": "replica",
+      "synchronous_commit": "on",
+      "connection_tls": "TLSv1.3",
+      "aurora_version": "18.6.2"
+    },
+    "database_version": "18.6",
+    "tool_version": "2.1.0",
+    "run": "7abec9c802f246b3aab74e258572aa62",
+    "started_utc": "2026-12-15T05:32:37.640452+00:00",
+    "label": "eng816-18-10000-populate",
+    "revision": "664bd1f6d566707c3d7bdf0a986cdfd609b18ffb",
+    "command": "populate",
+    "pool": 8,
+    "backend": "aurora",
+    "schema_revision": "664bd1f6d566707c3d7bdf0a986cdfd609b18ffb",
+    "issuance_version": 1,
+    "pool_overflow": 0,
+    "parameters": {
+      "shape": "tiered",
+      "size": 10000,
+      "population_workers": 8
+    },
+    "platform": "Linux",
+    "architecture": "x86_64",
+    "logical_cpus": 8,
+    "python": "3.12.3",
+    "versions": {
+      "daylily-tapdb": "18.0.0",
+      "meridian-euid": "2.1.0",
+      "SQLAlchemy": "2.0.59",
+      "psycopg2-binary": "2.9.13"
+    },
+    "release_tag": "18.0.0",
+    "release_commit": "664bd1f6d566707c3d7bdf0a986cdfd609b18ffb",
+    "kit_revision": "ffd5cb32ed26cdb11c96cc6f8ce3aad2482a7714",
+    "elapsed_s": 126.82137,
+    "result": {
+      "objects": 10000,
+      "links": 20000,
+      "shape": "tiered",
+      "exit_code": 0
+    }
+  },
+  {
+    "format": "tapdb-benchmark/2",
+    "environment": {
+      "runner_provider": "aws",
+      "runner_region": "us-east-1",
+      "runner_zone": "us-east-1a",
+      "runner_instance_type": "t3.2xlarge",
+      "runner_credit_mode": "unlimited",
+      "runner_cpu_model": "Intel Xeon Platinum 8259CL 2.50GHz",
+      "runner_storage": "gp3 4608 GiB 6000 IOPS 250 MiB per second",
+      "database_provider": "aws",
+      "database_service": "aurora-postgresql",
+      "database_region": "us-east-1",
+      "database_zone": "us-east-1a",
+      "database_instance_type": "db.r8g.large",
+      "database_capacity_mode": "provisioned",
+      "database_storage": "aurora",
+      "database_readers": 0,
+      "database_encrypted": true,
+      "placement": "same-zone",
+      "runner_kernel": "7.0.0-1021-aws",
+      "runner_os": "Linux",
+      "runner_architecture": "x86_64",
+      "runner_logical_cpus": 8,
+      "runner_ram_mib": 31718,
+      "runner_distribution": "Ubuntu 24.04.5 LTS",
+      "postgresql_version": "18.6",
+      "max_connections": 1706,
+      "shared_buffers": "1301015",
+      "work_mem": "4MB",
+      "max_parallel_workers_per_gather": 0,
+      "jit": "off",
+      "wal_level": "replica",
+      "synchronous_commit": "on",
+      "connection_tls": "TLSv1.3",
+      "aurora_version": "18.6.2"
+    },
+    "database_version": "18.6",
+    "tool_version": "2.1.0",
+    "run": "5a4b69963f2942e9958edf869e432b03",
+    "started_utc": "2026-12-15T05:34:46.102407+00:00",
+    "label": "eng816-18-10000-W-1-typed",
+    "revision": "664bd1f6d566707c3d7bdf0a986cdfd609b18ffb",
+    "command": "closed",
+    "pool": 16,
+    "backend": "aurora",
+    "schema_revision": "664bd1f6d566707c3d7bdf0a986cdfd609b18ffb",
+    "issuance_version": 1,
+    "pool_overflow": 0,
+    "parameters": {
+      "size": 10000,
+      "work": [
+        "W-1/typed"
+      ],
+      "offset": 765,
+      "telemetry": "postgres",
+      "warm": 60.0,
+      "seconds": 300.0,
+      "clients": [
+        16
+      ]
+    },
+    "platform": "Linux",
+    "architecture": "x86_64",
+    "logical_cpus": 8,
+    "python": "3.12.3",
+    "versions": {
+      "daylily-tapdb": "18.0.0",
+      "meridian-euid": "2.1.0",
+      "SQLAlchemy": "2.0.59",
+      "psycopg2-binary": "2.9.13"
+    },
+    "release_tag": "18.0.0",
+    "release_commit": "664bd1f6d566707c3d7bdf0a986cdfd609b18ffb",
+    "kit_revision": "ffd5cb32ed26cdb11c96cc6f8ce3aad2482a7714",
+    "elapsed_s": 365.70019,
+    "result": {
+      "stages": [
+        {
+          "number": 1,
+          "op": "W-1/typed",
+          "tier": 10000,
+          "threads": 16,
+          "mode": "closed",
+          "warm": 60.0,
+          "telemetry": "postgres",
+          "offset": 765,
+          "sequence_start": 0,
+          "started_utc": "2026-12-15T05:34:46.153886+00:00",
+          "driver_processes": 1,
+          "driver_clients": [
+            16
+          ],
+          "observer_connections": 1,
+          "execution": {
+            "processes": 1,
+            "active_processes": 1,
+            "pool_sizes": [
+              16
+            ],
+            "overflows": [
+              0
+            ],
+            "workers": 16,
+            "worker_counts": [
+              16
+            ]
+          },
+          "parent_cpu_s": 480.418,
+          "child_cpu_s": 0.0,
+          "client_cpu_s": 480.418,
+          "postgresql": {
+            "temp_bytes": 0,
+            "blocks_read": 0,
+            "blocks_hit": 3781751,
+            "generic_instance_n_tup_ins": 0,
+            "generic_instance_n_tup_upd": 0,
+            "generic_instance_n_tup_del": 0,
+            "generic_instance_relation_bytes": 0,
+            "generic_instance_seq_scan": 0,
+            "generic_instance_seq_tup_read": 0,
+            "generic_instance_idx_scan": 186659,
+            "generic_instance_idx_tup_fetch": 186659,
+            "generic_instance_lineage_n_tup_ins": 0,
+            "generic_instance_lineage_n_tup_upd": 0,
+            "generic_instance_lineage_n_tup_del": 0,
+            "generic_instance_lineage_relation_bytes": 0,
+            "generic_instance_lineage_seq_scan": 0,
+            "generic_instance_lineage_seq_tup_read": 0,
+            "generic_instance_lineage_idx_scan": 0,
+            "generic_instance_lineage_idx_tup_fetch": 0,
+            "audit_log_n_tup_ins": 0,
+            "audit_log_n_tup_upd": 0,
+            "audit_log_n_tup_del": 0,
+            "audit_log_relation_bytes": 0,
+            "audit_log_seq_scan": 0,
+            "audit_log_seq_tup_read": 0,
+            "audit_log_idx_scan": 0,
+            "audit_log_idx_tup_fetch": 0,
+            "tapdb_history_baseline_n_tup_ins": 0,
+            "tapdb_history_baseline_n_tup_upd": 0,
+            "tapdb_history_baseline_n_tup_del": 0,
+            "tapdb_history_baseline_relation_bytes": 0,
+            "tapdb_history_baseline_seq_scan": 0,
+            "tapdb_history_baseline_seq_tup_read": 0,
+            "tapdb_history_baseline_idx_scan": 0,
+            "tapdb_history_baseline_idx_tup_fetch": 0,
+            "db_bytes": 140363039,
+            "wait_samples": {
+              "on_cpu": 144,
+              "Client/ClientRead": 24
+            },
+            "wal_measurement": "unsupported_on_aurora"
+          },
+          "postgres_version": [
+            18,
+            6
+          ],
+          "seconds": 300.0,
+          "elapsed_s": 360.0158,
+          "drain_s": 0.0158,
+          "intervals": [
+            {
+              "seconds": 300.0,
+              "offers": 156892,
+              "started": 156892,
+              "terminal": 156892,
+              "useful": 156892,
+              "goodput": 522.9733,
+              "partial": 0,
+              "connects": 0,
+              "unexpected": 0,
+              "created": 0,
+              "existing": 0,
+              "backlog_delta": 0,
+              "outcomes": {
+                "ok": 156892
+              },
+              "total": [
+                27.8426,
+                57.4344,
+                79.7839
+              ],
+              "queue": [
+                0.0009,
+                0.0015,
+                0.0021
+              ],
+              "service": [
+                27.8415,
+                57.4335,
+                79.7827
+              ],
+              "checkout": [
+                7.1846,
+                24.0597,
+                36.62
+              ],
+              "context": [
+                5.3208,
+                18.814,
+                29.4267
+              ],
+              "close": [
+                4.8136,
+                19.7111,
+                31.1408
+              ],
+              "sql": [
+                11.0818,
+                29.6576,
+                43.4102
+              ],
+              "lock_sql": [
+                0.0,
+                0.0,
+                0.0
+              ],
+              "stmts": [
+                2.0,
+                2.0,
+                2.0
+              ],
+              "context_stmts": [
+                1.0,
+                1.0,
+                1.0
+              ],
+              "rows": [
+                1.0,
+                1.0,
+                1.0
+              ],
+              "rate": null,
+              "halves": [
+                {
+                  "seconds": 150.0,
+                  "offers": 71811,
+                  "started": 71811,
+                  "terminal": 71811,
+                  "useful": 71811,
+                  "goodput": 478.74,
+                  "partial": 0,
+                  "connects": 0,
+                  "unexpected": 0,
+                  "created": 0,
+                  "existing": 0,
+                  "backlog_delta": 0,
+                  "outcomes": {
+                    "ok": 71811
+                  },
+                  "total": [
+                    30.6894,
+                    62.7491,
+                    86.1493
+                  ]
+                },
+                {
+                  "seconds": 150.0,
+                  "offers": 85081,
+                  "started": 85081,
+                  "terminal": 85081,
+                  "useful": 85081,
+                  "goodput": 567.2067,
+                  "partial": 0,
+                  "connects": 0,
+                  "unexpected": 0,
+                  "created": 0,
+                  "existing": 0,
+                  "backlog_delta": 0,
+                  "outcomes": {
+                    "ok": 85081
+                  },
+                  "total": [
+                    25.7495,
+                    51.8981,
+                    71.1398
+                  ]
+                }
+              ],
+              "minutes": [
+                {
+                  "seconds": 60,
+                  "offers": 30179,
+                  "started": 30179,
+                  "terminal": 30163,
+                  "useful": 30163,
+                  "goodput": 502.7167,
+                  "partial": 0,
+                  "connects": 15,
+                  "unexpected": 0,
+                  "created": 0,
+                  "existing": 0,
+                  "backlog_delta": 16,
+                  "outcomes": {
+                    "ok": 30179
+                  },
+                  "total": [
+                    25.6261,
+                    54.2291,
+                    78.7569
+                  ],
+                  "unfinished": 16
+                },
+                {
+                  "seconds": 60,
+                  "offers": 28006,
+                  "started": 28006,
+                  "terminal": 28006,
+                  "useful": 28006,
+                  "goodput": 466.7667,
+                  "partial": 0,
+                  "connects": 0,
+                  "unexpected": 0,
+                  "created": 0,
+                  "existing": 0,
+                  "backlog_delta": 0,
+                  "outcomes": {
+                    "ok": 28006
+                  },
+                  "total": [
+                    31.4501,
+                    65.5759,
+                    89.3164
+                  ],
+                  "unfinished": 16
+                },
+                {
+                  "seconds": 60,
+                  "offers": 29526,
+                  "started": 29526,
+                  "terminal": 29526,
+                  "useful": 29526,
+                  "goodput": 492.1,
+                  "partial": 0,
+                  "connects": 0,
+                  "unexpected": 0,
+                  "created": 0,
+                  "existing": 0,
+                  "backlog_delta": 0,
+                  "outcomes": {
+                    "ok": 29526
+                  },
+                  "total": [
+                    30.3583,
+                    58.9944,
+                    78.239
+                  ],
+                  "unfinished": 16
+                },
+                {
+                  "seconds": 60,
+                  "offers": 30480,
+                  "started": 30480,
+                  "terminal": 30480,
+                  "useful": 30480,
+                  "goodput": 508.0,
+                  "partial": 0,
+                  "connects": 0,
+                  "unexpected": 0,
+                  "created": 0,
+                  "existing": 0,
+                  "backlog_delta": 0,
+                  "outcomes": {
+                    "ok": 30480
+                  },
+                  "total": [
+                    28.2927,
+                    60.735,
+                    84.8966
+                  ],
+                  "unfinished": 16
+                },
+                {
+                  "seconds": 60,
+                  "offers": 33746,
+                  "started": 33746,
+                  "terminal": 33746,
+                  "useful": 33746,
+                  "goodput": 562.4333,
+                  "partial": 0,
+                  "connects": 0,
+                  "unexpected": 0,
+                  "created": 0,
+                  "existing": 0,
+                  "backlog_delta": 0,
+                  "outcomes": {
+                    "ok": 33746
+                  },
+                  "total": [
+                    26.088,
+                    52.2473,
+                    69.5842
+                  ],
+                  "unfinished": 16
+                },
+                {
+                  "seconds": 60,
+                  "offers": 35134,
+                  "started": 35134,
+                  "terminal": 35134,
+                  "useful": 35134,
+                  "goodput": 585.5667,
+                  "partial": 0,
+                  "connects": 0,
+                  "unexpected": 0,
+                  "created": 0,
+                  "existing": 0,
+                  "backlog_delta": 0,
+                  "outcomes": {
+                    "ok": 35134
+                  },
+                  "total": [
+                    24.8678,
+                    49.4938,
+                    70.9349
+                  ],
+                  "unfinished": 16
+                }
+              ],
+              "unfinished": 16,
+              "components": {}
+            }
+          ],
+          "errors_including_warmup": {},
+          "conflicts_including_warmup": 0
+        }
+      ],
+      "exit_code": 0
+    }
+  },
+  {
+    "format": "tapdb-benchmark/2",
+    "environment": {
+      "runner_provider": "aws",
+      "runner_region": "us-east-1",
+      "runner_zone": "us-east-1a",
+      "runner_instance_type": "t3.2xlarge",
+      "runner_credit_mode": "unlimited",
+      "runner_cpu_model": "Intel Xeon Platinum 8259CL 2.50GHz",
+      "runner_storage": "gp3 4608 GiB 6000 IOPS 250 MiB per second",
+      "database_provider": "aws",
+      "database_service": "aurora-postgresql",
+      "database_region": "us-east-1",
+      "database_zone": "us-east-1a",
+      "database_instance_type": "db.r8g.large",
+      "database_capacity_mode": "provisioned",
+      "database_storage": "aurora",
+      "database_readers": 0,
+      "database_encrypted": true,
+      "placement": "same-zone",
+      "runner_kernel": "7.0.0-1021-aws",
+      "runner_os": "Linux",
+      "runner_architecture": "x86_64",
+      "runner_logical_cpus": 8,
+      "runner_ram_mib": 31718,
+      "runner_distribution": "Ubuntu 24.04.5 LTS",
+      "postgresql_version": "18.6",
+      "max_connections": 1706,
+      "shared_buffers": "1301015",
+      "work_mem": "4MB",
+      "max_parallel_workers_per_gather": 0,
+      "jit": "off",
+      "wal_level": "replica",
+      "synchronous_commit": "on",
+      "connection_tls": "TLSv1.3",
+      "aurora_version": "18.6.2"
+    },
+    "database_version": "18.6",
+    "tool_version": "2.1.0",
+    "run": "318c15ee6d714ce8b73fd827374cedee",
+    "started_utc": "2026-12-15T05:40:53.918811+00:00",
+    "label": "eng816-18-10000-W-2-exact",
+    "revision": "664bd1f6d566707c3d7bdf0a986cdfd609b18ffb",
+    "command": "closed",
+    "pool": 16,
+    "backend": "aurora",
+    "schema_revision": "664bd1f6d566707c3d7bdf0a986cdfd609b18ffb",
+    "issuance_version": 1,
+    "pool_overflow": 0,
+    "parameters": {
+      "size": 10000,
+      "work": [
+        "W-2/exact"
+      ],
+      "offset": 765,
+      "telemetry": "postgres",
+      "warm": 60.0,
+      "seconds": 300.0,
+      "clients": [
+        16
+      ]
+    },
+    "platform": "Linux",
+    "architecture": "x86_64",
+    "logical_cpus": 8,
+    "python": "3.12.3",
+    "versions": {
+      "daylily-tapdb": "18.0.0",
+      "meridian-euid": "2.1.0",
+      "SQLAlchemy": "2.0.59",
+      "psycopg2-binary": "2.9.13"
+    },
+    "release_tag": "18.0.0",
+    "release_commit": "664bd1f6d566707c3d7bdf0a986cdfd609b18ffb",
+    "kit_revision": "ffd5cb32ed26cdb11c96cc6f8ce3aad2482a7714",
+    "elapsed_s": 364.69955,
+    "result": {
+      "stages": [
+        {
+          "number": 1,
+          "op": "W-2/exact",
+          "tier": 10000,
+          "threads": 16,
+          "mode": "closed",
+          "warm": 60.0,
+          "telemetry": "postgres",
+          "offset": 765,
+          "sequence_start": 0,
+          "started_utc": "2026-12-15T05:40:53.972320+00:00",
+          "driver_processes": 1,
+          "driver_clients": [
+            16
+          ],
+          "observer_connections": 1,
+          "execution": {
+            "processes": 1,
+            "active_processes": 1,
+            "pool_sizes": [
+              16
+            ],
+            "overflows": [
+              0
+            ],
+            "workers": 16,
+            "worker_counts": [
+              16
+            ]
+          },
+          "parent_cpu_s": 458.3416,
+          "child_cpu_s": 0.0,
+          "client_cpu_s": 458.3416,
+          "postgresql": {
+            "temp_bytes": 0,
+            "blocks_read": 0,
+            "blocks_hit": 2907963,
+            "generic_instance_n_tup_ins": 0,
+            "generic_instance_n_tup_upd": 0,
+            "generic_instance_n_tup_del": 0,
+            "generic_instance_relation_bytes": 0,
+            "generic_instance_seq_scan": 0,
+            "generic_instance_seq_tup_read": 0,
+            "generic_instance_idx_scan": 142977,
+            "generic_instance_idx_tup_fetch": 142977,
+            "generic_instance_lineage_n_tup_ins": 0,
+            "generic_instance_lineage_n_tup_upd": 0,
+            "generic_instance_lineage_n_tup_del": 0,
+            "generic_instance_lineage_relation_bytes": 0,
+            "generic_instance_lineage_seq_scan": 0,
+            "generic_instance_lineage_seq_tup_read": 0,
+            "generic_instance_lineage_idx_scan": 0,
+            "generic_instance_lineage_idx_tup_fetch": 0,
+            "audit_log_n_tup_ins": 0,
+            "audit_log_n_tup_upd": 0,
+            "audit_log_n_tup_del": 0,
+            "audit_log_relation_bytes": 0,
+            "audit_log_seq_scan": 0,
+            "audit_log_seq_tup_read": 0,
+            "audit_log_idx_scan": 0,
+            "audit_log_idx_tup_fetch": 0,
+            "tapdb_history_baseline_n_tup_ins": 0,
+            "tapdb_history_baseline_n_tup_upd": 0,
+            "tapdb_history_baseline_n_tup_del": 0,
+            "tapdb_history_baseline_relation_bytes": 0,
+            "tapdb_history_baseline_seq_scan": 0,
+            "tapdb_history_baseline_seq_tup_read": 0,
+            "tapdb_history_baseline_idx_scan": 0,
+            "tapdb_history_baseline_idx_tup_fetch": 0,
+            "db_bytes": 140363039,
+            "wait_samples": {
+              "Client/ClientRead": 23,
+              "on_cpu": 27
+            },
+            "wal_measurement": "unsupported_on_aurora"
+          },
+          "postgres_version": [
+            18,
+            6
+          ],
+          "seconds": 300.0,
+          "elapsed_s": 360.0626,
+          "drain_s": 0.0626,
+          "intervals": [
+            {
+              "seconds": 300.0,
+              "offers": 120729,
+              "started": 120729,
+              "terminal": 120729,
+              "useful": 120729,
+              "goodput": 402.43,
+              "partial": 0,
+              "connects": 0,
+              "unexpected": 0,
+              "created": 0,
+              "existing": 0,
+              "backlog_delta": 0,
+              "outcomes": {
+                "ok": 120729
+              },
+              "total": [
+                36.7362,
+                71.894,
+                97.1751
+              ],
+              "queue": [
+                0.0009,
+                0.0017,
+                0.0023
+              ],
+              "service": [
+                36.7355,
+                71.8927,
+                97.1738
+              ],
+              "checkout": [
+                9.3399,
+                29.5187,
+                43.2404
+              ],
+              "context": [
+                6.8244,
+                24.2857,
+                37.7601
+              ],
+              "close": [
+                6.4812,
+                23.9626,
+                36.291
+              ],
+              "sql": [
+                14.619,
+                38.8584,
+                56.1428
+              ],
+              "lock_sql": [
+                0.0,
+                0.0,
+                0.0
+              ],
+              "stmts": [
+                2.0,
+                2.0,
+                2.0
+              ],
+              "context_stmts": [
+                1.0,
+                1.0,
+                1.0
+              ],
+              "rows": [
+                1.0,
+                1.0,
+                1.0
+              ],
+              "items": [
+                1.0,
+                1.0,
+                1.0
+              ],
+              "bytes": [
+                874.0,
+                877.0,
+                877.0
+              ],
+              "rate": null,
+              "halves": [
+                {
+                  "seconds": 150.0,
+                  "offers": 61043,
+                  "started": 61043,
+                  "terminal": 61043,
+                  "useful": 61043,
+                  "goodput": 406.9533,
+                  "partial": 0,
+                  "connects": 0,
+                  "unexpected": 0,
+                  "created": 0,
+                  "existing": 0,
+                  "backlog_delta": 0,
+                  "outcomes": {
+                    "ok": 61043
+                  },
+                  "total": [
+                    35.8576,
+                    72.3745,
+                    97.8963
+                  ]
+                },
+                {
+                  "seconds": 150.0,
+                  "offers": 59686,
+                  "started": 59686,
+                  "terminal": 59686,
+                  "useful": 59686,
+                  "goodput": 397.9067,
+                  "partial": 0,
+                  "connects": 0,
+                  "unexpected": 0,
+                  "created": 0,
+                  "existing": 0,
+                  "backlog_delta": 0,
+                  "outcomes": {
+                    "ok": 59686
+                  },
+                  "total": [
+                    37.5664,
+                    71.3505,
+                    96.5009
+                  ]
+                }
+              ],
+              "minutes": [
+                {
+                  "seconds": 60,
+                  "offers": 22371,
+                  "started": 22371,
+                  "terminal": 22355,
+                  "useful": 22355,
+                  "goodput": 372.5833,
+                  "partial": 0,
+                  "connects": 15,
+                  "unexpected": 0,
+                  "created": 0,
+                  "existing": 0,
+                  "backlog_delta": 16,
+                  "outcomes": {
+                    "ok": 22371
+                  },
+                  "total": [
+                    35.1143,
+                    70.4094,
+                    95.995
+                  ],
+                  "unfinished": 16
+                },
+                {
+                  "seconds": 60,
+                  "offers": 23358,
+                  "started": 23358,
+                  "terminal": 23358,
+                  "useful": 23358,
+                  "goodput": 389.3,
+                  "partial": 0,
+                  "connects": 0,
+                  "unexpected": 0,
+                  "created": 0,
+                  "existing": 0,
+                  "backlog_delta": 0,
+                  "outcomes": {
+                    "ok": 23358
+                  },
+                  "total": [
+                    37.3327,
+                    76.4185,
+                    103.2151
+                  ],
+                  "unfinished": 16
+                },
+                {
+                  "seconds": 60,
+                  "offers": 25120,
+                  "started": 25120,
+                  "terminal": 25120,
+                  "useful": 25120,
+                  "goodput": 418.6667,
+                  "partial": 0,
+                  "connects": 0,
+                  "unexpected": 0,
+                  "created": 0,
+                  "existing": 0,
+                  "backlog_delta": 0,
+                  "outcomes": {
+                    "ok": 25120
+                  },
+                  "total": [
+                    35.0553,
+                    69.706,
+                    91.5111
+                  ],
+                  "unfinished": 16
+                },
+                {
+                  "seconds": 60,
+                  "offers": 26107,
+                  "started": 26107,
+                  "terminal": 26107,
+                  "useful": 26107,
+                  "goodput": 435.1167,
+                  "partial": 0,
+                  "connects": 0,
+                  "unexpected": 0,
+                  "created": 0,
+                  "existing": 0,
+                  "backlog_delta": 0,
+                  "outcomes": {
+                    "ok": 26107
+                  },
+                  "total": [
+                    33.8957,
+                    66.648,
+                    88.5301
+                  ],
+                  "unfinished": 16
+                },
+                {
+                  "seconds": 60,
+                  "offers": 22802,
+                  "started": 22802,
+                  "terminal": 22802,
+                  "useful": 22802,
+                  "goodput": 380.0333,
+                  "partial": 0,
+                  "connects": 0,
+                  "unexpected": 0,
+                  "created": 0,
+                  "existing": 0,
+                  "backlog_delta": 0,
+                  "outcomes": {
+                    "ok": 22802
+                  },
+                  "total": [
+                    38.9825,
+                    75.5422,
+                    104.6778
+                  ],
+                  "unfinished": 16
+                },
+                {
+                  "seconds": 60,
+                  "offers": 23342,
+                  "started": 23342,
+                  "terminal": 23342,
+                  "useful": 23342,
+                  "goodput": 389.0333,
+                  "partial": 0,
+                  "connects": 0,
+                  "unexpected": 0,
+                  "created": 0,
+                  "existing": 0,
+                  "backlog_delta": 0,
+                  "outcomes": {
+                    "ok": 23342
+                  },
+                  "total": [
+                    39.192,
+                    71.5704,
+                    94.2883
+                  ],
+                  "unfinished": 16
+                }
+              ],
+              "unfinished": 16,
+              "components": {}
+            }
+          ],
+          "errors_including_warmup": {},
+          "conflicts_including_warmup": 0
+        }
+      ],
+      "exit_code": 0
+    }
+  },
+  {
+    "format": "tapdb-benchmark/2",
+    "environment": {
+      "runner_provider": "aws",
+      "runner_region": "us-east-1",
+      "runner_zone": "us-east-1a",
+      "runner_instance_type": "t3.2xlarge",
+      "runner_credit_mode": "unlimited",
+      "runner_cpu_model": "Intel Xeon Platinum 8259CL 2.50GHz",
+      "runner_storage": "gp3 4608 GiB 6000 IOPS 250 MiB per second",
+      "database_provider": "aws",
+      "database_service": "aurora-postgresql",
+      "database_region": "us-east-1",
+      "database_zone": "us-east-1a",
+      "database_instance_type": "db.r8g.large",
+      "database_capacity_mode": "provisioned",
+      "database_storage": "aurora",
+      "database_readers": 0,
+      "database_encrypted": true,
+      "placement": "same-zone",
+      "runner_kernel": "7.0.0-1021-aws",
+      "runner_os": "Linux",
+      "runner_architecture": "x86_64",
+      "runner_logical_cpus": 8,
+      "runner_ram_mib": 31718,
+      "runner_distribution": "Ubuntu 24.04.5 LTS",
+      "postgresql_version": "18.6",
+      "max_connections": 1706,
+      "shared_buffers": "1301015",
+      "work_mem": "4MB",
+      "max_parallel_workers_per_gather": 0,
+      "jit": "off",
+      "wal_level": "replica",
+      "synchronous_commit": "on",
+      "connection_tls": "TLSv1.3",
+      "aurora_version": "18.6.2"
+    },
+    "database_version": "18.6",
+    "tool_version": "2.1.0",
+    "run": "975f8ef193bf4a44966bcb155e4b0098",
+    "started_utc": "2026-12-15T05:47:00.867811+00:00",
+    "label": "eng816-18-10000-W-3-8-32",
+    "revision": "664bd1f6d566707c3d7bdf0a986cdfd609b18ffb",
+    "command": "closed",
+    "pool": 16,
+    "backend": "aurora",
+    "schema_revision": "664bd1f6d566707c3d7bdf0a986cdfd609b18ffb",
+    "issuance_version": 1,
+    "pool_overflow": 0,
+    "parameters": {
+      "size": 10000,
+      "work": [
+        "W-3/8/32"
+      ],
+      "offset": 765,
+      "telemetry": "postgres",
+      "warm": 60.0,
+      "seconds": 300.0,
+      "clients": [
+        16
+      ]
+    },
+    "platform": "Linux",
+    "architecture": "x86_64",
+    "logical_cpus": 8,
+    "python": "3.12.3",
+    "versions": {
+      "daylily-tapdb": "18.0.0",
+      "meridian-euid": "2.1.0",
+      "SQLAlchemy": "2.0.59",
+      "psycopg2-binary": "2.9.13"
+    },
+    "release_tag": "18.0.0",
+    "release_commit": "664bd1f6d566707c3d7bdf0a986cdfd609b18ffb",
+    "kit_revision": "ffd5cb32ed26cdb11c96cc6f8ce3aad2482a7714",
+    "elapsed_s": 361.64197,
+    "result": {
+      "stages": [
+        {
+          "number": 1,
+          "op": "W-3/8/32",
+          "tier": 10000,
+          "threads": 16,
+          "mode": "closed",
+          "warm": 60.0,
+          "telemetry": "postgres",
+          "offset": 765,
+          "sequence_start": 0,
+          "started_utc": "2026-12-15T05:47:00.916554+00:00",
+          "driver_processes": 1,
+          "driver_clients": [
+            16
+          ],
+          "observer_connections": 1,
+          "execution": {
+            "processes": 1,
+            "active_processes": 1,
+            "pool_sizes": [
+              16
+            ],
+            "overflows": [
+              0
+            ],
+            "workers": 16,
+            "worker_counts": [
+              16
+            ]
+          },
+          "parent_cpu_s": 406.7279,
+          "child_cpu_s": 0.0,
+          "client_cpu_s": 406.7279,
+          "postgresql": {
+            "temp_bytes": 0,
+            "blocks_read": 0,
+            "blocks_hit": 13493731,
+            "generic_instance_n_tup_ins": 0,
+            "generic_instance_n_tup_upd": 0,
+            "generic_instance_n_tup_del": 0,
+            "generic_instance_relation_bytes": 0,
+            "generic_instance_seq_scan": 0,
+            "generic_instance_seq_tup_read": 0,
+            "generic_instance_idx_scan": 2075787,
+            "generic_instance_idx_tup_fetch": 2264067,
+            "generic_instance_lineage_n_tup_ins": 0,
+            "generic_instance_lineage_n_tup_upd": 0,
+            "generic_instance_lineage_n_tup_del": 0,
+            "generic_instance_lineage_relation_bytes": 0,
+            "generic_instance_lineage_seq_scan": 0,
+            "generic_instance_lineage_seq_tup_read": 0,
+            "generic_instance_lineage_idx_scan": 1649019,
+            "generic_instance_lineage_idx_tup_fetch": 3108189,
+            "audit_log_n_tup_ins": 0,
+            "audit_log_n_tup_upd": 0,
+            "audit_log_n_tup_del": 0,
+            "audit_log_relation_bytes": 0,
+            "audit_log_seq_scan": 0,
+            "audit_log_seq_tup_read": 0,
+            "audit_log_idx_scan": 0,
+            "audit_log_idx_tup_fetch": 0,
+            "tapdb_history_baseline_n_tup_ins": 0,
+            "tapdb_history_baseline_n_tup_upd": 0,
+            "tapdb_history_baseline_n_tup_del": 0,
+            "tapdb_history_baseline_relation_bytes": 0,
+            "tapdb_history_baseline_seq_scan": 0,
+            "tapdb_history_baseline_seq_tup_read": 0,
+            "tapdb_history_baseline_idx_scan": 0,
+            "tapdb_history_baseline_idx_tup_fetch": 0,
+            "db_bytes": 140363039,
+            "wait_samples": {
+              "on_cpu": 153,
+              "Client/ClientRead": 4
+            },
+            "wal_measurement": "unsupported_on_aurora"
+          },
+          "postgres_version": [
+            18,
+            6
+          ],
+          "seconds": 300.0,
+          "elapsed_s": 361.2873,
+          "drain_s": 1.2873,
+          "intervals": [
+            {
+              "seconds": 300.0,
+              "offers": 1326,
+              "started": 1326,
+              "terminal": 1326,
+              "useful": 1326,
+              "goodput": 4.42,
+              "partial": 0,
+              "connects": 0,
+              "unexpected": 0,
+              "created": 0,
+              "existing": 0,
+              "backlog_delta": 0,
+              "outcomes": {
+                "ok": 1326
+              },
+              "total": [
+                3564.4347,
+                4606.4024,
+                5277.1428
+              ],
+              "queue": [
+                0.0013,
+                0.0021,
+                0.0362
+              ],
+              "service": [
+                3564.4335,
+                4606.4013,
+                5277.1416
+              ],
+              "checkout": [
+                79.4223,
+                322.4572,
+                474.2679
+              ],
+              "context": [
+                51.6062,
+                255.6431,
+                375.2113
+              ],
+              "close": [
+                50.0929,
+                239.349,
+                372.3672
+              ],
+              "sql": [
+                2078.8939,
+                2747.2035,
+                3067.5999
+              ],
+              "lock_sql": [
+                0.0,
+                0.0,
+                0.0
+              ],
+              "stmts": [
+                27.0,
+                27.0,
+                27.0
+              ],
+              "context_stmts": [
+                1.0,
+                1.0,
+                1.0
+              ],
+              "rows": [
+                1220.0,
+                1220.0,
+                1220.0
+              ],
+              "edge_rows": [
+                1059.0,
+                1059.0,
+                1059.0
+              ],
+              "nodes": [
+                160.0,
+                160.0,
+                160.0
+              ],
+              "edges": [
+                437.0,
+                437.0,
+                437.0
+              ],
+              "bytes": [
+                401866.0,
+                401866.0,
+                401866.0
+              ],
+              "rate": null,
+              "halves": [
+                {
+                  "seconds": 150.0,
+                  "offers": 655,
+                  "started": 655,
+                  "terminal": 655,
+                  "useful": 655,
+                  "goodput": 4.3667,
+                  "partial": 0,
+                  "connects": 0,
+                  "unexpected": 0,
+                  "created": 0,
+                  "existing": 0,
+                  "backlog_delta": 0,
+                  "outcomes": {
+                    "ok": 655
+                  },
+                  "total": [
+                    3615.021,
+                    4710.2785,
+                    5466.3417
+                  ]
+                },
+                {
+                  "seconds": 150.0,
+                  "offers": 671,
+                  "started": 671,
+                  "terminal": 671,
+                  "useful": 671,
+                  "goodput": 4.4733,
+                  "partial": 0,
+                  "connects": 0,
+                  "unexpected": 0,
+                  "created": 0,
+                  "existing": 0,
+                  "backlog_delta": 0,
+                  "outcomes": {
+                    "ok": 671
+                  },
+                  "total": [
+                    3533.1854,
+                    4539.6019,
+                    4908.7436
+                  ]
+                }
+              ],
+              "minutes": [
+                {
+                  "seconds": 60,
+                  "offers": 243,
+                  "started": 243,
+                  "terminal": 227,
+                  "useful": 227,
+                  "goodput": 3.7833,
+                  "partial": 0,
+                  "connects": 15,
+                  "unexpected": 0,
+                  "created": 0,
+                  "existing": 0,
+                  "backlog_delta": 16,
+                  "outcomes": {
+                    "ok": 243
+                  },
+                  "total": [
+                    3546.8553,
+                    17331.3069,
+                    21259.951
+                  ],
+                  "unfinished": 16
+                },
+                {
+                  "seconds": 60,
+                  "offers": 263,
+                  "started": 263,
+                  "terminal": 263,
+                  "useful": 263,
+                  "goodput": 4.3833,
+                  "partial": 0,
+                  "connects": 0,
+                  "unexpected": 0,
+                  "created": 0,
+                  "existing": 0,
+                  "backlog_delta": 0,
+                  "outcomes": {
+                    "ok": 263
+                  },
+                  "total": [
+                    3642.392,
+                    4710.2785,
+                    5429.2572
+                  ],
+                  "unfinished": 16
+                },
+                {
+                  "seconds": 60,
+                  "offers": 271,
+                  "started": 271,
+                  "terminal": 271,
+                  "useful": 271,
+                  "goodput": 4.5167,
+                  "partial": 0,
+                  "connects": 0,
+                  "unexpected": 0,
+                  "created": 0,
+                  "existing": 0,
+                  "backlog_delta": 0,
+                  "outcomes": {
+                    "ok": 271
+                  },
+                  "total": [
+                    3529.1613,
+                    4685.8779,
+                    5670.2011
+                  ],
+                  "unfinished": 16
+                },
+                {
+                  "seconds": 60,
+                  "offers": 255,
+                  "started": 255,
+                  "terminal": 255,
+                  "useful": 255,
+                  "goodput": 4.25,
+                  "partial": 0,
+                  "connects": 0,
+                  "unexpected": 0,
+                  "created": 0,
+                  "existing": 0,
+                  "backlog_delta": 0,
+                  "outcomes": {
+                    "ok": 255
+                  },
+                  "total": [
+                    3627.022,
+                    4584.4193,
+                    5277.1428
+                  ],
+                  "unfinished": 16
+                },
+                {
+                  "seconds": 60,
+                  "offers": 276,
+                  "started": 276,
+                  "terminal": 276,
+                  "useful": 276,
+                  "goodput": 4.6,
+                  "partial": 0,
+                  "connects": 0,
+                  "unexpected": 0,
+                  "created": 0,
+                  "existing": 0,
+                  "backlog_delta": 0,
+                  "outcomes": {
+                    "ok": 276
+                  },
+                  "total": [
+                    3501.3359,
+                    4410.7559,
+                    4852.0175
+                  ],
+                  "unfinished": 16
+                },
+                {
+                  "seconds": 60,
+                  "offers": 261,
+                  "started": 261,
+                  "terminal": 261,
+                  "useful": 261,
+                  "goodput": 4.35,
+                  "partial": 0,
+                  "connects": 0,
+                  "unexpected": 0,
+                  "created": 0,
+                  "existing": 0,
+                  "backlog_delta": 0,
+                  "outcomes": {
+                    "ok": 261
+                  },
+                  "total": [
+                    3612.3471,
+                    4696.5083,
+                    4981.7835
+                  ],
+                  "unfinished": 16
+                }
+              ],
+              "unfinished": 16,
+              "components": {}
+            }
+          ],
+          "errors_including_warmup": {},
+          "conflicts_including_warmup": 0
+        }
+      ],
+      "exit_code": 0
+    }
+  },
+  {
+    "format": "tapdb-benchmark/2",
+    "environment": {
+      "runner_provider": "aws",
+      "runner_region": "us-east-1",
+      "runner_zone": "us-east-1a",
+      "runner_instance_type": "t3.2xlarge",
+      "runner_credit_mode": "unlimited",
+      "runner_cpu_model": "Intel Xeon Platinum 8259CL 2.50GHz",
+      "runner_storage": "gp3 4608 GiB 6000 IOPS 250 MiB per second",
+      "database_provider": "aws",
+      "database_service": "aurora-postgresql",
+      "database_region": "us-east-1",
+      "database_zone": "us-east-1a",
+      "database_instance_type": "db.r8g.large",
+      "database_capacity_mode": "provisioned",
+      "database_storage": "aurora",
+      "database_readers": 0,
+      "database_encrypted": true,
+      "placement": "same-zone",
+      "runner_kernel": "7.0.0-1021-aws",
+      "runner_os": "Linux",
+      "runner_architecture": "x86_64",
+      "runner_logical_cpus": 8,
+      "runner_ram_mib": 31718,
+      "runner_distribution": "Ubuntu 24.04.5 LTS",
+      "postgresql_version": "18.6",
+      "max_connections": 1706,
+      "shared_buffers": "1301015",
+      "work_mem": "4MB",
+      "max_parallel_workers_per_gather": 0,
+      "jit": "off",
+      "wal_level": "replica",
+      "synchronous_commit": "on",
+      "connection_tls": "TLSv1.3",
+      "aurora_version": "18.6.2"
+    },
+    "database_version": "18.6",
+    "tool_version": "2.1.0",
+    "run": "b3a8b8fbe25e4725b0add691b211048b",
+    "started_utc": "2026-12-15T05:53:04.334597+00:00",
+    "label": "eng816-18-10000-W-2-rare",
+    "revision": "664bd1f6d566707c3d7bdf0a986cdfd609b18ffb",
+    "command": "closed",
+    "pool": 16,
+    "backend": "aurora",
+    "schema_revision": "664bd1f6d566707c3d7bdf0a986cdfd609b18ffb",
+    "issuance_version": 1,
+    "pool_overflow": 0,
+    "parameters": {
+      "size": 10000,
+      "work": [
+        "W-2/rare"
+      ],
+      "offset": 765,
+      "telemetry": "postgres",
+      "warm": 60.0,
+      "seconds": 300.0,
+      "clients": [
+        16
+      ]
+    },
+    "platform": "Linux",
+    "architecture": "x86_64",
+    "logical_cpus": 8,
+    "python": "3.12.3",
+    "versions": {
+      "daylily-tapdb": "18.0.0",
+      "meridian-euid": "2.1.0",
+      "SQLAlchemy": "2.0.59",
+      "psycopg2-binary": "2.9.13"
+    },
+    "release_tag": "18.0.0",
+    "release_commit": "664bd1f6d566707c3d7bdf0a986cdfd609b18ffb",
+    "kit_revision": "ffd5cb32ed26cdb11c96cc6f8ce3aad2482a7714",
+    "elapsed_s": 361.148,
+    "result": {
+      "stages": [
+        {
+          "number": 1,
+          "op": "W-2/rare",
+          "tier": 10000,
+          "threads": 16,
+          "mode": "closed",
+          "warm": 60.0,
+          "telemetry": "postgres",
+          "offset": 765,
+          "sequence_start": 0,
+          "started_utc": "2026-12-15T05:53:04.381703+00:00",
+          "driver_processes": 1,
+          "driver_clients": [
+            16
+          ],
+          "observer_connections": 1,
+          "execution": {
+            "processes": 1,
+            "active_processes": 1,
+            "pool_sizes": [
+              16
+            ],
+            "overflows": [
+              0
+            ],
+            "workers": 16,
+            "worker_counts": [
+              16
+            ]
+          },
+          "parent_cpu_s": 106.6871,
+          "child_cpu_s": 0.0,
+          "client_cpu_s": 106.6871,
+          "postgresql": {
+            "temp_bytes": 0,
+            "blocks_read": 0,
+            "blocks_hit": 40561207,
+            "generic_instance_n_tup_ins": 0,
+            "generic_instance_n_tup_upd": 0,
+            "generic_instance_n_tup_del": 0,
+            "generic_instance_relation_bytes": 0,
+            "generic_instance_seq_scan": 24057,
+            "generic_instance_seq_tup_read": 240666228,
+            "generic_instance_idx_scan": 0,
+            "generic_instance_idx_tup_fetch": 0,
+            "generic_instance_lineage_n_tup_ins": 0,
+            "generic_instance_lineage_n_tup_upd": 0,
+            "generic_instance_lineage_n_tup_del": 0,
+            "generic_instance_lineage_relation_bytes": 0,
+            "generic_instance_lineage_seq_scan": 0,
+            "generic_instance_lineage_seq_tup_read": 0,
+            "generic_instance_lineage_idx_scan": 0,
+            "generic_instance_lineage_idx_tup_fetch": 0,
+            "audit_log_n_tup_ins": 0,
+            "audit_log_n_tup_upd": 0,
+            "audit_log_n_tup_del": 0,
+            "audit_log_relation_bytes": 0,
+            "audit_log_seq_scan": 0,
+            "audit_log_seq_tup_read": 0,
+            "audit_log_idx_scan": 0,
+            "audit_log_idx_tup_fetch": 0,
+            "tapdb_history_baseline_n_tup_ins": 0,
+            "tapdb_history_baseline_n_tup_upd": 0,
+            "tapdb_history_baseline_n_tup_del": 0,
+            "tapdb_history_baseline_relation_bytes": 0,
+            "tapdb_history_baseline_seq_scan": 0,
+            "tapdb_history_baseline_seq_tup_read": 0,
+            "tapdb_history_baseline_idx_scan": 0,
+            "tapdb_history_baseline_idx_tup_fetch": 0,
+            "db_bytes": 140363039,
+            "wait_samples": {
+              "on_cpu": 8934,
+              "Client/ClientRead": 8
+            },
+            "wal_measurement": "unsupported_on_aurora"
+          },
+          "postgres_version": [
+            18,
+            6
+          ],
+          "seconds": 300.0,
+          "elapsed_s": 360.1219,
+          "drain_s": 0.1219,
+          "intervals": [
+            {
+              "seconds": 300.0,
+              "offers": 20360,
+              "started": 20360,
+              "terminal": 20360,
+              "useful": 20360,
+              "goodput": 67.8667,
+              "partial": 0,
+              "connects": 0,
+              "unexpected": 0,
+              "created": 0,
+              "existing": 0,
+              "backlog_delta": 0,
+              "outcomes": {
+                "ok": 20360
+              },
+              "total": [
+                235.1073,
+                290.0824,
+                325.9773
+              ],
+              "queue": [
+                0.0013,
+                0.0021,
+                0.0054
+              ],
+              "service": [
+                235.1058,
+                290.0804,
+                325.9758
+              ],
+              "checkout": [
+                3.9546,
+                11.2589,
+                18.1436
+              ],
+              "context": [
+                9.0028,
+                20.066,
+                25.2704
+              ],
+              "close": [
+                15.5296,
+                59.6071,
+                78.157
+              ],
+              "sql": [
+                206.8797,
+                264.9438,
+                301.6199
+              ],
+              "lock_sql": [
+                0.0,
+                0.0,
+                0.0
+              ],
+              "stmts": [
+                2.0,
+                2.0,
+                2.0
+              ],
+              "context_stmts": [
+                1.0,
+                1.0,
+                1.0
+              ],
+              "rows": [
+                1.0,
+                1.0,
+                1.0
+              ],
+              "items": [
+                1.0,
+                1.0,
+                1.0
+              ],
+              "bytes": [
+                874.0,
+                874.0,
+                874.0
+              ],
+              "rate": null,
+              "halves": [
+                {
+                  "seconds": 150.0,
+                  "offers": 10158,
+                  "started": 10158,
+                  "terminal": 10158,
+                  "useful": 10158,
+                  "goodput": 67.72,
+                  "partial": 0,
+                  "connects": 0,
+                  "unexpected": 0,
+                  "created": 0,
+                  "existing": 0,
+                  "backlog_delta": 0,
+                  "outcomes": {
+                    "ok": 10158
+                  },
+                  "total": [
+                    235.4526,
+                    291.0482,
+                    333.7904
+                  ]
+                },
+                {
+                  "seconds": 150.0,
+                  "offers": 10202,
+                  "started": 10202,
+                  "terminal": 10202,
+                  "useful": 10202,
+                  "goodput": 68.0133,
+                  "partial": 0,
+                  "connects": 0,
+                  "unexpected": 0,
+                  "created": 0,
+                  "existing": 0,
+                  "backlog_delta": 0,
+                  "outcomes": {
+                    "ok": 10202
+                  },
+                  "total": [
+                    234.78,
+                    289.428,
+                    320.3584
+                  ]
+                }
+              ],
+              "minutes": [
+                {
+                  "seconds": 60,
+                  "offers": 3738,
+                  "started": 3738,
+                  "terminal": 3722,
+                  "useful": 3722,
+                  "goodput": 62.0333,
+                  "partial": 0,
+                  "connects": 15,
+                  "unexpected": 0,
+                  "created": 0,
+                  "existing": 0,
+                  "backlog_delta": 16,
+                  "outcomes": {
+                    "ok": 3738
+                  },
+                  "total": [
+                    234.3909,
+                    290.3436,
+                    329.0324
+                  ],
+                  "unfinished": 16
+                },
+                {
+                  "seconds": 60,
+                  "offers": 4071,
+                  "started": 4071,
+                  "terminal": 4071,
+                  "useful": 4071,
+                  "goodput": 67.85,
+                  "partial": 0,
+                  "connects": 0,
+                  "unexpected": 0,
+                  "created": 0,
+                  "existing": 0,
+                  "backlog_delta": 0,
+                  "outcomes": {
+                    "ok": 4071
+                  },
+                  "total": [
+                    235.2735,
+                    288.1825,
+                    323.8743
+                  ],
+                  "unfinished": 16
+                },
+                {
+                  "seconds": 60,
+                  "offers": 4040,
+                  "started": 4040,
+                  "terminal": 4040,
+                  "useful": 4040,
+                  "goodput": 67.3333,
+                  "partial": 0,
+                  "connects": 0,
+                  "unexpected": 0,
+                  "created": 0,
+                  "existing": 0,
+                  "backlog_delta": 0,
+                  "outcomes": {
+                    "ok": 4040
+                  },
+                  "total": [
+                    236.333,
+                    299.9001,
+                    352.0897
+                  ],
+                  "unfinished": 16
+                },
+                {
+                  "seconds": 60,
+                  "offers": 4081,
+                  "started": 4081,
+                  "terminal": 4081,
+                  "useful": 4081,
+                  "goodput": 68.0167,
+                  "partial": 0,
+                  "connects": 0,
+                  "unexpected": 0,
+                  "created": 0,
+                  "existing": 0,
+                  "backlog_delta": 0,
+                  "outcomes": {
+                    "ok": 4081
+                  },
+                  "total": [
+                    234.7838,
+                    289.0499,
+                    319.7685
+                  ],
+                  "unfinished": 16
+                },
+                {
+                  "seconds": 60,
+                  "offers": 4088,
+                  "started": 4088,
+                  "terminal": 4088,
+                  "useful": 4088,
+                  "goodput": 68.1333,
+                  "partial": 0,
+                  "connects": 0,
+                  "unexpected": 0,
+                  "created": 0,
+                  "existing": 0,
+                  "backlog_delta": 0,
+                  "outcomes": {
+                    "ok": 4088
+                  },
+                  "total": [
+                    234.807,
+                    287.5324,
+                    317.3017
+                  ],
+                  "unfinished": 16
+                },
+                {
+                  "seconds": 60,
+                  "offers": 4080,
+                  "started": 4080,
+                  "terminal": 4080,
+                  "useful": 4080,
+                  "goodput": 68.0,
+                  "partial": 0,
+                  "connects": 0,
+                  "unexpected": 0,
+                  "created": 0,
+                  "existing": 0,
+                  "backlog_delta": 0,
+                  "outcomes": {
+                    "ok": 4080
+                  },
+                  "total": [
+                    234.1965,
+                    290.5269,
+                    323.6505
+                  ],
+                  "unfinished": 16
+                }
+              ],
+              "unfinished": 16,
+              "components": {}
+            }
+          ],
+          "errors_including_warmup": {},
+          "conflicts_including_warmup": 0
+        }
+      ],
+      "exit_code": 0
+    }
+  },
+  {
+    "format": "tapdb-benchmark/2",
+    "environment": {
+      "runner_provider": "aws",
+      "runner_region": "us-east-1",
+      "runner_zone": "us-east-1a",
+      "runner_instance_type": "t3.2xlarge",
+      "runner_credit_mode": "unlimited",
+      "runner_cpu_model": "Intel Xeon Platinum 8259CL 2.50GHz",
+      "runner_storage": "gp3 4608 GiB 6000 IOPS 250 MiB per second",
+      "database_provider": "aws",
+      "database_service": "aurora-postgresql",
+      "database_region": "us-east-1",
+      "database_zone": "us-east-1a",
+      "database_instance_type": "db.r8g.large",
+      "database_capacity_mode": "provisioned",
+      "database_storage": "aurora",
+      "database_readers": 0,
+      "database_encrypted": true,
+      "placement": "same-zone",
+      "runner_kernel": "7.0.0-1021-aws",
+      "runner_os": "Linux",
+      "runner_architecture": "x86_64",
+      "runner_logical_cpus": 8,
+      "runner_ram_mib": 31718,
+      "runner_distribution": "Ubuntu 24.04.5 LTS",
+      "postgresql_version": "18.6",
+      "max_connections": 1706,
+      "shared_buffers": "1301015",
+      "work_mem": "4MB",
+      "max_parallel_workers_per_gather": 0,
+      "jit": "off",
+      "wal_level": "replica",
+      "synchronous_commit": "on",
+      "connection_tls": "TLSv1.3",
+      "aurora_version": "18.6.2"
+    },
+    "database_version": "18.6",
+    "tool_version": "2.1.0",
+    "run": "03148905b8d54d31b3f20056cd43d380",
+    "started_utc": "2026-12-15T05:59:07.710331+00:00",
+    "label": "eng816-18-100000-populate",
+    "revision": "664bd1f6d566707c3d7bdf0a986cdfd609b18ffb",
+    "command": "populate",
+    "pool": 8,
+    "backend": "aurora",
+    "schema_revision": "664bd1f6d566707c3d7bdf0a986cdfd609b18ffb",
+    "issuance_version": 1,
+    "pool_overflow": 0,
+    "parameters": {
+      "shape": "tiered",
+      "size": 100000,
+      "population_workers": 8
+    },
+    "platform": "Linux",
+    "architecture": "x86_64",
+    "logical_cpus": 8,
+    "python": "3.12.3",
+    "versions": {
+      "daylily-tapdb": "18.0.0",
+      "meridian-euid": "2.1.0",
+      "SQLAlchemy": "2.0.59",
+      "psycopg2-binary": "2.9.13"
+    },
+    "release_tag": "18.0.0",
+    "release_commit": "664bd1f6d566707c3d7bdf0a986cdfd609b18ffb",
+    "kit_revision": "ffd5cb32ed26cdb11c96cc6f8ce3aad2482a7714",
+    "elapsed_s": 485.19582,
+    "result": {
+      "objects": 100000,
+      "links": 200000,
+      "shape": "tiered",
+      "exit_code": 0
+    }
+  },
+  {
+    "format": "tapdb-benchmark/2",
+    "environment": {
+      "runner_provider": "aws",
+      "runner_region": "us-east-1",
+      "runner_zone": "us-east-1a",
+      "runner_instance_type": "t3.2xlarge",
+      "runner_credit_mode": "unlimited",
+      "runner_cpu_model": "Intel Xeon Platinum 8259CL 2.50GHz",
+      "runner_storage": "gp3 4608 GiB 6000 IOPS 250 MiB per second",
+      "database_provider": "aws",
+      "database_service": "aurora-postgresql",
+      "database_region": "us-east-1",
+      "database_zone": "us-east-1a",
+      "database_instance_type": "db.r8g.large",
+      "database_capacity_mode": "provisioned",
+      "database_storage": "aurora",
+      "database_readers": 0,
+      "database_encrypted": true,
+      "placement": "same-zone",
+      "runner_kernel": "7.0.0-1021-aws",
+      "runner_os": "Linux",
+      "runner_architecture": "x86_64",
+      "runner_logical_cpus": 8,
+      "runner_ram_mib": 31718,
+      "runner_distribution": "Ubuntu 24.04.5 LTS",
+      "postgresql_version": "18.6",
+      "max_connections": 1706,
+      "shared_buffers": "1301015",
+      "work_mem": "4MB",
+      "max_parallel_workers_per_gather": 0,
+      "jit": "off",
+      "wal_level": "replica",
+      "synchronous_commit": "on",
+      "connection_tls": "TLSv1.3",
+      "aurora_version": "18.6.2"
+    },
+    "database_version": "18.6",
+    "tool_version": "2.1.0",
+    "run": "82158be29cf64b68b6ab99e1e18cc189",
+    "started_utc": "2026-12-15T06:07:14.584246+00:00",
+    "label": "eng816-18-100000-W-1-typed",
+    "revision": "664bd1f6d566707c3d7bdf0a986cdfd609b18ffb",
+    "command": "closed",
+    "pool": 16,
+    "backend": "aurora",
+    "schema_revision": "664bd1f6d566707c3d7bdf0a986cdfd609b18ffb",
+    "issuance_version": 1,
+    "pool_overflow": 0,
+    "parameters": {
+      "size": 100000,
+      "work": [
+        "W-1/typed"
+      ],
+      "offset": 765,
+      "telemetry": "postgres",
+      "warm": 60.0,
+      "seconds": 300.0,
+      "clients": [
+        16
+      ]
+    },
+    "platform": "Linux",
+    "architecture": "x86_64",
+    "logical_cpus": 8,
+    "python": "3.12.3",
+    "versions": {
+      "daylily-tapdb": "18.0.0",
+      "meridian-euid": "2.1.0",
+      "SQLAlchemy": "2.0.59",
+      "psycopg2-binary": "2.9.13"
+    },
+    "release_tag": "18.0.0",
+    "release_commit": "664bd1f6d566707c3d7bdf0a986cdfd609b18ffb",
+    "kit_revision": "ffd5cb32ed26cdb11c96cc6f8ce3aad2482a7714",
+    "elapsed_s": 365.34135,
+    "result": {
+      "stages": [
+        {
+          "number": 1,
+          "op": "W-1/typed",
+          "tier": 100000,
+          "threads": 16,
+          "mode": "closed",
+          "warm": 60.0,
+          "telemetry": "postgres",
+          "offset": 765,
+          "sequence_start": 0,
+          "started_utc": "2026-12-15T06:07:14.865554+00:00",
+          "driver_processes": 1,
+          "driver_clients": [
+            16
+          ],
+          "observer_connections": 1,
+          "execution": {
+            "processes": 1,
+            "active_processes": 1,
+            "pool_sizes": [
+              16
+            ],
+            "overflows": [
+              0
+            ],
+            "workers": 16,
+            "worker_counts": [
+              16
+            ]
+          },
+          "parent_cpu_s": 469.6617,
+          "child_cpu_s": 0.0,
+          "client_cpu_s": 469.6617,
+          "postgresql": {
+            "temp_bytes": 0,
+            "blocks_read": 0,
+            "blocks_hit": 3450300,
+            "generic_instance_n_tup_ins": 0,
+            "generic_instance_n_tup_upd": 0,
+            "generic_instance_n_tup_del": 0,
+            "generic_instance_relation_bytes": 278528,
+            "generic_instance_seq_scan": 0,
+            "generic_instance_seq_tup_read": 0,
+            "generic_instance_idx_scan": 159936,
+            "generic_instance_idx_tup_fetch": 159936,
+            "generic_instance_lineage_n_tup_ins": 0,
+            "generic_instance_lineage_n_tup_upd": 0,
+            "generic_instance_lineage_n_tup_del": 0,
+            "generic_instance_lineage_relation_bytes": 0,
+            "generic_instance_lineage_seq_scan": 0,
+            "generic_instance_lineage_seq_tup_read": 0,
+            "generic_instance_lineage_idx_scan": 0,
+            "generic_instance_lineage_idx_tup_fetch": 0,
+            "audit_log_n_tup_ins": 0,
+            "audit_log_n_tup_upd": 0,
+            "audit_log_n_tup_del": 0,
+            "audit_log_relation_bytes": 0,
+            "audit_log_seq_scan": 0,
+            "audit_log_seq_tup_read": 0,
+            "audit_log_idx_scan": 0,
+            "audit_log_idx_tup_fetch": 0,
+            "tapdb_history_baseline_n_tup_ins": 0,
+            "tapdb_history_baseline_n_tup_upd": 0,
+            "tapdb_history_baseline_n_tup_del": 0,
+            "tapdb_history_baseline_relation_bytes": 0,
+            "tapdb_history_baseline_seq_scan": 0,
+            "tapdb_history_baseline_seq_tup_read": 0,
+            "tapdb_history_baseline_idx_scan": 0,
+            "tapdb_history_baseline_idx_tup_fetch": 0,
+            "db_bytes": 1265509663,
+            "wait_samples": {
+              "on_cpu": 99,
+              "Client/ClientRead": 22
+            },
+            "wal_measurement": "unsupported_on_aurora"
+          },
+          "postgres_version": [
+            18,
+            6
+          ],
+          "seconds": 300.0,
+          "elapsed_s": 360.0163,
+          "drain_s": 0.0163,
+          "intervals": [
+            {
+              "seconds": 300.0,
+              "offers": 133292,
+              "started": 133292,
+              "terminal": 133292,
+              "useful": 133292,
+              "goodput": 444.3067,
+              "partial": 0,
+              "connects": 0,
+              "unexpected": 0,
+              "created": 0,
+              "existing": 0,
+              "backlog_delta": 0,
+              "outcomes": {
+                "ok": 133292
+              },
+              "total": [
+                32.8849,
+                67.641,
+                97.6439
+              ],
+              "queue": [
+                0.001,
+                0.0018,
+                0.0028
+              ],
+              "service": [
+                32.884,
+                67.6403,
+                97.6423
+              ],
+              "checkout": [
+                11.1987,
+                30.1821,
+                45.5768
+              ],
+              "context": [
+                4.5284,
+                19.6101,
+                33.8322
+              ],
+              "close": [
+                7.8363,
+                24.7132,
+                38.2316
+              ],
+              "sql": [
+                9.4401,
+                32.1651,
+                51.2715
+              ],
+              "lock_sql": [
+                0.0,
+                0.0,
+                0.0
+              ],
+              "stmts": [
+                2.0,
+                2.0,
+                2.0
+              ],
+              "context_stmts": [
+                1.0,
+                1.0,
+                1.0
+              ],
+              "rows": [
+                1.0,
+                1.0,
+                1.0
+              ],
+              "rate": null,
+              "halves": [
+                {
+                  "seconds": 150.0,
+                  "offers": 72368,
+                  "started": 72368,
+                  "terminal": 72368,
+                  "useful": 72368,
+                  "goodput": 482.4533,
+                  "partial": 0,
+                  "connects": 0,
+                  "unexpected": 0,
+                  "created": 0,
+                  "existing": 0,
+                  "backlog_delta": 0,
+                  "outcomes": {
+                    "ok": 72368
+                  },
+                  "total": [
+                    30.2134,
+                    62.853,
+                    91.5595
+                  ]
+                },
+                {
+                  "seconds": 150.0,
+                  "offers": 60924,
+                  "started": 60924,
+                  "terminal": 60924,
+                  "useful": 60924,
+                  "goodput": 406.16,
+                  "partial": 0,
+                  "connects": 0,
+                  "unexpected": 0,
+                  "created": 0,
+                  "existing": 0,
+                  "backlog_delta": 0,
+                  "outcomes": {
+                    "ok": 60924
+                  },
+                  "total": [
+                    35.6203,
+                    72.6967,
+                    103.5875
+                  ]
+                }
+              ],
+              "minutes": [
+                {
+                  "seconds": 60,
+                  "offers": 27025,
+                  "started": 27025,
+                  "terminal": 27009,
+                  "useful": 27009,
+                  "goodput": 450.15,
+                  "partial": 0,
+                  "connects": 15,
+                  "unexpected": 0,
+                  "created": 0,
+                  "existing": 0,
+                  "backlog_delta": 16,
+                  "outcomes": {
+                    "ok": 27025
+                  },
+                  "total": [
+                    27.7061,
+                    63.2272,
+                    96.2106
+                  ],
+                  "unfinished": 16
+                },
+                {
+                  "seconds": 60,
+                  "offers": 31697,
+                  "started": 31697,
+                  "terminal": 31697,
+                  "useful": 31697,
+                  "goodput": 528.2833,
+                  "partial": 0,
+                  "connects": 0,
+                  "unexpected": 0,
+                  "created": 0,
+                  "existing": 0,
+                  "backlog_delta": 0,
+                  "outcomes": {
+                    "ok": 31697
+                  },
+                  "total": [
+                    27.3799,
+                    57.5507,
+                    78.3044
+                  ],
+                  "unfinished": 16
+                },
+                {
+                  "seconds": 60,
+                  "offers": 29192,
+                  "started": 29191,
+                  "terminal": 29192,
+                  "useful": 29192,
+                  "goodput": 486.5333,
+                  "partial": 0,
+                  "connects": 0,
+                  "unexpected": 0,
+                  "created": 0,
+                  "existing": 0,
+                  "backlog_delta": 0,
+                  "outcomes": {
+                    "ok": 29192
+                  },
+                  "total": [
+                    28.785,
+                    65.8895,
+                    104.1153
+                  ],
+                  "unfinished": 16
+                },
+                {
+                  "seconds": 60,
+                  "offers": 23981,
+                  "started": 23982,
+                  "terminal": 23981,
+                  "useful": 23981,
+                  "goodput": 399.6833,
+                  "partial": 0,
+                  "connects": 0,
+                  "unexpected": 0,
+                  "created": 0,
+                  "existing": 0,
+                  "backlog_delta": 0,
+                  "outcomes": {
+                    "ok": 23981
+                  },
+                  "total": [
+                    36.8312,
+                    65.453,
+                    91.24
+                  ],
+                  "unfinished": 16
+                },
+                {
+                  "seconds": 60,
+                  "offers": 22854,
+                  "started": 22854,
+                  "terminal": 22854,
+                  "useful": 22854,
+                  "goodput": 380.9,
+                  "partial": 0,
+                  "connects": 0,
+                  "unexpected": 0,
+                  "created": 0,
+                  "existing": 0,
+                  "backlog_delta": 0,
+                  "outcomes": {
+                    "ok": 22854
+                  },
+                  "total": [
+                    37.777,
+                    76.7754,
+                    107.1446
+                  ],
+                  "unfinished": 16
+                },
+                {
+                  "seconds": 60,
+                  "offers": 25568,
+                  "started": 25568,
+                  "terminal": 25568,
+                  "useful": 25568,
+                  "goodput": 426.1333,
+                  "partial": 0,
+                  "connects": 0,
+                  "unexpected": 0,
+                  "created": 0,
+                  "existing": 0,
+                  "backlog_delta": 0,
+                  "outcomes": {
+                    "ok": 25568
+                  },
+                  "total": [
+                    33.4743,
+                    73.7466,
+                    104.5307
+                  ],
+                  "unfinished": 16
+                }
+              ],
+              "unfinished": 16,
+              "components": {}
+            }
+          ],
+          "errors_including_warmup": {},
+          "conflicts_including_warmup": 0
+        }
+      ],
+      "exit_code": 0
+    }
+  },
+  {
+    "format": "tapdb-benchmark/2",
+    "environment": {
+      "runner_provider": "aws",
+      "runner_region": "us-east-1",
+      "runner_zone": "us-east-1a",
+      "runner_instance_type": "t3.2xlarge",
+      "runner_credit_mode": "unlimited",
+      "runner_cpu_model": "Intel Xeon Platinum 8259CL 2.50GHz",
+      "runner_storage": "gp3 4608 GiB 6000 IOPS 250 MiB per second",
+      "database_provider": "aws",
+      "database_service": "aurora-postgresql",
+      "database_region": "us-east-1",
+      "database_zone": "us-east-1a",
+      "database_instance_type": "db.r8g.large",
+      "database_capacity_mode": "provisioned",
+      "database_storage": "aurora",
+      "database_readers": 0,
+      "database_encrypted": true,
+      "placement": "same-zone",
+      "runner_kernel": "7.0.0-1021-aws",
+      "runner_os": "Linux",
+      "runner_architecture": "x86_64",
+      "runner_logical_cpus": 8,
+      "runner_ram_mib": 31718,
+      "runner_distribution": "Ubuntu 24.04.5 LTS",
+      "postgresql_version": "18.6",
+      "max_connections": 1706,
+      "shared_buffers": "1301015",
+      "work_mem": "4MB",
+      "max_parallel_workers_per_gather": 0,
+      "jit": "off",
+      "wal_level": "replica",
+      "synchronous_commit": "on",
+      "connection_tls": "TLSv1.3",
+      "aurora_version": "18.6.2"
+    },
+    "database_version": "18.6",
+    "tool_version": "2.1.0",
+    "run": "586fafda0be549e385c019aa44b6ecbe",
+    "started_utc": "2026-12-15T06:13:21.746424+00:00",
+    "label": "eng816-18-100000-W-2-exact",
+    "revision": "664bd1f6d566707c3d7bdf0a986cdfd609b18ffb",
+    "command": "closed",
+    "pool": 16,
+    "backend": "aurora",
+    "schema_revision": "664bd1f6d566707c3d7bdf0a986cdfd609b18ffb",
+    "issuance_version": 1,
+    "pool_overflow": 0,
+    "parameters": {
+      "size": 100000,
+      "work": [
+        "W-2/exact"
+      ],
+      "offset": 765,
+      "telemetry": "postgres",
+      "warm": 60.0,
+      "seconds": 300.0,
+      "clients": [
+        16
+      ]
+    },
+    "platform": "Linux",
+    "architecture": "x86_64",
+    "logical_cpus": 8,
+    "python": "3.12.3",
+    "versions": {
+      "daylily-tapdb": "18.0.0",
+      "meridian-euid": "2.1.0",
+      "SQLAlchemy": "2.0.59",
+      "psycopg2-binary": "2.9.13"
+    },
+    "release_tag": "18.0.0",
+    "release_commit": "664bd1f6d566707c3d7bdf0a986cdfd609b18ffb",
+    "kit_revision": "ffd5cb32ed26cdb11c96cc6f8ce3aad2482a7714",
+    "elapsed_s": 364.80571,
+    "result": {
+      "stages": [
+        {
+          "number": 1,
+          "op": "W-2/exact",
+          "tier": 100000,
+          "threads": 16,
+          "mode": "closed",
+          "warm": 60.0,
+          "telemetry": "postgres",
+          "offset": 765,
+          "sequence_start": 0,
+          "started_utc": "2026-12-15T06:13:22.038994+00:00",
+          "driver_processes": 1,
+          "driver_clients": [
+            16
+          ],
+          "observer_connections": 1,
+          "execution": {
+            "processes": 1,
+            "active_processes": 1,
+            "pool_sizes": [
+              16
+            ],
+            "overflows": [
+              0
+            ],
+            "workers": 16,
+            "worker_counts": [
+              16
+            ]
+          },
+          "parent_cpu_s": 456.2841,
+          "child_cpu_s": 0.0,
+          "client_cpu_s": 456.2841,
+          "postgresql": {
+            "temp_bytes": 0,
+            "blocks_read": 0,
+            "blocks_hit": 2733805,
+            "generic_instance_n_tup_ins": 0,
+            "generic_instance_n_tup_upd": 0,
+            "generic_instance_n_tup_del": 0,
+            "generic_instance_relation_bytes": 0,
+            "generic_instance_seq_scan": 0,
+            "generic_instance_seq_tup_read": 0,
+            "generic_instance_idx_scan": 127867,
+            "generic_instance_idx_tup_fetch": 127867,
+            "generic_instance_lineage_n_tup_ins": 0,
+            "generic_instance_lineage_n_tup_upd": 0,
+            "generic_instance_lineage_n_tup_del": 0,
+            "generic_instance_lineage_relation_bytes": 0,
+            "generic_instance_lineage_seq_scan": 0,
+            "generic_instance_lineage_seq_tup_read": 0,
+            "generic_instance_lineage_idx_scan": 0,
+            "generic_instance_lineage_idx_tup_fetch": 0,
+            "audit_log_n_tup_ins": 0,
+            "audit_log_n_tup_upd": 0,
+            "audit_log_n_tup_del": 0,
+            "audit_log_relation_bytes": 0,
+            "audit_log_seq_scan": 0,
+            "audit_log_seq_tup_read": 0,
+            "audit_log_idx_scan": 0,
+            "audit_log_idx_tup_fetch": 0,
+            "tapdb_history_baseline_n_tup_ins": 0,
+            "tapdb_history_baseline_n_tup_upd": 0,
+            "tapdb_history_baseline_n_tup_del": 0,
+            "tapdb_history_baseline_relation_bytes": 0,
+            "tapdb_history_baseline_seq_scan": 0,
+            "tapdb_history_baseline_seq_tup_read": 0,
+            "tapdb_history_baseline_idx_scan": 0,
+            "tapdb_history_baseline_idx_tup_fetch": 0,
+            "db_bytes": 1265509663,
+            "wait_samples": {
+              "on_cpu": 25,
+              "Client/ClientRead": 23
+            },
+            "wal_measurement": "unsupported_on_aurora"
+          },
+          "postgres_version": [
+            18,
+            6
+          ],
+          "seconds": 300.0,
+          "elapsed_s": 360.0836,
+          "drain_s": 0.0836,
+          "intervals": [
+            {
+              "seconds": 300.0,
+              "offers": 107359,
+              "started": 107359,
+              "terminal": 107359,
+              "useful": 107359,
+              "goodput": 357.8633,
+              "partial": 0,
+              "connects": 0,
+              "unexpected": 0,
+              "created": 0,
+              "existing": 0,
+              "backlog_delta": 0,
+              "outcomes": {
+                "ok": 107359
+              },
+              "total": [
+                40.2926,
+                85.2709,
+                121.1327
+              ],
+              "queue": [
+                0.0009,
+                0.0015,
+                0.0022
+              ],
+              "service": [
+                40.291,
+                85.2674,
+                121.132
+              ],
+              "checkout": [
+                9.3525,
+                33.2764,
+                52.6998
+              ],
+              "context": [
+                7.4565,
+                28.2078,
+                45.3815
+              ],
+              "close": [
+                6.5306,
+                26.3826,
+                42.8707
+              ],
+              "sql": [
+                16.1079,
+                45.5553,
+                69.0537
+              ],
+              "lock_sql": [
+                0.0,
+                0.0,
+                0.0
+              ],
+              "stmts": [
+                2.0,
+                2.0,
+                2.0
+              ],
+              "context_stmts": [
+                1.0,
+                1.0,
+                1.0
+              ],
+              "rows": [
+                1.0,
+                1.0,
+                1.0
+              ],
+              "items": [
+                1.0,
+                1.0,
+                1.0
+              ],
+              "bytes": [
+                881.0,
+                884.0,
+                884.0
+              ],
+              "rate": null,
+              "halves": [
+                {
+                  "seconds": 150.0,
+                  "offers": 55867,
+                  "started": 55867,
+                  "terminal": 55867,
+                  "useful": 55867,
+                  "goodput": 372.4467,
+                  "partial": 0,
+                  "connects": 0,
+                  "unexpected": 0,
+                  "created": 0,
+                  "existing": 0,
+                  "backlog_delta": 0,
+                  "outcomes": {
+                    "ok": 55867
+                  },
+                  "total": [
+                    39.4138,
+                    79.1346,
+                    108.9146
+                  ]
+                },
+                {
+                  "seconds": 150.0,
+                  "offers": 51492,
+                  "started": 51492,
+                  "terminal": 51492,
+                  "useful": 51492,
+                  "goodput": 343.28,
+                  "partial": 0,
+                  "connects": 0,
+                  "unexpected": 0,
+                  "created": 0,
+                  "existing": 0,
+                  "backlog_delta": 0,
+                  "outcomes": {
+                    "ok": 51492
+                  },
+                  "total": [
+                    41.4917,
+                    91.7453,
+                    130.9839
+                  ]
+                }
+              ],
+              "minutes": [
+                {
+                  "seconds": 60,
+                  "offers": 20614,
+                  "started": 20614,
+                  "terminal": 20598,
+                  "useful": 20598,
+                  "goodput": 343.3,
+                  "partial": 0,
+                  "connects": 15,
+                  "unexpected": 0,
+                  "created": 0,
+                  "existing": 0,
+                  "backlog_delta": 16,
+                  "outcomes": {
+                    "ok": 20614
+                  },
+                  "total": [
+                    37.744,
+                    77.5426,
+                    108.3164
+                  ],
+                  "unfinished": 16
+                },
+                {
+                  "seconds": 60,
+                  "offers": 22604,
+                  "started": 22604,
+                  "terminal": 22604,
+                  "useful": 22604,
+                  "goodput": 376.7333,
+                  "partial": 0,
+                  "connects": 0,
+                  "unexpected": 0,
+                  "created": 0,
+                  "existing": 0,
+                  "backlog_delta": 0,
+                  "outcomes": {
+                    "ok": 22604
+                  },
+                  "total": [
+                    39.5084,
+                    75.1489,
+                    105.3663
+                  ],
+                  "unfinished": 16
+                },
+                {
+                  "seconds": 60,
+                  "offers": 22805,
+                  "started": 22805,
+                  "terminal": 22805,
+                  "useful": 22805,
+                  "goodput": 380.0833,
+                  "partial": 0,
+                  "connects": 0,
+                  "unexpected": 0,
+                  "created": 0,
+                  "existing": 0,
+                  "backlog_delta": 0,
+                  "outcomes": {
+                    "ok": 22805
+                  },
+                  "total": [
+                    38.3041,
+                    78.5098,
+                    107.4169
+                  ],
+                  "unfinished": 16
+                },
+                {
+                  "seconds": 60,
+                  "offers": 21199,
+                  "started": 21199,
+                  "terminal": 21199,
+                  "useful": 21199,
+                  "goodput": 353.3167,
+                  "partial": 0,
+                  "connects": 0,
+                  "unexpected": 0,
+                  "created": 0,
+                  "existing": 0,
+                  "backlog_delta": 0,
+                  "outcomes": {
+                    "ok": 21199
+                  },
+                  "total": [
+                    40.6813,
+                    86.8153,
+                    120.5708
+                  ],
+                  "unfinished": 16
+                },
+                {
+                  "seconds": 60,
+                  "offers": 20975,
+                  "started": 20975,
+                  "terminal": 20975,
+                  "useful": 20975,
+                  "goodput": 349.5833,
+                  "partial": 0,
+                  "connects": 0,
+                  "unexpected": 0,
+                  "created": 0,
+                  "existing": 0,
+                  "backlog_delta": 0,
+                  "outcomes": {
+                    "ok": 20975
+                  },
+                  "total": [
+                    40.1472,
+                    92.4075,
+                    137.6328
+                  ],
+                  "unfinished": 16
+                },
+                {
+                  "seconds": 60,
+                  "offers": 19776,
+                  "started": 19776,
+                  "terminal": 19776,
+                  "useful": 19776,
+                  "goodput": 329.6,
+                  "partial": 0,
+                  "connects": 0,
+                  "unexpected": 0,
+                  "created": 0,
+                  "existing": 0,
+                  "backlog_delta": 0,
+                  "outcomes": {
+                    "ok": 19776
+                  },
+                  "total": [
+                    43.698,
+                    93.8828,
+                    129.2049
+                  ],
+                  "unfinished": 16
+                }
+              ],
+              "unfinished": 16,
+              "components": {}
+            }
+          ],
+          "errors_including_warmup": {},
+          "conflicts_including_warmup": 0
+        }
+      ],
+      "exit_code": 0
+    }
+  },
+  {
+    "format": "tapdb-benchmark/2",
+    "environment": {
+      "runner_provider": "aws",
+      "runner_region": "us-east-1",
+      "runner_zone": "us-east-1a",
+      "runner_instance_type": "t3.2xlarge",
+      "runner_credit_mode": "unlimited",
+      "runner_cpu_model": "Intel Xeon Platinum 8259CL 2.50GHz",
+      "runner_storage": "gp3 4608 GiB 6000 IOPS 250 MiB per second",
+      "database_provider": "aws",
+      "database_service": "aurora-postgresql",
+      "database_region": "us-east-1",
+      "database_zone": "us-east-1a",
+      "database_instance_type": "db.r8g.large",
+      "database_capacity_mode": "provisioned",
+      "database_storage": "aurora",
+      "database_readers": 0,
+      "database_encrypted": true,
+      "placement": "same-zone",
+      "runner_kernel": "7.0.0-1021-aws",
+      "runner_os": "Linux",
+      "runner_architecture": "x86_64",
+      "runner_logical_cpus": 8,
+      "runner_ram_mib": 31718,
+      "runner_distribution": "Ubuntu 24.04.5 LTS",
+      "postgresql_version": "18.6",
+      "max_connections": 1706,
+      "shared_buffers": "1301015",
+      "work_mem": "4MB",
+      "max_parallel_workers_per_gather": 0,
+      "jit": "off",
+      "wal_level": "replica",
+      "synchronous_commit": "on",
+      "connection_tls": "TLSv1.3",
+      "aurora_version": "18.6.2"
+    },
+    "database_version": "18.6",
+    "tool_version": "2.1.0",
+    "run": "468e6af83ce84b1f839b1cceeda84b25",
+    "started_utc": "2026-12-15T06:19:28.573674+00:00",
+    "label": "eng816-18-100000-W-3-8-32",
+    "revision": "664bd1f6d566707c3d7bdf0a986cdfd609b18ffb",
+    "command": "closed",
+    "pool": 16,
+    "backend": "aurora",
+    "schema_revision": "664bd1f6d566707c3d7bdf0a986cdfd609b18ffb",
+    "issuance_version": 1,
+    "pool_overflow": 0,
+    "parameters": {
+      "size": 100000,
+      "work": [
+        "W-3/8/32"
+      ],
+      "offset": 765,
+      "telemetry": "postgres",
+      "warm": 60.0,
+      "seconds": 300.0,
+      "clients": [
+        16
+      ]
+    },
+    "platform": "Linux",
+    "architecture": "x86_64",
+    "logical_cpus": 8,
+    "python": "3.12.3",
+    "versions": {
+      "daylily-tapdb": "18.0.0",
+      "meridian-euid": "2.1.0",
+      "SQLAlchemy": "2.0.59",
+      "psycopg2-binary": "2.9.13"
+    },
+    "release_tag": "18.0.0",
+    "release_commit": "664bd1f6d566707c3d7bdf0a986cdfd609b18ffb",
+    "kit_revision": "ffd5cb32ed26cdb11c96cc6f8ce3aad2482a7714",
+    "elapsed_s": 361.9352,
+    "result": {
+      "stages": [
+        {
+          "number": 1,
+          "op": "W-3/8/32",
+          "tier": 100000,
+          "threads": 16,
+          "mode": "closed",
+          "warm": 60.0,
+          "telemetry": "postgres",
+          "offset": 765,
+          "sequence_start": 0,
+          "started_utc": "2026-12-15T06:19:28.933564+00:00",
+          "driver_processes": 1,
+          "driver_clients": [
+            16
+          ],
+          "observer_connections": 1,
+          "execution": {
+            "processes": 1,
+            "active_processes": 1,
+            "pool_sizes": [
+              16
+            ],
+            "overflows": [
+              0
+            ],
+            "workers": 16,
+            "worker_counts": [
+              16
+            ]
+          },
+          "parent_cpu_s": 405.1072,
+          "child_cpu_s": 0.0,
+          "client_cpu_s": 405.1072,
+          "postgresql": {
+            "temp_bytes": 0,
+            "blocks_read": 0,
+            "blocks_hit": 15807890,
+            "generic_instance_n_tup_ins": 0,
+            "generic_instance_n_tup_upd": 0,
+            "generic_instance_n_tup_del": 0,
+            "generic_instance_relation_bytes": 0,
+            "generic_instance_seq_scan": 0,
+            "generic_instance_seq_tup_read": 0,
+            "generic_instance_idx_scan": 2167074,
+            "generic_instance_idx_tup_fetch": 2363634,
+            "generic_instance_lineage_n_tup_ins": 0,
+            "generic_instance_lineage_n_tup_upd": 0,
+            "generic_instance_lineage_n_tup_del": 0,
+            "generic_instance_lineage_relation_bytes": 0,
+            "generic_instance_lineage_seq_scan": 0,
+            "generic_instance_lineage_seq_tup_read": 0,
+            "generic_instance_lineage_idx_scan": 1721538,
+            "generic_instance_lineage_idx_tup_fetch": 3244878,
+            "audit_log_n_tup_ins": 0,
+            "audit_log_n_tup_upd": 0,
+            "audit_log_n_tup_del": 0,
+            "audit_log_relation_bytes": 0,
+            "audit_log_seq_scan": 0,
+            "audit_log_seq_tup_read": 0,
+            "audit_log_idx_scan": 0,
+            "audit_log_idx_tup_fetch": 0,
+            "tapdb_history_baseline_n_tup_ins": 0,
+            "tapdb_history_baseline_n_tup_upd": 0,
+            "tapdb_history_baseline_n_tup_del": 0,
+            "tapdb_history_baseline_relation_bytes": 0,
+            "tapdb_history_baseline_seq_scan": 0,
+            "tapdb_history_baseline_seq_tup_read": 0,
+            "tapdb_history_baseline_idx_scan": 0,
+            "tapdb_history_baseline_idx_tup_fetch": 0,
+            "db_bytes": 1265509663,
+            "wait_samples": {
+              "on_cpu": 150,
+              "Client/ClientRead": 6
+            },
+            "wal_measurement": "unsupported_on_aurora"
+          },
+          "postgres_version": [
+            18,
+            6
+          ],
+          "seconds": 300.0,
+          "elapsed_s": 361.2255,
+          "drain_s": 1.2255,
+          "intervals": [
+            {
+              "seconds": 300.0,
+              "offers": 1406,
+              "started": 1406,
+              "terminal": 1406,
+              "useful": 1406,
+              "goodput": 4.6867,
+              "partial": 0,
+              "connects": 0,
+              "unexpected": 0,
+              "created": 0,
+              "existing": 0,
+              "backlog_delta": 0,
+              "outcomes": {
+                "ok": 1406
+              },
+              "total": [
+                3367.6143,
+                4341.9948,
+                4758.9298
+              ],
+              "queue": [
+                0.0013,
+                0.0021,
+                0.0041
+              ],
+              "service": [
+                3367.613,
+                4341.9935,
+                4758.9287
+              ],
+              "checkout": [
+                76.3204,
+                302.3096,
+                453.7878
+              ],
+              "context": [
+                49.06,
+                239.6268,
+                378.8689
+              ],
+              "close": [
+                51.0915,
+                246.2039,
+                343.4368
+              ],
+              "sql": [
+                2033.01,
+                2696.8323,
+                3044.9322
+              ],
+              "lock_sql": [
+                0.0,
+                0.0,
+                0.0
+              ],
+              "stmts": [
+                27.0,
+                27.0,
+                27.0
+              ],
+              "context_stmts": [
+                1.0,
+                1.0,
+                1.0
+              ],
+              "rows": [
+                1220.0,
+                1220.0,
+                1220.0
+              ],
+              "edge_rows": [
+                1059.0,
+                1059.0,
+                1059.0
+              ],
+              "nodes": [
+                160.0,
+                160.0,
+                160.0
+              ],
+              "edges": [
+                437.0,
+                437.0,
+                437.0
+              ],
+              "bytes": [
+                401866.0,
+                401866.0,
+                401866.0
+              ],
+              "rate": null,
+              "halves": [
+                {
+                  "seconds": 150.0,
+                  "offers": 712,
+                  "started": 712,
+                  "terminal": 712,
+                  "useful": 712,
+                  "goodput": 4.7467,
+                  "partial": 0,
+                  "connects": 0,
+                  "unexpected": 0,
+                  "created": 0,
+                  "existing": 0,
+                  "backlog_delta": 0,
+                  "outcomes": {
+                    "ok": 712
+                  },
+                  "total": [
+                    3322.7293,
+                    4294.4173,
+                    4648.6237
+                  ]
+                },
+                {
+                  "seconds": 150.0,
+                  "offers": 694,
+                  "started": 694,
+                  "terminal": 694,
+                  "useful": 694,
+                  "goodput": 4.6267,
+                  "partial": 0,
+                  "connects": 0,
+                  "unexpected": 0,
+                  "created": 0,
+                  "existing": 0,
+                  "backlog_delta": 0,
+                  "outcomes": {
+                    "ok": 694
+                  },
+                  "total": [
+                    3390.3662,
+                    4371.7902,
+                    4868.5749
+                  ]
+                }
+              ],
+              "minutes": [
+                {
+                  "seconds": 60,
+                  "offers": 232,
+                  "started": 232,
+                  "terminal": 216,
+                  "useful": 216,
+                  "goodput": 3.6,
+                  "partial": 0,
+                  "connects": 15,
+                  "unexpected": 0,
+                  "created": 0,
+                  "existing": 0,
+                  "backlog_delta": 16,
+                  "outcomes": {
+                    "ok": 232
+                  },
+                  "total": [
+                    3397.9588,
+                    20399.8862,
+                    25634.2135
+                  ],
+                  "unfinished": 16
+                },
+                {
+                  "seconds": 60,
+                  "offers": 287,
+                  "started": 287,
+                  "terminal": 287,
+                  "useful": 287,
+                  "goodput": 4.7833,
+                  "partial": 0,
+                  "connects": 0,
+                  "unexpected": 0,
+                  "created": 0,
+                  "existing": 0,
+                  "backlog_delta": 0,
+                  "outcomes": {
+                    "ok": 287
+                  },
+                  "total": [
+                    3311.6041,
+                    4141.1815,
+                    4630.9408
+                  ],
+                  "unfinished": 16
+                },
+                {
+                  "seconds": 60,
+                  "offers": 284,
+                  "started": 284,
+                  "terminal": 284,
+                  "useful": 284,
+                  "goodput": 4.7333,
+                  "partial": 0,
+                  "connects": 0,
+                  "unexpected": 0,
+                  "created": 0,
+                  "existing": 0,
+                  "backlog_delta": 0,
+                  "outcomes": {
+                    "ok": 284
+                  },
+                  "total": [
+                    3294.9531,
+                    4391.4862,
+                    5132.9873
+                  ],
+                  "unfinished": 16
+                },
+                {
+                  "seconds": 60,
+                  "offers": 273,
+                  "started": 273,
+                  "terminal": 273,
+                  "useful": 273,
+                  "goodput": 4.55,
+                  "partial": 0,
+                  "connects": 0,
+                  "unexpected": 0,
+                  "created": 0,
+                  "existing": 0,
+                  "backlog_delta": 0,
+                  "outcomes": {
+                    "ok": 273
+                  },
+                  "total": [
+                    3491.4922,
+                    4498.8986,
+                    4868.5749
+                  ],
+                  "unfinished": 16
+                },
+                {
+                  "seconds": 60,
+                  "offers": 283,
+                  "started": 283,
+                  "terminal": 283,
+                  "useful": 283,
+                  "goodput": 4.7167,
+                  "partial": 0,
+                  "connects": 0,
+                  "unexpected": 0,
+                  "created": 0,
+                  "existing": 0,
+                  "backlog_delta": 0,
+                  "outcomes": {
+                    "ok": 283
+                  },
+                  "total": [
+                    3347.8144,
+                    4258.3576,
+                    4758.9298
+                  ],
+                  "unfinished": 16
+                },
+                {
+                  "seconds": 60,
+                  "offers": 279,
+                  "started": 279,
+                  "terminal": 279,
+                  "useful": 279,
+                  "goodput": 4.65,
+                  "partial": 0,
+                  "connects": 0,
+                  "unexpected": 0,
+                  "created": 0,
+                  "existing": 0,
+                  "backlog_delta": 0,
+                  "outcomes": {
+                    "ok": 279
+                  },
+                  "total": [
+                    3374.2077,
+                    4267.2328,
+                    4849.3112
+                  ],
+                  "unfinished": 16
+                }
+              ],
+              "unfinished": 16,
+              "components": {}
+            }
+          ],
+          "errors_including_warmup": {},
+          "conflicts_including_warmup": 0
+        }
+      ],
+      "exit_code": 0
+    }
+  },
+  {
+    "format": "tapdb-benchmark/2",
+    "environment": {
+      "runner_provider": "aws",
+      "runner_region": "us-east-1",
+      "runner_zone": "us-east-1a",
+      "runner_instance_type": "t3.2xlarge",
+      "runner_credit_mode": "unlimited",
+      "runner_cpu_model": "Intel Xeon Platinum 8259CL 2.50GHz",
+      "runner_storage": "gp3 4608 GiB 6000 IOPS 250 MiB per second",
+      "database_provider": "aws",
+      "database_service": "aurora-postgresql",
+      "database_region": "us-east-1",
+      "database_zone": "us-east-1a",
+      "database_instance_type": "db.r8g.large",
+      "database_capacity_mode": "provisioned",
+      "database_storage": "aurora",
+      "database_readers": 0,
+      "database_encrypted": true,
+      "placement": "same-zone",
+      "runner_kernel": "7.0.0-1021-aws",
+      "runner_os": "Linux",
+      "runner_architecture": "x86_64",
+      "runner_logical_cpus": 8,
+      "runner_ram_mib": 31718,
+      "runner_distribution": "Ubuntu 24.04.5 LTS",
+      "postgresql_version": "18.6",
+      "max_connections": 1706,
+      "shared_buffers": "1301015",
+      "work_mem": "4MB",
+      "max_parallel_workers_per_gather": 0,
+      "jit": "off",
+      "wal_level": "replica",
+      "synchronous_commit": "on",
+      "connection_tls": "TLSv1.3",
+      "aurora_version": "18.6.2"
+    },
+    "database_version": "18.6",
+    "tool_version": "2.1.0",
+    "run": "9261c33de3644a449f3a48203a13733c",
+    "started_utc": "2026-12-15T06:25:32.193571+00:00",
+    "label": "eng816-18-100000-W-2-rare",
+    "revision": "664bd1f6d566707c3d7bdf0a986cdfd609b18ffb",
+    "command": "closed",
+    "pool": 16,
+    "backend": "aurora",
+    "schema_revision": "664bd1f6d566707c3d7bdf0a986cdfd609b18ffb",
+    "issuance_version": 1,
+    "pool_overflow": 0,
+    "parameters": {
+      "size": 100000,
+      "work": [
+        "W-2/rare"
+      ],
+      "offset": 765,
+      "telemetry": "postgres",
+      "warm": 60.0,
+      "seconds": 300.0,
+      "clients": [
+        16
+      ]
+    },
+    "platform": "Linux",
+    "architecture": "x86_64",
+    "logical_cpus": 8,
+    "python": "3.12.3",
+    "versions": {
+      "daylily-tapdb": "18.0.0",
+      "meridian-euid": "2.1.0",
+      "SQLAlchemy": "2.0.59",
+      "psycopg2-binary": "2.9.13"
+    },
+    "release_tag": "18.0.0",
+    "release_commit": "664bd1f6d566707c3d7bdf0a986cdfd609b18ffb",
+    "kit_revision": "ffd5cb32ed26cdb11c96cc6f8ce3aad2482a7714",
+    "elapsed_s": 361.84245,
+    "result": {
+      "stages": [
+        {
+          "number": 1,
+          "op": "W-2/rare",
+          "tier": 100000,
+          "threads": 16,
+          "mode": "closed",
+          "warm": 60.0,
+          "telemetry": "postgres",
+          "offset": 765,
+          "sequence_start": 0,
+          "started_utc": "2026-12-15T06:25:32.477359+00:00",
+          "driver_processes": 1,
+          "driver_clients": [
+            16
+          ],
+          "observer_connections": 1,
+          "execution": {
+            "processes": 1,
+            "active_processes": 1,
+            "pool_sizes": [
+              16
+            ],
+            "overflows": [
+              0
+            ],
+            "workers": 16,
+            "worker_counts": [
+              16
+            ]
+          },
+          "parent_cpu_s": 23.6259,
+          "child_cpu_s": 0.0,
+          "client_cpu_s": 23.6259,
+          "postgresql": {
+            "temp_bytes": 0,
+            "blocks_read": 0,
+            "blocks_hit": 40188797,
+            "generic_instance_n_tup_ins": 0,
+            "generic_instance_n_tup_upd": 0,
+            "generic_instance_n_tup_del": 0,
+            "generic_instance_relation_bytes": 0,
+            "generic_instance_seq_scan": 2404,
+            "generic_instance_seq_tup_read": 240409616,
+            "generic_instance_idx_scan": 0,
+            "generic_instance_idx_tup_fetch": 0,
+            "generic_instance_lineage_n_tup_ins": 0,
+            "generic_instance_lineage_n_tup_upd": 0,
+            "generic_instance_lineage_n_tup_del": 0,
+            "generic_instance_lineage_relation_bytes": 0,
+            "generic_instance_lineage_seq_scan": 0,
+            "generic_instance_lineage_seq_tup_read": 0,
+            "generic_instance_lineage_idx_scan": 0,
+            "generic_instance_lineage_idx_tup_fetch": 0,
+            "audit_log_n_tup_ins": 0,
+            "audit_log_n_tup_upd": 0,
+            "audit_log_n_tup_del": 0,
+            "audit_log_relation_bytes": 0,
+            "audit_log_seq_scan": 0,
+            "audit_log_seq_tup_read": 0,
+            "audit_log_idx_scan": 0,
+            "audit_log_idx_tup_fetch": 0,
+            "tapdb_history_baseline_n_tup_ins": 0,
+            "tapdb_history_baseline_n_tup_upd": 0,
+            "tapdb_history_baseline_n_tup_del": 0,
+            "tapdb_history_baseline_relation_bytes": 0,
+            "tapdb_history_baseline_seq_scan": 0,
+            "tapdb_history_baseline_seq_tup_read": 0,
+            "tapdb_history_baseline_idx_scan": 0,
+            "tapdb_history_baseline_idx_tup_fetch": 0,
+            "db_bytes": 1265509663,
+            "wait_samples": {
+              "on_cpu": 10444,
+              "Client/ClientRead": 1
+            },
+            "wal_measurement": "unsupported_on_aurora"
+          },
+          "postgres_version": [
+            18,
+            6
+          ],
+          "seconds": 300.0,
+          "elapsed_s": 361.2472,
+          "drain_s": 1.2472,
+          "intervals": [
+            {
+              "seconds": 300.0,
+              "offers": 2015,
+              "started": 2015,
+              "terminal": 2015,
+              "useful": 2015,
+              "goodput": 6.7167,
+              "partial": 0,
+              "connects": 0,
+              "unexpected": 0,
+              "created": 0,
+              "existing": 0,
+              "backlog_delta": 0,
+              "outcomes": {
+                "ok": 2015
+              },
+              "total": [
+                2372.9189,
+                2618.0528,
+                2790.5195
+              ],
+              "queue": [
+                0.0017,
+                0.0026,
+                0.0086
+              ],
+              "service": [
+                2372.9172,
+                2618.0514,
+                2790.5176
+              ],
+              "checkout": [
+                4.5725,
+                10.5521,
+                18.0609
+              ],
+              "context": [
+                10.4769,
+                20.5727,
+                24.7607
+              ],
+              "close": [
+                19.6574,
+                67.6266,
+                85.2473
+              ],
+              "sql": [
+                2339.1445,
+                2589.2255,
+                2766.872
+              ],
+              "lock_sql": [
+                0.0,
+                0.0,
+                0.0
+              ],
+              "stmts": [
+                2.0,
+                2.0,
+                2.0
+              ],
+              "context_stmts": [
+                1.0,
+                1.0,
+                1.0
+              ],
+              "rows": [
+                1.0,
+                1.0,
+                1.0
+              ],
+              "items": [
+                1.0,
+                1.0,
+                1.0
+              ],
+              "bytes": [
+                874.0,
+                874.0,
+                874.0
+              ],
+              "rate": null,
+              "halves": [
+                {
+                  "seconds": 150.0,
+                  "offers": 1003,
+                  "started": 1003,
+                  "terminal": 1003,
+                  "useful": 1003,
+                  "goodput": 6.6867,
+                  "partial": 0,
+                  "connects": 0,
+                  "unexpected": 0,
+                  "created": 0,
+                  "existing": 0,
+                  "backlog_delta": 0,
+                  "outcomes": {
+                    "ok": 1003
+                  },
+                  "total": [
+                    2391.8942,
+                    2619.964,
+                    2776.5375
+                  ]
+                },
+                {
+                  "seconds": 150.0,
+                  "offers": 1012,
+                  "started": 1012,
+                  "terminal": 1012,
+                  "useful": 1012,
+                  "goodput": 6.7467,
+                  "partial": 0,
+                  "connects": 0,
+                  "unexpected": 0,
+                  "created": 0,
+                  "existing": 0,
+                  "backlog_delta": 0,
+                  "outcomes": {
+                    "ok": 1012
+                  },
+                  "total": [
+                    2356.3785,
+                    2613.403,
+                    2807.0423
+                  ]
+                }
+              ],
+              "minutes": [
+                {
+                  "seconds": 60,
+                  "offers": 389,
+                  "started": 389,
+                  "terminal": 373,
+                  "useful": 373,
+                  "goodput": 6.2167,
+                  "partial": 0,
+                  "connects": 15,
+                  "unexpected": 0,
+                  "created": 0,
+                  "existing": 0,
+                  "backlog_delta": 16,
+                  "outcomes": {
+                    "ok": 389
+                  },
+                  "total": [
+                    2330.4043,
+                    2580.1431,
+                    9551.174
+                  ],
+                  "unfinished": 16
+                },
+                {
+                  "seconds": 60,
+                  "offers": 413,
+                  "started": 413,
+                  "terminal": 413,
+                  "useful": 413,
+                  "goodput": 6.8833,
+                  "partial": 0,
+                  "connects": 0,
+                  "unexpected": 0,
+                  "created": 0,
+                  "existing": 0,
+                  "backlog_delta": 0,
+                  "outcomes": {
+                    "ok": 413
+                  },
+                  "total": [
+                    2346.3567,
+                    2509.523,
+                    2588.9701
+                  ],
+                  "unfinished": 16
+                },
+                {
+                  "seconds": 60,
+                  "offers": 395,
+                  "started": 395,
+                  "terminal": 395,
+                  "useful": 395,
+                  "goodput": 6.5833,
+                  "partial": 0,
+                  "connects": 0,
+                  "unexpected": 0,
+                  "created": 0,
+                  "existing": 0,
+                  "backlog_delta": 0,
+                  "outcomes": {
+                    "ok": 395
+                  },
+                  "total": [
+                    2425.6164,
+                    2624.0919,
+                    2761.952
+                  ],
+                  "unfinished": 16
+                },
+                {
+                  "seconds": 60,
+                  "offers": 397,
+                  "started": 397,
+                  "terminal": 397,
+                  "useful": 397,
+                  "goodput": 6.6167,
+                  "partial": 0,
+                  "connects": 0,
+                  "unexpected": 0,
+                  "created": 0,
+                  "existing": 0,
+                  "backlog_delta": 0,
+                  "outcomes": {
+                    "ok": 397
+                  },
+                  "total": [
+                    2411.5262,
+                    2664.8936,
+                    2848.1257
+                  ],
+                  "unfinished": 16
+                },
+                {
+                  "seconds": 60,
+                  "offers": 399,
+                  "started": 399,
+                  "terminal": 399,
+                  "useful": 399,
+                  "goodput": 6.65,
+                  "partial": 0,
+                  "connects": 0,
+                  "unexpected": 0,
+                  "created": 0,
+                  "existing": 0,
+                  "backlog_delta": 0,
+                  "outcomes": {
+                    "ok": 399
+                  },
+                  "total": [
+                    2390.0851,
+                    2695.9107,
+                    2852.7416
+                  ],
+                  "unfinished": 16
+                },
+                {
+                  "seconds": 60,
+                  "offers": 411,
+                  "started": 411,
+                  "terminal": 411,
+                  "useful": 411,
+                  "goodput": 6.85,
+                  "partial": 0,
+                  "connects": 0,
+                  "unexpected": 0,
+                  "created": 0,
+                  "existing": 0,
+                  "backlog_delta": 0,
+                  "outcomes": {
+                    "ok": 411
+                  },
+                  "total": [
+                    2330.0965,
+                    2529.9659,
+                    2780.005
+                  ],
+                  "unfinished": 16
+                }
+              ],
+              "unfinished": 16,
+              "components": {}
+            }
+          ],
+          "errors_including_warmup": {},
+          "conflicts_including_warmup": 0
+        }
+      ],
+      "exit_code": 0
+    }
+  },
+  {
+    "format": "tapdb-benchmark/2",
+    "environment": {
+      "runner_provider": "aws",
+      "runner_region": "us-east-1",
+      "runner_zone": "us-east-1a",
+      "runner_instance_type": "t3.2xlarge",
+      "runner_credit_mode": "unlimited",
+      "runner_cpu_model": "Intel Xeon Platinum 8259CL 2.50GHz",
+      "runner_storage": "gp3 4608 GiB 6000 IOPS 250 MiB per second",
+      "database_provider": "aws",
+      "database_service": "aurora-postgresql",
+      "database_region": "us-east-1",
+      "database_zone": "us-east-1a",
+      "database_instance_type": "db.r8g.large",
+      "database_capacity_mode": "provisioned",
+      "database_storage": "aurora",
+      "database_readers": 0,
+      "database_encrypted": true,
+      "placement": "same-zone",
+      "runner_kernel": "7.0.0-1021-aws",
+      "runner_os": "Linux",
+      "runner_architecture": "x86_64",
+      "runner_logical_cpus": 8,
+      "runner_ram_mib": 31718,
+      "runner_distribution": "Ubuntu 24.04.5 LTS",
+      "postgresql_version": "18.6",
+      "max_connections": 1706,
+      "shared_buffers": "1301015",
+      "work_mem": "4MB",
+      "max_parallel_workers_per_gather": 0,
+      "jit": "off",
+      "wal_level": "replica",
+      "synchronous_commit": "on",
+      "connection_tls": "TLSv1.3",
+      "aurora_version": "18.6.2"
+    },
+    "database_version": "18.6",
+    "tool_version": "2.1.0",
+    "run": "d289dacba8a447df975a3488558e9886",
+    "started_utc": "2026-12-15T06:31:36.112436+00:00",
+    "label": "eng816-18-1000000-populate",
+    "revision": "664bd1f6d566707c3d7bdf0a986cdfd609b18ffb",
+    "command": "populate",
+    "pool": 8,
+    "backend": "aurora",
+    "schema_revision": "664bd1f6d566707c3d7bdf0a986cdfd609b18ffb",
+    "issuance_version": 1,
+    "pool_overflow": 0,
+    "parameters": {
+      "shape": "tiered",
+      "size": 1000000,
+      "population_workers": 8
+    },
+    "platform": "Linux",
+    "architecture": "x86_64",
+    "logical_cpus": 8,
+    "python": "3.12.3",
+    "versions": {
+      "daylily-tapdb": "18.0.0",
+      "meridian-euid": "2.1.0",
+      "SQLAlchemy": "2.0.59",
+      "psycopg2-binary": "2.9.13"
+    },
+    "release_tag": "18.0.0",
+    "release_commit": "664bd1f6d566707c3d7bdf0a986cdfd609b18ffb",
+    "kit_revision": "ffd5cb32ed26cdb11c96cc6f8ce3aad2482a7714",
+    "elapsed_s": 4965.38738,
+    "result": {
+      "objects": 1000000,
+      "links": 2000000,
+      "shape": "tiered",
+      "exit_code": 0
+    }
+  },
+  {
+    "format": "tapdb-benchmark/2",
+    "environment": {
+      "runner_provider": "aws",
+      "runner_region": "us-east-1",
+      "runner_zone": "us-east-1a",
+      "runner_instance_type": "t3.2xlarge",
+      "runner_credit_mode": "unlimited",
+      "runner_cpu_model": "Intel Xeon Platinum 8259CL 2.50GHz",
+      "runner_storage": "gp3 4608 GiB 6000 IOPS 250 MiB per second",
+      "database_provider": "aws",
+      "database_service": "aurora-postgresql",
+      "database_region": "us-east-1",
+      "database_zone": "us-east-1a",
+      "database_instance_type": "db.r8g.large",
+      "database_capacity_mode": "provisioned",
+      "database_storage": "aurora",
+      "database_readers": 0,
+      "database_encrypted": true,
+      "placement": "same-zone",
+      "runner_kernel": "7.0.0-1021-aws",
+      "runner_os": "Linux",
+      "runner_architecture": "x86_64",
+      "runner_logical_cpus": 8,
+      "runner_ram_mib": 31718,
+      "runner_distribution": "Ubuntu 24.04.5 LTS",
+      "postgresql_version": "18.6",
+      "max_connections": 1706,
+      "shared_buffers": "1301015",
+      "work_mem": "4MB",
+      "max_parallel_workers_per_gather": 0,
+      "jit": "off",
+      "wal_level": "replica",
+      "synchronous_commit": "on",
+      "connection_tls": "TLSv1.3",
+      "aurora_version": "18.6.2"
+    },
+    "database_version": "18.6",
+    "tool_version": "2.1.0",
+    "run": "fd12c36170224a0ea029bd6187942d8f",
+    "started_utc": "2026-12-15T07:54:23.258377+00:00",
+    "label": "eng816-18-1000000-W-1-typed",
+    "revision": "664bd1f6d566707c3d7bdf0a986cdfd609b18ffb",
+    "command": "closed",
+    "pool": 16,
+    "backend": "aurora",
+    "schema_revision": "664bd1f6d566707c3d7bdf0a986cdfd609b18ffb",
+    "issuance_version": 1,
+    "pool_overflow": 0,
+    "parameters": {
+      "size": 1000000,
+      "work": [
+        "W-1/typed"
+      ],
+      "offset": 765,
+      "telemetry": "postgres",
+      "warm": 60.0,
+      "seconds": 300.0,
+      "clients": [
+        16
+      ]
+    },
+    "platform": "Linux",
+    "architecture": "x86_64",
+    "logical_cpus": 8,
+    "python": "3.12.3",
+    "versions": {
+      "daylily-tapdb": "18.0.0",
+      "meridian-euid": "2.1.0",
+      "SQLAlchemy": "2.0.59",
+      "psycopg2-binary": "2.9.13"
+    },
+    "release_tag": "18.0.0",
+    "release_commit": "664bd1f6d566707c3d7bdf0a986cdfd609b18ffb",
+    "kit_revision": "ffd5cb32ed26cdb11c96cc6f8ce3aad2482a7714",
+    "elapsed_s": 368.14273,
+    "result": {
+      "stages": [
+        {
+          "number": 1,
+          "op": "W-1/typed",
+          "tier": 1000000,
+          "threads": 16,
+          "mode": "closed",
+          "warm": 60.0,
+          "telemetry": "postgres",
+          "offset": 765,
+          "sequence_start": 0,
+          "started_utc": "2026-12-15T07:54:26.079157+00:00",
+          "driver_processes": 1,
+          "driver_clients": [
+            16
+          ],
+          "observer_connections": 1,
+          "execution": {
+            "processes": 1,
+            "active_processes": 1,
+            "pool_sizes": [
+              16
+            ],
+            "overflows": [
+              0
+            ],
+            "workers": 16,
+            "worker_counts": [
+              16
+            ]
+          },
+          "parent_cpu_s": 480.9029,
+          "child_cpu_s": 0.0,
+          "client_cpu_s": 480.9029,
+          "postgresql": {
+            "temp_bytes": 0,
+            "blocks_read": 17269,
+            "blocks_hit": 3486684,
+            "generic_instance_n_tup_ins": 0,
+            "generic_instance_n_tup_upd": 0,
+            "generic_instance_n_tup_del": 0,
+            "generic_instance_relation_bytes": 0,
+            "generic_instance_seq_scan": 0,
+            "generic_instance_seq_tup_read": 0,
+            "generic_instance_idx_scan": 164543,
+            "generic_instance_idx_tup_fetch": 164543,
+            "generic_instance_lineage_n_tup_ins": 0,
+            "generic_instance_lineage_n_tup_upd": 0,
+            "generic_instance_lineage_n_tup_del": 0,
+            "generic_instance_lineage_relation_bytes": 0,
+            "generic_instance_lineage_seq_scan": 0,
+            "generic_instance_lineage_seq_tup_read": 0,
+            "generic_instance_lineage_idx_scan": 0,
+            "generic_instance_lineage_idx_tup_fetch": 0,
+            "audit_log_n_tup_ins": 0,
+            "audit_log_n_tup_upd": 0,
+            "audit_log_n_tup_del": 0,
+            "audit_log_relation_bytes": 0,
+            "audit_log_seq_scan": 0,
+            "audit_log_seq_tup_read": 0,
+            "audit_log_idx_scan": 0,
+            "audit_log_idx_tup_fetch": 0,
+            "tapdb_history_baseline_n_tup_ins": 0,
+            "tapdb_history_baseline_n_tup_upd": 0,
+            "tapdb_history_baseline_n_tup_del": 0,
+            "tapdb_history_baseline_relation_bytes": 0,
+            "tapdb_history_baseline_seq_scan": 0,
+            "tapdb_history_baseline_seq_tup_read": 0,
+            "tapdb_history_baseline_idx_scan": 0,
+            "tapdb_history_baseline_idx_tup_fetch": 0,
+            "db_bytes": 12691129631,
+            "wait_samples": {
+              "on_cpu": 103,
+              "Client/ClientRead": 24,
+              "IO/DataFileRead": 26,
+              "LWLock/LockManager": 10
+            },
+            "wal_measurement": "unsupported_on_aurora"
+          },
+          "postgres_version": [
+            18,
+            6
+          ],
+          "seconds": 300.0,
+          "elapsed_s": 360.0375,
+          "drain_s": 0.0375,
+          "intervals": [
+            {
+              "seconds": 300.0,
+              "offers": 140423,
+              "started": 140423,
+              "terminal": 140423,
+              "useful": 140423,
+              "goodput": 468.0767,
+              "partial": 0,
+              "connects": 0,
+              "unexpected": 0,
+              "created": 0,
+              "existing": 0,
+              "backlog_delta": 0,
+              "outcomes": {
+                "ok": 140423
+              },
+              "total": [
+                30.2063,
+                67.2941,
+                100.3999
+              ],
+              "queue": [
+                0.0008,
+                0.0015,
+                0.0022
+              ],
+              "service": [
+                30.2051,
+                67.2933,
+                100.3986
+              ],
+              "checkout": [
+                8.4928,
+                30.2803,
+                49.319
+              ],
+              "context": [
+                5.7095,
+                21.8439,
+                36.0346
+              ],
+              "close": [
+                4.4672,
+                19.6728,
+                33.4423
+              ],
+              "sql": [
+                12.1412,
+                35.087,
+                54.5674
+              ],
+              "lock_sql": [
+                0.0,
+                0.0,
+                0.0
+              ],
+              "stmts": [
+                2.0,
+                2.0,
+                2.0
+              ],
+              "context_stmts": [
+                1.0,
+                1.0,
+                1.0
+              ],
+              "rows": [
+                1.0,
+                1.0,
+                1.0
+              ],
+              "rate": null,
+              "halves": [
+                {
+                  "seconds": 150.0,
+                  "offers": 71630,
+                  "started": 71630,
+                  "terminal": 71630,
+                  "useful": 71630,
+                  "goodput": 477.5333,
+                  "partial": 0,
+                  "connects": 0,
+                  "unexpected": 0,
+                  "created": 0,
+                  "existing": 0,
+                  "backlog_delta": 0,
+                  "outcomes": {
+                    "ok": 71630
+                  },
+                  "total": [
+                    29.6923,
+                    66.1168,
+                    93.2676
+                  ]
+                },
+                {
+                  "seconds": 150.0,
+                  "offers": 68793,
+                  "started": 68793,
+                  "terminal": 68793,
+                  "useful": 68793,
+                  "goodput": 458.62,
+                  "partial": 0,
+                  "connects": 0,
+                  "unexpected": 0,
+                  "created": 0,
+                  "existing": 0,
+                  "backlog_delta": 0,
+                  "outcomes": {
+                    "ok": 68793
+                  },
+                  "total": [
+                    30.6788,
+                    68.6254,
+                    107.5256
+                  ]
+                }
+              ],
+              "minutes": [
+                {
+                  "seconds": 60,
+                  "offers": 24320,
+                  "started": 24320,
+                  "terminal": 24304,
+                  "useful": 24304,
+                  "goodput": 405.0667,
+                  "partial": 0,
+                  "connects": 15,
+                  "unexpected": 0,
+                  "created": 0,
+                  "existing": 0,
+                  "backlog_delta": 16,
+                  "outcomes": {
+                    "ok": 24320
+                  },
+                  "total": [
+                    30.0694,
+                    69.522,
+                    102.9129
+                  ],
+                  "unfinished": 16
+                },
+                {
+                  "seconds": 60,
+                  "offers": 27263,
+                  "started": 27263,
+                  "terminal": 27263,
+                  "useful": 27263,
+                  "goodput": 454.3833,
+                  "partial": 0,
+                  "connects": 0,
+                  "unexpected": 0,
+                  "created": 0,
+                  "existing": 0,
+                  "backlog_delta": 0,
+                  "outcomes": {
+                    "ok": 27263
+                  },
+                  "total": [
+                    31.1108,
+                    70.0304,
+                    99.9562
+                  ],
+                  "unfinished": 16
+                },
+                {
+                  "seconds": 60,
+                  "offers": 29994,
+                  "started": 29994,
+                  "terminal": 29994,
+                  "useful": 29994,
+                  "goodput": 499.9,
+                  "partial": 0,
+                  "connects": 0,
+                  "unexpected": 0,
+                  "created": 0,
+                  "existing": 0,
+                  "backlog_delta": 0,
+                  "outcomes": {
+                    "ok": 29994
+                  },
+                  "total": [
+                    28.6607,
+                    61.6669,
+                    86.1679
+                  ],
+                  "unfinished": 16
+                },
+                {
+                  "seconds": 60,
+                  "offers": 27236,
+                  "started": 27236,
+                  "terminal": 27236,
+                  "useful": 27236,
+                  "goodput": 453.9333,
+                  "partial": 0,
+                  "connects": 0,
+                  "unexpected": 0,
+                  "created": 0,
+                  "existing": 0,
+                  "backlog_delta": 0,
+                  "outcomes": {
+                    "ok": 27236
+                  },
+                  "total": [
+                    30.0455,
+                    72.7759,
+                    112.3423
+                  ],
+                  "unfinished": 16
+                },
+                {
+                  "seconds": 60,
+                  "offers": 29009,
+                  "started": 29009,
+                  "terminal": 29009,
+                  "useful": 29009,
+                  "goodput": 483.4833,
+                  "partial": 0,
+                  "connects": 0,
+                  "unexpected": 0,
+                  "created": 0,
+                  "existing": 0,
+                  "backlog_delta": 0,
+                  "outcomes": {
+                    "ok": 29009
+                  },
+                  "total": [
+                    30.4591,
+                    60.9863,
+                    84.144
+                  ],
+                  "unfinished": 16
+                },
+                {
+                  "seconds": 60,
+                  "offers": 26921,
+                  "started": 26921,
+                  "terminal": 26921,
+                  "useful": 26921,
+                  "goodput": 448.6833,
+                  "partial": 0,
+                  "connects": 0,
+                  "unexpected": 0,
+                  "created": 0,
+                  "existing": 0,
+                  "backlog_delta": 0,
+                  "outcomes": {
+                    "ok": 26921
+                  },
+                  "total": [
+                    31.0485,
+                    72.145,
+                    115.2702
+                  ],
+                  "unfinished": 16
+                }
+              ],
+              "unfinished": 16,
+              "components": {}
+            }
+          ],
+          "errors_including_warmup": {},
+          "conflicts_including_warmup": 0
+        }
+      ],
+      "exit_code": 0
+    }
+  },
+  {
+    "format": "tapdb-benchmark/2",
+    "environment": {
+      "runner_provider": "aws",
+      "runner_region": "us-east-1",
+      "runner_zone": "us-east-1a",
+      "runner_instance_type": "t3.2xlarge",
+      "runner_credit_mode": "unlimited",
+      "runner_cpu_model": "Intel Xeon Platinum 8259CL 2.50GHz",
+      "runner_storage": "gp3 4608 GiB 6000 IOPS 250 MiB per second",
+      "database_provider": "aws",
+      "database_service": "aurora-postgresql",
+      "database_region": "us-east-1",
+      "database_zone": "us-east-1a",
+      "database_instance_type": "db.r8g.large",
+      "database_capacity_mode": "provisioned",
+      "database_storage": "aurora",
+      "database_readers": 0,
+      "database_encrypted": true,
+      "placement": "same-zone",
+      "runner_kernel": "7.0.0-1021-aws",
+      "runner_os": "Linux",
+      "runner_architecture": "x86_64",
+      "runner_logical_cpus": 8,
+      "runner_ram_mib": 31718,
+      "runner_distribution": "Ubuntu 24.04.5 LTS",
+      "postgresql_version": "18.6",
+      "max_connections": 1706,
+      "shared_buffers": "1301015",
+      "work_mem": "4MB",
+      "max_parallel_workers_per_gather": 0,
+      "jit": "off",
+      "wal_level": "replica",
+      "synchronous_commit": "on",
+      "connection_tls": "TLSv1.3",
+      "aurora_version": "18.6.2"
+    },
+    "database_version": "18.6",
+    "tool_version": "2.1.0",
+    "run": "ee467ee713384847934b1d446410e980",
+    "started_utc": "2026-12-15T08:00:33.307424+00:00",
+    "label": "eng816-18-1000000-W-2-exact",
+    "revision": "664bd1f6d566707c3d7bdf0a986cdfd609b18ffb",
+    "command": "closed",
+    "pool": 16,
+    "backend": "aurora",
+    "schema_revision": "664bd1f6d566707c3d7bdf0a986cdfd609b18ffb",
+    "issuance_version": 1,
+    "pool_overflow": 0,
+    "parameters": {
+      "size": 1000000,
+      "work": [
+        "W-2/exact"
+      ],
+      "offset": 765,
+      "telemetry": "postgres",
+      "warm": 60.0,
+      "seconds": 300.0,
+      "clients": [
+        16
+      ]
+    },
+    "platform": "Linux",
+    "architecture": "x86_64",
+    "logical_cpus": 8,
+    "python": "3.12.3",
+    "versions": {
+      "daylily-tapdb": "18.0.0",
+      "meridian-euid": "2.1.0",
+      "SQLAlchemy": "2.0.59",
+      "psycopg2-binary": "2.9.13"
+    },
+    "release_tag": "18.0.0",
+    "release_commit": "664bd1f6d566707c3d7bdf0a986cdfd609b18ffb",
+    "kit_revision": "ffd5cb32ed26cdb11c96cc6f8ce3aad2482a7714",
+    "elapsed_s": 366.81741,
+    "result": {
+      "stages": [
+        {
+          "number": 1,
+          "op": "W-2/exact",
+          "tier": 1000000,
+          "threads": 16,
+          "mode": "closed",
+          "warm": 60.0,
+          "telemetry": "postgres",
+          "offset": 765,
+          "sequence_start": 0,
+          "started_utc": "2026-12-15T08:00:36.124961+00:00",
+          "driver_processes": 1,
+          "driver_clients": [
+            16
+          ],
+          "observer_connections": 1,
+          "execution": {
+            "processes": 1,
+            "active_processes": 1,
+            "pool_sizes": [
+              16
+            ],
+            "overflows": [
+              0
+            ],
+            "workers": 16,
+            "worker_counts": [
+              16
+            ]
+          },
+          "parent_cpu_s": 452.5078,
+          "child_cpu_s": 0.0,
+          "client_cpu_s": 452.5078,
+          "postgresql": {
+            "temp_bytes": 0,
+            "blocks_read": 0,
+            "blocks_hit": 2631808,
+            "generic_instance_n_tup_ins": 0,
+            "generic_instance_n_tup_upd": 0,
+            "generic_instance_n_tup_del": 0,
+            "generic_instance_relation_bytes": 0,
+            "generic_instance_seq_scan": 0,
+            "generic_instance_seq_tup_read": 0,
+            "generic_instance_idx_scan": 123010,
+            "generic_instance_idx_tup_fetch": 123010,
+            "generic_instance_lineage_n_tup_ins": 0,
+            "generic_instance_lineage_n_tup_upd": 0,
+            "generic_instance_lineage_n_tup_del": 0,
+            "generic_instance_lineage_relation_bytes": 0,
+            "generic_instance_lineage_seq_scan": 0,
+            "generic_instance_lineage_seq_tup_read": 0,
+            "generic_instance_lineage_idx_scan": 0,
+            "generic_instance_lineage_idx_tup_fetch": 0,
+            "audit_log_n_tup_ins": 0,
+            "audit_log_n_tup_upd": 0,
+            "audit_log_n_tup_del": 0,
+            "audit_log_relation_bytes": 0,
+            "audit_log_seq_scan": 0,
+            "audit_log_seq_tup_read": 0,
+            "audit_log_idx_scan": 0,
+            "audit_log_idx_tup_fetch": 0,
+            "tapdb_history_baseline_n_tup_ins": 0,
+            "tapdb_history_baseline_n_tup_upd": 0,
+            "tapdb_history_baseline_n_tup_del": 0,
+            "tapdb_history_baseline_relation_bytes": 0,
+            "tapdb_history_baseline_seq_scan": 0,
+            "tapdb_history_baseline_seq_tup_read": 0,
+            "tapdb_history_baseline_idx_scan": 0,
+            "tapdb_history_baseline_idx_tup_fetch": 0,
+            "db_bytes": 12691129631,
+            "wait_samples": {
+              "on_cpu": 13,
+              "Client/ClientRead": 21
+            },
+            "wal_measurement": "unsupported_on_aurora"
+          },
+          "postgres_version": [
+            18,
+            6
+          ],
+          "seconds": 300.0,
+          "elapsed_s": 360.0408,
+          "drain_s": 0.0408,
+          "intervals": [
+            {
+              "seconds": 300.0,
+              "offers": 105152,
+              "started": 105152,
+              "terminal": 105152,
+              "useful": 105152,
+              "goodput": 350.5067,
+              "partial": 0,
+              "connects": 0,
+              "unexpected": 0,
+              "created": 0,
+              "existing": 0,
+              "backlog_delta": 0,
+              "outcomes": {
+                "ok": 105152
+              },
+              "total": [
+                41.5167,
+                85.3073,
+                122.686
+              ],
+              "queue": [
+                0.0009,
+                0.0017,
+                0.0027
+              ],
+              "service": [
+                41.5154,
+                85.3053,
+                122.6846
+              ],
+              "checkout": [
+                14.2797,
+                45.5922,
+                69.4049
+              ],
+              "context": [
+                5.7012,
+                24.698,
+                41.3312
+              ],
+              "close": [
+                7.9711,
+                26.6511,
+                41.7239
+              ],
+              "sql": [
+                12.2618,
+                40.5982,
+                63.7347
+              ],
+              "lock_sql": [
+                0.0,
+                0.0,
+                0.0
+              ],
+              "stmts": [
+                2.0,
+                2.0,
+                2.0
+              ],
+              "context_stmts": [
+                1.0,
+                1.0,
+                1.0
+              ],
+              "rows": [
+                1.0,
+                1.0,
+                1.0
+              ],
+              "items": [
+                1.0,
+                1.0,
+                1.0
+              ],
+              "bytes": [
+                884.0,
+                887.0,
+                887.0
+              ],
+              "rate": null,
+              "halves": [
+                {
+                  "seconds": 150.0,
+                  "offers": 52795,
+                  "started": 52795,
+                  "terminal": 52795,
+                  "useful": 52795,
+                  "goodput": 351.9667,
+                  "partial": 0,
+                  "connects": 0,
+                  "unexpected": 0,
+                  "created": 0,
+                  "existing": 0,
+                  "backlog_delta": 0,
+                  "outcomes": {
+                    "ok": 52795
+                  },
+                  "total": [
+                    40.7261,
+                    88.0802,
+                    128.8428
+                  ]
+                },
+                {
+                  "seconds": 150.0,
+                  "offers": 52357,
+                  "started": 52357,
+                  "terminal": 52357,
+                  "useful": 52357,
+                  "goodput": 349.0467,
+                  "partial": 0,
+                  "connects": 0,
+                  "unexpected": 0,
+                  "created": 0,
+                  "existing": 0,
+                  "backlog_delta": 0,
+                  "outcomes": {
+                    "ok": 52357
+                  },
+                  "total": [
+                    42.1733,
+                    82.7126,
+                    115.7953
+                  ]
+                }
+              ],
+              "minutes": [
+                {
+                  "seconds": 60,
+                  "offers": 18023,
+                  "started": 18023,
+                  "terminal": 18007,
+                  "useful": 18007,
+                  "goodput": 300.1167,
+                  "partial": 0,
+                  "connects": 15,
+                  "unexpected": 0,
+                  "created": 0,
+                  "existing": 0,
+                  "backlog_delta": 16,
+                  "outcomes": {
+                    "ok": 18023
+                  },
+                  "total": [
+                    40.8669,
+                    91.165,
+                    132.3581
+                  ],
+                  "unfinished": 16
+                },
+                {
+                  "seconds": 60,
+                  "offers": 17818,
+                  "started": 17818,
+                  "terminal": 17818,
+                  "useful": 17818,
+                  "goodput": 296.9667,
+                  "partial": 0,
+                  "connects": 0,
+                  "unexpected": 0,
+                  "created": 0,
+                  "existing": 0,
+                  "backlog_delta": 0,
+                  "outcomes": {
+                    "ok": 17818
+                  },
+                  "total": [
+                    47.5582,
+                    105.8307,
+                    152.3547
+                  ],
+                  "unfinished": 16
+                },
+                {
+                  "seconds": 60,
+                  "offers": 22712,
+                  "started": 22712,
+                  "terminal": 22712,
+                  "useful": 22712,
+                  "goodput": 378.5333,
+                  "partial": 0,
+                  "connects": 0,
+                  "unexpected": 0,
+                  "created": 0,
+                  "existing": 0,
+                  "backlog_delta": 0,
+                  "outcomes": {
+                    "ok": 22712
+                  },
+                  "total": [
+                    38.3529,
+                    78.619,
+                    106.474
+                  ],
+                  "unfinished": 16
+                },
+                {
+                  "seconds": 60,
+                  "offers": 22836,
+                  "started": 22836,
+                  "terminal": 22836,
+                  "useful": 22836,
+                  "goodput": 380.6,
+                  "partial": 0,
+                  "connects": 0,
+                  "unexpected": 0,
+                  "created": 0,
+                  "existing": 0,
+                  "backlog_delta": 0,
+                  "outcomes": {
+                    "ok": 22836
+                  },
+                  "total": [
+                    40.1025,
+                    70.5096,
+                    95.7268
+                  ],
+                  "unfinished": 16
+                },
+                {
+                  "seconds": 60,
+                  "offers": 23900,
+                  "started": 23900,
+                  "terminal": 23900,
+                  "useful": 23900,
+                  "goodput": 398.3333,
+                  "partial": 0,
+                  "connects": 0,
+                  "unexpected": 0,
+                  "created": 0,
+                  "existing": 0,
+                  "backlog_delta": 0,
+                  "outcomes": {
+                    "ok": 23900
+                  },
+                  "total": [
+                    36.6482,
+                    73.434,
+                    111.4249
+                  ],
+                  "unfinished": 16
+                },
+                {
+                  "seconds": 60,
+                  "offers": 17886,
+                  "started": 17886,
+                  "terminal": 17886,
+                  "useful": 17886,
+                  "goodput": 298.1,
+                  "partial": 0,
+                  "connects": 0,
+                  "unexpected": 0,
+                  "created": 0,
+                  "existing": 0,
+                  "backlog_delta": 0,
+                  "outcomes": {
+                    "ok": 17886
+                  },
+                  "total": [
+                    49.4055,
+                    95.2822,
+                    125.366
+                  ],
+                  "unfinished": 16
+                }
+              ],
+              "unfinished": 16,
+              "components": {}
+            }
+          ],
+          "errors_including_warmup": {},
+          "conflicts_including_warmup": 0
+        }
+      ],
+      "exit_code": 0
+    }
+  },
+  {
+    "format": "tapdb-benchmark/2",
+    "environment": {
+      "runner_provider": "aws",
+      "runner_region": "us-east-1",
+      "runner_zone": "us-east-1a",
+      "runner_instance_type": "t3.2xlarge",
+      "runner_credit_mode": "unlimited",
+      "runner_cpu_model": "Intel Xeon Platinum 8259CL 2.50GHz",
+      "runner_storage": "gp3 4608 GiB 6000 IOPS 250 MiB per second",
+      "database_provider": "aws",
+      "database_service": "aurora-postgresql",
+      "database_region": "us-east-1",
+      "database_zone": "us-east-1a",
+      "database_instance_type": "db.r8g.large",
+      "database_capacity_mode": "provisioned",
+      "database_storage": "aurora",
+      "database_readers": 0,
+      "database_encrypted": true,
+      "placement": "same-zone",
+      "runner_kernel": "7.0.0-1021-aws",
+      "runner_os": "Linux",
+      "runner_architecture": "x86_64",
+      "runner_logical_cpus": 8,
+      "runner_ram_mib": 31718,
+      "runner_distribution": "Ubuntu 24.04.5 LTS",
+      "postgresql_version": "18.6",
+      "max_connections": 1706,
+      "shared_buffers": "1301015",
+      "work_mem": "4MB",
+      "max_parallel_workers_per_gather": 0,
+      "jit": "off",
+      "wal_level": "replica",
+      "synchronous_commit": "on",
+      "connection_tls": "TLSv1.3",
+      "aurora_version": "18.6.2"
+    },
+    "database_version": "18.6",
+    "tool_version": "2.1.0",
+    "run": "af51422cf44248a2be15a6891020c928",
+    "started_utc": "2026-12-15T08:06:42.138508+00:00",
+    "label": "eng816-18-1000000-W-3-8-32",
+    "revision": "664bd1f6d566707c3d7bdf0a986cdfd609b18ffb",
+    "command": "closed",
+    "pool": 16,
+    "backend": "aurora",
+    "schema_revision": "664bd1f6d566707c3d7bdf0a986cdfd609b18ffb",
+    "issuance_version": 1,
+    "pool_overflow": 0,
+    "parameters": {
+      "size": 1000000,
+      "work": [
+        "W-3/8/32"
+      ],
+      "offset": 765,
+      "telemetry": "postgres",
+      "warm": 60.0,
+      "seconds": 300.0,
+      "clients": [
+        16
+      ]
+    },
+    "platform": "Linux",
+    "architecture": "x86_64",
+    "logical_cpus": 8,
+    "python": "3.12.3",
+    "versions": {
+      "daylily-tapdb": "18.0.0",
+      "meridian-euid": "2.1.0",
+      "SQLAlchemy": "2.0.59",
+      "psycopg2-binary": "2.9.13"
+    },
+    "release_tag": "18.0.0",
+    "release_commit": "664bd1f6d566707c3d7bdf0a986cdfd609b18ffb",
+    "kit_revision": "ffd5cb32ed26cdb11c96cc6f8ce3aad2482a7714",
+    "elapsed_s": 364.66923,
+    "result": {
+      "stages": [
+        {
+          "number": 1,
+          "op": "W-3/8/32",
+          "tier": 1000000,
+          "threads": 16,
+          "mode": "closed",
+          "warm": 60.0,
+          "telemetry": "postgres",
+          "offset": 765,
+          "sequence_start": 0,
+          "started_utc": "2026-12-15T08:06:45.035380+00:00",
+          "driver_processes": 1,
+          "driver_clients": [
+            16
+          ],
+          "observer_connections": 1,
+          "execution": {
+            "processes": 1,
+            "active_processes": 1,
+            "pool_sizes": [
+              16
+            ],
+            "overflows": [
+              0
+            ],
+            "workers": 16,
+            "worker_counts": [
+              16
+            ]
+          },
+          "parent_cpu_s": 405.2899,
+          "child_cpu_s": 0.0,
+          "client_cpu_s": 405.2899,
+          "postgresql": {
+            "temp_bytes": 0,
+            "blocks_read": 17,
+            "blocks_hit": 17471643,
+            "generic_instance_n_tup_ins": 0,
+            "generic_instance_n_tup_upd": 0,
+            "generic_instance_n_tup_del": 0,
+            "generic_instance_relation_bytes": 0,
+            "generic_instance_seq_scan": 0,
+            "generic_instance_seq_tup_read": 0,
+            "generic_instance_idx_scan": 2143260,
+            "generic_instance_idx_tup_fetch": 2337660,
+            "generic_instance_lineage_n_tup_ins": 0,
+            "generic_instance_lineage_n_tup_upd": 0,
+            "generic_instance_lineage_n_tup_del": 0,
+            "generic_instance_lineage_relation_bytes": 0,
+            "generic_instance_lineage_seq_scan": 0,
+            "generic_instance_lineage_seq_tup_read": 0,
+            "generic_instance_lineage_idx_scan": 1702620,
+            "generic_instance_lineage_idx_tup_fetch": 3209220,
+            "audit_log_n_tup_ins": 0,
+            "audit_log_n_tup_upd": 0,
+            "audit_log_n_tup_del": 0,
+            "audit_log_relation_bytes": 0,
+            "audit_log_seq_scan": 0,
+            "audit_log_seq_tup_read": 0,
+            "audit_log_idx_scan": 0,
+            "audit_log_idx_tup_fetch": 0,
+            "tapdb_history_baseline_n_tup_ins": 0,
+            "tapdb_history_baseline_n_tup_upd": 0,
+            "tapdb_history_baseline_n_tup_del": 0,
+            "tapdb_history_baseline_relation_bytes": 0,
+            "tapdb_history_baseline_seq_scan": 0,
+            "tapdb_history_baseline_seq_tup_read": 0,
+            "tapdb_history_baseline_idx_scan": 0,
+            "tapdb_history_baseline_idx_tup_fetch": 0,
+            "db_bytes": 12691129631,
+            "wait_samples": {
+              "on_cpu": 143,
+              "Client/ClientRead": 8
+            },
+            "wal_measurement": "unsupported_on_aurora"
+          },
+          "postgres_version": [
+            18,
+            6
+          ],
+          "seconds": 300.0,
+          "elapsed_s": 361.4786,
+          "drain_s": 1.4786,
+          "intervals": [
+            {
+              "seconds": 300.0,
+              "offers": 1357,
+              "started": 1357,
+              "terminal": 1357,
+              "useful": 1357,
+              "goodput": 4.5233,
+              "partial": 0,
+              "connects": 0,
+              "unexpected": 0,
+              "created": 0,
+              "existing": 0,
+              "backlog_delta": 0,
+              "outcomes": {
+                "ok": 1357
+              },
+              "total": [
+                3484.6121,
+                4637.8064,
+                5142.4953
+              ],
+              "queue": [
+                0.0016,
+                0.0024,
+                0.0161
+              ],
+              "service": [
+                3484.6108,
+                4637.8043,
+                5142.4933
+              ],
+              "checkout": [
+                79.7923,
+                313.5652,
+                467.6958
+              ],
+              "context": [
+                51.4426,
+                261.9592,
+                405.4492
+              ],
+              "close": [
+                50.3731,
+                249.1645,
+                354.769
+              ],
+              "sql": [
+                2052.6646,
+                2775.8245,
+                3109.9842
+              ],
+              "lock_sql": [
+                0.0,
+                0.0,
+                0.0
+              ],
+              "stmts": [
+                27.0,
+                27.0,
+                27.0
+              ],
+              "context_stmts": [
+                1.0,
+                1.0,
+                1.0
+              ],
+              "rows": [
+                1220.0,
+                1220.0,
+                1220.0
+              ],
+              "edge_rows": [
+                1059.0,
+                1059.0,
+                1059.0
+              ],
+              "nodes": [
+                160.0,
+                160.0,
+                160.0
+              ],
+              "edges": [
+                437.0,
+                437.0,
+                437.0
+              ],
+              "bytes": [
+                401866.0,
+                401866.0,
+                401866.0
+              ],
+              "rate": null,
+              "halves": [
+                {
+                  "seconds": 150.0,
+                  "offers": 679,
+                  "started": 679,
+                  "terminal": 679,
+                  "useful": 679,
+                  "goodput": 4.5267,
+                  "partial": 0,
+                  "connects": 0,
+                  "unexpected": 0,
+                  "created": 0,
+                  "existing": 0,
+                  "backlog_delta": 0,
+                  "outcomes": {
+                    "ok": 679
+                  },
+                  "total": [
+                    3482.9764,
+                    4764.0582,
+                    5321.398
+                  ]
+                },
+                {
+                  "seconds": 150.0,
+                  "offers": 678,
+                  "started": 678,
+                  "terminal": 678,
+                  "useful": 678,
+                  "goodput": 4.52,
+                  "partial": 0,
+                  "connects": 0,
+                  "unexpected": 0,
+                  "created": 0,
+                  "existing": 0,
+                  "backlog_delta": 0,
+                  "outcomes": {
+                    "ok": 678
+                  },
+                  "total": [
+                    3488.7983,
+                    4519.7073,
+                    4958.0284
+                  ]
+                }
+              ],
+              "minutes": [
+                {
+                  "seconds": 60,
+                  "offers": 263,
+                  "started": 263,
+                  "terminal": 247,
+                  "useful": 247,
+                  "goodput": 4.1167,
+                  "partial": 0,
+                  "connects": 15,
+                  "unexpected": 0,
+                  "created": 0,
+                  "existing": 0,
+                  "backlog_delta": 16,
+                  "outcomes": {
+                    "ok": 263
+                  },
+                  "total": [
+                    3310.1128,
+                    15765.9459,
+                    21305.4837
+                  ],
+                  "unfinished": 16
+                },
+                {
+                  "seconds": 60,
+                  "offers": 266,
+                  "started": 266,
+                  "terminal": 266,
+                  "useful": 266,
+                  "goodput": 4.4333,
+                  "partial": 0,
+                  "connects": 0,
+                  "unexpected": 0,
+                  "created": 0,
+                  "existing": 0,
+                  "backlog_delta": 0,
+                  "outcomes": {
+                    "ok": 266
+                  },
+                  "total": [
+                    3538.1163,
+                    4758.7735,
+                    5034.7877
+                  ],
+                  "unfinished": 16
+                },
+                {
+                  "seconds": 60,
+                  "offers": 273,
+                  "started": 273,
+                  "terminal": 273,
+                  "useful": 273,
+                  "goodput": 4.55,
+                  "partial": 0,
+                  "connects": 0,
+                  "unexpected": 0,
+                  "created": 0,
+                  "existing": 0,
+                  "backlog_delta": 0,
+                  "outcomes": {
+                    "ok": 273
+                  },
+                  "total": [
+                    3428.2029,
+                    4622.5927,
+                    5321.398
+                  ],
+                  "unfinished": 16
+                },
+                {
+                  "seconds": 60,
+                  "offers": 280,
+                  "started": 280,
+                  "terminal": 280,
+                  "useful": 280,
+                  "goodput": 4.6667,
+                  "partial": 0,
+                  "connects": 0,
+                  "unexpected": 0,
+                  "created": 0,
+                  "existing": 0,
+                  "backlog_delta": 0,
+                  "outcomes": {
+                    "ok": 280
+                  },
+                  "total": [
+                    3376.1616,
+                    4540.2679,
+                    5379.6825
+                  ],
+                  "unfinished": 16
+                },
+                {
+                  "seconds": 60,
+                  "offers": 275,
+                  "started": 275,
+                  "terminal": 275,
+                  "useful": 275,
+                  "goodput": 4.5833,
+                  "partial": 0,
+                  "connects": 0,
+                  "unexpected": 0,
+                  "created": 0,
+                  "existing": 0,
+                  "backlog_delta": 0,
+                  "outcomes": {
+                    "ok": 275
+                  },
+                  "total": [
+                    3402.6372,
+                    4636.6472,
+                    5217.1001
+                  ],
+                  "unfinished": 16
+                },
+                {
+                  "seconds": 60,
+                  "offers": 263,
+                  "started": 263,
+                  "terminal": 263,
+                  "useful": 263,
+                  "goodput": 4.3833,
+                  "partial": 0,
+                  "connects": 0,
+                  "unexpected": 0,
+                  "created": 0,
+                  "existing": 0,
+                  "backlog_delta": 0,
+                  "outcomes": {
+                    "ok": 263
+                  },
+                  "total": [
+                    3593.0335,
+                    4564.5841,
+                    4959.0476
+                  ],
+                  "unfinished": 16
+                }
+              ],
+              "unfinished": 16,
+              "components": {}
+            }
+          ],
+          "errors_including_warmup": {},
+          "conflicts_including_warmup": 0
+        }
+      ],
+      "exit_code": 0
+    }
+  },
+  {
+    "format": "tapdb-benchmark/2",
+    "environment": {
+      "runner_provider": "aws",
+      "runner_region": "us-east-1",
+      "runner_zone": "us-east-1a",
+      "runner_instance_type": "t3.2xlarge",
+      "runner_credit_mode": "unlimited",
+      "runner_cpu_model": "Intel Xeon Platinum 8259CL 2.50GHz",
+      "runner_storage": "gp3 4608 GiB 6000 IOPS 250 MiB per second",
+      "database_provider": "aws",
+      "database_service": "aurora-postgresql",
+      "database_region": "us-east-1",
+      "database_zone": "us-east-1a",
+      "database_instance_type": "db.r8g.large",
+      "database_capacity_mode": "provisioned",
+      "database_storage": "aurora",
+      "database_readers": 0,
+      "database_encrypted": true,
+      "placement": "same-zone",
+      "runner_kernel": "7.0.0-1021-aws",
+      "runner_os": "Linux",
+      "runner_architecture": "x86_64",
+      "runner_logical_cpus": 8,
+      "runner_ram_mib": 31718,
+      "runner_distribution": "Ubuntu 24.04.5 LTS",
+      "postgresql_version": "18.6",
+      "max_connections": 1706,
+      "shared_buffers": "1301015",
+      "work_mem": "4MB",
+      "max_parallel_workers_per_gather": 0,
+      "jit": "off",
+      "wal_level": "replica",
+      "synchronous_commit": "on",
+      "connection_tls": "TLSv1.3",
+      "aurora_version": "18.6.2"
+    },
+    "database_version": "18.6",
+    "tool_version": "2.1.0",
+    "run": "b1f847806f38424ca71ff93e57c9ba26",
+    "started_utc": "2026-12-15T08:12:48.788451+00:00",
+    "label": "eng816-18-1000000-W-2-rare",
+    "revision": "664bd1f6d566707c3d7bdf0a986cdfd609b18ffb",
+    "command": "closed",
+    "pool": 16,
+    "backend": "aurora",
+    "schema_revision": "664bd1f6d566707c3d7bdf0a986cdfd609b18ffb",
+    "issuance_version": 1,
+    "pool_overflow": 0,
+    "parameters": {
+      "size": 1000000,
+      "work": [
+        "W-2/rare"
+      ],
+      "offset": 765,
+      "telemetry": "postgres",
+      "warm": 60.0,
+      "seconds": 300.0,
+      "clients": [
+        16
+      ]
+    },
+    "platform": "Linux",
+    "architecture": "x86_64",
+    "logical_cpus": 8,
+    "python": "3.12.3",
+    "versions": {
+      "daylily-tapdb": "18.0.0",
+      "meridian-euid": "2.1.0",
+      "SQLAlchemy": "2.0.59",
+      "psycopg2-binary": "2.9.13"
+    },
+    "release_tag": "18.0.0",
+    "release_commit": "664bd1f6d566707c3d7bdf0a986cdfd609b18ffb",
+    "kit_revision": "ffd5cb32ed26cdb11c96cc6f8ce3aad2482a7714",
+    "elapsed_s": 375.68842,
+    "result": {
+      "stages": [
+        {
+          "number": 1,
+          "op": "W-2/rare",
+          "tier": 1000000,
+          "threads": 16,
+          "mode": "closed",
+          "warm": 60.0,
+          "telemetry": "postgres",
+          "offset": 765,
+          "sequence_start": 0,
+          "started_utc": "2026-12-15T08:12:52.075178+00:00",
+          "driver_processes": 1,
+          "driver_clients": [
+            16
+          ],
+          "observer_connections": 1,
+          "execution": {
+            "processes": 1,
+            "active_processes": 1,
+            "pool_sizes": [
+              16
+            ],
+            "overflows": [
+              0
+            ],
+            "workers": 16,
+            "worker_counts": [
+              16
+            ]
+          },
+          "parent_cpu_s": 13.4711,
+          "child_cpu_s": 0.0,
+          "client_cpu_s": 13.4711,
+          "postgresql": {
+            "temp_bytes": 0,
+            "blocks_read": 2674,
+            "blocks_hit": 43118165,
+            "generic_instance_n_tup_ins": 0,
+            "generic_instance_n_tup_upd": 0,
+            "generic_instance_n_tup_del": 0,
+            "generic_instance_relation_bytes": 0,
+            "generic_instance_seq_scan": 258,
+            "generic_instance_seq_tup_read": 258001032,
+            "generic_instance_idx_scan": 0,
+            "generic_instance_idx_tup_fetch": 0,
+            "generic_instance_lineage_n_tup_ins": 0,
+            "generic_instance_lineage_n_tup_upd": 0,
+            "generic_instance_lineage_n_tup_del": 0,
+            "generic_instance_lineage_relation_bytes": 0,
+            "generic_instance_lineage_seq_scan": 0,
+            "generic_instance_lineage_seq_tup_read": 0,
+            "generic_instance_lineage_idx_scan": 0,
+            "generic_instance_lineage_idx_tup_fetch": 0,
+            "audit_log_n_tup_ins": 0,
+            "audit_log_n_tup_upd": 0,
+            "audit_log_n_tup_del": 0,
+            "audit_log_relation_bytes": 0,
+            "audit_log_seq_scan": 0,
+            "audit_log_seq_tup_read": 0,
+            "audit_log_idx_scan": 0,
+            "audit_log_idx_tup_fetch": 0,
+            "tapdb_history_baseline_n_tup_ins": 0,
+            "tapdb_history_baseline_n_tup_upd": 0,
+            "tapdb_history_baseline_n_tup_del": 0,
+            "tapdb_history_baseline_relation_bytes": 0,
+            "tapdb_history_baseline_seq_scan": 0,
+            "tapdb_history_baseline_seq_tup_read": 0,
+            "tapdb_history_baseline_idx_scan": 0,
+            "tapdb_history_baseline_idx_tup_fetch": 0,
+            "db_bytes": 12691129631,
+            "wait_samples": {
+              "on_cpu": 10999
+            },
+            "wal_measurement": "unsupported_on_aurora"
+          },
+          "postgres_version": [
+            18,
+            6
+          ],
+          "seconds": 300.0,
+          "elapsed_s": 372.1265,
+          "drain_s": 12.1265,
+          "intervals": [
+            {
+              "seconds": 300.0,
+              "offers": 208,
+              "started": 208,
+              "terminal": 208,
+              "useful": 208,
+              "goodput": 0.6933,
+              "partial": 0,
+              "connects": 0,
+              "unexpected": 0,
+              "created": 0,
+              "existing": 0,
+              "backlog_delta": 0,
+              "outcomes": {
+                "ok": 208
+              },
+              "total": [
+                22853.6493,
+                23508.6293,
+                23782.2382
+              ],
+              "queue": [
+                0.0018,
+                0.0025,
+                0.0031
+              ],
+              "service": [
+                22853.6476,
+                23508.6275,
+                23782.2362
+              ],
+              "checkout": [
+                4.5361,
+                9.7388,
+                10.6384
+              ],
+              "context": [
+                10.4696,
+                20.4025,
+                21.0887
+              ],
+              "close": [
+                19.0877,
+                69.5664,
+                81.9348
+              ],
+              "sql": [
+                22828.0362,
+                23471.0606,
+                23760.6909
+              ],
+              "lock_sql": [
+                0.0,
+                0.0,
+                0.0
+              ],
+              "stmts": [
+                2.0,
+                2.0,
+                2.0
+              ],
+              "context_stmts": [
+                1.0,
+                1.0,
+                1.0
+              ],
+              "rows": [
+                1.0,
+                1.0,
+                1.0
+              ],
+              "items": [
+                1.0,
+                1.0,
+                1.0
+              ],
+              "bytes": [
+                874.0,
+                874.0,
+                874.0
+              ],
+              "rate": null,
+              "halves": [
+                {
+                  "seconds": 150.0,
+                  "offers": 98,
+                  "started": 98,
+                  "terminal": 98,
+                  "useful": 98,
+                  "goodput": 0.6533,
+                  "partial": 0,
+                  "connects": 0,
+                  "unexpected": 0,
+                  "created": 0,
+                  "existing": 0,
+                  "backlog_delta": 0,
+                  "outcomes": {
+                    "ok": 98
+                  },
+                  "total": [
+                    22923.379,
+                    23665.9519,
+                    24057.8795
+                  ]
+                },
+                {
+                  "seconds": 150.0,
+                  "offers": 110,
+                  "started": 110,
+                  "terminal": 110,
+                  "useful": 110,
+                  "goodput": 0.7333,
+                  "partial": 0,
+                  "connects": 0,
+                  "unexpected": 0,
+                  "created": 0,
+                  "existing": 0,
+                  "backlog_delta": 0,
+                  "outcomes": {
+                    "ok": 110
+                  },
+                  "total": [
+                    22817.9303,
+                    23271.7757,
+                    23477.4753
+                  ]
+                }
+              ],
+              "minutes": [
+                {
+                  "seconds": 60,
+                  "offers": 50,
+                  "started": 50,
+                  "terminal": 34,
+                  "useful": 34,
+                  "goodput": 0.5667,
+                  "partial": 0,
+                  "connects": 15,
+                  "unexpected": 0,
+                  "created": 0,
+                  "existing": 0,
+                  "backlog_delta": 16,
+                  "outcomes": {
+                    "ok": 50
+                  },
+                  "total": [
+                    22890.2738,
+                    29268.8723,
+                    29546.6331
+                  ],
+                  "unfinished": 16
+                },
+                {
+                  "seconds": 60,
+                  "offers": 41,
+                  "started": 41,
+                  "terminal": 41,
+                  "useful": 41,
+                  "goodput": 0.6833,
+                  "partial": 0,
+                  "connects": 0,
+                  "unexpected": 0,
+                  "created": 0,
+                  "existing": 0,
+                  "backlog_delta": 0,
+                  "outcomes": {
+                    "ok": 41
+                  },
+                  "total": [
+                    22738.029,
+                    23179.7526,
+                    23207.3648
+                  ],
+                  "unfinished": 16
+                },
+                {
+                  "seconds": 60,
+                  "offers": 39,
+                  "started": 39,
+                  "terminal": 39,
+                  "useful": 39,
+                  "goodput": 0.65,
+                  "partial": 0,
+                  "connects": 0,
+                  "unexpected": 0,
+                  "created": 0,
+                  "existing": 0,
+                  "backlog_delta": 0,
+                  "outcomes": {
+                    "ok": 39
+                  },
+                  "total": [
+                    23176.8193,
+                    23868.0397,
+                    24057.8795
+                  ],
+                  "unfinished": 16
+                },
+                {
+                  "seconds": 60,
+                  "offers": 48,
+                  "started": 48,
+                  "terminal": 48,
+                  "useful": 48,
+                  "goodput": 0.8,
+                  "partial": 0,
+                  "connects": 0,
+                  "unexpected": 0,
+                  "created": 0,
+                  "existing": 0,
+                  "backlog_delta": 0,
+                  "outcomes": {
+                    "ok": 48
+                  },
+                  "total": [
+                    22882.5492,
+                    23435.5888,
+                    23575.8053
+                  ],
+                  "unfinished": 16
+                },
+                {
+                  "seconds": 60,
+                  "offers": 32,
+                  "started": 32,
+                  "terminal": 32,
+                  "useful": 32,
+                  "goodput": 0.5333,
+                  "partial": 0,
+                  "connects": 0,
+                  "unexpected": 0,
+                  "created": 0,
+                  "existing": 0,
+                  "backlog_delta": 0,
+                  "outcomes": {
+                    "ok": 32
+                  },
+                  "total": [
+                    22801.1565,
+                    23240.0035,
+                    23271.7757
+                  ],
+                  "unfinished": 16
+                },
+                {
+                  "seconds": 60,
+                  "offers": 48,
+                  "started": 48,
+                  "terminal": 48,
+                  "useful": 48,
+                  "goodput": 0.8,
+                  "partial": 0,
+                  "connects": 0,
+                  "unexpected": 0,
+                  "created": 0,
+                  "existing": 0,
+                  "backlog_delta": 0,
+                  "outcomes": {
+                    "ok": 48
+                  },
+                  "total": [
+                    22789.602,
+                    23241.9691,
+                    23509.9601
+                  ],
+                  "unfinished": 16
+                }
+              ],
+              "unfinished": 16,
+              "components": {}
+            }
+          ],
+          "errors_including_warmup": {},
+          "conflicts_including_warmup": 0
+        }
+      ],
+      "exit_code": 0
+    }
+  }
+]

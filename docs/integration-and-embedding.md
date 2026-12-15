@@ -6,6 +6,11 @@ service. There is no separate `admin.main` application.
 
 ## Ownership boundary
 
+To display an authorized graph without mounting the console, use the
+[standalone graph assets](graph-browser.md) and [host contract](graph-host-contract.md).
+For a full integration, budget [each distinct connection pool](performance.md#budget-connections-per-application-process)
+per application process, including any session store the host manages.
+
 TapDB owns typed persistence, lineage, audit, canonical external references,
 transactional inbox/outbox state, schema lifecycle, backup/recovery, DAG v2,
 and reusable GUI/API surfaces.
@@ -17,7 +22,7 @@ UI.
 ## Install
 
 ~~~bash
-python -m pip install "daylily-tapdb[gui]"
+python -m pip install "daylily-tapdb[gui]==18.0.1"
 ~~~
 
 The `gui` extra includes standalone server, forms/session, TapDB-native auth,

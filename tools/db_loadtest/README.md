@@ -1,5 +1,12 @@
 # TapDB benchmark kit
 
+**Read existing results** · [Archive](results/README.md) · [PDF report](results/TapDB-benchmarks-2026-12.pdf) · [Performance guide](../../docs/performance.md)
+
+For growth, compare [three completed sizes](results/virginia-2026-12/README.md).
+For index choices, use the [separate control and index trials](results/index-2026-12/README.md).
+For [concurrency, migration and recovery](results/earlier-2026-12/README.md),
+keep the original fixture sizes and machine classes alongside the rates.
+
 **Find the point where extra demand starts building a queue.** Run real TapDB transactions against your dedicated PostgreSQL target, separate database time from time spent waiting for a worker or connection, and share the measurements without sending the database.
 
 [Prepare a target](SETUP.md) · [Read diagnostics](READS.md) · [Write diagnostics](WRITES.md) · [Outbox and recovery](OPERATIONS.md) · [Reproduce the study](STUDY.md) · [Share results](PUBLISHING.md)
@@ -21,13 +28,13 @@ flowchart LR
 
 Use an isolated, non-production database with its own runtime and operator roles. Population, write tests, mixed runs, outbox and some diagnostics **commit real changes**. A restore creates a separate database. The kit never cleans up your database. There is no bundled database, registry grant, network discovery or unscoped administrator session.
 
-TapDB 17 adds [opt-in bulk population and phase timing](SETUP.md#compare-growth-writers). Ordinary population remains the default. Compare both paths on separate, equivalent starting datasets.
+Use [opt-in bulk population and phase timing](SETUP.md#compare-growth-writers). Ordinary population remains the default. Compare both paths on separate, equivalent starting datasets.
 
 ## Start with one read
 
 This is an opt-in workload, outside the test suite and CI. The supplied commands run only when you invoke them. Run this version against PostgreSQL 18.6. Keep the original 16.13 local series separate. Managed database results belong in a separate series.
 
-1. From the checkout, enter `tools/db_loadtest`. Use Python 3.12 and the pinned TapDB 18.0.0 client. Record the exact database backend, server patch and schema revision separately from the client version. Platform and transitive dependencies may vary.
+1. From the checkout, enter `tools/db_loadtest`. Use Python 3.12 and the pinned TapDB 18.0.0 benchmark client. This pin preserves the measured environment independently of the package in the installation guide. Record the exact database backend, server patch and schema revision separately from the client version. Platform and transitive dependencies may vary.
 
    ```sh
    python3.12 -m venv .venv
@@ -89,7 +96,7 @@ PostgreSQL tuning are separate experiments. All workload commands remain opt-in.
 
 ## Offline report tests
 
-The predicate cases require the TapDB 18 with the API extra.
+The predicate cases require TapDB 18 with the API extra.
 For a historical 17.0.0 control, use a separate environment and change only
 the TapDB requirement in a private copy of the dependency list. Record the
 actual installed version for each run. In the 18.0.0 environment, run `python -m unittest discover -s tests -v`

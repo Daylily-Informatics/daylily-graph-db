@@ -1,5 +1,9 @@
 # Measure a TapDB upgrade on unchanged hardware
 
+[Historical matched runs](results/earlier-2026-12/README.md#version-comparisons)
+compared 16.0.0 and a 16.x development build. The [separate growth study](results/virginia-2026-12/README.md)
+used that development build and 18.0.0 on larger hosts. Keep those two baselines separate.
+
 Use this comparison to answer two questions. Does a package upgrade deliver twice
 the historical throughput while preserving tail latency? How much faster is the
 candidate than the release measured alongside it?

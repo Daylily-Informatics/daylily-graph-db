@@ -1,5 +1,9 @@
 # Reproduce a capacity curve
 
+[See the recorded checkpoints](results/virginia-2026-12/README.md)
+before choosing a target size. The historical comparison ends at 1,000,000
+objects. The 10,000,000 and 100,000,000 tiers are additional choices.
+
 For a size sweep, use the [growth driver](growth.sh) with a dedicated
 seeded target and private state from [setup](SETUP.md). It writes permanent
 synthetic objects, twice as many lineage links, and native audit history.
@@ -10,7 +14,7 @@ It never runs in CI. Set the following variables explicitly in the kit shell.
 export TARGET_CONFIG ENVIRONMENT PRIVATE_STATE RESULTS REVISION SCHEMA_REVISION KIT_REVISION
 export POPULATION_WORKERS=8 STUDY_LABEL=growth
 # For a tagged client also export RELEASE_RECORD with its absolute release JSON path.
-bash growth.sh populate 10000 100000000
+bash growth.sh populate 10000 1000000
 ```
 
 Use `measure` instead of `populate` only when the first requested tier is

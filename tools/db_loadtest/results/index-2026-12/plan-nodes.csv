@@ -1,0 +1,301 @@
+arm,objects,case,node_order,node_type,index,actual_rows,removed_by_filter,loops
+control,10000,rare-candidate,1,Limit,,1,,1
+control,10000,rare-candidate,2,Result,,1,,1
+control,10000,rare-candidate,3,Result,,1,,1
+control,10000,rare-candidate,4,Result,,1,,1
+control,10000,rare-candidate,5,Sort,,1,,1
+control,10000,rare-candidate,6,Seq Scan,,1,10003,1
+control,10000,rare-guarded,1,Limit,,1,,1
+control,10000,rare-guarded,2,Result,,1,,1
+control,10000,rare-guarded,3,Result,,1,,1
+control,10000,rare-guarded,4,Result,,1,,1
+control,10000,rare-guarded,5,Index Scan,generic_instance_pkey,1,10003,1
+control,10000,rare-fields,1,Limit,,1,,1
+control,10000,rare-fields,2,Result,,1,,1
+control,10000,rare-fields,3,Result,,1,,1
+control,10000,rare-fields,4,Result,,1,,1
+control,10000,rare-fields,5,Sort,,1,,1
+control,10000,rare-fields,6,Seq Scan,,1,10003,1
+control,10000,jsonb-rare,1,Limit,,2,,1
+control,10000,jsonb-rare,2,Result,,1,,1
+control,10000,jsonb-rare,3,Result,,1,,1
+control,10000,jsonb-rare,4,Result,,1,,1
+control,10000,jsonb-rare,5,Sort,,2,,1
+control,10000,jsonb-rare,6,Seq Scan,,2,10002,1
+control,10000,jsonb-common,1,Limit,,51,,1
+control,10000,jsonb-common,2,Result,,1,,1
+control,10000,jsonb-common,3,Result,,1,,1
+control,10000,jsonb-common,4,Result,,1,,1
+control,10000,jsonb-common,5,Index Scan,generic_instance_pkey,51,4,1
+control,10000,jsonb-absent,1,Limit,,0,,1
+control,10000,jsonb-absent,2,Result,,1,,1
+control,10000,jsonb-absent,3,Result,,1,,1
+control,10000,jsonb-absent,4,Result,,1,,1
+control,10000,jsonb-absent,5,Sort,,0,,1
+control,10000,jsonb-absent,6,Seq Scan,,0,10004,1
+control,10000,jsonb-rare-text,1,Limit,,2,,1
+control,10000,jsonb-rare-text,2,Result,,1,,1
+control,10000,jsonb-rare-text,3,Result,,1,,1
+control,10000,jsonb-rare-text,4,Result,,1,,1
+control,10000,jsonb-rare-text,5,Sort,,2,,1
+control,10000,jsonb-rare-text,6,Seq Scan,,2,10002,1
+control,10000,jsonb-common-text,1,Limit,,51,,1
+control,10000,jsonb-common-text,2,Result,,1,,1
+control,10000,jsonb-common-text,3,Result,,1,,1
+control,10000,jsonb-common-text,4,Result,,1,,1
+control,10000,jsonb-common-text,5,Sort,,51,,1
+control,10000,jsonb-common-text,6,Seq Scan,,10000,4,1
+control,10000,jsonb-absent-text,1,Limit,,0,,1
+control,10000,jsonb-absent-text,2,Result,,1,,1
+control,10000,jsonb-absent-text,3,Result,,1,,1
+control,10000,jsonb-absent-text,4,Result,,1,,1
+control,10000,jsonb-absent-text,5,Sort,,0,,1
+control,10000,jsonb-absent-text,6,Seq Scan,,0,10004,1
+control,100000,rare-candidate,1,Limit,,1,,1
+control,100000,rare-candidate,2,Result,,1,,1
+control,100000,rare-candidate,3,Result,,1,,1
+control,100000,rare-candidate,4,Result,,1,,1
+control,100000,rare-candidate,5,Sort,,1,,1
+control,100000,rare-candidate,6,Seq Scan,,1,100003,1
+control,100000,rare-guarded,1,Limit,,1,,1
+control,100000,rare-guarded,2,Result,,1,,1
+control,100000,rare-guarded,3,Result,,1,,1
+control,100000,rare-guarded,4,Result,,1,,1
+control,100000,rare-guarded,5,Index Scan,generic_instance_pkey,1,100003,1
+control,100000,rare-fields,1,Limit,,1,,1
+control,100000,rare-fields,2,Result,,1,,1
+control,100000,rare-fields,3,Result,,1,,1
+control,100000,rare-fields,4,Result,,1,,1
+control,100000,rare-fields,5,Index Scan,generic_instance_pkey,1,100003,1
+control,100000,jsonb-rare,1,Limit,,2,,1
+control,100000,jsonb-rare,2,Result,,1,,1
+control,100000,jsonb-rare,3,Result,,1,,1
+control,100000,jsonb-rare,4,Result,,1,,1
+control,100000,jsonb-rare,5,Index Scan,generic_instance_pkey,2,100002,1
+control,100000,jsonb-common,1,Limit,,51,,1
+control,100000,jsonb-common,2,Result,,1,,1
+control,100000,jsonb-common,3,Result,,1,,1
+control,100000,jsonb-common,4,Result,,1,,1
+control,100000,jsonb-common,5,Index Scan,generic_instance_pkey,51,4,1
+control,100000,jsonb-absent,1,Limit,,0,,1
+control,100000,jsonb-absent,2,Result,,1,,1
+control,100000,jsonb-absent,3,Result,,1,,1
+control,100000,jsonb-absent,4,Result,,1,,1
+control,100000,jsonb-absent,5,Index Scan,generic_instance_pkey,0,100004,1
+control,100000,jsonb-rare-text,1,Limit,,2,,1
+control,100000,jsonb-rare-text,2,Result,,1,,1
+control,100000,jsonb-rare-text,3,Result,,1,,1
+control,100000,jsonb-rare-text,4,Result,,1,,1
+control,100000,jsonb-rare-text,5,Sort,,2,,1
+control,100000,jsonb-rare-text,6,Seq Scan,,2,100002,1
+control,100000,jsonb-common-text,1,Limit,,51,,1
+control,100000,jsonb-common-text,2,Result,,1,,1
+control,100000,jsonb-common-text,3,Result,,1,,1
+control,100000,jsonb-common-text,4,Result,,1,,1
+control,100000,jsonb-common-text,5,Index Scan,generic_instance_pkey,51,4,1
+control,100000,jsonb-absent-text,1,Limit,,0,,1
+control,100000,jsonb-absent-text,2,Result,,1,,1
+control,100000,jsonb-absent-text,3,Result,,1,,1
+control,100000,jsonb-absent-text,4,Result,,1,,1
+control,100000,jsonb-absent-text,5,Sort,,0,,1
+control,100000,jsonb-absent-text,6,Seq Scan,,0,100004,1
+trgm,10000,rare-candidate,1,Limit,,1,,1
+trgm,10000,rare-candidate,2,Result,,1,,1
+trgm,10000,rare-candidate,3,Result,,1,,1
+trgm,10000,rare-candidate,4,Result,,1,,1
+trgm,10000,rare-candidate,5,Sort,,1,,1
+trgm,10000,rare-candidate,6,Seq Scan,,1,10003,1
+trgm,10000,rare-guarded,1,Limit,,1,,1
+trgm,10000,rare-guarded,2,Result,,1,,1
+trgm,10000,rare-guarded,3,Result,,1,,1
+trgm,10000,rare-guarded,4,Result,,1,,1
+trgm,10000,rare-guarded,5,Index Scan,generic_instance_pkey,1,10003,1
+trgm,10000,rare-fields,1,Limit,,1,,1
+trgm,10000,rare-fields,2,Result,,1,,1
+trgm,10000,rare-fields,3,Result,,1,,1
+trgm,10000,rare-fields,4,Result,,1,,1
+trgm,10000,rare-fields,5,Sort,,1,,1
+trgm,10000,rare-fields,6,Seq Scan,,1,10003,1
+trgm,10000,jsonb-rare,1,Limit,,2,,1
+trgm,10000,jsonb-rare,2,Result,,1,,1
+trgm,10000,jsonb-rare,3,Result,,1,,1
+trgm,10000,jsonb-rare,4,Result,,1,,1
+trgm,10000,jsonb-rare,5,Sort,,2,,1
+trgm,10000,jsonb-rare,6,Seq Scan,,2,10002,1
+trgm,10000,jsonb-common,1,Limit,,51,,1
+trgm,10000,jsonb-common,2,Result,,1,,1
+trgm,10000,jsonb-common,3,Result,,1,,1
+trgm,10000,jsonb-common,4,Result,,1,,1
+trgm,10000,jsonb-common,5,Index Scan,generic_instance_pkey,51,4,1
+trgm,10000,jsonb-absent,1,Limit,,0,,1
+trgm,10000,jsonb-absent,2,Result,,1,,1
+trgm,10000,jsonb-absent,3,Result,,1,,1
+trgm,10000,jsonb-absent,4,Result,,1,,1
+trgm,10000,jsonb-absent,5,Sort,,0,,1
+trgm,10000,jsonb-absent,6,Seq Scan,,0,10004,1
+trgm,10000,jsonb-rare-text,1,Limit,,2,,1
+trgm,10000,jsonb-rare-text,2,Result,,1,,1
+trgm,10000,jsonb-rare-text,3,Result,,1,,1
+trgm,10000,jsonb-rare-text,4,Result,,1,,1
+trgm,10000,jsonb-rare-text,5,Sort,,2,,1
+trgm,10000,jsonb-rare-text,6,Seq Scan,,2,10002,1
+trgm,10000,jsonb-common-text,1,Limit,,51,,1
+trgm,10000,jsonb-common-text,2,Result,,1,,1
+trgm,10000,jsonb-common-text,3,Result,,1,,1
+trgm,10000,jsonb-common-text,4,Result,,1,,1
+trgm,10000,jsonb-common-text,5,Sort,,51,,1
+trgm,10000,jsonb-common-text,6,Seq Scan,,10000,4,1
+trgm,10000,jsonb-absent-text,1,Limit,,0,,1
+trgm,10000,jsonb-absent-text,2,Result,,1,,1
+trgm,10000,jsonb-absent-text,3,Result,,1,,1
+trgm,10000,jsonb-absent-text,4,Result,,1,,1
+trgm,10000,jsonb-absent-text,5,Sort,,0,,1
+trgm,10000,jsonb-absent-text,6,Seq Scan,,0,10004,1
+trgm,100000,rare-candidate,1,Limit,,1,,1
+trgm,100000,rare-candidate,2,Result,,1,,1
+trgm,100000,rare-candidate,3,Result,,1,,1
+trgm,100000,rare-candidate,4,Result,,1,,1
+trgm,100000,rare-candidate,5,Sort,,1,,1
+trgm,100000,rare-candidate,6,Seq Scan,,1,100003,1
+trgm,100000,rare-guarded,1,Limit,,1,,1
+trgm,100000,rare-guarded,2,Result,,1,,1
+trgm,100000,rare-guarded,3,Result,,1,,1
+trgm,100000,rare-guarded,4,Result,,1,,1
+trgm,100000,rare-guarded,5,Index Scan,generic_instance_pkey,1,100003,1
+trgm,100000,rare-fields,1,Limit,,1,,1
+trgm,100000,rare-fields,2,Result,,1,,1
+trgm,100000,rare-fields,3,Result,,1,,1
+trgm,100000,rare-fields,4,Result,,1,,1
+trgm,100000,rare-fields,5,Index Scan,generic_instance_pkey,1,100003,1
+trgm,100000,jsonb-rare,1,Limit,,2,,1
+trgm,100000,jsonb-rare,2,Result,,1,,1
+trgm,100000,jsonb-rare,3,Result,,1,,1
+trgm,100000,jsonb-rare,4,Result,,1,,1
+trgm,100000,jsonb-rare,5,Index Scan,generic_instance_pkey,2,100002,1
+trgm,100000,jsonb-common,1,Limit,,51,,1
+trgm,100000,jsonb-common,2,Result,,1,,1
+trgm,100000,jsonb-common,3,Result,,1,,1
+trgm,100000,jsonb-common,4,Result,,1,,1
+trgm,100000,jsonb-common,5,Index Scan,generic_instance_pkey,51,4,1
+trgm,100000,jsonb-absent,1,Limit,,0,,1
+trgm,100000,jsonb-absent,2,Result,,1,,1
+trgm,100000,jsonb-absent,3,Result,,1,,1
+trgm,100000,jsonb-absent,4,Result,,1,,1
+trgm,100000,jsonb-absent,5,Index Scan,generic_instance_pkey,0,100004,1
+trgm,100000,jsonb-rare-text,1,Limit,,2,,1
+trgm,100000,jsonb-rare-text,2,Result,,1,,1
+trgm,100000,jsonb-rare-text,3,Result,,1,,1
+trgm,100000,jsonb-rare-text,4,Result,,1,,1
+trgm,100000,jsonb-rare-text,5,Sort,,2,,1
+trgm,100000,jsonb-rare-text,6,Seq Scan,,2,100002,1
+trgm,100000,jsonb-common-text,1,Limit,,51,,1
+trgm,100000,jsonb-common-text,2,Result,,1,,1
+trgm,100000,jsonb-common-text,3,Result,,1,,1
+trgm,100000,jsonb-common-text,4,Result,,1,,1
+trgm,100000,jsonb-common-text,5,Index Scan,generic_instance_pkey,51,4,1
+trgm,100000,jsonb-absent-text,1,Limit,,0,,1
+trgm,100000,jsonb-absent-text,2,Result,,1,,1
+trgm,100000,jsonb-absent-text,3,Result,,1,,1
+trgm,100000,jsonb-absent-text,4,Result,,1,,1
+trgm,100000,jsonb-absent-text,5,Sort,,0,,1
+trgm,100000,jsonb-absent-text,6,Seq Scan,,0,100004,1
+jsonb,10000,rare-candidate,1,Limit,,1,,1
+jsonb,10000,rare-candidate,2,Result,,1,,1
+jsonb,10000,rare-candidate,3,Result,,1,,1
+jsonb,10000,rare-candidate,4,Result,,1,,1
+jsonb,10000,rare-candidate,5,Sort,,1,,1
+jsonb,10000,rare-candidate,6,Seq Scan,,1,10003,1
+jsonb,10000,rare-guarded,1,Limit,,1,,1
+jsonb,10000,rare-guarded,2,Result,,1,,1
+jsonb,10000,rare-guarded,3,Result,,1,,1
+jsonb,10000,rare-guarded,4,Result,,1,,1
+jsonb,10000,rare-guarded,5,Index Scan,generic_instance_pkey,1,10003,1
+jsonb,10000,rare-fields,1,Limit,,1,,1
+jsonb,10000,rare-fields,2,Result,,1,,1
+jsonb,10000,rare-fields,3,Result,,1,,1
+jsonb,10000,rare-fields,4,Result,,1,,1
+jsonb,10000,rare-fields,5,Sort,,1,,1
+jsonb,10000,rare-fields,6,Seq Scan,,1,10003,1
+jsonb,10000,jsonb-rare,1,Limit,,2,,1
+jsonb,10000,jsonb-rare,2,Result,,1,,1
+jsonb,10000,jsonb-rare,3,Result,,1,,1
+jsonb,10000,jsonb-rare,4,Result,,1,,1
+jsonb,10000,jsonb-rare,5,Sort,,2,,1
+jsonb,10000,jsonb-rare,6,Seq Scan,,2,10002,1
+jsonb,10000,jsonb-common,1,Limit,,51,,1
+jsonb,10000,jsonb-common,2,Result,,1,,1
+jsonb,10000,jsonb-common,3,Result,,1,,1
+jsonb,10000,jsonb-common,4,Result,,1,,1
+jsonb,10000,jsonb-common,5,Index Scan,generic_instance_pkey,51,4,1
+jsonb,10000,jsonb-absent,1,Limit,,0,,1
+jsonb,10000,jsonb-absent,2,Result,,1,,1
+jsonb,10000,jsonb-absent,3,Result,,1,,1
+jsonb,10000,jsonb-absent,4,Result,,1,,1
+jsonb,10000,jsonb-absent,5,Sort,,0,,1
+jsonb,10000,jsonb-absent,6,Seq Scan,,0,10004,1
+jsonb,10000,jsonb-rare-text,1,Limit,,2,,1
+jsonb,10000,jsonb-rare-text,2,Result,,1,,1
+jsonb,10000,jsonb-rare-text,3,Result,,1,,1
+jsonb,10000,jsonb-rare-text,4,Result,,1,,1
+jsonb,10000,jsonb-rare-text,5,Sort,,2,,1
+jsonb,10000,jsonb-rare-text,6,Seq Scan,,2,10002,1
+jsonb,10000,jsonb-common-text,1,Limit,,51,,1
+jsonb,10000,jsonb-common-text,2,Result,,1,,1
+jsonb,10000,jsonb-common-text,3,Result,,1,,1
+jsonb,10000,jsonb-common-text,4,Result,,1,,1
+jsonb,10000,jsonb-common-text,5,Sort,,51,,1
+jsonb,10000,jsonb-common-text,6,Seq Scan,,10000,4,1
+jsonb,10000,jsonb-absent-text,1,Limit,,0,,1
+jsonb,10000,jsonb-absent-text,2,Result,,1,,1
+jsonb,10000,jsonb-absent-text,3,Result,,1,,1
+jsonb,10000,jsonb-absent-text,4,Result,,1,,1
+jsonb,10000,jsonb-absent-text,5,Sort,,0,,1
+jsonb,10000,jsonb-absent-text,6,Seq Scan,,0,10004,1
+jsonb,100000,rare-candidate,1,Limit,,1,,1
+jsonb,100000,rare-candidate,2,Result,,1,,1
+jsonb,100000,rare-candidate,3,Result,,1,,1
+jsonb,100000,rare-candidate,4,Result,,1,,1
+jsonb,100000,rare-candidate,5,Sort,,1,,1
+jsonb,100000,rare-candidate,6,Seq Scan,,1,100003,1
+jsonb,100000,rare-guarded,1,Limit,,1,,1
+jsonb,100000,rare-guarded,2,Result,,1,,1
+jsonb,100000,rare-guarded,3,Result,,1,,1
+jsonb,100000,rare-guarded,4,Result,,1,,1
+jsonb,100000,rare-guarded,5,Index Scan,generic_instance_pkey,1,100003,1
+jsonb,100000,rare-fields,1,Limit,,1,,1
+jsonb,100000,rare-fields,2,Result,,1,,1
+jsonb,100000,rare-fields,3,Result,,1,,1
+jsonb,100000,rare-fields,4,Result,,1,,1
+jsonb,100000,rare-fields,5,Index Scan,generic_instance_pkey,1,100003,1
+jsonb,100000,jsonb-rare,1,Limit,,2,,1
+jsonb,100000,jsonb-rare,2,Result,,1,,1
+jsonb,100000,jsonb-rare,3,Result,,1,,1
+jsonb,100000,jsonb-rare,4,Result,,1,,1
+jsonb,100000,jsonb-rare,5,Index Scan,generic_instance_pkey,2,100002,1
+jsonb,100000,jsonb-common,1,Limit,,51,,1
+jsonb,100000,jsonb-common,2,Result,,1,,1
+jsonb,100000,jsonb-common,3,Result,,1,,1
+jsonb,100000,jsonb-common,4,Result,,1,,1
+jsonb,100000,jsonb-common,5,Index Scan,generic_instance_pkey,51,4,1
+jsonb,100000,jsonb-absent,1,Limit,,0,,1
+jsonb,100000,jsonb-absent,2,Result,,1,,1
+jsonb,100000,jsonb-absent,3,Result,,1,,1
+jsonb,100000,jsonb-absent,4,Result,,1,,1
+jsonb,100000,jsonb-absent,5,Index Scan,generic_instance_pkey,0,100004,1
+jsonb,100000,jsonb-rare-text,1,Limit,,2,,1
+jsonb,100000,jsonb-rare-text,2,Result,,1,,1
+jsonb,100000,jsonb-rare-text,3,Result,,1,,1
+jsonb,100000,jsonb-rare-text,4,Result,,1,,1
+jsonb,100000,jsonb-rare-text,5,Sort,,2,,1
+jsonb,100000,jsonb-rare-text,6,Seq Scan,,2,100002,1
+jsonb,100000,jsonb-common-text,1,Limit,,51,,1
+jsonb,100000,jsonb-common-text,2,Result,,1,,1
+jsonb,100000,jsonb-common-text,3,Result,,1,,1
+jsonb,100000,jsonb-common-text,4,Result,,1,,1
+jsonb,100000,jsonb-common-text,5,Index Scan,generic_instance_pkey,51,4,1
+jsonb,100000,jsonb-absent-text,1,Limit,,0,,1
+jsonb,100000,jsonb-absent-text,2,Result,,1,,1
+jsonb,100000,jsonb-absent-text,3,Result,,1,,1
+jsonb,100000,jsonb-absent-text,4,Result,,1,,1
+jsonb,100000,jsonb-absent-text,5,Sort,,0,,1
+jsonb,100000,jsonb-absent-text,6,Seq Scan,,0,100004,1

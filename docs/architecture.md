@@ -7,7 +7,7 @@ applications. Each client owns its business rules, authenticated principal
 and access decisions. TapDB applies those decisions within the configured
 database, owner and tenant scope.
 
-### Execution paths in TapDB 18
+## Execution paths in TapDB 18
 
 ```mermaid
 flowchart LR
@@ -228,6 +228,10 @@ interrupted command, reconcile the original attempt before resuming. See
 [operator migrations](operator-migrations.md) and [staged recovery](backup-and-recovery.md).
 
 ## Capacity and limits
+
+See [measured scaling by object count](performance.md) and the
+[benchmark archive](../tools/db_loadtest/results/README.md) for the client,
+driver, database and workload behind each result.
 
 A small graph response and a small database workload are different things.
 Inspect results for truncation, account for shared-target lock waits and size

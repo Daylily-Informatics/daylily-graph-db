@@ -1,14 +1,16 @@
 # TapDB GUI Inclusion Guide
 
 TapDB exposes one complete web stack from `daylily_tapdb.gui`. It can run
-standalone or be mounted by a host; both forms contain the same features.
+standalone or mounted by a host. The [read-only graph browser](graph-browser.md)
+renders a loaded graph. The [host contract](graph-host-contract.md) explains
+which API supplies the snapshot and who authorizes a record fetch.
 
 ## Install
 
-Before installing TapDB 18.0.0, review the [management API changes](tapdb-18-release-notes.md#update-an-administration-client).
+Before installing TapDB 18.0.1, review the [management API changes](tapdb-18-release-notes.md#update-an-administration-client).
 
 ~~~bash
-python -m pip install "daylily-tapdb[gui]==18.0.0"
+python -m pip install "daylily-tapdb[gui]==18.0.1"
 ~~~
 
 The `gui` extra includes FastAPI, Uvicorn, Jinja, form/session support,

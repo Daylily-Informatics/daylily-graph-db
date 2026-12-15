@@ -1,0 +1,4 @@
+started_utc,arm,step,seconds,exit
+2026-12-15T07:05:05Z,trgm,extension,0.4478,0
+2026-12-15T07:05:05Z,trgm,instance-trgm,2.0423,0
+2026-12-15T07:08:07Z,jsonb,payload-equality,0.6404,0

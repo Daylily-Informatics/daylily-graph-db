@@ -1,5 +1,9 @@
 # Publishing a study
 
+The [benchmark archive](results/README.md) gives examples of linking
+public aggregates to the client release, schema revision, kit commit,
+AWS placement, instance classes and settings behind each measurement.
+
 ## Make a public bundle
 
 Use `--out` for the kit's aggregate JSON only. Keep other files in private storage. Labels, source revisions, the optional schema revision and the report title are public text. Choose non-identifying experiment names such as `d2-pool-8`. The user-provided revision identifies the tested source. The driver also records installed distribution versions.
