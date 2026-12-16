@@ -14,7 +14,11 @@ from typing import Any
 from daylily_tapdb.backup.introspect import NATIVE_EUID_TABLES
 from daylily_tapdb.backup.manifest import BackupManifest
 from daylily_tapdb.backup.source_contract import SOURCE_CONTRACT_VERSION
-from daylily_tapdb.euid import HISTORICAL_SPEC_VERSION, EUIDConfig
+from daylily_tapdb.euid import (
+    EXTERNAL_REFERENCE_PREFIX,
+    HISTORICAL_SPEC_VERSION,
+    EUIDConfig,
+)
 from daylily_tapdb.governance import GovernanceContext
 from daylily_tapdb.identity_inventory import INVENTORY_VERSION, content_hash
 from daylily_tapdb.issuance import IssuanceProfile, profile_from_config
@@ -39,6 +43,13 @@ _ARCHIVED_SIGNATURES = MappingProxyType(
             "a21bd4f5303351dd8455abffb6dbb0bcdb9bdfc156c07d637018410593c2b3f2"
         ),
     }
+)
+# db3d4af827fbda8674ea505034c9e6d4f26a0204, system/external_reference.json.
+# 7eccfe1 changed only the version to 2.0. The earlier TapDB-issued template
+# above shares the coordinates but has a different name, payload and schema.
+_APP_REFERENCE = ("reference", "external_identifier", "tapdb_object", "1.0")
+_APP_REFERENCE_SIGNATURE = (
+    "c210ce45436441cf9ce35a21e060f66ef7637ffa1b96a2050f2f2ca3bc6ec029"
 )
 _GOVERNANCE_TEMPLATES = frozenset(
     {
@@ -96,6 +107,29 @@ def _require_template(
         raise ValueError("Template differs from the packaged core definition")
 
 
+def _template_signature(entry: Mapping[str, Any]) -> str:
+    template = entry["identity"]
+    columns = {
+        key: entry["columns"][key]
+        for key in (
+            "name",
+            "instance_polymorphic_identity",
+            "validator_ref",
+            "json_addl",
+            "json_addl_schema",
+            "is_singleton",
+        )
+    }
+    return content_hash(
+        [
+            _coordinates(template),
+            template["instance_prefix"],
+            template["polymorphic_discriminator"],
+            columns,
+        ]
+    )
+
+
 def _require_bundled_template(
     entry: Mapping[str, Any], definitions: Mapping[tuple[str, ...], dict[str, Any]]
 ) -> None:
@@ -103,21 +137,7 @@ def _require_bundled_template(
     coordinates = _coordinates(template)
     prefix = template["instance_prefix"]
     if coordinates in _ARCHIVED_SIGNATURES:
-        columns = {
-            key: entry["columns"][key]
-            for key in (
-                "name",
-                "instance_polymorphic_identity",
-                "validator_ref",
-                "json_addl",
-                "json_addl_schema",
-                "is_singleton",
-            )
-        }
-        signature = content_hash(
-            [coordinates, prefix, template["polymorphic_discriminator"], columns]
-        )
-        if signature != _ARCHIVED_SIGNATURES[coordinates]:
+        if _template_signature(entry) != _ARCHIVED_SIGNATURES[coordinates]:
             raise ValueError("Template differs from the archived core definition")
     else:
         _require_template(entry, definitions[coordinates], prefix)
@@ -133,8 +153,8 @@ def _require_core_history(
     source: Mapping[str, Any],
     definitions: Mapping[tuple[str, ...], dict[str, Any]],
 ) -> None:
-    """Authenticate global core templates, governance rows and their audits."""
-    from daylily_tapdb.euid import GOVERNANCE_INSTANCE_PREFIX
+    """Resolve an archived global record using its original role and template."""
+    from daylily_tapdb.euid import GOVERNANCE_INSTANCE_PREFIX, SYSTEM_USER_PREFIX
 
     def original(table: str, uid: int) -> Mapping[str, Any]:
         relation = source[table]
@@ -151,12 +171,13 @@ def _require_core_history(
             or row["euid_site"] is not None
             or row["euid_registry_revision"] is not None
         ):
-            raise ValueError("Core history requires the original global binding")
+            raise ValueError(f"Missing original global binding for {table} uid {uid}")
         return item
 
     if original(name, entry["identity"]["uid"]) != entry:
         raise ValueError("Core history conflicts with the archived primary key")
-    if name == "audit_log":
+    audit_subject = name == "audit_log"
+    if audit_subject:
         audit = entry["identity"]
         name = audit["rel_table_name"]
         if name not in {"generic_template", "generic_instance"}:
@@ -168,21 +189,32 @@ def _require_core_history(
         _require_bundled_template(entry, definitions)
         return
     row = entry["identity"]
+    if name != "generic_instance":
+        raise ValueError("Unexpected core history table")
+    coordinates = _coordinates(row)
     if (
-        name != "generic_instance"
-        or row["euid_prefix"] != GOVERNANCE_INSTANCE_PREFIX
-        or _coordinates(row) not in _GOVERNANCE_TEMPLATES
+        row["euid_prefix"] == GOVERNANCE_INSTANCE_PREFIX
+        and coordinates in _GOVERNANCE_TEMPLATES
     ):
-        raise ValueError("Only bundled governance instances can retain a core issuer")
+        discriminator = definitions[coordinates]["instance_polymorphic_identity"]
+    elif (
+        audit_subject
+        and row["euid_prefix"] == SYSTEM_USER_PREFIX
+        and coordinates == ("actor", "user", "system", "1.0")
+    ):
+        # The native user store persists actor_instance. Its template has no
+        # factory discriminator hint. Retaining an audit grants no user access.
+        discriminator = "actor_instance"
+    else:
+        raise ValueError("Unsupported core instance or audit subject")
     parent = original("generic_template", row["template_uid"])
     template = parent["identity"]
     if (
-        _coordinates(row) != _coordinates(template)
+        coordinates != _coordinates(template)
         or template["instance_prefix"] != row["euid_prefix"]
-        or row["polymorphic_discriminator"]
-        != definitions[_coordinates(template)]["instance_polymorphic_identity"]
+        or row["polymorphic_discriminator"] != discriminator
     ):
-        raise ValueError("Core governance instance has a different template binding")
+        raise ValueError("Core instance has a different template binding")
     _require_bundled_template(parent, definitions)
 
 
@@ -255,9 +287,21 @@ def historical_roles(
     # One pass over the archived identities accounts for mixed uses that the
     # representative rows alone could not distinguish. No database is opened.
     core_owner = profile.core_prefix_owner(cfg["owner_repo_name"])
+    # Representative rows need not include the subject of a core audit or
+    # its template. Resolve only the original keys, without adding claims.
+    lookup_tables = dict(tables)
+    related = {}
+    if {"audit_log", "generic_instance"}.intersection(tables.values()):
+        related[roles["generic_template"]] = "generic_template"
+    if "audit_log" in tables.values():
+        related[roles["governance_instance"]] = "generic_instance"
+        related[roles["system_user_instance"]] = "generic_instance"
+    for prefix, relation in related.items():
+        if governance.prefix_ownership.get((cfg["domain_code"], prefix)) == core_owner:
+            lookup_tables[prefix] = relation
     definitions = (
         _definitions()
-        if {"generic_template", "generic_instance"}.intersection(tables.values())
+        if {"generic_template", "generic_instance"}.intersection(lookup_tables.values())
         else {}
     )
     authenticated: dict[tuple[int, str], tuple[str, ...]] = {}
@@ -276,7 +320,7 @@ def historical_roles(
                         entry,
                         owner=core_owner,
                         domain=cfg["domain_code"],
-                        shared=tables,
+                        shared=lookup_tables,
                         source=inventory["tables"],
                         definitions=definitions,
                     )
@@ -307,13 +351,37 @@ def historical_roles(
                     templates["primary_key"] != ["uid"]
                     or template["uid"] != uid
                     or not _historical_row(template, cfg)
-                    or coordinates not in definitions
                 ):
-                    raise ValueError("Unresolved original core template binding")
-                _require_template(parent, definitions[coordinates], prefix)
+                    raise ValueError(
+                        f"{prefix} has no original application template at uid {uid}"
+                    )
+                if coordinates == _APP_REFERENCE:
+                    if (
+                        prefix != EXTERNAL_REFERENCE_PREFIX
+                        or template["tenant_id"] is not None
+                        or governance.prefix_ownership.get(
+                            (cfg["domain_code"], template["euid_prefix"])
+                        )
+                        != cfg["owner_repo_name"]
+                        or _template_signature(parent) != _APP_REFERENCE_SIGNATURE
+                    ):
+                        raise ValueError(
+                            "Unrecognized archived application reference template"
+                        )
+                elif coordinates in definitions:
+                    _require_template(parent, definitions[coordinates], prefix)
+                else:
+                    raise ValueError(
+                        f"{prefix} has an unknown original template at uid {uid}"
+                    )
                 authenticated[uid, prefix] = coordinates
             if _coordinates(row) != authenticated[uid, prefix]:
                 raise ValueError("Instance and original core template differ")
+            if (
+                authenticated[uid, prefix] == _APP_REFERENCE
+                and row["polymorphic_discriminator"] != "generic_instance"
+            ):
+                raise ValueError("Archived reference has a different instance type")
     if pending:
         raise ValueError("Historical sample absent from the original table")
     return tables

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from copy import deepcopy
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -27,7 +28,7 @@ _ROLES = {
     "TPX": "generic_template",
     "XRF": "generic_instance",
 }
-_TABLES = {**_ROLES, "GVR": "generic_instance"}
+_TABLES = {**_ROLES, "GVR": "generic_instance", "SYS": "generic_instance"}
 _COORDINATES = {
     "category": "reference",
     "type": "external_identifier",
@@ -258,6 +259,66 @@ def test_reference_needs_the_bound_immutable_core_template(
 
 
 @pytest.fixture
+def application_reference(handoff):
+    # The original application template is absent from the shared samples.
+    # 7eccfe1 changed only its version. Preserve the original evidence.
+    current = {**_COORDINATES, "subtype": "tapdb_object", "version": "2.0"}
+    parent = handoff.rows["TPX"]
+    parent.update(_packaged_template(current))
+    parent.update(euid_prefix="AT", version="1.0", tenant_id=None)
+    handoff.rows["XRF"].update(subtype="tapdb_object", version="1.0")
+    handoff.manifest.representative_objects = [handoff.samples["XRF"]]
+    return handoff
+
+
+def test_application_reference_keeps_original_archived_binding(application_reference):
+    case = application_reference
+    result = _check(case, _contract(case))
+    assert result.status == "pass", result.data
+    assert result.data["retained_core"] == {"XRF": "generic_instance"}
+    assert case.rows["TPX"]["version"] == "1.0"
+
+
+@pytest.mark.parametrize(
+    ("key", "field", "value"),
+    [
+        ("TPX", "euid_prefix", "TPX"),
+        ("TPX", "issuer_app_code", "daylily-tapdb"),
+        ("TPX", "tenant_id", "00000000-0000-4000-8000-000000000001"),
+        ("TPX", "name", "Other definition"),
+        ("TPX", "json_addl", {"changed": True}),
+        ("TPX", "json_addl_schema", {}),
+        ("TPX", "version", "0.9"),
+        ("TPX", "instance_prefix", "AS"),
+        ("XRF", "polymorphic_discriminator", "actor_instance"),
+        ("XRF", "template_uid", 9876),
+        ("XRF", "version", "2.0"),
+    ],
+)
+def test_reject_wrong_application_reference(application_reference, key, field, value):
+    case = application_reference
+    case.rows[key][field] = value
+    assert _check(case, _contract(case)).failed
+
+
+def test_original_reference_checks_each_child(application_reference):
+    case = application_reference
+    contract = _contract(case)
+    instances = contract["identity_inventory"]["tables"]["generic_instance"]["rows"]
+    changed = {
+        **case.rows["XRF"],
+        "uid": 109,
+        "euid": "unrelated reference fixture",
+        "euid_seq": 2,
+        "polymorphic_discriminator": "actor_instance",
+    }
+    instances[content_hash([109])] = _TableRowEvidence().encode(
+        changed, decimal_tokens=False
+    )
+    assert _check(case, contract).failed
+
+
+@pytest.fixture
 def core_history(handoff):
     coordinates = {
         "category": "governance",
@@ -319,11 +380,134 @@ def test_core_history_rejects_mixed_or_unproven_bindings(core_history, prefix, c
     assert _check(core_history, _contract(core_history)).failed
 
 
+@pytest.fixture
+def unsampled_template(core_history):
+    core_history.manifest.representative_objects.remove(core_history.samples["TPX"])
+    return core_history
+
+
+@pytest.mark.parametrize("direct", [True, False])
+def test_resolve_unsampled_core_template_without_claiming_it(
+    unsampled_template, direct
+):
+    history = unsampled_template
+    if direct:
+        template = history.rows["TPX"]
+        history.rows["ADT"].update(
+            rel_table_name="generic_template",
+            rel_table_uid_fk=template["uid"],
+            rel_table_euid_fk=template["euid"],
+        )
+    result = _check(history, _contract(history))
+    assert result.status == "pass", result.data
+    assert set(result.data["retained_core"]) == {"ADT", "GVR", "EDG"}
+    assert "TPX" not in result.data["prefixes"]
+
+
+def test_only_audit_sample_can_resolve_the_template_it_names(unsampled_template):
+    history = unsampled_template
+    history.manifest.representative_objects = [history.samples["ADT"]]
+    template = history.rows["TPX"]
+    history.rows["ADT"].update(
+        rel_table_name="generic_template",
+        rel_table_uid_fk=template["uid"],
+        rel_table_euid_fk=template["euid"],
+    )
+    result = _check(history, _contract(history))
+    assert result.status == "pass", result.data
+    assert result.data["retained_core"] == {"ADT": "audit_log"}
+
+
+@pytest.mark.parametrize(
+    "alteration", ["issuer", "tenant", "definition", "registry", "missing"]
+)
+def test_referenced_template_still_requires_original_proof(
+    unsampled_template, alteration
+):
+    history = unsampled_template
+    template = history.rows["TPX"]
+    if alteration == "issuer":
+        template["issuer_app_code"] = "other-owner"
+    elif alteration == "tenant":
+        template["tenant_id"] = "tenant"
+    elif alteration == "definition":
+        template["json_addl"] = {"changed": True}
+    elif alteration == "registry":
+        registry = Path(history.cfg["prefix_ownership_registry_path"])
+        data = json.loads(registry.read_text(encoding="utf-8"))
+        data["ownership"]["Z"]["TPX"]["issuer_app_code"] = "other-owner"
+        registry.write_text(json.dumps(data), encoding="utf-8")
+    else:
+        del history.rows["TPX"]
+    assert _check(history, _contract(history)).failed
+
+
 def test_missing_audit_subject_names_the_rejected_table(core_history):
     core_history.rows["ADT"]["rel_table_uid_fk"] = 999
     result = _check(core_history, _contract(core_history))
     assert result.failed
     assert "ADT in audit_log" in result.data["unclaimable"]["ADT"]
+
+
+@pytest.fixture(params=["GVR", "SYS"])
+def audit_only(core_history, request):
+    history = core_history
+    history.manifest.representative_objects = [history.samples["ADT"]]
+    if request.param == "SYS":
+        actor = {
+            "category": "actor",
+            "type": "user",
+            "subtype": "system",
+            "version": "1.0",
+        }
+        history.rows["TPX"].update(_packaged_template(actor))
+        history.rows["SYS"] = history.rows.pop("GVR")
+        history.rows["SYS"].update(
+            **actor, euid_prefix="SYS", polymorphic_discriminator="actor_instance"
+        )
+    return history, request.param
+
+
+def test_unsampled_subject_resolves_without_new_prefix_claims(audit_only):
+    history, _ = audit_only
+    result = _check(history, _contract(history))
+    assert result.status == "pass", result.data
+    assert result.data["retained_core"] == {"ADT": "audit_log"}
+    assert result.data["prefixes"] == ["ADT"]
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("tenant_id", "foreign"),
+        ("issuer_app_code", "other-owner"),
+        ("domain_code", "T"),
+        ("polymorphic_discriminator", "unrelated"),
+        ("template_uid", 9876),
+        ("euid", "other subject"),
+        ("subtype", "other"),
+        ("euid_spec_version", "1.0.1"),
+    ],
+)
+def test_rejects_changed_unsampled_subject(audit_only, field, value):
+    history, prefix = audit_only
+    history.rows[prefix][field] = value
+    assert _check(history, _contract(history)).failed
+
+
+def test_audit_lookup_needs_the_original_subject_registry(audit_only):
+    history, prefix = audit_only
+    registry = Path(history.cfg["prefix_ownership_registry_path"])
+    data = json.loads(registry.read_text(encoding="utf-8"))
+    data["ownership"]["Z"][prefix]["issuer_app_code"] = "other-owner"
+    registry.write_text(json.dumps(data), encoding="utf-8")
+    assert _check(history, _contract(history)).failed
+
+
+def test_audit_lookup_needs_an_unchanged_template(audit_only):
+    history, _ = audit_only
+    history.rows["TPX"]["json_addl"] = {"changed": True}
+    assert _check(history, _contract(history)).failed
 
 
 @pytest.mark.parametrize(

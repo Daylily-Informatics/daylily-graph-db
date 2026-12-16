@@ -51,7 +51,23 @@ It gives the target application no right to issue new IDs for that role.
 | --- | --- |
 | Template (`TPX`) | Global native template matching the packaged definition or an exact archived system user, webhook or external reference definition |
 | Governance instance (`GVR`) | Original global template, matching discriminator and matching validator, terminology, relationship or position definition |
+| System user referenced by an audit (`SYS`) | Global `actor_instance` linked to the packaged `actor/user/system/1.0` template. This lookup confers no login, role or allocation rights. |
 | Audit entry (`ADT`) | Original native table, primary key and EUID of one of those records in the same domain, with the same global scope |
+
+The manifest sample may omit both the subject of an audit and its template.
+The operator follows the original keys in the archived instance and template
+tables. The registry must assign each prefix to TapDB, and the original
+issuer, scope and template definition must match. Resolving this reference
+leaves the manifest sample and application prefix claims unchanged.
+
+For application-issued external references (`XRF`), the September 2026
+definition of `reference/external_identifier/tapdb_object/1.0` shares its
+coordinates with an older TapDB definition. Commit `7eccfe1` changed the
+application definition's version to `2.0`. Restore follows the original
+template key and requires the application's registered template prefix,
+global template, original definition and matching instance type. It keeps
+the recorded version and grants no issuance rights. An application cannot
+substitute the earlier TapDB-owned definition.
 
 Application-issued lineage (`EDG`) still requires the application issuer.
 The planner evaluates the shared roles together, so an unresolved record can
