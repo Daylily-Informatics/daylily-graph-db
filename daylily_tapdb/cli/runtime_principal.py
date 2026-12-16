@@ -87,14 +87,16 @@ def identity_access(
 @runtime_principal_app.command("object-reference-access")
 def object_reference_access(
     template_version: str = typer.Option(
-        ..., "--template-version", help="Exact canonical template version, 2.0 or 3.0"
+        ...,
+        "--template-version",
+        help="Grant the current writer version or revoke the exact enrolled version",
     ),
     enabled: bool = typer.Option(..., "--grant/--revoke"),
     reason: str = typer.Option(..., "--reason"),
     receipt: Path = typer.Option(..., "--receipt"),
     apply: bool = typer.Option(False, "--apply"),
 ) -> None:
-    """Plan or apply registration of canonical object references by the bound runtime."""
+    """Plan or apply an atomic reference grant, version switch or revocation."""
     from daylily_tapdb.runtime_principal import RuntimePrincipalError
 
     try:

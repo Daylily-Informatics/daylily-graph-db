@@ -50,6 +50,7 @@ from daylily_tapdb.external_references import (
     _canonical_xrf_filter,
     _is_xrf_coordinates,
 )
+from daylily_tapdb.factory import TemplateVersionError
 from daylily_tapdb.governance import GovernanceContext
 from daylily_tapdb.issuance import profile_from_config
 from daylily_tapdb.models.template import generic_template
@@ -1460,6 +1461,10 @@ def create_tapdb_gui_router(
                         create_children=create_children,
                     )
             return jsonable_encoder(result)
+        except TemplateVersionError as exc:
+            raise HTTPException(
+                409, str(exc), headers={"X-TapDB-Error": "template_version"}
+            ) from exc
         except PermissionError as exc:
             raise HTTPException(403, str(exc)) from exc
         except (ValueError, RuntimeError) as exc:

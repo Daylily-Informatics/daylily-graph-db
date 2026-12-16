@@ -62,6 +62,13 @@ class ServiceEndpoint(BaseModel):
             )
             response = connection.getresponse()
             if not 200 <= response.status < 300:
+                if (
+                    response.status == 409
+                    and response.getheader("X-TapDB-Error") == "template_version"
+                ):
+                    from daylily_tapdb.factory import TemplateVersionError
+
+                    raise TemplateVersionError(json.load(response)["detail"])
                 raise RuntimeError(f"{self.service_id} returned HTTP {response.status}")
             return cast(dict, json.load(response))
         finally:

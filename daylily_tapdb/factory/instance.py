@@ -6,7 +6,7 @@ import re
 import unicodedata
 import uuid
 from collections.abc import Sequence
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
 from enum import Enum
 from typing import Any, Dict, Optional
@@ -14,6 +14,7 @@ from typing import Any, Dict, Optional
 from pydantic import ValidationError
 from sqlalchemy import and_, func, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from daylily_tapdb.issuance import owner_for_session
@@ -56,6 +57,22 @@ def _instance_model_for_template(template: generic_template) -> type[generic_ins
             f"Unknown native instance polymorphic identity: {discriminator!r}"
         )
     return mapper.class_
+
+
+class TemplateVersionError(ValueError):
+    """The requested definition cannot be used for a new instance."""
+
+
+@contextmanager
+def _creation_errors():
+    """Translate only the allocator's named error. Never expose SQL or row data."""
+    try:
+        yield
+    except IntegrityError as exc:
+        diag = getattr(exc.orig, "diag", None)
+        if getattr(diag, "constraint_name", None) != "tapdb_template_version":
+            raise
+        raise TemplateVersionError(diag.message_primary) from exc
 
 
 class SingletonRetiredError(RuntimeError):
@@ -318,6 +335,7 @@ class InstanceFactory:
             kw["domain_code"] = self.domain_code
         return kw
 
+    @_creation_errors()
     def create_instance(
         self,
         session: Session,
@@ -361,6 +379,7 @@ class InstanceFactory:
         )
 
     @timed("factory.create_batch")
+    @_creation_errors()
     def create_batch(
         self,
         session: Session,
@@ -498,6 +517,7 @@ class InstanceFactory:
 
         return instance
 
+    @_creation_errors()
     def claim_instance_by_identity(
         self,
         session: Session,
@@ -536,7 +556,7 @@ class InstanceFactory:
 
         normalized_template_code = normalize_template_code_str(template_code)
         template = self.template_manager.get_template(
-            session, normalized_template_code, **self._scope_kwargs
+            session, normalized_template_code, include_deleted=True, **self._scope_kwargs
         )
         if template is None:
             raise ValueError(f"Template not found: {normalized_template_code}")
@@ -939,6 +959,7 @@ class InstanceFactory:
         """
         return self._create_lineage(session, parent, child, relationship_type)
 
+    @_creation_errors()
     def get_or_create_singleton_instance(
         self,
         session: Session,
@@ -957,7 +978,7 @@ class InstanceFactory:
         """
         code = normalize_template_code_str(template_code)
         template = self.template_manager.get_template(
-            session, code, **self._scope_kwargs
+            session, code, include_deleted=True, **self._scope_kwargs
         )
         if template is None:
             raise ValueError(f"Template not found: {code}")

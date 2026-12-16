@@ -1422,7 +1422,7 @@ def test_tenant_references_history_and_scope_cannot_leak(db, tmp_path):
                 create(s, "scope escalation rejected")
 
 
-def test_competing_owner_bindings_are_serialized(db):
+def test_competing_owner_bindings_are_serialized(db, current_reference_targets):
     from concurrent.futures import ThreadPoolExecutor
     from datetime import UTC, datetime
 
@@ -1445,8 +1445,7 @@ def test_competing_owner_bindings_are_serialized(db):
         source = ExternalReferenceService(s).register(source_target)
         identity = source.euid
         revision = source.record_revision
-        # These are actual persisted identities from the isolated owning store.
-        targets = [create(s, "owner assertion target").euid for _ in range(2)]
+        targets = current_reference_targets
 
     def bind(target_id):
         try:
@@ -1470,7 +1469,7 @@ def test_competing_owner_bindings_are_serialized(db):
                     TapDBObjectTarget(
                         "qualification-owner",
                         target_id,
-                        target_euid_spec_version="1.0.1",
+                        target_euid_spec_version="2.0.0",
                     ),
                     "verified_same_object",
                     "tapdb-test",

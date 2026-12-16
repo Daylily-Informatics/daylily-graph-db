@@ -84,7 +84,7 @@ natural-identity winner is selected.
 
 Both target types use the reserved `XRF` prefix and exact core templates:
 
-- `reference/external_identifier/tapdb_object/2.0/` for historical 1.0.1 targets
+- `reference/external_identifier/tapdb_object/2.0/` for existing references to historical 1.0.1 targets
 - `reference/external_identifier/tapdb_object/3.0/` for declared 2.0.0 targets
 - `reference/external_identifier/opaque/1.0/`
 
@@ -109,6 +109,12 @@ supported lifecycle writer.
 
 ## Public lifecycle API
 
+Starting with 19.1.0, a new object reference uses template `3.0` and the
+target owner's declared EUID specification `2.0.0`. For a historical
+`1.0.1` target, TapDB can reuse an existing `2.0` reference. If none exists,
+registration raises `TemplateVersionError`. Keep the target's original EUID
+and declaration. Existing local reference identities and lineage stay intact.
+
 A tenant login that records federated evidence can register the local canonical
 TapDB-object reference with a template-specific grant. On an existing bound
 schema, the operator can install the packaged policy in one transaction with
@@ -120,8 +126,12 @@ null or a canonical UUID. An optional object kind must contain 1 to 128
 characters without surrounding whitespace or control characters.
 The schema operator then runs
 `tapdb --config CONFIG db runtime-principal object-reference-access --grant
---template-version VERSION --reason REASON --receipt ABSOLUTE_PATH`, then applies that receipt with
-`--apply`. Use `--revoke` for a subsequent withdrawal. Source lineages stay in
+--template-version 3.0 --reason REASON --receipt ABSOLUTE_PATH`, then applies that receipt with
+`--apply`. The receipt records the prior enrollment. An operator can switch
+an enabled `2.0` grant directly to `3.0` in that transaction. Use `--revoke`
+with the exact enrolled version for a withdrawal. During an upgrade, the
+[binding stage](tapdb-19-release-notes.md#adopting-1910) advances only the
+configured login's existing enabled grant. Source lineages stay in
 the source tenant. This enrollment permits insertion of an object reference and
 its native audit record. The runtime's general global-claim setting remains
 false. Existing references are reused under their canonical identities.

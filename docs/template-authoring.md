@@ -29,7 +29,7 @@ Current built-in core templates are exactly:
 - `governance/position/scheme/1.0`
 - `evidence/repair/record/1.0`
 - `message/webhook/event/1.0`
-- `reference/external_identifier/tapdb_object/2.0` for historical Meridian 1.0.1 targets
+- `reference/external_identifier/tapdb_object/2.0` for existing references to historical Meridian 1.0.1 targets
 - `reference/external_identifier/tapdb_object/3.0` for declared Meridian 2.0.0 targets
 - `reference/external_identifier/opaque/1.0`
 - `reference/annotation/generic/1.0`
@@ -59,13 +59,33 @@ requires `target_euid_spec_version` equal to `2.0.0`. The issuing profile of
 the local reference itself is an independent choice. Never reuse System User
 as an external-reference surrogate.
 
+## Creating instances
+
+Pass the exact template code or EUID. As of TapDB 19.1.0, the database
+accepts a new instance only from the highest recorded version within the
+template's domain, issuing application, tenant scope, category, type and
+subtype. The same rule applies to built-in and application definitions.
+Versions use dot-separated numeric components. For example, `1.10` follows
+`1.9`. A nonnumeric version or a tie for the numeric maximum makes the
+family ineligible for new instances until the owner resolves it.
+
+| Recorded versions | Requested version | Result |
+| --- | --- | --- |
+| Active 1.9 and 1.10 | 1.9 | Superseded. No implicit substitution. |
+| Active 1.9 and 1.10 | 1.10 | Continue with ordinary permissions and validation. |
+| Active 1.9 and retired 1.10 | Either | Both are closed for creation. Publish a higher active version. |
+
+The insert trigger enforces this rule before allocating the instance EUID.
+It applies to batches, nested layouts, new claims and new singletons. Update
+callers and child template codes when adopting a new definition. Reading
+existing rows and replaying an already satisfied identity claim keep their
+original template UID. An upgrade never converts existing instances.
+
 ## JSON Pack Shape
 
-A template's version is a numeric identity coordinate, not a compatibility,
-priority, authorization, or major/minor signal. Do not infer behavior from its
-value or select a template by ordering versions. Native XRF paths read the exact
-identity declared by the installed template pack; version values are not coded
-into the writer, reader, search, graph, or lineage authorization rules.
+Version ordering governs eligibility for new instances. It conveys no
+compatibility guarantee or additional authority. Readers use each record's
+exact definition, including when following historical external references.
 
 Loaded semantic definitions are immutable, including defaults, properties,
 validation schemas, names and prefix bindings. Give changed definitions a new
@@ -160,7 +180,7 @@ and `container/tube/5ml/2.0/` identify three separate definitions. For example,
 an author *could* add an optional cap color in 1.1 and require a different
 volume representation in 2.0. The labels alone guarantee neither change.
 Compare the actual schemas, defaults and validators and document compatibility
-in the owning pack. Select the exact version for new instances. Existing tubes
+in the owning pack. Select the highest version for new instances. Existing tubes
 remain bound to their original templates. A new definition neither upgrades
 those tubes nor changes their EUIDs.
 

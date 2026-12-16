@@ -40,6 +40,18 @@ actor, scope and revision that created it.
 **First visit** · [Install](#install) → [Run the example](#quick-start) → [Design a template](docs/template-authoring.md)  
 **Existing service** · [Upgrade to TapDB 19](docs/tapdb-19-release-notes.md) → [Service acceptance](docs/service-readiness.md)
 
+## TapDB 19.1.0
+
+New instances require the highest version of their template family. The
+selected definition must be active. An old or retired selection fails before
+EUID allocation. Existing objects keep their original definitions and history.
+See [version selection](docs/template-authoring.md#creating-instances).
+
+Review the selected login’s `object_reference_access` in the
+[migration plan](docs/tapdb-19-release-notes.md). Binding advances a prior
+enabled reference grant to template `3.0` atomically. It leaves missing and
+disabled grants alone. Installing the Python package does not upgrade a database.
+
 ## TapDB 19.0.3
 
 This patch restores the [read-only graph browser](https://github.com/Daylily-Informatics/daylily-tapdb/blob/19.0.3/docs/graph-browser.md)
@@ -186,19 +198,19 @@ Use Python 3.12 or newer. The base distribution includes the database CLI.
 To install from source in a dedicated virtual environment, set
 `TAPDB_SOURCE` to the absolute root of the 19 checkout and run
 `python -m pip install -e "${TAPDB_SOURCE}[api,gui]"`.
-To install TapDB 19.0.3 from PyPI, run the following command.
+To install TapDB 19.1.0 from PyPI, run the following command.
 
 ```bash
-python -m pip install "daylily-tapdb==19.0.3"
+python -m pip install "daylily-tapdb==19.1.0"
 tapdb --help
 ```
 
 | Optional capability | Package selector |
 | --- | --- |
-| Cognito management without the GUI | `daylily-tapdb[cli]==19.0.3` |
-| Reusable FastAPI routes | `daylily-tapdb[api]==19.0.3` |
-| Standalone or embedded console | `daylily-tapdb[gui]==19.0.3` |
-| Aurora management with web support | `daylily-tapdb[aurora,gui]==19.0.3` |
+| Cognito management without the GUI | `daylily-tapdb[cli]==19.1.0` |
+| Reusable FastAPI routes | `daylily-tapdb[api]==19.1.0` |
+| Standalone or embedded console | `daylily-tapdb[gui]==19.1.0` |
+| Aurora management with web support | `daylily-tapdb[aurora,gui]==19.1.0` |
 
 Use a distinct config for each database and credential policy. The
 [operator guide](docs/operator-migrations.md) covers schema changes and
@@ -294,7 +306,7 @@ The core pack includes these substrate types. Federated references have separate
 | `governance/relationship/constraint` | Lineage constraint |
 | `governance/position/scheme` | Position scheme |
 | `evidence/repair/record` | Explicit repair evidence |
-| `reference/external_identifier/tapdb_object` | Template 2.0 for Meridian 1.0.1 targets and 3.0 for declared 2.0.0 targets |
+| `reference/external_identifier/tapdb_object` | Create with 3.0 for Meridian 2.0.0 targets. Reuse existing 2.0 references to historical 1.0.1 targets. |
 | `reference/external_identifier/opaque` | Scoped non-federated external identifier |
 | `reference/annotation/generic` | Evidence about an external reference |
 | `governance/correction_receipt/generic` | Correction receipt |

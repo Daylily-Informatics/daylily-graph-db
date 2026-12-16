@@ -30,7 +30,12 @@ from daylily_tapdb.euid import (
     binding_spec_version,
     parse_euid,
 )
-from daylily_tapdb.factory import IdentityClaimOutcome, IdentityScope, InstanceFactory
+from daylily_tapdb.factory import (
+    IdentityClaimOutcome,
+    IdentityScope,
+    InstanceFactory,
+    TemplateVersionError,
+)
 from daylily_tapdb.factory.instance import _external_reference_writer_token
 from daylily_tapdb.models.instance import generic_instance
 from daylily_tapdb.models.lineage import generic_instance_lineage
@@ -38,7 +43,7 @@ from daylily_tapdb.templates.manager import TemplateManager
 
 
 def _packaged_reference_coordinates(filename: str, subtype: str) -> tuple[str, ...]:
-    """Read an exact declared identity; version carries no behavior or ordering."""
+    """Read the exact identity declared by the installed reference pack."""
     resource = files("daylily_tapdb").joinpath("core_config", "system", filename)
     definitions = json.loads(resource.read_text())["templates"]
     if len(definitions) != 1:
@@ -64,6 +69,7 @@ _BASE23_COORDS = _packaged_reference_coordinates(
     "external_reference_base23.json", "tapdb_object"
 )
 _BASE23_TEMPLATE_CODE = "/".join(_BASE23_COORDS) + "/"
+OBJECT_REFERENCE_WRITE_VERSION = _BASE23_COORDS[-1]
 _OPAQUE_COORDS = _packaged_reference_coordinates("external_identifier.json", "opaque")
 TAPDB_OBJECT_TEMPLATE_CODE = "/".join(_TAPDB_COORDS) + "/"
 OPAQUE_IDENTIFIER_TEMPLATE_CODE = "/".join(_OPAQUE_COORDS) + "/"
@@ -357,6 +363,10 @@ def _is_exact_xrf_template(template: Any, subtype: str) -> bool:
     canonical = _canonical_template_definition(subtype, str(template.version))
     if not profile.accepts_stored_core_prefix(template, canonical["instance_prefix"]):
         return False
+    # Retirement closes creation. It does not invalidate an existing record's
+    # immutable payload or its lineage to a historical definition.
+    if template.bstatus not in (canonical["bstatus"], "retired"):
+        return False
     for attribute in (
         "name",
         "polymorphic_discriminator",
@@ -365,7 +375,6 @@ def _is_exact_xrf_template(template: Any, subtype: str) -> bool:
         "subtype",
         "version",
         "is_singleton",
-        "bstatus",
         "json_addl",
         "json_addl_schema",
     ):
@@ -781,31 +790,45 @@ class ExternalReferenceService:
                 raise ValueError(
                     "independent registration requires the exact current tenant"
                 )
-        scope, tenant_id = _identity_scope(target)
-        factory = InstanceFactory(TemplateManager(), domain_code=domain)
-        claim = factory.claim_instance_by_identity(
-            self.session,
-            template_code=_target_template_code(target),
-            identity_key=target.identity_key,
-            name=_target_name(target),
-            scope=scope,
-            tenant_id=tenant_id,
-            properties=_target_properties(target),
-            command_evidence={"contract": "tapdb.external-references/v2"},
-            create_children=False,
-            _external_reference_token=_external_reference_writer_token(),
-        )
-        reference = claim.instance
+        if (
+            isinstance(target, TapDBObjectTarget)
+            and target.target_euid_spec_version == HISTORICAL_SPEC_VERSION
+        ):
+            # A new edge may reuse an existing reference. Never issue a new
+            # historical object or relabel the remote key as a current EUID.
+            reference = self._find_reference(target)
+            if reference is None:
+                raise TemplateVersionError(
+                    f"Reference template {_TAPDB_COORDS[-1]} is superseded. "
+                    f"Template {OBJECT_REFERENCE_WRITE_VERSION} requires a target "
+                    f"with EUID specification {SPEC_VERSION}"
+                )
+        else:
+            scope, tenant_id = _identity_scope(target)
+            factory = InstanceFactory(TemplateManager(), domain_code=domain)
+            claim = factory.claim_instance_by_identity(
+                self.session,
+                template_code=_target_template_code(target),
+                identity_key=target.identity_key,
+                name=_target_name(target),
+                scope=scope,
+                tenant_id=tenant_id,
+                properties=_target_properties(target),
+                command_evidence={"contract": "tapdb.external-references/v2"},
+                create_children=False,
+                _external_reference_token=_external_reference_writer_token(),
+            )
+            if claim.outcome not in {
+                IdentityClaimOutcome.CREATED,
+                IdentityClaimOutcome.EXISTING,
+            }:
+                raise RuntimeError("unsupported natural-identity outcome")
+            reference = claim.instance
         if lock_reference:
             from daylily_tapdb.revisions import lock_records
 
             lock_records(self.session, [reference])
         self._validate_claimed_reference(reference, target, prepare_only=prepare_only)
-        if claim.outcome not in {
-            IdentityClaimOutcome.CREATED,
-            IdentityClaimOutcome.EXISTING,
-        }:
-            raise RuntimeError("unsupported natural-identity outcome")
         return reference
 
     def _validate_claimed_reference(self, reference, target, *, prepare_only):

@@ -12,6 +12,7 @@ from pydantic import ValidationError
 from daylily_tapdb.cli.output import dry_run_requested, emit_document
 from daylily_tapdb.cli.remote import ServiceEndpoint
 from daylily_tapdb.euid import exact_euid_key
+from daylily_tapdb.factory import TemplateVersionError
 
 service_app = typer.Typer(help="Authenticated host API operations")
 
@@ -73,7 +74,11 @@ def _call(
             raise typer.BadParameter("Invalid --request JSON") from exc
         if not isinstance(payload, dict):
             raise typer.BadParameter("--request must contain a JSON object")
-    emit_document(target.request(method, path, payload))
+    try:
+        result = target.request(method, path, payload)
+    except TemplateVersionError as exc:
+        raise typer.BadParameter(str(exc)) from exc
+    emit_document(result)
 
 
 @service_app.command("executors")

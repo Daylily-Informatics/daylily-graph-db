@@ -89,8 +89,9 @@ cross-tenant lineage.
 
 A graph-expandable reference is authoritative only when a local source has
 persisted lineage to a canonical `reference/external_identifier/tapdb_object/`
-XRF. Template `2.0` binds historical targets. Template `3.0` requires an
-explicit `target_euid_spec_version` of `2.0.0`. The projection carries the
+XRF. Existing template `2.0` references retain their historical targets.
+New references require template `3.0` and an explicit
+`target_euid_spec_version` of `2.0.0`. The projection carries the
 exact target service, EUID, version and assertion evidence.
 
 A non-expandable identifier uses
