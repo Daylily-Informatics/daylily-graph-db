@@ -443,14 +443,49 @@ def _requires_adoption(migrations_dir: Path, inventory: Mapping[str, Any]) -> bo
     return True
 
 
+_GLOBAL_IDENTITY = "20260902_010000_natural_identity_and_owner_uniqueness.sql"
+_TENANT_IDENTITY = "20260904_061819_tenant_scoped_natural_identity.sql"
+_INSTALLED_IDENTITY = "20261214_000000_installed_tenant_identity.sql"
+
+
+def migration_asset_paths(
+    migrations_dir: Path, *, applied_names: set[str] | None, pre_adoption: bool = False
+) -> list[Path]:
+    """Preserve the installed tenant supersession from 15.0.2.1.3."""
+    paths = [
+        path
+        for path in sorted(migrations_dir.glob("*.sql"))
+        if not pre_adoption or path.name <= _LAST_PRE_ADOPTION
+    ]
+    if applied_names is None:
+        return paths
+    bundled = {_GLOBAL_IDENTITY, _TENANT_IDENTITY, _LAST_PRE_ADOPTION} <= {
+        path.name for path in paths
+    }
+    if _INSTALLED_IDENTITY in applied_names:
+        if pre_adoption or not bundled or _GLOBAL_IDENTITY in applied_names:
+            raise MigrationPreflightError(
+                "Inconsistent tenant identity migration history"
+            )
+    elif applied_names or pre_adoption or not bundled:
+        return paths
+    replacement = migrations_dir / "supersessions" / _INSTALLED_IDENTITY
+    if not replacement.is_file():
+        raise MigrationPreflightError(f"Missing identity migration: {replacement}")
+    return [replacement if path.name == _GLOBAL_IDENTITY else path for path in paths]
+
+
 def _migration_assets(
-    migrations_dir: Path, *, pre_adoption: bool = False
+    migrations_dir: Path,
+    *,
+    pre_adoption: bool = False,
+    applied_names: set[str] | None = None,
 ) -> list[dict[str, Any]]:
     assets: list[dict[str, Any]] = []
     schema_root = migrations_dir.resolve().parent
-    for path in sorted(migrations_dir.glob("*.sql")):
-        if pre_adoption and path.name > _LAST_PRE_ADOPTION:
-            continue
+    for path in migration_asset_paths(
+        migrations_dir, applied_names=applied_names, pre_adoption=pre_adoption
+    ):
         source = path.read_text(encoding="utf-8")
         expanded_source = _expand_migration_source(
             path, schema_root=schema_root, pre_adoption=pre_adoption
@@ -682,9 +717,11 @@ def build_migration_preflight(
         progress(
             "Migrating through TapDB 10.1.11. Later assets require integrity-adopt."
         )
-    assets = _migration_assets(migrations_dir, pre_adoption=pre_adoption)
     tracking = _tracking_rows(connection)
     applied_names = {str(row["filename"]) for row in tracking}
+    assets = _migration_assets(
+        migrations_dir, pre_adoption=pre_adoption, applied_names=applied_names
+    )
     pending = [
         {
             key: value
@@ -1533,7 +1570,13 @@ def apply_migration_preflight(
             connection.exec_driver_sql(statement.replace("%", "%%"))
         asset_by_name = {
             item["filename"]: item
-            for item in _migration_assets(migrations_dir, pre_adoption=pre_adoption)
+            for item in _migration_assets(
+                migrations_dir,
+                pre_adoption=pre_adoption,
+                applied_names={
+                    row["filename"] for row in preflight["applied_migrations"]
+                },
+            )
         }
         for item in preflight["pending_migrations"]:
             filename = str(item["filename"])

@@ -50,11 +50,12 @@ dev = [
     "bandit[toml]>=1.8.0",
     "detect-secrets>=1.4",
     "setuptools_scm>=8.0",
+    "packaging",
 ]
 
 # The base CLI is part of core. Add Cognito operations without a web server.
 cli = [
-    "daylily-auth-cognito[cli]==4.0.0",
+    "daylily-auth-cognito[cli]>=4.1.0",
 ]
 
 # Optional Aurora (AWS RDS Aurora) support.
@@ -75,7 +76,7 @@ gui = [
     "uvicorn",
     "python-multipart",
     "itsdangerous",
-    "daylily-auth-cognito[web,cli]==4.0.0",
+    "daylily-auth-cognito[web,cli]>=4.1.0",
     # passlib 1.7.x is not compatible with bcrypt>=4 (bcrypt enforces 72-byte
     # password max and passlib's backend self-test uses a longer sentinel).
     # Pin to bcrypt<4 to keep admin auth usable.
@@ -108,6 +109,7 @@ daylily_tapdb = [
 [tool.setuptools.data-files]
 "schema" = ["schema/tapdb_schema.sql", "schema/rls.sql", "schema/allocator_functions.sql", "schema/runtime_identity_authorization.sql", "schema/object_reference_access.sql"]
 "schema/migrations" = ["schema/migrations/*.sql"]
+"schema/migrations/supersessions" = ["schema/migrations/supersessions/*.sql"]
 "schema/pre_adoption_10_1_11" = ["schema/pre_adoption_10_1_11/*.sql"]
 "docs" = ["docs/*.md"]
 

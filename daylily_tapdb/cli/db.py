@@ -28,7 +28,8 @@ from daylily_tapdb.cli.census import census
 from daylily_tapdb.cli.db_config import get_config_path, get_db_config
 from daylily_tapdb.cli.identity import identity_app
 from daylily_tapdb.cli.issuance import announce_issuance, issuance_app
-from daylily_tapdb.cli.migration_run import archive_app, migration_run_app
+from daylily_tapdb.cli.migration19 import migrate, state_app
+from daylily_tapdb.cli.migration_run import archive_app
 from daylily_tapdb.cli.output import dry_run_requested, emit_document, json_requested
 from daylily_tapdb.cli.runtime_principal import runtime_principal_app
 from daylily_tapdb.cli.search_index import search_index
@@ -986,7 +987,8 @@ db_app.add_typer(identity_app, name="identity")
 db_app.add_typer(sequences_app, name="sequences")
 db_app.add_typer(runtime_principal_app, name="runtime-principal")
 db_app.add_typer(issuance_app, name="issuance-profile")
-db_app.add_typer(migration_run_app, name="migration-run")
+db_app.command("migrate")(migrate)
+db_app.add_typer(state_app, name="migration-state")
 db_app.add_typer(archive_app, name="archive")
 
 db_app.command("census")(census)

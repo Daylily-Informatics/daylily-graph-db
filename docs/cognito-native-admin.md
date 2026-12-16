@@ -1,7 +1,7 @@
 # Native Cognito Admin authentication
 
-TapDB 15 uses `daylily-auth-cognito[web,cli]==4.0.0` and `cli-core-yo==3.0.3`.
-Review the [upstream 4.0.0 migration guide](https://github.com/Daylily-Informatics/daylily-auth-cognito/blob/4.0.0/MIGRATING_TO_4_0_0.md)
+The TapDB 19.0.2 GUI requires `daylily-auth-cognito[web,cli]>=4.1.0` and `cli-core-yo==3.0.3`.
+Review the [upstream 4.0.0 migration guide](https://github.com/Daylily-Informatics/daylily-auth-cognito/blob/4.1.0/MIGRATING_TO_4_0_0.md)
 when upgrading a standalone GUI. **Require a fresh sign-in.** Previous
 TapDB session cookies and unfinished logins carry no authority in this version.
 

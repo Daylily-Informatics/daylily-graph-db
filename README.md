@@ -38,7 +38,27 @@ actor, scope and revision that created it.
 | Prepare a database change | Explicit operator credentials, receipts and rehearsed recovery | [Operations](docs/operator-migrations.md) |
 
 **First visit** · [Install](#install) → [Run the example](#quick-start) → [Design a template](docs/template-authoring.md)  
-**Existing service** · [Review changes in 18](docs/tapdb-18-release-notes.md) → [Choose a migration](docs/typed-migrations.md) → [Service acceptance](docs/service-readiness.md)
+**Existing service** · [Upgrade to TapDB 19](docs/tapdb-19-release-notes.md) → [Service acceptance](docs/service-readiness.md)
+
+## TapDB 19.0.3
+
+This patch restores the [read-only graph browser](https://github.com/Daylily-Informatics/daylily-tapdb/blob/19.0.3/docs/graph-browser.md)
+from 18.0.1. Choose **Explore loaded lineage** to trace paths on an authorized
+snapshot. Embedded hosts can load the model, renderers, browser and stylesheet
+from one wheel. See the [host contract](https://github.com/Daylily-Informatics/daylily-tapdb/blob/19.0.3/docs/graph-host-contract.md).
+
+The `cli` and `gui` extras accept `daylily-auth-cognito>=4.1.0`. Applications
+can select a later compatible release in their own lockfiles. The base install
+continues to work without Cognito.
+
+`tapdb db migrate` transfers the service schema, installs the target SQL and
+activates the selected issuer. For an already restored database use
+`--internal-update-only`. To retain the source SQL and issuer use
+`--skip-internal-update`. A format change needs explicit acceptance.
+Existing identifiers retain their original spelling.
+
+Read the [migration and recovery guide](docs/tapdb-19-release-notes.md)
+before switching operators. The recovery format breaks with version 18.
 
 ## TapDB 18.0.0
 
@@ -92,7 +112,7 @@ activates a new issuer or migrates a database.
 The CLI uses `cli-core-yo==3.0.3`. The base install includes database,
 object and backup commands. Use `daylily-tapdb[cli]` to add [Cognito
 administration](docs/daycog.md) without installing the GUI. The `gui` extra
-pins `daylily-auth-cognito[web,cli]==4.0.0`.
+requires `daylily-auth-cognito[web,cli]>=4.1.0`.
 
 Choose [native Cognito sign-in](docs/cognito-native-admin.md) for a
 standalone console or [host sessions](docs/integration-and-embedding.md)
@@ -164,21 +184,21 @@ but never becomes the relationship authority.
 
 Use Python 3.12 or newer. The base distribution includes the database CLI.
 To install from source in a dedicated virtual environment, set
-`TAPDB_SOURCE` to the absolute root of the 18 checkout and run
+`TAPDB_SOURCE` to the absolute root of the 19 checkout and run
 `python -m pip install -e "${TAPDB_SOURCE}[api,gui]"`.
-To install TapDB 18.0.0 from PyPI, run the following command.
+To install TapDB 19.0.3 from PyPI, run the following command.
 
 ```bash
-python -m pip install "daylily-tapdb==18.0.0"
+python -m pip install "daylily-tapdb==19.0.3"
 tapdb --help
 ```
 
 | Optional capability | Package selector |
 | --- | --- |
-| Cognito management without the GUI | `daylily-tapdb[cli]==18.0.0` |
-| Reusable FastAPI routes | `daylily-tapdb[api]==18.0.0` |
-| Standalone or embedded console | `daylily-tapdb[gui]==18.0.0` |
-| Aurora management with web support | `daylily-tapdb[aurora,gui]==18.0.0` |
+| Cognito management without the GUI | `daylily-tapdb[cli]==19.0.3` |
+| Reusable FastAPI routes | `daylily-tapdb[api]==19.0.3` |
+| Standalone or embedded console | `daylily-tapdb[gui]==19.0.3` |
+| Aurora management with web support | `daylily-tapdb[aurora,gui]==19.0.3` |
 
 Use a distinct config for each database and credential policy. The
 [operator guide](docs/operator-migrations.md) covers schema changes and

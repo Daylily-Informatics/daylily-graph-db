@@ -1,0 +1,9 @@
+-- The forward refresh and a fresh schema consume the same package assets.
+-- This migration does not transform stored identifiers or existing audit rows.
+-- tapdb-allow-schema: tapdb_runtime_principal_scope
+-- tapdb-allow-schema: tapdb_runtime_identity_access
+-- tapdb-allow-schema: tapdb_object_reference_access
+-- tapdb-include: ../allocator_functions.sql
+-- tapdb-include: ../rls.sql
+-- tapdb-include: ../runtime_identity_authorization.sql
+-- tapdb-include: ../object_reference_access.sql

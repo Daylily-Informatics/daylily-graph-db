@@ -29,9 +29,10 @@ JSON_COMMANDS: set[tuple[str | None, str]] = {
     ("service", "bind"),
     ("service", "instantiate"),
     ("service", "template-create"),
-    ("db/migration-run", "prepare"),
-    ("db/migration-run", "resume"),
-    ("db/migration-run", "reconcile"),
+    ("db", "migrate"),
+    ("db/migration-state", "status"),
+    ("db/migration-state", "init"),
+    ("db/migration-state", "adopt"),
     ("db/archive", "retain"),
     ("db/archive", "fence"),
     ("db/archive", "restore-plan"),
@@ -110,12 +111,12 @@ MUTATING_COMMANDS = {
     ("service", "instantiate"),
     ("service", "template-create"),
     ("db/archive", "restore-plan"),
-    ("db/migration-run", "prepare"),
+    ("db/migration-state", "adopt"),
+    ("db/migration-state", "init"),
     ("integrity-adopt", "plan"),
     ("backup", "verify"),  # Verification records a receipt.
     ("db/archive", "fence"),
-    ("db/migration-run", "resume"),
-    ("db/migration-run", "reconcile"),
+    ("db", "migrate"),
     ("db/archive", "retain"),
     ("integrity-adopt", "apply"),
     ("history", "apply-correction"),
@@ -213,7 +214,9 @@ INTERACTIVE_COMMANDS = {
 # CLI Core derives preview support from the registered planner and writer.
 DRY_RUN_COMMANDS = {
     ("db/archive", "fence"),
-    ("db/migration-run", "resume"),
+    ("db", "migrate"),
+    ("db/migration-state", "adopt"),
+    ("db/migration-state", "init"),
     ("db/sequences", "advance"),
     ("db/sequences", "reconcile"),
     ("db/runtime-principal", "bootstrap"),
@@ -230,7 +233,7 @@ DRY_RUN_COMMANDS = {
 }
 
 LONG_RUNNING_COMMANDS = {
-    ("db/migration-run", "resume"),
+    ("db", "migrate"),
     ("bootstrap", "local"),
     ("bootstrap", "aurora"),
     ("ui", "start"),

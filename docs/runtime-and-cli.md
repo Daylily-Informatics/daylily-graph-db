@@ -215,7 +215,7 @@ That split is deliberate:
 - `ui` manages the canonical TapDB GUI server process.
 - `bootstrap` is the one-command orchestration path.
 - `users` manages actor-backed TAPDB auth users.
-- `cognito` runs Daycog 4.0.0 with the flat config selected by
+- `cognito` runs Daycog 4.1.0 or later with the flat config selected by
   `target.cognito_auth_config_path`. Install `daylily-tapdb[cli]` to use
   [Cognito administration](daycog.md) without installing the GUI.
 - `aurora` is optional cloud infrastructure support.

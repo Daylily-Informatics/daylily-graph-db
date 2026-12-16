@@ -1,13 +1,16 @@
 # Native operator migrations for TapDB
 
-For in-place work, start with [typed migration eligibility](typed-migrations.md).
+For release 19 transfers and in-place SQL and issuer updates, start with
+[db migrate](tapdb-19-release-notes.md). The procedures below cover separate,
+lower-level operations. For individual typed changes, start with
+[typed migration eligibility](typed-migrations.md).
 A compatible service can stop at M-1. M-2 handles one eligible metadata change.
 For historical SQL and identity-sensitive changes, use the full procedure here.
 The existing `db schema migrate` command keeps its original evidence contract.
 Use [debug timing](debug-timing.md) to distinguish writer exclusion, transfer,
 local evidence preparation, comparison and recording the outcome.
 
-A schema upgrade retains the issuer. Review the [configured EUID format](identity-and-scoping.md#review-an-euid-format-change)
+The standalone `db schema migrate` retains the issuer. Review the [configured EUID format](identity-and-scoping.md#review-an-euid-format-change)
 before changing the writer. An M-1 schema decision conveys no permission
 to switch issuance. A v1 to v2 transition needs separate, explicit consent.
 
@@ -105,99 +108,11 @@ seeding. Restarting an application, switching an image, or activating a service
 is a separately selected stage. A prepared run stopping at `app_bootstrap` does
 not activate anything.
 
-## Receipt-driven stage runner
+## Migration runner
 
-`tapdb db migration-run` composes existing commands; it does not replace their
-fences, receipts, destructive-action confirmations, or failure handling.
-
-```mermaid
-flowchart LR
-  P[Explicit preparation] --> Q[Quiesce]
-  Q --> B[Native backup]
-  B --> M{Selected mode}
-  M -->|preserved| S[Native schema migration]
-  M -->|fresh| A[Archive old database]
-  A --> C[Create target and schema]
-  C --> F[Advance retained floors]
-  F --> T[Templates]
-  T --> R[Runtime binding]
-  S --> R
-  R --> H[Selected stop boundary]
-  H -->|explicitly selected| I[Application bootstrap]
-  I --> J[Selected stop boundary]
-  J -->|explicitly selected| V[Tagged activation]
-```
-
-A definition is a JSON object with exactly these fields:
-
-- `run_id`: operator-chosen lowercase letters, digits and underscores.
-- `mode`: `preserved` or `fresh`.
-- `stop_after`: `runtime_bind`, `app_bootstrap`, or `activate`.
-- `execution_backend`: explicit descriptive backend name.
-- `operator_argv`: complete argument array ending at the native TapDB executable
-  or container entrypoint. Its first executable path is absolute. The runner
-  appends `--config`, `--attribution`, and each native command's arguments.
-- `working_directory`, `log_directory`, `aws_config_file`, `attribution`:
-  explicit absolute paths. `aws_profile` is the explicit profile name.
-- `stages`: an ordered list of objects with `kind` and `commands`.
-
-Native commands contain `config` (an absolute path) and `argv` (a string array
-starting at the native subcommand, for example `db`, `schema`, `migrate`).
-External commands contain only `argv`, beginning with an absolute executable.
-Shell command strings are not accepted. Application bootstrap arguments must
-explicitly forward `--attribution` and its envelope path. Include the application's
-own backend selector where required. The runner never guesses it.
-
-Stage order is `quiesce`, optional `source_capture`, `backup`, then the selected
-mode's stages, followed by `runtime_bind`, optional `app_bootstrap`, and optional
-`activate`. Fresh replacement requires `archive`, `create_target`, `schema_apply`,
-`allocator_advance`, and `templates`. Preserved migration requires `schema_migrate`
-and can include an explicitly needed `schema_apply` or `templates` stage.
-
-Each stage can contain native plan/apply command pairs with exact evidence
-paths. `schema_migrate`, `allocator_advance`, and `runtime_bind` must end with
-their owning `--apply` command. The archive stage can first run `db archive fence
---apply` and then `db archive retain`. Native confirmation requirements are not
-answered by the runner. Never add blanket confirmation flags to a definition.
-
-```bash
-tapdb --config /absolute/operator/target.yaml db migration-run prepare \
-  --definition /absolute/operator/migration-definition.json \
-  --receipt /absolute/operator/prepared-run.json
-
-tapdb --config /absolute/operator/target.yaml db migration-run resume \
-  --plan /absolute/operator/prepared-run.json \
-  --receipts-dir /absolute/operator/run-journal
-```
-
-Preparation resolves existing native config requirements, the attribution
-envelope, paths and selected lifecycle before service shutdown. Native command
-results remain the authority: exit zero records completion and no second probe
-is added. stdout/stderr are retained per command and attempt; native stderr
-progress is also relayed to the operator.
-The successful stdout is also retained at `RUN_ID_COMMAND_INDEX.stdout` in the
-selected log directory, with a three-digit zero-padded command index. Later
-stages can consume that stable path after a retried command succeeds.
-
-Resume skips completed commands. A successful allocator advance is never
-repeated merely because application seeding failed later. Native nonzero exits
-stop the run and propagate failure. Resume retries the unfinished command under
-its original native controls. If those controls require reconciliation or a
-changed reviewed plan, complete that owning operation first; the runner does
-not invent new receipt paths or bypass a fence.
-
-An interrupted launch with no recorded outcome is ambiguous and is not retried.
-Use the owning command's reconciliation procedure, then `migration-run reconcile`
-with an explicit JSON result containing `plan_sha256`, `command_index`,
-`disposition` (`succeeded` or `retryable`) and the absolute `native_receipt` path.
-This records the operator's disposition against retained native evidence; it
-does not itself reconcile a database, erase allocator reservations, or release
-a writer fence. A different target, command definition or TapDB version needs
-a new reviewed plan, not edits to an existing run.
-Successful reconciliation consumes the owning result: committed allocator or
-migration evidence, applied runtime binding, native archive/fence outcome or
-successful backup result. Other commands require a retained exit result with
-`returncode: 0`. A retryable disposition never marks a stage complete.
+Use [the TapDB 19 guide](tapdb-19-release-notes.md) for ordinary transfers
+and internal updates. Complete any outstanding 18.x command attempts with the
+original operator before adoption. The 19 operator does not accept command lists.
 
 ## Native progress and capture cost
 
