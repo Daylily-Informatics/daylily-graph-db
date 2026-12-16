@@ -40,7 +40,12 @@ actor, scope and revision that created it.
 **First visit** · [Install](#install) → [Run the example](#quick-start) → [Design a template](docs/template-authoring.md)  
 **Existing service** · [Upgrade to TapDB 19](docs/tapdb-19-release-notes.md) → [Service acceptance](docs/service-readiness.md)
 
-## TapDB 19.0.2
+## TapDB 19.0.3
+
+This patch restores the [read-only graph browser](https://github.com/Daylily-Informatics/daylily-tapdb/blob/19.0.3/docs/graph-browser.md)
+from 18.0.1. Choose **Explore loaded lineage** to trace paths on an authorized
+snapshot. Embedded hosts can load the model, renderers, browser and stylesheet
+from one wheel. See the [host contract](https://github.com/Daylily-Informatics/daylily-tapdb/blob/19.0.3/docs/graph-host-contract.md).
 
 The `cli` and `gui` extras accept `daylily-auth-cognito>=4.1.0`. Applications
 can select a later compatible release in their own lockfiles. The base install
@@ -179,21 +184,21 @@ but never becomes the relationship authority.
 
 Use Python 3.12 or newer. The base distribution includes the database CLI.
 To install from source in a dedicated virtual environment, set
-`TAPDB_SOURCE` to the absolute root of the 18 checkout and run
+`TAPDB_SOURCE` to the absolute root of the 19 checkout and run
 `python -m pip install -e "${TAPDB_SOURCE}[api,gui]"`.
-To install TapDB 18.0.0 from PyPI, run the following command.
+To install TapDB 19.0.3 from PyPI, run the following command.
 
 ```bash
-python -m pip install "daylily-tapdb==18.0.0"
+python -m pip install "daylily-tapdb==19.0.3"
 tapdb --help
 ```
 
 | Optional capability | Package selector |
 | --- | --- |
-| Cognito management without the GUI | `daylily-tapdb[cli]==18.0.0` |
-| Reusable FastAPI routes | `daylily-tapdb[api]==18.0.0` |
-| Standalone or embedded console | `daylily-tapdb[gui]==18.0.0` |
-| Aurora management with web support | `daylily-tapdb[aurora,gui]==18.0.0` |
+| Cognito management without the GUI | `daylily-tapdb[cli]==19.0.3` |
+| Reusable FastAPI routes | `daylily-tapdb[api]==19.0.3` |
+| Standalone or embedded console | `daylily-tapdb[gui]==19.0.3` |
+| Aurora management with web support | `daylily-tapdb[aurora,gui]==19.0.3` |
 
 Use a distinct config for each database and credential policy. The
 [operator guide](docs/operator-migrations.md) covers schema changes and

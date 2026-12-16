@@ -7,6 +7,8 @@
 <script src="https://unpkg.com/dagre@0.8.5/dist/dagre.min.js"></script>
 <script src="https://unpkg.com/cytoscape-dagre@2.5.0/cytoscape-dagre.js"></script>
 <style>
+    #graph-layout[hidden], #graph-browser[hidden] { display: none !important; }
+    #graph-browse { margin-bottom: 0.85rem; }
     :root {
         --card-bg: var(--tapdb-panel);
         --secondary-color: var(--tapdb-primary);
@@ -324,6 +326,9 @@
 <p style="margin-top: 0;">Canonical DAG v2: persisted lineage only. Leave Start EUID blank to inspect the bounded graph visible to your database role.</p>
 <p id="graph-truncation" class="notice warning" hidden></p>
 
+<button id="graph-browse" class="btn" type="button" aria-controls="graph-browser"
+        aria-expanded="false" disabled>Explore loaded lineage</button>
+<div id="graph-browser" hidden></div>
 <div id="graph-layout">
     <div id="cy-container">
         <div id="tapdb-graph" data-testid="tapdb-graph" aria-label="Object graph"><div class="loading">Loading graph data...</div></div>

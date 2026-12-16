@@ -1,0 +1,88 @@
+.tdg-browser {
+    --tdg-rule: #c5d3dd;
+    --tdg-quiet: #52677b;
+    color: var(--tdg-foreground);
+    background: var(--tdg-background);
+    border: 1px solid var(--tdg-rule);
+    border-radius: 12px;
+    line-height: 1.45;
+    font: 14px/1.45 system-ui, sans-serif;
+    min-width: 0;
+    overflow-wrap: anywhere;
+    container: tapdb-browser / inline-size;
+}
+.tdg-browser *, .tdg-browser *::after { box-sizing: border-box; }
+.tdg-browser [hidden] { display: none !important; }
+.tdg-browser :focus-visible { outline: 3px solid var(--tdg-accent); outline-offset: 2px; }
+.tdg-toolbar, .tdg-row, .tdg-legend, .tdg-timeline, .tdg-choices, .tdg-group {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+}
+.tdg-toolbar { padding: 14px; align-items: flex-end; border-bottom: 1px solid var(--tdg-rule); }
+.tdg-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(285px, 27%); }
+.tdg-stage, .tdg-side { padding: 14px; min-width: 0; }
+.tdg-stage { display: flex; flex-direction: column; gap: 10px; }
+.tdg-drawing {
+    position: relative;
+    isolation: isolate;
+    min-width: 0;
+    height: clamp(360px, 57vh, 850px);
+    overflow: hidden;
+    border: 1px solid var(--tdg-rule);
+    border-radius: 8px;
+    background: radial-gradient(#d4dee588 1px, transparent 1px) 0 0/16px 16px;
+}
+.tdg-side { border-inline-start: 1px solid var(--tdg-rule); overflow: auto; max-height: 88vh; }
+.tdg-side > * + * { margin-top: 12px; }
+.tdg-browser .tdg-button, .tdg-browser select, .tdg-browser .tdg-search {
+    font: inherit;
+    font-weight: 520;
+    color: inherit;
+    padding: 7px 10px;
+    background: var(--tdg-background);
+    border: 1px solid var(--tdg-rule);
+    border-radius: 6px;
+    min-height: 36px;
+    max-width: 100%;
+    cursor: pointer;
+    white-space: normal;
+}
+.tdg-browser .tdg-button:disabled { opacity: .5; cursor: default; }
+.tdg-browser .tdg-button:hover:enabled, .tdg-browser .tdg-button[aria-pressed=true] {
+    background: var(--tdg-accent);
+    color: var(--tdg-background);
+    border-color: var(--tdg-accent);
+}
+.tdg-browser .tdg-search { width: 100%; cursor: text; font-weight: 400; }
+.tdg-field { display: grid; gap: 4px; margin: 0; font-size: 13px; font-weight: 650; }
+.tdg-legend, .tdg-muted, .tdg-counts, .tdg-status { font-size: 12px; color: var(--tdg-quiet); }
+.tdg-legend, .tdg-choices, .tdg-levels, .tdg-groups { max-height: 145px; overflow: auto; }
+.tdg-key { padding: 0 7px; }
+.tdg-kicker { font-size: 11px; text-transform: uppercase; letter-spacing: .09em; font-weight: 750; color: var(--tdg-accent); }
+.tdg-identity { font-size: 19px; line-height: 1.2; margin: 6px 0 12px; color: inherit; }
+.tdg-fields { display: grid; grid-template-columns: 30% 1fr; gap: 5px 10px; margin: 0 0 10px; }
+.tdg-fields dd { margin: 0; }
+.tdg-fields dt { font-size: 12px; font-weight: 600; color: var(--tdg-quiet); }
+.tdg-raw pre { white-space: pre-wrap; max-height: 18rem; overflow: auto; }
+.tdg-browser summary { font-weight: 600; cursor: pointer; padding: 5px 0; }
+.tdg-records, .tdg-groups { display: grid; gap: 4px; }
+.tdg-records .tdg-button, .tdg-group .tdg-button { text-align: start; font-size: 13px; }
+.tdg-group .tdg-button:first-child { flex: 1; }
+.tdg-current, .tdg-timeline { border-top: 1px solid var(--tdg-rule); padding-top: 10px; }
+.tdg-range { accent-color: var(--tdg-accent); min-width: 110px; flex: 1; }
+.tdg-time { font-size: 13px; font-variant-numeric: tabular-nums; }
+.tdg-warnings, .tdg-note { background: #fff3d5; padding: 8px 14px; color: #643807; }
+.tdg-warnings .tdg-button { color: var(--tdg-foreground); }
+.tdg-reason { margin: 0; padding-right: 12px; }
+.tdg-status { border-top: 1px solid var(--tdg-rule); padding: 8px 14px; }
+@container tapdb-browser (max-width: 810px) {
+    .tdg-grid { grid-template-columns: minmax(0, 1fr); }
+    .tdg-side { border-inline-start: none; border-top: 1px solid var(--tdg-rule); max-height: none; }
+    .tdg-browser .tdg-button { min-height: 44px; }
+    .tdg-stage, .tdg-side, .tdg-toolbar { padding: 10px; }
+}
+@media (prefers-reduced-motion: reduce) {
+    .tdg-browser * { animation: none !important; transition: none !important; }
+}

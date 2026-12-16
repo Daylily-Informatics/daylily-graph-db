@@ -1,4 +1,8 @@
-# TapDB 19.0.2 migration and recovery guide
+# TapDB 19.0.3 migration and recovery guide
+
+Version 19.0.3 restores the [read-only graph browser](graph-browser.md)
+and the four packaged assets that embedded hosts load from the wheel.
+The 19.0.1 schema, issuer and recovery format are unchanged.
 
 Version 19.0.2 sets the Cognito minimum to 4.1.0 for the `cli` and `gui`
 extras. It leaves the 19.0.1 schema, issuer and recovery format unchanged.
