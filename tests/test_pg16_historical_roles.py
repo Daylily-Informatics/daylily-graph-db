@@ -28,7 +28,7 @@ _ROLES = {
     "TPX": "generic_template",
     "XRF": "generic_instance",
 }
-_TABLES = {**_ROLES, "GVR": "generic_instance"}
+_TABLES = {**_ROLES, "GVR": "generic_instance", "SYS": "generic_instance"}
 _COORDINATES = {
     "category": "reference",
     "type": "external_identifier",
@@ -387,6 +387,67 @@ def test_missing_audit_subject_names_the_rejected_table(core_history):
     result = _check(core_history, _contract(core_history))
     assert result.failed
     assert "ADT in audit_log" in result.data["unclaimable"]["ADT"]
+
+
+@pytest.fixture(params=["GVR", "SYS"])
+def audit_only(core_history, request):
+    history = core_history
+    history.manifest.representative_objects = [history.samples["ADT"]]
+    if request.param == "SYS":
+        actor = {
+            "category": "actor",
+            "type": "user",
+            "subtype": "system",
+            "version": "1.0",
+        }
+        history.rows["TPX"].update(_packaged_template(actor))
+        history.rows["SYS"] = history.rows.pop("GVR")
+        history.rows["SYS"].update(
+            **actor, euid_prefix="SYS", polymorphic_discriminator="actor_instance"
+        )
+    return history, request.param
+
+
+def test_unsampled_subject_resolves_without_new_prefix_claims(audit_only):
+    history, _ = audit_only
+    result = _check(history, _contract(history))
+    assert result.status == "pass", result.data
+    assert result.data["retained_core"] == {"ADT": "audit_log"}
+    assert result.data["prefixes"] == ["ADT"]
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("tenant_id", "foreign"),
+        ("issuer_app_code", "other-owner"),
+        ("domain_code", "T"),
+        ("polymorphic_discriminator", "unrelated"),
+        ("template_uid", 9876),
+        ("euid", "other subject"),
+        ("subtype", "other"),
+        ("euid_spec_version", "1.0.1"),
+    ],
+)
+def test_rejects_changed_unsampled_subject(audit_only, field, value):
+    history, prefix = audit_only
+    history.rows[prefix][field] = value
+    assert _check(history, _contract(history)).failed
+
+
+def test_audit_lookup_needs_the_original_subject_registry(audit_only):
+    history, prefix = audit_only
+    registry = Path(history.cfg["prefix_ownership_registry_path"])
+    data = json.loads(registry.read_text(encoding="utf-8"))
+    data["ownership"]["Z"][prefix]["issuer_app_code"] = "other-owner"
+    registry.write_text(json.dumps(data), encoding="utf-8")
+    assert _check(history, _contract(history)).failed
+
+
+def test_audit_lookup_needs_an_unchanged_template(audit_only):
+    history, _ = audit_only
+    history.rows["TPX"]["json_addl"] = {"changed": True}
+    assert _check(history, _contract(history)).failed
 
 
 @pytest.mark.parametrize(

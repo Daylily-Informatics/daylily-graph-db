@@ -133,8 +133,8 @@ def _require_core_history(
     source: Mapping[str, Any],
     definitions: Mapping[tuple[str, ...], dict[str, Any]],
 ) -> None:
-    """Authenticate global core templates, governance rows and their audits."""
-    from daylily_tapdb.euid import GOVERNANCE_INSTANCE_PREFIX
+    """Resolve an archived global record using its original role and template."""
+    from daylily_tapdb.euid import GOVERNANCE_INSTANCE_PREFIX, SYSTEM_USER_PREFIX
 
     def original(table: str, uid: int) -> Mapping[str, Any]:
         relation = source[table]
@@ -151,12 +151,13 @@ def _require_core_history(
             or row["euid_site"] is not None
             or row["euid_registry_revision"] is not None
         ):
-            raise ValueError("Core history requires the original global binding")
+            raise ValueError(f"Missing original global binding for {table} uid {uid}")
         return item
 
     if original(name, entry["identity"]["uid"]) != entry:
         raise ValueError("Core history conflicts with the archived primary key")
-    if name == "audit_log":
+    audit_subject = name == "audit_log"
+    if audit_subject:
         audit = entry["identity"]
         name = audit["rel_table_name"]
         if name not in {"generic_template", "generic_instance"}:
@@ -168,21 +169,32 @@ def _require_core_history(
         _require_bundled_template(entry, definitions)
         return
     row = entry["identity"]
+    if name != "generic_instance":
+        raise ValueError("Unexpected core history table")
+    coordinates = _coordinates(row)
     if (
-        name != "generic_instance"
-        or row["euid_prefix"] != GOVERNANCE_INSTANCE_PREFIX
-        or _coordinates(row) not in _GOVERNANCE_TEMPLATES
+        row["euid_prefix"] == GOVERNANCE_INSTANCE_PREFIX
+        and coordinates in _GOVERNANCE_TEMPLATES
     ):
-        raise ValueError("Only bundled governance instances can retain a core issuer")
+        discriminator = definitions[coordinates]["instance_polymorphic_identity"]
+    elif (
+        audit_subject
+        and row["euid_prefix"] == SYSTEM_USER_PREFIX
+        and coordinates == ("actor", "user", "system", "1.0")
+    ):
+        # The native user store persists actor_instance. Its template has no
+        # factory discriminator hint. Retaining an audit grants no user access.
+        discriminator = "actor_instance"
+    else:
+        raise ValueError("Unsupported core instance or audit subject")
     parent = original("generic_template", row["template_uid"])
     template = parent["identity"]
     if (
-        _coordinates(row) != _coordinates(template)
+        coordinates != _coordinates(template)
         or template["instance_prefix"] != row["euid_prefix"]
-        or row["polymorphic_discriminator"]
-        != definitions[_coordinates(template)]["instance_polymorphic_identity"]
+        or row["polymorphic_discriminator"] != discriminator
     ):
-        raise ValueError("Core governance instance has a different template binding")
+        raise ValueError("Core instance has a different template binding")
     _require_bundled_template(parent, definitions)
 
 
@@ -255,17 +267,18 @@ def historical_roles(
     # One pass over the archived identities accounts for mixed uses that the
     # representative rows alone could not distinguish. No database is opened.
     core_owner = profile.core_prefix_owner(cfg["owner_repo_name"])
-    # An audit can reference a bundled template even if the manifest sampled
-    # only application templates. Resolve that foreign key against the archived
-    # table under the original registry. Keep the claimed roles unchanged.
+    # Representative rows need not include the subject of a core audit or
+    # its template. Resolve only the original keys, without adding claims.
     lookup_tables = dict(tables)
-    template_prefix = roles["generic_template"]
-    if {"audit_log", "generic_instance"}.intersection(
-        tables.values()
-    ) and governance.prefix_ownership.get(
-        (cfg["domain_code"], template_prefix)
-    ) == core_owner:
-        lookup_tables[template_prefix] = "generic_template"
+    related = {}
+    if {"audit_log", "generic_instance"}.intersection(tables.values()):
+        related[roles["generic_template"]] = "generic_template"
+    if "audit_log" in tables.values():
+        related[roles["governance_instance"]] = "generic_instance"
+        related[roles["system_user_instance"]] = "generic_instance"
+    for prefix, relation in related.items():
+        if governance.prefix_ownership.get((cfg["domain_code"], prefix)) == core_owner:
+            lookup_tables[prefix] = relation
     definitions = (
         _definitions()
         if {"generic_template", "generic_instance"}.intersection(lookup_tables.values())
