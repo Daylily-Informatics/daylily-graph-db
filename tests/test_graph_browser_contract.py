@@ -145,7 +145,9 @@ async def test_overlapping_neighborhoods_stop_on_a_diagnostic_difference_alone()
         display_name=target.service_id,
         limits=DagV2Limits(max_depth=8, max_nodes=1_000, max_search_page_size=100),
     ).to_dict()
-    transport.graph.side_effect = lambda target, *, euid, depth, max_nodes: replies[euid]
+    transport.graph.side_effect = lambda target, *, euid, depth, max_nodes: replies[
+        euid
+    ]
     client = federation.DagV2FederationClient(
         [
             federation.DagServiceTarget(owner, f"https://{owner}.example")

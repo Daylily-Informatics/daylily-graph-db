@@ -907,7 +907,9 @@ def create_tapdb_gui_router(
             "tapdb-graph.js",
         )
         return HTMLResponse(
-            ";\n".join((directory / name).read_text(encoding="utf-8") for name in assets),
+            ";\n".join(
+                (directory / name).read_text(encoding="utf-8") for name in assets
+            ),
             media_type="application/javascript",
         )
 

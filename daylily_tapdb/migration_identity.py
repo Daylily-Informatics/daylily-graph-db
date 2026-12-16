@@ -453,7 +453,8 @@ def migration_asset_paths(
 ) -> list[Path]:
     """Preserve the installed tenant supersession from 15.0.2.1.3."""
     paths = [
-        path for path in sorted(migrations_dir.glob("*.sql"))
+        path
+        for path in sorted(migrations_dir.glob("*.sql"))
         if not pre_adoption or path.name <= _LAST_PRE_ADOPTION
     ]
     if applied_names is None:
@@ -463,7 +464,9 @@ def migration_asset_paths(
     }
     if _INSTALLED_IDENTITY in applied_names:
         if pre_adoption or not bundled or _GLOBAL_IDENTITY in applied_names:
-            raise MigrationPreflightError("Inconsistent tenant identity migration history")
+            raise MigrationPreflightError(
+                "Inconsistent tenant identity migration history"
+            )
     elif applied_names or pre_adoption or not bundled:
         return paths
     replacement = migrations_dir / "supersessions" / _INSTALLED_IDENTITY
@@ -473,7 +476,10 @@ def migration_asset_paths(
 
 
 def _migration_assets(
-    migrations_dir: Path, *, pre_adoption: bool = False, applied_names: set[str] | None = None
+    migrations_dir: Path,
+    *,
+    pre_adoption: bool = False,
+    applied_names: set[str] | None = None,
 ) -> list[dict[str, Any]]:
     assets: list[dict[str, Any]] = []
     schema_root = migrations_dir.resolve().parent
@@ -1565,8 +1571,11 @@ def apply_migration_preflight(
         asset_by_name = {
             item["filename"]: item
             for item in _migration_assets(
-                migrations_dir, pre_adoption=pre_adoption,
-                applied_names={row["filename"] for row in preflight["applied_migrations"]},
+                migrations_dir,
+                pre_adoption=pre_adoption,
+                applied_names={
+                    row["filename"] for row in preflight["applied_migrations"]
+                },
             )
         }
         for item in preflight["pending_migrations"]:

@@ -1,4 +1,5 @@
 """TapDB 19 operator and checkpoint contract."""
+
 from uuid import uuid4
 
 import pytest
@@ -15,17 +16,37 @@ from daylily_tapdb.security_context import Attribution
 def recovery(tmp_path):
     family = str(uuid4())
     path = tmp_path / "family.sqlite"
-    member = {"target": {"database": "archive"}, "physical_target": {"database_oid": 13}}
+    member = {
+        "target": {"database": "archive"},
+        "physical_target": {"database_oid": 13},
+    }
     document = {
-        "family_id": family, "format": FORMAT, "source_release": "18.0.9",
-        "positions": {str(tmp_path / "closed"): "end"}, "pending": {},
-        "member": member, "members": [member], "authorization": "outgoing operator",
+        "family_id": family,
+        "format": FORMAT,
+        "source_release": "18.0.9",
+        "positions": {str(tmp_path / "closed"): "end"},
+        "pending": {},
+        "member": member,
+        "members": [member],
+        "authorization": "outgoing operator",
         "issuer": {"version": 1, "mode": "canonical"},
-        "historical_roles": {"backup_id": "original", "source_contract": "original",
-                             "retained_core": {}},
+        "historical_roles": {
+            "backup_id": "original",
+            "source_contract": "original",
+            "retained_core": {},
+        },
         "floors": [{"name": "counter", "value": 15}, {"name": "counter", "value": 30}],
-        "definitions": [{"name": "counter", "increment_by": 1, "min_value": 1,
-                         "max_value": 10000, "start_value": 1, "cache_size": 10, "cycle": False}],
+        "definitions": [
+            {
+                "name": "counter",
+                "increment_by": 1,
+                "min_value": 1,
+                "max_value": 10000,
+                "start_value": 1,
+                "cache_size": 10,
+                "cycle": False,
+            }
+        ],
     }
     adopt(path, document, actor="owner")
     return path, family, document
@@ -34,11 +55,24 @@ def recovery(tmp_path):
 def test_scopes():
     assert scope(skip_internal_update=False, internal_update_only=False) == "both"
     assert stages("both", True) == [
-        "target_quarantine", "source_quarantine", "export", "import", "allocators",
-        "sql", "issuance_plan", "issuance", "binding",
+        "target_quarantine",
+        "source_quarantine",
+        "export",
+        "import",
+        "allocators",
+        "sql",
+        "issuance_plan",
+        "issuance",
+        "binding",
     ]
     assert "sql" not in stages("transfer", False)
-    assert stages("internal", False) == ["target_quarantine", "backup", "allocators", "sql", "binding"]
+    assert stages("internal", False) == [
+        "target_quarantine",
+        "backup",
+        "allocators",
+        "sql",
+        "binding",
+    ]
     with pytest.raises(RecoveryError):
         scope(skip_internal_update=True, internal_update_only=True)
     with pytest.raises(RecoveryError):
@@ -59,20 +93,37 @@ def test_only_bound_path_can_replace_restore_config(recovery, monkeypatch, tmp_p
     from daylily_tapdb import runtime_principal
 
     _, family, doc = recovery
-    target = {"database": "archive", "config_path": str(tmp_path / "runtime.yaml"),
-              "user": "client", "issuance_profile": doc["issuer"]}
+    target = {
+        "database": "archive",
+        "config_path": str(tmp_path / "runtime.yaml"),
+        "user": "client",
+        "issuance_profile": doc["issuer"],
+    }
     monkeypatch.setattr(runtime_principal, "_target", lambda cfg: cfg)
-    binding = {"format": "tapdb-runtime-principal/v1", "operation": "bind", "status": "applied",
-               "target": target, "scope": {"config_identity": target["config_path"]},
-               "plan_sha256": "bound"}
+    binding = {
+        "format": "tapdb-runtime-principal/v1",
+        "operation": "bind",
+        "status": "applied",
+        "target": target,
+        "scope": {"config_identity": target["config_path"]},
+        "plan_sha256": "bound",
+    }
     path = tmp_path / "adopted"
     with pytest.raises(RecoveryError):
-        adopt(path, doc, actor="owner", binding=binding, cfg={**target, "database": "foreign"})
+        adopt(
+            path,
+            doc,
+            actor="owner",
+            binding=binding,
+            cfg={**target, "database": "foreign"},
+        )
     member = adopt(path, doc, actor="owner", binding=binding, cfg=target)
     assert member["physical_target"] == doc["member"]["physical_target"]
     with journal(path, family, "owner", write=False) as log:
         assert log.member_position(doc["member"]) is not None
-        assert log.current().member["target"]["config_identity"] == target["config_path"]
+        assert (
+            log.current().member["target"]["config_identity"] == target["config_path"]
+        )
 
 
 def test_failed_reservations_survive_host_replacement(recovery):
@@ -82,8 +133,13 @@ def test_failed_reservations_survive_host_replacement(recovery):
         assert log.current().floors == {"counter": 30}
         log.start(op, {}, generation=0)
         attempt = log.intent(op, "allocators", generation=1)
-        log.reserve(op, "allocators", attempt=attempt, sequences=[],
-                    floors=[{"name": "counter", "value": 49}])
+        log.reserve(
+            op,
+            "allocators",
+            attempt=attempt,
+            sequences=[],
+            floors=[{"name": "counter", "value": 49}],
+        )
     with journal(path, family, "operator", write=True) as log:
         with pytest.raises(RecoveryError):
             log.start(str(uuid4()), {}, generation=log.current().generation)
@@ -125,11 +181,18 @@ def test_history_size_does_not_add_receipt_reads(recovery, count, monkeypatch):
         assert len(log.events(op)) == 3
 
 
-def test_resume_skips_committed_import_and_waits_for_approval(recovery, tmp_path, monkeypatch):
+def test_resume_skips_committed_import_and_waits_for_approval(
+    recovery, tmp_path, monkeypatch
+):
     path, family, doc = recovery
     op = str(uuid4())
-    plan = {"stages": stages("both", True), "requires_acceptance": "2.0.0",
-            "destination": doc["member"], "target_issuer": {"version": 2}}
+    plan = {
+        "stages": stages("both", True),
+        "requires_acceptance": "2.0.0",
+        "destination": doc["member"],
+        "previous_issuer": doc["issuer"],
+        "target_issuer": {"version": 2},
+    }
     actor = Attribution("human", "operator", "owner", "migration", str(uuid4()), op)
     executed = []
     with journal(path, family, "owner", write=True) as log:
@@ -137,29 +200,46 @@ def test_resume_skips_committed_import_and_waits_for_approval(recovery, tmp_path
         for stage in plan["stages"][:4]:
             attempt = log.intent(op, stage, generation=log.current().generation)
             log.finish(op, stage, {}, attempt=attempt)
-        runner = Migration(log=log, target=None, source=None, attribution=actor,
-                           work=tmp_path, mode="internal")
+        runner = Migration(
+            log=log,
+            target=None,
+            source=None,
+            attribution=actor,
+            work=tmp_path,
+            mode="internal",
+        )
         runner.mode = "both"
         monkeypatch.setattr(runner, "_match", lambda _: None)
-        monkeypatch.setattr(runner, "_execute", lambda _, stage, *args: executed.append(stage) or {})
+        monkeypatch.setattr(
+            runner, "_execute", lambda _, stage, *args: executed.append(stage) or {}
+        )
         assert runner.run(plan, resume=True)["status"] == "awaiting_approval"
         assert executed == ["allocators", "sql", "issuance_plan"]
         with pytest.raises(RecoveryError):
             runner.run(plan, resume=True, acceptance="wrong")
         result = runner.run(plan, resume=True, acceptance="2.0.0")
         assert result["status"] == "completed"
+        assert result["previous_issuer"] == doc["issuer"]
         assert executed == ["allocators", "sql", "issuance_plan", "issuance", "binding"]
         assert log.current().active is None
 
 
 def test_index_comparison_uses_definition_including_same_name():
     name = "idx_generic_instance_singleton_global"
+
     class Catalog:
         def execute(self, query, params):
             return self
 
         def mappings(self):
-            return [{"name": name, "relation": "generic_instance", "usable": True, "ddl": self.ddl}]
+            return [
+                {
+                    "name": name,
+                    "relation": "generic_instance",
+                    "usable": True,
+                    "ddl": self.ddl,
+                }
+            ]
 
     catalog = Catalog()
     fresh = _asset_path("tapdb_schema.sql").read_text()

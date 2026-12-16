@@ -1,4 +1,5 @@
 """Release SQL. Choose changes from packaged definitions and the installed ledger."""
+
 from __future__ import annotations
 
 import re
@@ -33,9 +34,12 @@ _TRIGGER = re.compile(
     re.MULTILINE,
 )
 _REQUIRED = {
-    "idx_generic_instance_singleton_global", "idx_generic_instance_singleton_tenant",
-    "idx_audit_lineage_parent_uid", "idx_audit_lineage_child_uid",
-    "idx_baseline_lineage_parent_uid", "idx_baseline_lineage_child_uid",
+    "idx_generic_instance_singleton_global",
+    "idx_generic_instance_singleton_tenant",
+    "idx_audit_lineage_parent_uid",
+    "idx_audit_lineage_child_uid",
+    "idx_baseline_lineage_parent_uid",
+    "idx_baseline_lineage_child_uid",
 }
 
 
@@ -51,7 +55,8 @@ def index_changes(connection, schema: str, fresh: str) -> dict[str, str]:
     desired = {m["name"]: m for m in _INDEX.finditer(fresh) if m["name"] in _REQUIRED}
     if desired.keys() != _REQUIRED:
         raise RecoveryError("Incomplete packaged index definitions")
-    installed = connection.execute(text("""
+    installed = connection.execute(
+        text("""
         SELECT idx.relname AS name, tab.relname AS relation,
                i.indisready AND i.indisvalid AS usable, pg_get_indexdef(i.indexrelid) AS ddl
         FROM pg_catalog.pg_index i
@@ -59,18 +64,28 @@ def index_changes(connection, schema: str, fresh: str) -> dict[str, str]:
         JOIN pg_catalog.pg_class tab ON tab.oid=i.indrelid
         JOIN pg_catalog.pg_namespace n ON n.oid=tab.relnamespace
         WHERE n.nspname=:schema AND idx.relname=ANY(:names)
-    """), {"schema": schema, "names": sorted(desired)}).mappings()
+    """),
+        {"schema": schema, "names": sorted(desired)},
+    ).mappings()
     changes = {name: m[0].replace("IF NOT EXISTS ", "") for name, m in desired.items()}
     for row in installed:
         name = row["name"]
         if row["relation"] != desired[name]["table"]:
-            raise RecoveryError(f"Managed index name is in use by another table: {name}")
-        ddl = row["ddl"].replace(f" ON {quote_identifier(schema)}.", " ON ").replace(
-            f" ON {schema}.", " ON ")
+            raise RecoveryError(
+                f"Managed index name is in use by another table: {name}"
+            )
+        ddl = (
+            row["ddl"]
+            .replace(f" ON {quote_identifier(schema)}.", " ON ")
+            .replace(f" ON {schema}.", " ON ")
+        )
         if row["usable"] and _shape(ddl) == _shape(changes[name]):
             del changes[name]
         else:
-            changes[name] = f"DROP INDEX {quote_identifier(schema)}.{quote_identifier(name)};\n" + changes[name]
+            changes[name] = (
+                f"DROP INDEX {quote_identifier(schema)}.{quote_identifier(name)};\n"
+                + changes[name]
+            )
     return changes
 
 
@@ -104,7 +119,9 @@ def release_plan(connection, target: dict) -> tuple[dict, list[str]]:
         if name <= BASE or name in names or name == REFRESH:
             continue
         if asset["allowed_transformations"] or asset["allowed_new_rows"]:
-            raise RecoveryError(f"Use the release-specific data transformation for {name}")
+            raise RecoveryError(
+                f"Use the release-specific data transformation for {name}"
+            )
         pending.append(name)
         statements.append(_strip_transaction_control(asset["expanded_source"]))
     if revision not in names or REFRESH not in names or pending:
@@ -117,7 +134,8 @@ def release_plan(connection, target: dict) -> tuple[dict, list[str]]:
         bundle = managed["expanded_source"]
         overrides = {(m["name"], m["arguments"]) for m in _FUNCTION.finditer(bundle)}
         routines = [
-            m[0] for m in _FUNCTION.finditer(fresh)
+            m[0]
+            for m in _FUNCTION.finditer(fresh)
             if (m["name"], m["arguments"]) not in overrides
         ]
         triggers = [m[0] for m in _TRIGGER.finditer(fresh)]
@@ -126,7 +144,9 @@ def release_plan(connection, target: dict) -> tuple[dict, list[str]]:
         statements.extend([*routines, bundle, *triggers])
     statements.extend(changes.values())
     return {
-        "release": __version__, "migrations": pending, "indexes": list(changes),
+        "release": __version__,
+        "migrations": pending,
+        "indexes": list(changes),
         "status": "apply" if statements else "current",
     }, statements
 
@@ -134,26 +154,35 @@ def release_plan(connection, target: dict) -> tuple[dict, list[str]]:
 def install(connection, target: dict, planned: dict) -> dict:
     decision, statements = release_plan(connection, target)
     if decision != planned:
-        raise RecoveryError("The installed SQL plan changed. Replan under the writer controls.")
+        raise RecoveryError(
+            "The installed SQL plan changed. Replan under the writer controls."
+        )
     for sql in statements:
         connection.exec_driver_sql(sql.replace("%", "%%"))
     for name in decision["migrations"]:
-        connection.execute(text("INSERT INTO _tapdb_migrations(filename) VALUES (:name)"),
-                           {"name": name})
+        connection.execute(
+            text("INSERT INTO _tapdb_migrations(filename) VALUES (:name)"),
+            {"name": name},
+        )
     return {**decision, "status": "applied" if statements else "current"}
 
 
 def restore_grants(connection, cfg: dict) -> None:
     """Restore deliberate denials and constrained audit ownership after --no-acl."""
     database, schema = cfg["database"], cfg["schema_name"]
-    for routine in ("tapdb_resolve_user_authorization(bigint)",
-                    "tapdb_can_register_object_reference(jsonb)"):
+    for routine in (
+        "tapdb_resolve_user_authorization(bigint)",
+        "tapdb_can_register_object_reference(jsonb)",
+    ):
         connection.exec_driver_sql(
             f"REVOKE EXECUTE ON FUNCTION {quote_identifier(schema)}.{routine} FROM PUBLIC"
         )
     connection.exec_driver_sql(
-        audit_writer_install_sql(database, schema, cfg["operator_user"]).replace("%", "%%")
+        audit_writer_install_sql(database, schema, cfg["operator_user"]).replace(
+            "%", "%%"
+        )
     )
     grant_audit_sequences(connection, database=database, schema=schema)
-    enforce_audit_read_grants(connection, database=database, schema=schema,
-                              defer_runtime_grants=True)
+    enforce_audit_read_grants(
+        connection, database=database, schema=schema, defer_runtime_grants=True
+    )
