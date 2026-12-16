@@ -1,4 +1,4 @@
-# TapDB 15 Cognito CLI
+# TapDB Cognito CLI
 
 Install `daylily-tapdb[cli]` for Cognito administration without a web server.
 The `gui` extra includes the same commands. See
@@ -7,7 +7,7 @@ login and session configuration.
 
 Use `tapdb --config "$TAPDB_CONFIG" cognito` with an explicit TapDB target.
 `target.cognito_auth_config_path` selects a separate, absolute path to a flat
-Daycog YAML file. TapDB runs Daycog 4.0.0 from the same Python installation
+Daycog YAML file. TapDB runs Daycog 4.1.0 or later from the same Python installation
 and passes that path as Daycog's root `--config`. If your application also
 pins CLI Core directly, select `cli-core-yo==3.0.3` to match the CLI extra.
 
@@ -73,6 +73,6 @@ The operator delivers the password privately. TapDB no longer accepts
 actor under the operator's attribution. If this local step fails, reconcile
 the actor for the existing account. Repeating user creation is unsafe.
 
-See the [Daycog operator guide](https://github.com/Daylily-Informatics/daylily-auth-cognito/blob/4.0.0/docs/operators.md)
-for the native command contracts. The [4.0.0 migration guide](https://github.com/Daylily-Informatics/daylily-auth-cognito/blob/4.0.0/MIGRATING_TO_4_0_0.md)
+See the [Daycog operator guide](https://github.com/Daylily-Informatics/daylily-auth-cognito/blob/4.1.0/docs/operators.md)
+for the native command contracts. The [4.0.0 migration guide](https://github.com/Daylily-Informatics/daylily-auth-cognito/blob/4.1.0/MIGRATING_TO_4_0_0.md)
 covers the separate login and session API changes.

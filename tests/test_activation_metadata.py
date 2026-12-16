@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 
 
-def test_pyproject_pins_compatible_cli_and_auth_releases() -> None:
+def test_pyproject_pins_cli_core_and_sets_a_cognito_minimum() -> None:
     pyproject = Path(__file__).resolve().parents[1] / "pyproject.toml"
     data = tomllib.loads(pyproject.read_text(encoding="utf-8"))
 
@@ -22,10 +22,10 @@ def test_pyproject_pins_compatible_cli_and_auth_releases() -> None:
     assert "pyyaml" in dependencies
     assert "cli-core-yo==3.0.3" in dev_dependencies
     assert (
-        "daylily-auth-cognito[cli]==4.0.0"
+        "daylily-auth-cognito[cli]>=4.1.0"
         in data["project"]["optional-dependencies"]["cli"]
     )
-    assert "daylily-auth-cognito[web,cli]==4.0.0" in gui_dependencies
+    assert "daylily-auth-cognito[web,cli]>=4.1.0" in gui_dependencies
     assert all("daylily-cognito" not in dependency for dependency in gui_dependencies)
     assert "admin" not in data["project"]["optional-dependencies"]
 

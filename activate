@@ -86,20 +86,21 @@ import sys
 import tomllib
 from importlib.metadata import PackageNotFoundError, distribution
 from pathlib import Path
+from packaging.requirements import Requirement
 
 with (Path(sys.argv[1]) / "pyproject.toml").open("rb") as config:
     project = tomllib.load(config)["project"]
-# Read the published pins from the same extras that activation installs.
+# Keep the exact release pins and honor the Cognito floor in an existing environment.
 for requirement in [*project["dependencies"], *project["optional-dependencies"]["gui"]]:
-    name, exact, version = requirement.partition("==")
-    if not exact:
+    spec = Requirement(requirement)
+    if "==" not in requirement and spec.name != "daylily-auth-cognito":
         continue
     try:
-        package = distribution(name.partition("[")[0])
+        package = distribution(spec.name)
     except PackageNotFoundError:
         raise SystemExit(1)
     origin = package.read_text("direct_url.json")
-    if package.version != version or (
+    if package.version not in spec.specifier or (
         origin and json.loads(origin).get("dir_info", {}).get("editable")
     ):
         raise SystemExit(1)

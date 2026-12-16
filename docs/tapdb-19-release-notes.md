@@ -1,4 +1,7 @@
-# TapDB 19.0.1 migration and recovery guide
+# TapDB 19.0.2 migration and recovery guide
+
+Version 19.0.2 sets the Cognito minimum to 4.1.0 for the `cli` and `gui`
+extras. It leaves the 19.0.1 schema, issuer and recovery format unchanged.
 
 Version 19.0.1 adds an explicit path handoff for a restored service whose
 runtime was bound at a different config identity from the restore operator.

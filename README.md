@@ -40,7 +40,11 @@ actor, scope and revision that created it.
 **First visit** · [Install](#install) → [Run the example](#quick-start) → [Design a template](docs/template-authoring.md)  
 **Existing service** · [Upgrade to TapDB 19](docs/tapdb-19-release-notes.md) → [Service acceptance](docs/service-readiness.md)
 
-## TapDB 19.0.1
+## TapDB 19.0.2
+
+The `cli` and `gui` extras accept `daylily-auth-cognito>=4.1.0`. Applications
+can select a later compatible release in their own lockfiles. The base install
+continues to work without Cognito.
 
 `tapdb db migrate` transfers the service schema, installs the target SQL and
 activates the selected issuer. For an already restored database use
@@ -103,7 +107,7 @@ activates a new issuer or migrates a database.
 The CLI uses `cli-core-yo==3.0.3`. The base install includes database,
 object and backup commands. Use `daylily-tapdb[cli]` to add [Cognito
 administration](docs/daycog.md) without installing the GUI. The `gui` extra
-pins `daylily-auth-cognito[web,cli]==4.0.0`.
+requires `daylily-auth-cognito[web,cli]>=4.1.0`.
 
 Choose [native Cognito sign-in](docs/cognito-native-admin.md) for a
 standalone console or [host sessions](docs/integration-and-embedding.md)
