@@ -450,6 +450,20 @@ IAM signing; TapDB does not guess it.
   Recreate old runtime connections separately. Binding leaves existing
   sessions and their temporary objects in place. See [service readiness](service-readiness.md).
 
+### How do I bind a graph reader?
+
+Use a separate runtime login on the existing database. Supply its own explicit
+configuration, issuer and authorized tenant scope. Run the normal bootstrap,
+then use `db runtime-principal bind --read-only --receipt` with an absolute
+receipt path. Review the plan and repeat that command with `--apply`, keeping
+`--read-only` and the same receipt. The receipt records the selected grants.
+
+The reader gets schema usage and SELECT on `generic_template`,
+`generic_instance` and `generic_instance_lineage`. Standard row policies govern
+visibility. The reader receives no sequence, audit table or data modification
+privileges. The database must already deny PUBLIC TEMP. Adding a reader leaves
+the other logins and database-wide grants unchanged.
+
 ## Scoped configuration updates
 
 `tapdb --config ABSOLUTE_CONFIG_PATH db-config update` requires only the

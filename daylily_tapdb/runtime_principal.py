@@ -42,10 +42,9 @@ from daylily_tapdb.security_context import (
 )
 
 _FORMAT = "tapdb-runtime-principal/v1"
+_GRAPH_TABLES = {"generic_template", "generic_instance", "generic_instance_lineage"}
 _WRITABLE = {
-    "generic_template",
-    "generic_instance",
-    "generic_instance_lineage",
+    *_GRAPH_TABLES,
     "outbox_event",
     "outbox_event_attempt",
     "inbox_message",
@@ -787,16 +786,16 @@ def _catalog_search_path(connection: Any) -> Iterator[None]:
 
 
 def build_runtime_principal_binding_plan(
-    connection: Any, cfg: Mapping[str, Any]
+    connection: Any, cfg: Mapping[str, Any], *, read_only: bool = False
 ) -> dict[str, Any]:
     """Read a canonical catalog without changing the caller's search_path."""
     _target(cfg)
     with _catalog_search_path(connection):
-        return _build_runtime_principal_binding_plan(connection, cfg)
+        return _build_runtime_principal_binding_plan(connection, cfg, read_only=read_only)
 
 
 def _build_runtime_principal_binding_plan(
-    connection: Any, cfg: Mapping[str, Any]
+    connection: Any, cfg: Mapping[str, Any], *, read_only: bool = False
 ) -> dict[str, Any]:
     """Read exact schema catalogs and scope; grant nothing and perform no DDL."""
     target = _target(cfg)
@@ -1020,10 +1019,16 @@ def _build_runtime_principal_binding_plan(
             "Runtime principal already has a conflicting immutable scope binding"
         )
     grants = []
-    sequence_bindings = _managed_sequence_bindings(connection, target, objects)
+    sequence_bindings = (
+        {} if read_only else _managed_sequence_bindings(connection, target, objects)
+    )
     for row in objects:
         name = row["name"]
-        if row["kind"] == "S" and name in sequence_bindings:
+        if read_only:
+            if name not in _GRAPH_TABLES:
+                continue
+            privileges = ["SELECT"]
+        elif row["kind"] == "S" and name in sequence_bindings:
             privileges = ["USAGE", "SELECT"]
         elif name in _WRITABLE:
             privileges = ["SELECT", "INSERT", "UPDATE", "DELETE"]
@@ -1102,6 +1107,20 @@ def _build_runtime_principal_binding_plan(
             connection, cfg, roles=[target["user"]]
         ),
     }
+    if read_only:
+        # Use the existing scope and RLS routines. A graph reader needs no
+        # identity projection, allocator, audit, inbox or outbox grants.
+        plan["read_only"] = True
+        plan["routine_grants"] = [
+            routine for routine in routine_grants
+            if routine["name"] != "tapdb_resolve_user_authorization"
+        ]
+        # Adding a reader to a running database only affects this login.
+        # The existing TEMP policy for the database remains in force.
+        plan["database_revokes"] = [
+            grant for grant in plan["database_revokes"] if grant["grantee_kind"] == "role"
+        ]
+        plan["operator_database_grants"] = []
     _verify_bound_permissions(
         connection, target, plan, unmanaged_only=True, planned_audit_uid_denial=True
     )
@@ -1226,6 +1245,7 @@ def bind_runtime_principal(
     apply: bool = False,
     receipt_path: Path,
     preview_only: bool = False,
+    read_only: bool = False,
 ) -> dict[str, Any]:
     """Receipt-bind CONNECT/schema grants, TEMP denial and immutable scope.
 
@@ -1265,7 +1285,7 @@ def bind_runtime_principal(
     with operator_connection(
         cfg, isolation_level="SERIALIZABLE", read_only=not apply
     ) as connection:
-        plan = build_runtime_principal_binding_plan(connection, cfg)
+        plan = build_runtime_principal_binding_plan(connection, cfg, read_only=read_only)
         if not apply:
             if not preview_only:
                 _write_receipt(receipt_path, plan)
@@ -1360,6 +1380,7 @@ def bind_runtime_principal(
             "format": _FORMAT,
             "operation": "bind",
             "status": "applied",
+            **({"read_only": True} if read_only else {}),
             "plan_sha256": plan["sha256"],
             "target": target,
             "applied_at": datetime.now(UTC).isoformat(),
