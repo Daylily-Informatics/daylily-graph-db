@@ -1,4 +1,9 @@
-# TapDB 19.0.3 migration and recovery guide
+# TapDB 19.0 maintenance, migration and recovery
+
+Version 19.0.5 accepts up to 2,048 characters of assertion provenance in
+the external reference writer, persisted reader and DAG v2 export. Existing
+assertions keep their original values and timestamps. This patch needs no
+schema migration or new database grants on 19.0.4.
 
 Version 19.0.3 restores the [read-only graph browser](graph-browser.md)
 and the four packaged assets that embedded hosts load from the wheel.
