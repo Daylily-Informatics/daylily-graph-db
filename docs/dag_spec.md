@@ -109,6 +109,13 @@ Only the two TapDB object reference templates declare
 null value. The corresponding instance must supply a valid target. A copied
 top-level field is invalid even on a reference.
 
+For an external reference, `edge.data.presentation.assertion_provenance`
+carries the complete [persisted assertion](external-references-and-federation.md#authoritative-persisted-shape)
+of 1 to 2,048 Unicode characters. The same provenance is available on the
+source node's corresponding reference and the federated edge. An invalid
+assertion produces an `invalid_relationship` diagnostic for that relationship.
+The exporter never shortens evidence to make an assertion valid.
+
 ## Federation
 
 `DagV2FederationClient` accepts exact `DagServiceTarget` values and an

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import uuid
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 
@@ -412,6 +413,46 @@ def test_batch_preserves_one_claim_per_target_and_atomically_rejects_conflicts(
                     )
                 ]
             )
+
+
+@pytest.mark.parametrize("length", [512, 513, 667, 709, 715, 739, 745, 2048])
+def test_external_assertion_survives_dag_export(pg_instance, attributed_write, length):
+    from daylily_tapdb.services.graph_payloads import (
+        GraphLineageReader,
+        build_graph_v2_payload,
+    )
+
+    provenance = "α" * (length - 1) + "Ω"
+    with _connection(pg_instance, "pytest:external-provenance") as connection:
+        with connection.session_scope(commit=False) as session:
+            source = _create_instance(session, "Evidence source")
+            receipt = _create_instance(session, "Target receipt")
+            target = TapDBObjectTarget(
+                "remote-catalog", receipt.euid, target_euid_spec_version="1.0.1"
+            )
+            spec = replace(_spec(target), assertion_provenance=provenance)
+            created = ExternalReferenceService(session).attach(
+                source, spec, expected_source_revision=source.record_revision
+            )
+            graph = build_graph_v2_payload(
+                source,
+                record_type="instance",
+                depth=1,
+                max_nodes=2,
+                service_id="catalog",
+                lineage_reader=GraphLineageReader(session),
+            )
+            nodes = {n["data"]["euid"]: n["data"] for n in graph["elements"]["nodes"]}
+            (ref,) = nodes[source.euid]["external_refs"]
+            (edge,) = graph["elements"]["edges"]
+            data = edge["data"]
+            assert data["euid"] == ref["lineage_euid"] == created.lineage.euid
+            assert data["source"] == source.euid
+            assert data["target"] == created.reference.euid
+            assert ref["assertion_provenance"] == provenance
+            assert data["presentation"]["assertion_provenance"] == provenance
+            assert data["presentation"]["asserted_at"] == ref["asserted_at"]
+            assert graph["meta"]["blocked_relationships"] == 0
 
 
 def test_public_opaque_projection_is_visible_and_non_federated(
@@ -895,6 +936,14 @@ def test_lineage_and_metadata_projection_fail_closed(monkeypatch):
     malformed = _lineage_row(reference)
     malformed.json_addl["properties"]["legacy"] = True
     with pytest.raises(ExternalReferenceContractError, match="canonical fields"):
+        external_references._lineage_assertion(malformed)
+
+    oversized = "x" * 2049
+    with pytest.raises(ValueError, match="assertion_provenance"):
+        replace(_spec(target), assertion_provenance=oversized)
+    malformed = _lineage_row(reference)
+    malformed.json_addl["properties"]["assertion_provenance"] = oversized
+    with pytest.raises(ExternalReferenceContractError, match="assertion_provenance"):
         external_references._lineage_assertion(malformed)
 
     clean = SimpleNamespace(json_addl={"properties": {}})

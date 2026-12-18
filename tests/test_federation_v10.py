@@ -234,13 +234,15 @@ async def test_graph_namespaces_nodes_bridges_services_and_never_expands_opaque_
     client, transport = _client("atlas", "bloom")
     atlas_euid = "persisted-atlas-source"
     bloom_euid = "persisted-bloom-target"
+    ref = _ref("bloom", bloom_euid, "persisted-external-lineage")
+    ref["assertion_provenance"] = "α" * 2047 + "Ω"
     transport.graphs[("atlas", atlas_euid)] = _graph(
         "atlas",
         [
             _node(
                 "atlas",
                 atlas_euid,
-                refs=[_ref("bloom", bloom_euid, "persisted-external-lineage")],
+                refs=[ref],
                 identifiers=[
                     {
                         "namespace": "doi",
@@ -274,6 +276,7 @@ async def test_graph_namespaces_nodes_bridges_services_and_never_expands_opaque_
     bridge = next(item for item in edges if item["edge_kind"] == "external_reference")
     assert bridge["source"] == f"atlas::{atlas_euid}"
     assert bridge["target"] == f"bloom::{bloom_euid}"
+    assert bridge["assertion_provenance"] == ref["assertion_provenance"]
     assert len([call for call in transport.calls if call[0] == "graph"]) == 2
 
 

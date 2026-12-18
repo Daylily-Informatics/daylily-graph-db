@@ -103,6 +103,12 @@ The source-to-XRF lineage stores exactly:
 - `deactivated_at`
 - `deactivation_provenance`
 
+`assertion_provenance` is exact text of 1 to 2,048 Unicode characters.
+Leading or trailing whitespace and control characters are invalid. The writer,
+persisted assertion reader and [DAG v2 exporter](dag_spec.md) use the same limit.
+Both `external_refs` and `external_identifiers` carry the full text. Consumers
+must preserve it alongside the assertion time and lineage identity.
+
 Do not create or mutate an XRF template through `InstanceFactory`, generic
 object HTTP endpoints, or raw SQL. `ExternalReferenceService` is the only
 supported lifecycle writer.

@@ -175,11 +175,7 @@ class ExternalLinkSpec:
             self.assertion_authority, "assertion_authority", max_length=256
         )
         _require_timezone_aware(self.asserted_at, "asserted_at")
-        _require_exact_text(
-            self.assertion_provenance,
-            "assertion_provenance",
-            max_length=2048,
-        )
+        _require_assertion_provenance(self.assertion_provenance)
 
 
 @dataclass(frozen=True)
@@ -217,6 +213,15 @@ def _require_exact_text(value: Any, field: str, *, max_length: int) -> str:
     if any(unicodedata.category(character) == "Cc" for character in value):
         raise ValueError(f"{field} must not contain control characters")
     return value
+
+
+def _require_assertion_provenance(value: Any) -> str:
+    """Use one exact evidence contract for XRF writes, reads and DAG v2 edges."""
+    try:
+        return _require_exact_text(value, "assertion_provenance", max_length=2048)
+    except ValueError as exc:
+        # Isolate an invalid persisted assertion at its own relationship.
+        raise ExternalReferenceContractError(str(exc)) from exc
 
 
 def _require_lower_token(value: Any, field: str) -> str:
@@ -579,10 +584,8 @@ def _lineage_assertion(lineage: generic_instance_lineage) -> dict[str, Any]:
             max_length=256,
         ),
         "asserted_at": _parse_timestamp(properties.get("asserted_at"), "asserted_at"),
-        "assertion_provenance": _require_exact_text(
-            properties.get("assertion_provenance"),
-            "assertion_provenance",
-            max_length=2048,
+        "assertion_provenance": _require_assertion_provenance(
+            properties.get("assertion_provenance")
         ),
     }
 

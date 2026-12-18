@@ -23,6 +23,7 @@ from daylily_tapdb.external_references import (
     _canonical_xrf_filter,
     _is_xrf_coordinates,
     _project_outbound_external_references,
+    _require_assertion_provenance,
     _target_from_reference,
 )
 from daylily_tapdb.models.instance import generic_instance
@@ -712,15 +713,11 @@ def _v2_edge(lineage: Any, *, service_id: str) -> dict[str, Any]:
                 "Lineage must have a persisted EUID for authoritative provenance"
             )
         provenance = f"tapdb.lineage:{lineage_euid}"
-    elif (
-        not isinstance(provenance, str)
-        or not provenance
-        or provenance != provenance.strip()
-        or len(provenance) > 512
-    ):
-        raise DagV2GraphContractError(
-            "Lineage assertion_provenance must be an exact 1-512 character string"
-        )
+    else:
+        try:
+            provenance = _require_assertion_provenance(provenance)
+        except ExternalReferenceContractError as exc:
+            raise DagV2GraphContractError(str(exc)) from exc
     return {
         "data": {
             "id": getattr(lineage, "euid", None),
