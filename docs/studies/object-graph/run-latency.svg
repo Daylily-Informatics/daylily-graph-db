@@ -1,0 +1,54 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1080" height="544" viewBox="0 0 1080 544" role="img" aria-labelledby="title desc">
+<title id="title">How long did it take to find all 384 specimens on one run?</title>
+<desc id="desc">Warm client latency in milliseconds for 80 reads per strategy. PostgreSQL p50 1.69, p95 2.06. TapDB + rules p50 10.03, p95 11.10. MongoDB p50 12.61, p95 14.46. GraphDB paths p50 15.57, p95 23.36. GraphDB inferred p50 7.29, p95 10.71.</desc>
+<rect width="1080" height="544" fill="#fff"/>
+<g font-family="Arial, sans-serif" fill="#0b3856" font-size="23">
+<text x="16" y="37" font-size="31" font-weight="bold">How long did it take to find all 384 specimens on one run?</text>
+<text x="16" y="78" fill="#334c58">80 warm reads per strategy</text>
+<circle cx="657" cy="70" r="9" fill="#00554F"/><text x="677" y="78">Median (p50)</text>
+<path d="M870 59l11 11-11 11-11-11z" fill="#0B3856"/><text x="895" y="78">95th percentile</text>
+<text x="16" y="127" font-weight="bold">Query strategy</text>
+<path d="M274 119v332" stroke="#c5d3dc" stroke-width="1.5"/><text x="274" y="483" text-anchor="middle">0</text>
+<path d="M414 119v332" stroke="#c5d3dc" stroke-width="1.5"/><text x="414" y="483" text-anchor="middle">5</text>
+<path d="M554 119v332" stroke="#c5d3dc" stroke-width="1.5"/><text x="554" y="483" text-anchor="middle">10</text>
+<path d="M694 119v332" stroke="#c5d3dc" stroke-width="1.5"/><text x="694" y="483" text-anchor="middle">15</text>
+<path d="M834 119v332" stroke="#c5d3dc" stroke-width="1.5"/><text x="834" y="483" text-anchor="middle">20</text>
+<path d="M974 119v332" stroke="#c5d3dc" stroke-width="1.5"/><text x="974" y="483" text-anchor="middle">25</text>
+<path d="M274 119v332h700" stroke="#487388" stroke-width="2" fill="none"/>
+<text x="16" y="169">PostgreSQL</text>
+<path d="M321.29816 161H331.67608" stroke="#73919c" stroke-width="3"/>
+<circle cx="321.29816" cy="161" r="8" fill="#00554f"/>
+<path d="M331.67608 152l9 9-9 9-9-9Z" fill="#0b3856"/>
+<g font-family="JetBrains Mono, Roboto Mono, monospace" font-size="22" font-weight="bold">
+<text x="307.29816" y="153" text-anchor="end" fill="#00554F">1.69</text>
+<text x="346.67608" y="176">2.06</text></g>
+<text x="16" y="231">TapDB + rules</text>
+<path d="M554.71456 223H584.91872" stroke="#73919c" stroke-width="3"/>
+<circle cx="554.71456" cy="223" r="8" fill="#00554f"/>
+<path d="M584.91872 214l9 9-9 9-9-9Z" fill="#0b3856"/>
+<g font-family="JetBrains Mono, Roboto Mono, monospace" font-size="22" font-weight="bold">
+<text x="540.71456" y="215" text-anchor="end" fill="#00554F">10.03</text>
+<text x="599.91872" y="238">11.10</text></g>
+<text x="16" y="293">MongoDB</text>
+<path d="M627.1766 285H678.7803200000001" stroke="#73919c" stroke-width="3"/>
+<circle cx="627.1766" cy="285" r="8" fill="#00554f"/>
+<path d="M678.7803200000001 276l9 9-9 9-9-9Z" fill="#0b3856"/>
+<g font-family="JetBrains Mono, Roboto Mono, monospace" font-size="22" font-weight="bold">
+<text x="613.1766" y="277" text-anchor="end" fill="#00554F">12.61</text>
+<text x="693.7803200000001" y="300">14.46</text></g>
+<text x="16" y="355">GraphDB paths</text>
+<path d="M710.06416 347H928.20488" stroke="#73919c" stroke-width="3"/>
+<circle cx="710.06416" cy="347" r="8" fill="#00554f"/>
+<path d="M928.20488 338l9 9-9 9-9-9Z" fill="#0b3856"/>
+<g font-family="JetBrains Mono, Roboto Mono, monospace" font-size="22" font-weight="bold">
+<text x="696.06416" y="339" text-anchor="end" fill="#00554F">15.57</text>
+<text x="943.20488" y="362">23.36</text></g>
+<text x="16" y="417">GraphDB inferred</text>
+<path d="M478.21492 409H573.85872" stroke="#73919c" stroke-width="3"/>
+<circle cx="478.21492" cy="409" r="8" fill="#00554f"/>
+<path d="M573.85872 400l9 9-9 9-9-9Z" fill="#0b3856"/>
+<g font-family="JetBrains Mono, Roboto Mono, monospace" font-size="22" font-weight="bold">
+<text x="464.21492" y="401" text-anchor="end" fill="#00554F">7.29</text>
+<text x="588.85872" y="424">10.71</text></g>
+<text x="624" y="526" font-weight="bold" text-anchor="middle">Client latency (ms)</text>
+</g></svg>

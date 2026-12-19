@@ -19,6 +19,11 @@
   <a href="docs/backup-and-recovery.md">Recover</a>
 </p>
 
+**[Why use TapDB on PostgreSQL?](docs/why-tapdb.md)** explains how a service
+can correct a relationship while preserving both endpoints. The
+[comparative study](docs/studies/object-graph/README.md) reports 27 read
+queries across purpose-built SQL, TapDB, MongoDB and GraphDB.
+
 ## Build a traceable record
 
 A webhook can be delivered twice. Use an identity claim to keep one stored

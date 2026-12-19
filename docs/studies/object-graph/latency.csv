@@ -1,0 +1,406 @@
+workload,question,expected_id_count,strategy,setup,reads,p50_ms,p95_ms
+Receiving,P01 Tubes in session,1,PostgreSQL,1,40,0.91452,2.24597
+Receiving,P01 Tubes in session,1,PostgreSQL,2,40,0.82039,1.25802
+Receiving,P01 Tubes in session,1,PostgreSQL,pooled,80,0.84564,2.01985
+Receiving,P01 Tubes in session,1,TapDB + rules,1,40,2.55225,5.13915
+Receiving,P01 Tubes in session,1,TapDB + rules,2,40,2.65842,6.02871
+Receiving,P01 Tubes in session,1,TapDB + rules,pooled,80,2.63324,5.18730
+Receiving,P01 Tubes in session,1,MongoDB,1,40,1.24607,2.47991
+Receiving,P01 Tubes in session,1,MongoDB,2,40,1.27948,1.80752
+Receiving,P01 Tubes in session,1,MongoDB,pooled,80,1.27380,2.47991
+Receiving,P01 Tubes in session,1,GraphDB paths,1,40,3.02814,10.10750
+Receiving,P01 Tubes in session,1,GraphDB paths,2,40,3.50425,5.66768
+Receiving,P01 Tubes in session,1,GraphDB paths,pooled,80,3.21898,7.78138
+Receiving,P01 Tubes in session,1,GraphDB inferred,1,40,3.01318,7.81937
+Receiving,P01 Tubes in session,1,GraphDB inferred,2,40,3.00691,9.50965
+Receiving,P01 Tubes in session,1,GraphDB inferred,pooled,80,3.01263,9.07582
+Receiving,P02 Top-level kits,1,PostgreSQL,1,40,0.40666,1.64209
+Receiving,P02 Top-level kits,1,PostgreSQL,2,40,0.40109,1.73728
+Receiving,P02 Top-level kits,1,PostgreSQL,pooled,80,0.40109,1.73728
+Receiving,P02 Top-level kits,1,TapDB + rules,1,40,1.72567,4.62877
+Receiving,P02 Top-level kits,1,TapDB + rules,2,40,1.62633,4.24431
+Receiving,P02 Top-level kits,1,TapDB + rules,pooled,80,1.65099,4.62877
+Receiving,P02 Top-level kits,1,MongoDB,1,40,0.88955,2.85485
+Receiving,P02 Top-level kits,1,MongoDB,2,40,0.82202,1.18310
+Receiving,P02 Top-level kits,1,MongoDB,pooled,80,0.86810,2.64928
+Receiving,P02 Top-level kits,1,GraphDB paths,1,40,2.94188,5.66911
+Receiving,P02 Top-level kits,1,GraphDB paths,2,40,2.83350,6.35289
+Receiving,P02 Top-level kits,1,GraphDB paths,pooled,80,2.90305,6.35289
+Receiving,P02 Top-level kits,1,GraphDB inferred,1,40,2.89017,6.15933
+Receiving,P02 Top-level kits,1,GraphDB inferred,2,40,2.83670,8.26253
+Receiving,P02 Top-level kits,1,GraphDB inferred,pooled,80,2.86653,6.83088
+Receiving,P03 Loose tubes,1,PostgreSQL,1,40,0.44591,1.23196
+Receiving,P03 Loose tubes,1,PostgreSQL,2,40,0.39324,1.66308
+Receiving,P03 Loose tubes,1,PostgreSQL,pooled,80,0.42072,1.50919
+Receiving,P03 Loose tubes,1,TapDB + rules,1,40,1.62775,4.07408
+Receiving,P03 Loose tubes,1,TapDB + rules,2,40,1.54663,4.53797
+Receiving,P03 Loose tubes,1,TapDB + rules,pooled,80,1.57316,4.53797
+Receiving,P03 Loose tubes,1,MongoDB,1,40,0.87025,2.11156
+Receiving,P03 Loose tubes,1,MongoDB,2,40,0.87465,1.35324
+Receiving,P03 Loose tubes,1,MongoDB,pooled,80,0.87025,1.79950
+Receiving,P03 Loose tubes,1,GraphDB paths,1,40,3.15283,7.25768
+Receiving,P03 Loose tubes,1,GraphDB paths,2,40,2.94273,6.58420
+Receiving,P03 Loose tubes,1,GraphDB paths,pooled,80,3.01189,6.61785
+Receiving,P03 Loose tubes,1,GraphDB inferred,1,40,3.21584,8.39533
+Receiving,P03 Loose tubes,1,GraphDB inferred,2,40,2.84694,10.46641
+Receiving,P03 Loose tubes,1,GraphDB inferred,pooled,80,2.89957,10.46641
+Receiving,P04 Physical parents,0,PostgreSQL,1,40,0.46609,2.37489
+Receiving,P04 Physical parents,0,PostgreSQL,2,40,0.39701,0.97899
+Receiving,P04 Physical parents,0,PostgreSQL,pooled,80,0.42406,1.72153
+Receiving,P04 Physical parents,0,TapDB + rules,1,40,1.55431,3.58112
+Receiving,P04 Physical parents,0,TapDB + rules,2,40,1.52873,2.49876
+Receiving,P04 Physical parents,0,TapDB + rules,pooled,80,1.54771,2.99092
+Receiving,P04 Physical parents,0,MongoDB,1,40,1.08015,2.40339
+Receiving,P04 Physical parents,0,MongoDB,2,40,1.05895,1.44410
+Receiving,P04 Physical parents,0,MongoDB,pooled,80,1.06928,2.23517
+Receiving,P04 Physical parents,0,GraphDB paths,1,40,3.11968,4.64229
+Receiving,P04 Physical parents,0,GraphDB paths,2,40,2.87017,5.58432
+Receiving,P04 Physical parents,0,GraphDB paths,pooled,80,2.96108,5.33721
+Receiving,P04 Physical parents,0,GraphDB inferred,1,40,2.88447,6.10144
+Receiving,P04 Physical parents,0,GraphDB inferred,2,40,3.03227,5.58031
+Receiving,P04 Physical parents,0,GraphDB inferred,pooled,80,2.97789,6.10144
+Receiving,P05 Misplaced tubes,0,PostgreSQL,1,40,0.89635,2.37666
+Receiving,P05 Misplaced tubes,0,PostgreSQL,2,40,0.86083,1.76258
+Receiving,P05 Misplaced tubes,0,PostgreSQL,pooled,80,0.88788,2.37666
+Receiving,P05 Misplaced tubes,0,TapDB + rules,1,40,3.43797,8.32825
+Receiving,P05 Misplaced tubes,0,TapDB + rules,2,40,3.24333,8.94368
+Receiving,P05 Misplaced tubes,0,TapDB + rules,pooled,80,3.32067,8.94368
+Receiving,P05 Misplaced tubes,0,MongoDB,1,40,1.37339,3.00726
+Receiving,P05 Misplaced tubes,0,MongoDB,2,40,1.38072,3.20055
+Receiving,P05 Misplaced tubes,0,MongoDB,pooled,80,1.37339,3.20055
+Receiving,P05 Misplaced tubes,0,GraphDB paths,1,40,3.59491,9.87225
+Receiving,P05 Misplaced tubes,0,GraphDB paths,2,40,3.65640,11.62678
+Receiving,P05 Misplaced tubes,0,GraphDB paths,pooled,80,3.65640,11.62678
+Receiving,P05 Misplaced tubes,0,GraphDB inferred,1,40,3.73476,7.88144
+Receiving,P05 Misplaced tubes,0,GraphDB inferred,2,40,3.33314,8.51389
+Receiving,P05 Misplaced tubes,0,GraphDB inferred,pooled,80,3.49385,8.51389
+Receiving,P06 Misplaced tubes,2,PostgreSQL,1,40,1.02157,2.70188
+Receiving,P06 Misplaced tubes,2,PostgreSQL,2,40,0.84109,1.27440
+Receiving,P06 Misplaced tubes,2,PostgreSQL,pooled,80,0.92629,2.11576
+Receiving,P06 Misplaced tubes,2,TapDB + rules,1,40,3.42176,6.89092
+Receiving,P06 Misplaced tubes,2,TapDB + rules,2,40,3.21743,6.96714
+Receiving,P06 Misplaced tubes,2,TapDB + rules,pooled,80,3.31183,6.96714
+Receiving,P06 Misplaced tubes,2,MongoDB,1,40,1.30446,2.20531
+Receiving,P06 Misplaced tubes,2,MongoDB,2,40,1.47391,1.78392
+Receiving,P06 Misplaced tubes,2,MongoDB,pooled,80,1.39674,2.20531
+Receiving,P06 Misplaced tubes,2,GraphDB paths,1,40,4.00155,11.99647
+Receiving,P06 Misplaced tubes,2,GraphDB paths,2,40,3.79921,5.97977
+Receiving,P06 Misplaced tubes,2,GraphDB paths,pooled,80,3.83050,11.99647
+Receiving,P06 Misplaced tubes,2,GraphDB inferred,1,40,3.75223,8.47710
+Receiving,P06 Misplaced tubes,2,GraphDB inferred,2,40,3.77696,8.58478
+Receiving,P06 Misplaced tubes,2,GraphDB inferred,pooled,80,3.76086,8.58478
+Receiving,P07 All nested tubes,8,PostgreSQL,1,40,1.00007,2.44133
+Receiving,P07 All nested tubes,8,PostgreSQL,2,40,0.88087,1.21501
+Receiving,P07 All nested tubes,8,PostgreSQL,pooled,80,0.97113,1.99439
+Receiving,P07 All nested tubes,8,TapDB + rules,1,40,2.75710,7.58086
+Receiving,P07 All nested tubes,8,TapDB + rules,2,40,2.58619,3.12024
+Receiving,P07 All nested tubes,8,TapDB + rules,pooled,80,2.63705,5.64977
+Receiving,P07 All nested tubes,8,MongoDB,1,40,1.46764,3.24225
+Receiving,P07 All nested tubes,8,MongoDB,2,40,1.41154,2.51946
+Receiving,P07 All nested tubes,8,MongoDB,pooled,80,1.44279,3.02811
+Receiving,P07 All nested tubes,8,GraphDB paths,1,40,3.66174,10.71221
+Receiving,P07 All nested tubes,8,GraphDB paths,2,40,3.51284,8.94723
+Receiving,P07 All nested tubes,8,GraphDB paths,pooled,80,3.55625,10.71221
+Receiving,P07 All nested tubes,8,GraphDB inferred,1,40,3.43332,7.65315
+Receiving,P07 All nested tubes,8,GraphDB inferred,2,40,3.39552,12.48369
+Receiving,P07 All nested tubes,8,GraphDB inferred,pooled,80,3.42012,8.17664
+Receiving,P07 Material in tubes,8,PostgreSQL,1,40,1.15360,3.02256
+Receiving,P07 Material in tubes,8,PostgreSQL,2,40,1.04650,1.39769
+Receiving,P07 Material in tubes,8,PostgreSQL,pooled,80,1.05500,2.96212
+Receiving,P07 Material in tubes,8,TapDB + rules,1,40,4.23988,10.95944
+Receiving,P07 Material in tubes,8,TapDB + rules,2,40,4.07977,9.60390
+Receiving,P07 Material in tubes,8,TapDB + rules,pooled,80,4.14077,10.95944
+Receiving,P07 Material in tubes,8,MongoDB,1,40,2.63553,8.63449
+Receiving,P07 Material in tubes,8,MongoDB,2,40,2.79910,4.16791
+Receiving,P07 Material in tubes,8,MongoDB,pooled,80,2.77112,8.52592
+Receiving,P07 Material in tubes,8,GraphDB paths,1,40,3.63526,10.01221
+Receiving,P07 Material in tubes,8,GraphDB paths,2,40,3.84311,9.09440
+Receiving,P07 Material in tubes,8,GraphDB paths,pooled,80,3.72081,9.97446
+Receiving,P07 Material in tubes,8,GraphDB inferred,1,40,3.27792,8.86376
+Receiving,P07 Material in tubes,8,GraphDB inferred,2,40,3.50437,8.25634
+Receiving,P07 Material in tubes,8,GraphDB inferred,pooled,80,3.31115,8.37247
+Receiving,P07 Children of P2,4,PostgreSQL,1,40,0.41716,1.26410
+Receiving,P07 Children of P2,4,PostgreSQL,2,40,0.38512,0.59737
+Receiving,P07 Children of P2,4,PostgreSQL,pooled,80,0.41228,1.26410
+Receiving,P07 Children of P2,4,TapDB + rules,1,40,1.76280,5.13513
+Receiving,P07 Children of P2,4,TapDB + rules,2,40,1.58949,2.22296
+Receiving,P07 Children of P2,4,TapDB + rules,pooled,80,1.62491,4.31599
+Receiving,P07 Children of P2,4,MongoDB,1,40,0.83498,3.67513
+Receiving,P07 Children of P2,4,MongoDB,2,40,0.83255,1.10483
+Receiving,P07 Children of P2,4,MongoDB,pooled,80,0.83498,2.09201
+Receiving,P07 Children of P2,4,GraphDB paths,1,40,2.85051,8.27422
+Receiving,P07 Children of P2,4,GraphDB paths,2,40,2.57470,6.69829
+Receiving,P07 Children of P2,4,GraphDB paths,pooled,80,2.68918,7.23841
+Receiving,P07 Children of P2,4,GraphDB inferred,1,40,3.17485,9.21186
+Receiving,P07 Children of P2,4,GraphDB inferred,2,40,2.73631,4.62788
+Receiving,P07 Children of P2,4,GraphDB inferred,pooled,80,2.93818,7.99970
+Receiving,P07 Tubes inside K2,0,PostgreSQL,1,40,0.62268,1.66928
+Receiving,P07 Tubes inside K2,0,PostgreSQL,2,40,0.55675,3.23599
+Receiving,P07 Tubes inside K2,0,PostgreSQL,pooled,80,0.58898,2.11300
+Receiving,P07 Tubes inside K2,0,TapDB + rules,1,40,2.22026,4.20579
+Receiving,P07 Tubes inside K2,0,TapDB + rules,2,40,1.94704,6.33538
+Receiving,P07 Tubes inside K2,0,TapDB + rules,pooled,80,2.06193,4.64769
+Receiving,P07 Tubes inside K2,0,MongoDB,1,40,1.07453,2.28804
+Receiving,P07 Tubes inside K2,0,MongoDB,2,40,1.01256,1.49188
+Receiving,P07 Tubes inside K2,0,MongoDB,pooled,80,1.05349,2.28804
+Receiving,P07 Tubes inside K2,0,GraphDB paths,1,40,3.57235,17.47660
+Receiving,P07 Tubes inside K2,0,GraphDB paths,2,40,3.34246,6.07042
+Receiving,P07 Tubes inside K2,0,GraphDB paths,pooled,80,3.47826,15.03006
+Receiving,P07 Tubes inside K2,0,GraphDB inferred,1,40,3.37859,10.36019
+Receiving,P07 Tubes inside K2,0,GraphDB inferred,2,40,2.95776,5.03845
+Receiving,P07 Tubes inside K2,0,GraphDB inferred,pooled,80,3.11820,9.53813
+Receiving,B01 Material in tubes,0,PostgreSQL,1,40,0.84498,2.03435
+Receiving,B01 Material in tubes,0,PostgreSQL,2,40,0.79344,2.54788
+Receiving,B01 Material in tubes,0,PostgreSQL,pooled,80,0.81772,2.48317
+Receiving,B01 Material in tubes,0,TapDB + rules,1,40,3.78601,10.64491
+Receiving,B01 Material in tubes,0,TapDB + rules,2,40,3.87068,6.65650
+Receiving,B01 Material in tubes,0,TapDB + rules,pooled,80,3.85514,7.90403
+Receiving,B01 Material in tubes,0,MongoDB,1,40,1.42425,2.71757
+Receiving,B01 Material in tubes,0,MongoDB,2,40,1.45635,1.94972
+Receiving,B01 Material in tubes,0,MongoDB,pooled,80,1.44933,2.47753
+Receiving,B01 Material in tubes,0,GraphDB paths,1,40,3.35427,10.22269
+Receiving,B01 Material in tubes,0,GraphDB paths,2,40,3.44323,5.52568
+Receiving,B01 Material in tubes,0,GraphDB paths,pooled,80,3.41998,10.22269
+Receiving,B01 Material in tubes,0,GraphDB inferred,1,40,3.13233,7.04508
+Receiving,B01 Material in tubes,0,GraphDB inferred,2,40,3.03320,8.34704
+Receiving,B01 Material in tubes,0,GraphDB inferred,pooled,80,3.07834,8.34704
+Receiving,NEST Scans on T1,2,PostgreSQL,1,40,0.41968,0.76492
+Receiving,NEST Scans on T1,2,PostgreSQL,2,40,0.37662,0.88886
+Receiving,NEST Scans on T1,2,PostgreSQL,pooled,80,0.40484,0.88886
+Receiving,NEST Scans on T1,2,TapDB + rules,1,40,1.64188,4.31611
+Receiving,NEST Scans on T1,2,TapDB + rules,2,40,1.61307,3.69948
+Receiving,NEST Scans on T1,2,TapDB + rules,pooled,80,1.62659,4.31611
+Receiving,NEST Scans on T1,2,MongoDB,1,40,0.81590,1.98802
+Receiving,NEST Scans on T1,2,MongoDB,2,40,0.84617,2.32995
+Receiving,NEST Scans on T1,2,MongoDB,pooled,80,0.82948,2.32995
+Receiving,NEST Scans on T1,2,GraphDB paths,1,40,3.12888,6.31263
+Receiving,NEST Scans on T1,2,GraphDB paths,2,40,3.01978,4.67030
+Receiving,NEST Scans on T1,2,GraphDB paths,pooled,80,3.11929,5.62492
+Receiving,NEST Scans on T1,2,GraphDB inferred,1,40,2.84561,6.59236
+Receiving,NEST Scans on T1,2,GraphDB inferred,2,40,2.96286,10.11421
+Receiving,NEST Scans on T1,2,GraphDB inferred,pooled,80,2.95716,7.98412
+Receiving,NEST Primary scan,1,PostgreSQL,1,40,0.43132,1.58775
+Receiving,NEST Primary scan,1,PostgreSQL,2,40,0.40522,0.88287
+Receiving,NEST Primary scan,1,PostgreSQL,pooled,80,0.40899,1.18809
+Receiving,NEST Primary scan,1,TapDB + rules,1,40,1.73270,3.11657
+Receiving,NEST Primary scan,1,TapDB + rules,2,40,1.58542,2.27031
+Receiving,NEST Primary scan,1,TapDB + rules,pooled,80,1.66586,2.74259
+Receiving,NEST Primary scan,1,MongoDB,1,40,0.93889,2.37978
+Receiving,NEST Primary scan,1,MongoDB,2,40,0.88007,1.22776
+Receiving,NEST Primary scan,1,MongoDB,pooled,80,0.91118,2.34818
+Receiving,NEST Primary scan,1,GraphDB paths,1,40,3.02445,7.18798
+Receiving,NEST Primary scan,1,GraphDB paths,2,40,2.91708,5.36801
+Receiving,NEST Primary scan,1,GraphDB paths,pooled,80,2.97350,7.18798
+Receiving,NEST Primary scan,1,GraphDB inferred,1,40,2.90142,8.64472
+Receiving,NEST Primary scan,1,GraphDB inferred,2,40,2.94936,4.48715
+Receiving,NEST Primary scan,1,GraphDB inferred,pooled,80,2.91658,6.77308
+Receiving,NEST Container images,2,PostgreSQL,1,40,1.21908,2.57653
+Receiving,NEST Container images,2,PostgreSQL,2,40,1.09427,1.87212
+Receiving,NEST Container images,2,PostgreSQL,pooled,80,1.14709,2.57653
+Receiving,NEST Container images,2,TapDB + rules,1,40,4.12139,12.74955
+Receiving,NEST Container images,2,TapDB + rules,2,40,4.00082,7.68460
+Receiving,NEST Container images,2,TapDB + rules,pooled,80,4.04066,8.90576
+Receiving,NEST Container images,2,MongoDB,1,40,1.63900,3.36256
+Receiving,NEST Container images,2,MongoDB,2,40,1.67246,2.31254
+Receiving,NEST Container images,2,MongoDB,pooled,80,1.65918,3.04395
+Receiving,NEST Container images,2,GraphDB paths,1,40,3.61402,9.56450
+Receiving,NEST Container images,2,GraphDB paths,2,40,3.36954,11.00193
+Receiving,NEST Container images,2,GraphDB paths,pooled,80,3.50180,11.00193
+Receiving,NEST Container images,2,GraphDB inferred,1,40,3.51324,8.25899
+Receiving,NEST Container images,2,GraphDB inferred,2,40,3.14065,4.61594
+Receiving,NEST Container images,2,GraphDB inferred,pooled,80,3.29550,8.02420
+Receiving,NEST Ancestors of T1,4,PostgreSQL,1,40,0.87813,2.87550
+Receiving,NEST Ancestors of T1,4,PostgreSQL,2,40,0.81194,2.74613
+Receiving,NEST Ancestors of T1,4,PostgreSQL,pooled,80,0.84547,2.87550
+Receiving,NEST Ancestors of T1,4,TapDB + rules,1,40,2.31971,6.99959
+Receiving,NEST Ancestors of T1,4,TapDB + rules,2,40,2.20272,5.24514
+Receiving,NEST Ancestors of T1,4,TapDB + rules,pooled,80,2.23865,6.93086
+Receiving,NEST Ancestors of T1,4,MongoDB,1,40,1.21560,3.06895
+Receiving,NEST Ancestors of T1,4,MongoDB,2,40,1.27942,2.83455
+Receiving,NEST Ancestors of T1,4,MongoDB,pooled,80,1.23935,3.06895
+Receiving,NEST Ancestors of T1,4,GraphDB paths,1,40,2.94832,6.90958
+Receiving,NEST Ancestors of T1,4,GraphDB paths,2,40,3.13735,5.48320
+Receiving,NEST Ancestors of T1,4,GraphDB paths,pooled,80,3.10397,6.88561
+Receiving,NEST Ancestors of T1,4,GraphDB inferred,1,40,2.94902,7.15296
+Receiving,NEST Ancestors of T1,4,GraphDB inferred,2,40,2.72178,5.36720
+Receiving,NEST Ancestors of T1,4,GraphDB inferred,pooled,80,2.80292,6.70175
+Receiving,MOVE A now,1,PostgreSQL,1,40,0.76581,1.67365
+Receiving,MOVE A now,1,PostgreSQL,2,40,0.72094,1.11559
+Receiving,MOVE A now,1,PostgreSQL,pooled,80,0.74954,1.37153
+Receiving,MOVE A now,1,TapDB + rules,1,40,2.68873,4.92938
+Receiving,MOVE A now,1,TapDB + rules,2,40,2.66076,4.59388
+Receiving,MOVE A now,1,TapDB + rules,pooled,80,2.68178,4.92938
+Receiving,MOVE A now,1,MongoDB,1,40,1.22462,1.76155
+Receiving,MOVE A now,1,MongoDB,2,40,1.23449,1.88786
+Receiving,MOVE A now,1,MongoDB,pooled,80,1.23395,1.88786
+Receiving,MOVE A now,1,GraphDB paths,1,40,3.06625,8.10837
+Receiving,MOVE A now,1,GraphDB paths,2,40,3.28743,6.03646
+Receiving,MOVE A now,1,GraphDB paths,pooled,80,3.20047,7.52985
+Receiving,MOVE A now,1,GraphDB inferred,1,40,2.88802,6.71314
+Receiving,MOVE A now,1,GraphDB inferred,2,40,2.93113,6.78264
+Receiving,MOVE A now,1,GraphDB inferred,pooled,80,2.92588,6.78264
+Receiving,MOVE A originally,2,PostgreSQL,1,40,0.43841,1.90797
+Receiving,MOVE A originally,2,PostgreSQL,2,40,0.41848,0.82624
+Receiving,MOVE A originally,2,PostgreSQL,pooled,80,0.42996,1.23249
+Receiving,MOVE A originally,2,TapDB + rules,1,40,1.70019,4.24557
+Receiving,MOVE A originally,2,TapDB + rules,2,40,1.61254,2.73648
+Receiving,MOVE A originally,2,TapDB + rules,pooled,80,1.66572,4.14933
+Receiving,MOVE A originally,2,MongoDB,1,40,0.91677,1.72069
+Receiving,MOVE A originally,2,MongoDB,2,40,0.84567,1.19145
+Receiving,MOVE A originally,2,MongoDB,pooled,80,0.89507,1.22251
+Receiving,MOVE A originally,2,GraphDB paths,1,40,2.93244,8.04137
+Receiving,MOVE A originally,2,GraphDB paths,2,40,3.02935,8.30736
+Receiving,MOVE A originally,2,GraphDB paths,pooled,80,2.96839,8.30736
+Receiving,MOVE A originally,2,GraphDB inferred,1,40,2.93973,6.06686
+Receiving,MOVE A originally,2,GraphDB inferred,2,40,2.85762,4.98663
+Receiving,MOVE A originally,2,GraphDB inferred,pooled,80,2.89688,6.06686
+Receiving,MOVE B now,1,PostgreSQL,1,40,0.74922,2.40172
+Receiving,MOVE B now,1,PostgreSQL,2,40,0.70425,1.25672
+Receiving,MOVE B now,1,PostgreSQL,pooled,80,0.71665,2.32120
+Receiving,MOVE B now,1,TapDB + rules,1,40,2.50741,6.67918
+Receiving,MOVE B now,1,TapDB + rules,2,40,2.43471,4.07378
+Receiving,MOVE B now,1,TapDB + rules,pooled,80,2.48395,5.10771
+Receiving,MOVE B now,1,MongoDB,1,40,1.17742,3.21568
+Receiving,MOVE B now,1,MongoDB,2,40,1.20066,1.67661
+Receiving,MOVE B now,1,MongoDB,pooled,80,1.19733,2.38865
+Receiving,MOVE B now,1,GraphDB paths,1,40,3.20819,5.89191
+Receiving,MOVE B now,1,GraphDB paths,2,40,3.21134,11.29604
+Receiving,MOVE B now,1,GraphDB paths,pooled,80,3.21134,10.95492
+Receiving,MOVE B now,1,GraphDB inferred,1,40,3.07618,5.98866
+Receiving,MOVE B now,1,GraphDB inferred,2,40,3.06674,5.10789
+Receiving,MOVE B now,1,GraphDB inferred,pooled,80,3.06828,5.98866
+Provenance,Immediate source,1,PostgreSQL,1,40,0.40145,1.08172
+Provenance,Immediate source,1,PostgreSQL,2,40,0.35673,0.58481
+Provenance,Immediate source,1,PostgreSQL,pooled,80,0.38414,0.59520
+Provenance,Immediate source,1,TapDB + rules,1,40,1.68800,2.07384
+Provenance,Immediate source,1,TapDB + rules,2,40,1.67099,2.27315
+Provenance,Immediate source,1,TapDB + rules,pooled,80,1.68548,2.13051
+Provenance,Immediate source,1,MongoDB,1,40,0.83368,1.65640
+Provenance,Immediate source,1,MongoDB,2,40,0.77838,1.19762
+Provenance,Immediate source,1,MongoDB,pooled,80,0.79932,1.37092
+Provenance,Immediate source,1,GraphDB paths,1,40,3.44571,4.63182
+Provenance,Immediate source,1,GraphDB paths,2,40,3.31579,4.91607
+Provenance,Immediate source,1,GraphDB paths,pooled,80,3.34793,4.91607
+Provenance,Immediate source,1,GraphDB inferred,1,40,3.25855,5.20928
+Provenance,Immediate source,1,GraphDB inferred,2,40,3.10417,4.98991
+Provenance,Immediate source,1,GraphDB inferred,pooled,80,3.15631,5.20928
+Provenance,All upstream materials,3,PostgreSQL,1,40,0.61917,0.96414
+Provenance,All upstream materials,3,PostgreSQL,2,40,0.65052,0.97011
+Provenance,All upstream materials,3,PostgreSQL,pooled,80,0.63408,0.97011
+Provenance,All upstream materials,3,TapDB + rules,1,40,2.20606,2.82367
+Provenance,All upstream materials,3,TapDB + rules,2,40,2.26752,3.31205
+Provenance,All upstream materials,3,TapDB + rules,pooled,80,2.23053,3.29015
+Provenance,All upstream materials,3,MongoDB,1,40,1.09570,1.36145
+Provenance,All upstream materials,3,MongoDB,2,40,1.09505,1.27964
+Provenance,All upstream materials,3,MongoDB,pooled,80,1.09505,1.36145
+Provenance,All upstream materials,3,GraphDB paths,1,40,3.50907,5.98313
+Provenance,All upstream materials,3,GraphDB paths,2,40,3.69288,8.04286
+Provenance,All upstream materials,3,GraphDB paths,pooled,80,3.63981,6.29900
+Provenance,All upstream materials,3,GraphDB inferred,1,40,3.16734,4.42487
+Provenance,All upstream materials,3,GraphDB inferred,2,40,3.16800,6.57068
+Provenance,All upstream materials,3,GraphDB inferred,pooled,80,3.16800,5.08025
+Provenance,All downstream materials,4,PostgreSQL,1,40,0.64632,1.39357
+Provenance,All downstream materials,4,PostgreSQL,2,40,0.63409,0.92742
+Provenance,All downstream materials,4,PostgreSQL,pooled,80,0.64217,1.05390
+Provenance,All downstream materials,4,TapDB + rules,1,40,2.17928,3.39612
+Provenance,All downstream materials,4,TapDB + rules,2,40,2.21662,3.09469
+Provenance,All downstream materials,4,TapDB + rules,pooled,80,2.20465,3.39612
+Provenance,All downstream materials,4,MongoDB,1,40,1.22759,1.55011
+Provenance,All downstream materials,4,MongoDB,2,40,1.19629,1.85465
+Provenance,All downstream materials,4,MongoDB,pooled,80,1.19961,1.74030
+Provenance,All downstream materials,4,GraphDB paths,1,40,3.47611,5.40064
+Provenance,All downstream materials,4,GraphDB paths,2,40,3.66075,5.08833
+Provenance,All downstream materials,4,GraphDB paths,pooled,80,3.55696,5.21122
+Provenance,All downstream materials,4,GraphDB inferred,1,40,3.28943,5.71267
+Provenance,All downstream materials,4,GraphDB inferred,2,40,3.17408,4.60472
+Provenance,All downstream materials,4,GraphDB inferred,pooled,80,3.26692,5.11326
+Provenance,Result to specimen,1,PostgreSQL,1,40,0.89582,1.22994
+Provenance,Result to specimen,1,PostgreSQL,2,40,0.92343,1.23855
+Provenance,Result to specimen,1,PostgreSQL,pooled,80,0.91196,1.23855
+Provenance,Result to specimen,1,TapDB + rules,1,40,7.57815,9.27865
+Provenance,Result to specimen,1,TapDB + rules,2,40,7.78050,12.18441
+Provenance,Result to specimen,1,TapDB + rules,pooled,80,7.67138,12.15170
+Provenance,Result to specimen,1,MongoDB,1,40,1.34493,2.25660
+Provenance,Result to specimen,1,MongoDB,2,40,1.32649,1.69972
+Provenance,Result to specimen,1,MongoDB,pooled,80,1.33669,2.16642
+Provenance,Result to specimen,1,GraphDB paths,1,40,3.91535,8.30028
+Provenance,Result to specimen,1,GraphDB paths,2,40,3.86556,6.30916
+Provenance,Result to specimen,1,GraphDB paths,pooled,80,3.91535,6.88287
+Provenance,Result to specimen,1,GraphDB inferred,1,40,3.45012,4.50718
+Provenance,Result to specimen,1,GraphDB inferred,2,40,3.58777,5.03740
+Provenance,Result to specimen,1,GraphDB inferred,pooled,80,3.52130,5.00483
+Provenance,Libraries on a run of 96,96,PostgreSQL,1,40,0.48054,0.61694
+Provenance,Libraries on a run of 96,96,PostgreSQL,2,40,0.47380,0.77379
+Provenance,Libraries on a run of 96,96,PostgreSQL,pooled,80,0.47686,0.75640
+Provenance,Libraries on a run of 96,96,TapDB + rules,1,40,1.86295,2.37756
+Provenance,Libraries on a run of 96,96,TapDB + rules,2,40,1.92299,2.82325
+Provenance,Libraries on a run of 96,96,TapDB + rules,pooled,80,1.88592,2.76339
+Provenance,Libraries on a run of 96,96,MongoDB,1,40,1.07365,1.71914
+Provenance,Libraries on a run of 96,96,MongoDB,2,40,1.00246,1.33562
+Provenance,Libraries on a run of 96,96,MongoDB,pooled,80,1.05104,1.57005
+Provenance,Libraries on a run of 96,96,GraphDB paths,1,40,3.68571,5.56640
+Provenance,Libraries on a run of 96,96,GraphDB paths,2,40,3.78613,5.74840
+Provenance,Libraries on a run of 96,96,GraphDB paths,pooled,80,3.68860,5.74840
+Provenance,Libraries on a run of 96,96,GraphDB inferred,1,40,3.67329,6.22995
+Provenance,Libraries on a run of 96,96,GraphDB inferred,2,40,3.74323,4.74719
+Provenance,Libraries on a run of 96,96,GraphDB inferred,pooled,80,3.69625,5.43196
+Provenance,Libraries on a run of 384,384,PostgreSQL,1,40,0.71206,0.83118
+Provenance,Libraries on a run of 384,384,PostgreSQL,2,40,0.71608,0.97070
+Provenance,Libraries on a run of 384,384,PostgreSQL,pooled,80,0.71206,0.93537
+Provenance,Libraries on a run of 384,384,TapDB + rules,1,40,2.81693,4.30678
+Provenance,Libraries on a run of 384,384,TapDB + rules,2,40,2.92882,3.67419
+Provenance,Libraries on a run of 384,384,TapDB + rules,pooled,80,2.83952,4.29094
+Provenance,Libraries on a run of 384,384,MongoDB,1,40,1.62979,1.92189
+Provenance,Libraries on a run of 384,384,MongoDB,2,40,1.57824,1.86669
+Provenance,Libraries on a run of 384,384,MongoDB,pooled,80,1.58572,1.89938
+Provenance,Libraries on a run of 384,384,GraphDB paths,1,40,4.92229,7.60487
+Provenance,Libraries on a run of 384,384,GraphDB paths,2,40,4.81825,6.71116
+Provenance,Libraries on a run of 384,384,GraphDB paths,pooled,80,4.85643,7.60487
+Provenance,Libraries on a run of 384,384,GraphDB inferred,1,40,4.92913,6.28617
+Provenance,Libraries on a run of 384,384,GraphDB inferred,2,40,4.82979,6.55301
+Provenance,Libraries on a run of 384,384,GraphDB inferred,pooled,80,4.85441,6.55301
+Provenance,Specimens on a run of 96,96,PostgreSQL,1,40,1.17807,1.60922
+Provenance,Specimens on a run of 96,96,PostgreSQL,2,40,1.15290,1.69238
+Provenance,Specimens on a run of 96,96,PostgreSQL,pooled,80,1.16754,1.69238
+Provenance,Specimens on a run of 96,96,TapDB + rules,1,40,5.45637,5.94211
+Provenance,Specimens on a run of 96,96,TapDB + rules,2,40,5.51349,7.99019
+Provenance,Specimens on a run of 96,96,TapDB + rules,pooled,80,5.49079,7.42316
+Provenance,Specimens on a run of 96,96,MongoDB,1,40,3.68535,4.28050
+Provenance,Specimens on a run of 96,96,MongoDB,2,40,3.54791,4.30545
+Provenance,Specimens on a run of 96,96,MongoDB,pooled,80,3.64412,4.28553
+Provenance,Specimens on a run of 96,96,GraphDB paths,1,40,6.67796,12.98135
+Provenance,Specimens on a run of 96,96,GraphDB paths,2,40,6.95118,12.14364
+Provenance,Specimens on a run of 96,96,GraphDB paths,pooled,80,6.84633,12.16024
+Provenance,Specimens on a run of 96,96,GraphDB inferred,1,40,4.46185,6.06472
+Provenance,Specimens on a run of 96,96,GraphDB inferred,2,40,4.75470,5.76526
+Provenance,Specimens on a run of 96,96,GraphDB inferred,pooled,80,4.54170,6.06472
+Provenance,Specimens on a run of 384,384,PostgreSQL,1,40,1.69875,2.02470
+Provenance,Specimens on a run of 384,384,PostgreSQL,2,40,1.68116,2.05986
+Provenance,Specimens on a run of 384,384,PostgreSQL,pooled,80,1.68922,2.05986
+Provenance,Specimens on a run of 384,384,TapDB + rules,1,40,9.83863,10.84219
+Provenance,Specimens on a run of 384,384,TapDB + rules,2,40,10.10428,13.04423
+Provenance,Specimens on a run of 384,384,TapDB + rules,pooled,80,10.02552,11.10424
+Provenance,Specimens on a run of 384,384,MongoDB,1,40,12.82210,14.39483
+Provenance,Specimens on a run of 384,384,MongoDB,2,40,12.44314,14.45644
+Provenance,Specimens on a run of 384,384,MongoDB,pooled,80,12.61345,14.45644
+Provenance,Specimens on a run of 384,384,GraphDB paths,1,40,15.53363,23.24768
+Provenance,Specimens on a run of 384,384,GraphDB paths,2,40,15.59906,23.36446
+Provenance,Specimens on a run of 384,384,GraphDB paths,pooled,80,15.57372,23.36446
+Provenance,Specimens on a run of 384,384,GraphDB inferred,1,40,7.13180,10.93488
+Provenance,Specimens on a run of 384,384,GraphDB inferred,2,40,7.31722,9.64394
+Provenance,Specimens on a run of 384,384,GraphDB inferred,pooled,80,7.29339,10.70924
+Provenance,Material ancestors of a run,0,PostgreSQL,1,40,0.63708,1.15298
+Provenance,Material ancestors of a run,0,PostgreSQL,2,40,0.66239,0.87189
+Provenance,Material ancestors of a run,0,PostgreSQL,pooled,80,0.64546,1.03871
+Provenance,Material ancestors of a run,0,TapDB + rules,1,40,2.09523,2.97391
+Provenance,Material ancestors of a run,0,TapDB + rules,2,40,2.19650,3.31678
+Provenance,Material ancestors of a run,0,TapDB + rules,pooled,80,2.14535,3.01172
+Provenance,Material ancestors of a run,0,MongoDB,1,40,0.95221,2.30268
+Provenance,Material ancestors of a run,0,MongoDB,2,40,0.93543,1.32177
+Provenance,Material ancestors of a run,0,MongoDB,pooled,80,0.94520,1.39770
+Provenance,Material ancestors of a run,0,GraphDB paths,1,40,3.71295,5.04997
+Provenance,Material ancestors of a run,0,GraphDB paths,2,40,3.36194,5.49387
+Provenance,Material ancestors of a run,0,GraphDB paths,pooled,80,3.48359,5.12512
+Provenance,Material ancestors of a run,0,GraphDB inferred,1,40,3.19703,4.10694
+Provenance,Material ancestors of a run,0,GraphDB inferred,2,40,3.04672,4.76789
+Provenance,Material ancestors of a run,0,GraphDB inferred,pooled,80,3.15951,4.76789
