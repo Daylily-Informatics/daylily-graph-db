@@ -9,6 +9,7 @@ share one typed persistence model and one explicit database target.
 
 | I want to… | Start here | Then read |
 | --- | --- | --- |
+| Choose a persistence model | [Why use TapDB on PostgreSQL?](why-tapdb.md) | [Comparative study and timings](studies/object-graph/README.md) |
 | Decide if a migration is needed | [Typed migrations](typed-migrations.md) | [Recovery](backup-and-recovery.md) |
 | Page through recent history | [Query windows](query-windows.md) | [Search and graph](search-and-graph.md) |
 | Investigate latency | [Debug timing](debug-timing.md) | [Benchmark kit](../tools/db_loadtest/README.md) |
