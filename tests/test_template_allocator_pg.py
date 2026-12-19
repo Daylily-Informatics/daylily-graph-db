@@ -27,6 +27,7 @@ from daylily_tapdb.templates import TemplateManager
 from tests.test_runtime_principal_pg import (
     _context,
     _install_schema,
+    _prior_reference_access,
     _runtime_engine,
 )
 from tests.test_runtime_principal_pg import governed_tenant as governed_tenant
@@ -226,6 +227,71 @@ def test_same_xrf_coordinates_select_owner_for_operator_and_runtime(
             assert session.scalars(visible).all() == [second]
             assert _allocation_failure(session, first, reference=True) == UNAVAILABLE
             _attach(session, cfg, targets[1], second)
+    finally:
+        engine.dispose()
+
+
+def test_reference_switch_preserves_counter_access_and_allows_registration(
+    governed_tenant, current_reference_targets, tmp_path
+):
+    cfg, _, templates = governed_tenant
+    schema = cfg["schema_name"]
+    grant = {
+        "enabled": True,
+        "template_version": "3.0",
+        "reason": "Enable current object references on the existing tenant login",
+        "receipt_path": tmp_path / "switch.json",
+    }
+    with rp.operator_connection(cfg, isolation_level="REPEATABLE READ") as db:
+        _prior_reference_access(db, cfg, templates)
+        # This once-authorized counter is outside the current issuer profile.
+        db.exec_driver_sql(
+            f'GRANT SELECT, USAGE ON SEQUENCE "{schema}".adt_instance_seq TO "{cfg["user"]}"'
+        )
+        with pytest.raises(rp.RuntimePrincipalError, match="adt_instance_seq"):
+            rp.build_runtime_principal_binding_plan(db, cfg)
+
+    def counters():
+        with rp.operator_connection(cfg, read_only=True) as db:
+            return db.execute(
+                text("""
+                    SELECT c.relname, c.relacl::text, s.last_value
+                      FROM pg_catalog.pg_sequences s
+                      JOIN pg_catalog.pg_class c ON c.relname = s.sequencename
+                      JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+                     WHERE s.schemaname = :schema AND n.nspname = s.schemaname
+                     ORDER BY c.relname
+                """),
+                {"schema": schema},
+            ).all()
+
+    engine = _runtime_engine(cfg)
+    install_engine_profile(
+        engine, profile_from_config(cfg), owner_repo_name=cfg["owner_repo_name"]
+    )
+    target = TapDBObjectTarget(
+        "lab-owner",
+        current_reference_targets[1],
+        target_euid_spec_version="2.0.0",
+        target_object_kind="template",
+    )
+    try:
+        with pytest.raises(DBAPIError) as denied, Session(engine) as session, session.begin():
+            apply_transaction_context(session, _context(cfg))
+            ExternalReferenceService(session).register(target)
+        assert denied.value.orig.pgcode == "42501"
+        before = counters()
+        plan = rp.set_object_reference_access(cfg, **grant)
+        assert plan["previous"]["template_uid"] == templates["2.0"].uid
+        applied = rp.set_object_reference_access(cfg, **grant, apply=True)
+        assert applied["template"]["uid"] == templates["3.0"].uid
+        assert counters() == before
+        with Session(engine) as session, session.begin():
+            apply_transaction_context(session, _context(cfg))
+            reference = ExternalReferenceService(session).register(target)
+            assert reference.template_uid == templates["3.0"].uid
+            assert reference.euid_prefix == cfg["issuance_profile"]["role_prefixes"]["generic"]
+            assert _target_from_reference(reference) == target
     finally:
         engine.dispose()
 

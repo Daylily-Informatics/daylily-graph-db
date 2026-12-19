@@ -680,36 +680,8 @@ def runtime_schema_permission_phases(
     return defaults, ";\n".join(statements)
 
 
-def _inactive_template_counters(
-    connection: Any, target: Mapping[str, Any], candidates: dict[str, str]
-) -> list[str]:
-    """Only counters declared exclusively by disabled or deleted templates."""
-    if not candidates:
-        return []
-    schema = _ident(target["schema_name"])
-    # Group across tenants and issuers. A shared live declaration wins, and
-    # absence of a declaration is never evidence of retirement.
-    rows = connection.execute(
-        text(f"""
-            SELECT instance_prefix
-              FROM {schema}.generic_template
-             WHERE instance_prefix = ANY(:prefixes)
-             GROUP BY instance_prefix
-            HAVING bool_and((domain_code = :domain AND issuer_app_code = :owner
-                   AND (is_deleted IS TRUE OR bstatus IN ('disabled', 'inactive'))) IS TRUE)
-        """),
-        {
-            "prefixes": sorted(candidates),
-            "domain": target["domain_code"],
-            "owner": target["owner_repo_name"],
-        },
-    )
-    return sorted(candidates[prefix] for (prefix,) in rows)
-
-
 def _managed_sequence_bindings(
-    connection: Any, target: Mapping[str, Any], objects: list[dict[str, Any]],
-    *, inactive_candidates: dict[str, str] | None = None,
+    connection: Any, target: Mapping[str, Any], objects: list[dict[str, Any]]
 ) -> dict[str, Any]:
     from daylily_tapdb.identity_inventory import IdentityInventoryError
     from daylily_tapdb.sequences import capture_runtime_sequence_bindings
@@ -773,21 +745,7 @@ def _managed_sequence_bindings(
                     # the declared allocator's sequence on this same issuer.
                     if profile.prefix is not None:
                         issued.add(profile.prefix)
-                prefix = mapping["prefix"]
-                if (
-                    inactive_candidates is not None
-                    and allowed
-                    and prefix not in issued
-                    and name in sequences
-                    and state["owner"] == sequences[name]["owner"] == target["operator_user"]
-                    and any(e["source"] == "template_binding" for e in mapping["evidence"])
-                    and all(
-                        e["source"] in {"stored_rows", "template_binding", "catalog_annotation"}
-                        for e in mapping["evidence"]
-                    )
-                ):
-                    inactive_candidates[prefix] = name
-                allowed = allowed and prefix in issued
+                allowed = allowed and mapping["prefix"] in issued
         else:
             allowed = False
         if not allowed:
@@ -837,12 +795,9 @@ def build_runtime_principal_binding_plan(
         return _build_runtime_principal_binding_plan(connection, cfg)
 
 
-def _build_runtime_principal_binding_plan(
-    connection: Any, cfg: Mapping[str, Any], *, reference_switch: bool = False
-) -> dict[str, Any]:
-    """Read exact schema catalogs and scope; grant nothing and perform no DDL."""
-    target = _target(cfg)
-    identity = _check_connection(connection, target)
+def _principal_and_schema(
+    connection: Any, target: Mapping[str, Any]
+) -> tuple[dict[str, Any], dict[str, Any]]:
     connection.execute(
         text(
             operator_role_assertion_sql(
@@ -851,14 +806,6 @@ def _build_runtime_principal_binding_plan(
         )
     )
     principal = _role_state(connection, target)
-    database_access = _database_access(connection, target)
-    connection.execute(
-        text(
-            _default_acl_guard_sql(
-                target["schema_name"], target["user"], target["operator_user"]
-            )
-        )
-    )
     schema = (
         connection.execute(
             text("""/* tapdb_principal:schema */
@@ -881,6 +828,144 @@ def _build_runtime_principal_binding_plan(
         raise RuntimePrincipalError(
             "Runtime principal has effective CREATE on managed schema"
         )
+    return principal, dict(schema)
+
+
+def _runtime_scope(
+    connection: Any, target: Mapping[str, Any]
+) -> tuple[dict[str, Any] | None, dict[str, Any]]:
+    # A restored or previously configured issuer can use the same APP
+    # sequences with a different SITE, registry revision or routing policy.
+    # Read the actual issuer in the same snapshot as the login's scope.
+    namespace = _ident(target["schema_name"])
+    binding = (
+        connection.execute(
+            text(f"""/* tapdb_principal:binding */
+                SELECT pg_catalog.to_jsonb(p) AS installed_profile,
+                    CASE WHEN s.config_identity IS NOT NULL THEN pg_catalog.to_jsonb(s) END
+                        AS existing_scope
+                FROM {namespace}.tapdb_issuance_profile p
+                LEFT JOIN (
+                    SELECT config_identity, schema_name, domain_code, issuer_app_code,
+                        tenant_id, allow_global_rows, additional_tenant_ids
+                    FROM {namespace}.{_SCOPE} WHERE role_name = :role
+                ) s ON TRUE
+                WHERE p.domain_code = :domain AND p.issuer_app_code = :owner
+            """),
+            {
+                "role": target["user"],
+                "domain": target["domain_code"],
+                "owner": target["owner_repo_name"],
+            },
+        )
+        .mappings()
+        .one_or_none()
+    )
+    expected_profile = profile_from_config(target).native_fields()
+    installed = binding["installed_profile"] if binding is not None else {}
+    if any(
+        key not in installed or installed[key] != value
+        for key, value in expected_profile.items()
+    ):
+        raise RuntimePrincipalError(
+            "The installed issuance profile for this domain and owner must match the "
+            "explicit configuration before runtime binding"
+        )
+    existing = binding["existing_scope"]
+    scope = {
+        "config_identity": target["config_path"],
+        "schema_name": target["schema_name"],
+        "domain_code": target["domain_code"],
+        "issuer_app_code": target["owner_repo_name"],
+        "tenant_id": target["tenant_id"] or None,
+        "allow_global_rows": target["allow_global_claims"],
+        "additional_tenant_ids": target["additional_tenant_ids"],
+    }
+    if existing is not None and dict(existing) != scope:
+        raise RuntimePrincipalError(
+            "Runtime principal already has a conflicting immutable scope binding"
+        )
+    return existing, scope
+
+
+def _require_managed_tables(
+    target: Mapping[str, Any], objects: list[dict[str, Any]], expected: set[str]
+) -> None:
+    tables = {row["name"]: row for row in objects if row["kind"] in ("r", "p")}
+    if not expected.issubset(tables):
+        raise RuntimePrincipalError(
+            "Managed schema table inventory differs from the explicit TapDB binding contract"
+        )
+    if any(tables[name]["owner"] != target["operator_user"] for name in expected):
+        raise RuntimePrincipalError(
+            "Schema objects must have the exact configured operator owner"
+        )
+    if any(
+        not tables[name]["rls"] or not tables[name]["force_rls"]
+        for name in expected - {"_tapdb_migrations"}
+    ):
+        raise RuntimePrincipalError(
+            "Every protected table must retain enabled and forced RLS"
+        )
+
+
+def _reference_binding(connection: Any, target: Mapping[str, Any]) -> dict[str, Any]:
+    """Identify an already bound writer without planning a role or allocator change."""
+    principal, schema = _principal_and_schema(connection, target)
+    required = {
+        _SCOPE,
+        _REFERENCE_ACCESS,
+        "tapdb_issuance_profile",
+        "generic_template",
+        "generic_instance",
+        "generic_instance_lineage",
+        "audit_log",
+    }
+    tables = [
+        dict(row)
+        for row in connection.execute(
+            text("""
+                SELECT c.oid::bigint AS oid, c.relname::text AS name, c.relkind::text AS kind,
+                       pg_catalog.pg_get_userbyid(c.relowner)::text AS owner,
+                       c.relrowsecurity AS rls, c.relforcerowsecurity AS force_rls
+                  FROM pg_catalog.pg_class c
+                 WHERE c.relnamespace = :schema_oid AND c.relname::text = ANY(:names)
+                 ORDER BY c.relname
+            """),
+            {"schema_oid": schema["oid"], "names": sorted(required)},
+        ).mappings()
+    ]
+    _require_managed_tables(target, tables, required)
+    existing, _ = _runtime_scope(connection, target)
+    if existing is None:
+        raise RuntimePrincipalError(
+            "Bind the configured tenant role before enrolling it for object references"
+        )
+    return _seal(
+        {
+            "principal": principal,
+            "schema": schema,
+            "tables": tables,
+            "existing_scope": existing,
+        }
+    )
+
+
+def _build_runtime_principal_binding_plan(
+    connection: Any, cfg: Mapping[str, Any]
+) -> dict[str, Any]:
+    """Read exact schema catalogs and scope; grant nothing and perform no DDL."""
+    target = _target(cfg)
+    identity = _check_connection(connection, target)
+    principal, schema = _principal_and_schema(connection, target)
+    database_access = _database_access(connection, target)
+    connection.execute(
+        text(
+            _default_acl_guard_sql(
+                target["schema_name"], target["user"], target["operator_user"]
+            )
+        )
+    )
     objects = [
         dict(row)
         for row in connection.execute(
@@ -956,23 +1041,8 @@ def _build_runtime_principal_binding_plan(
             {"owner_oid": schema["owner_oid"], "schema_oid": schema["oid"]},
         ).mappings()
     ]
-    tables = {row["name"]: row for row in objects if row["kind"] in ("r", "p")}
     expected = _WRITABLE | _READABLE | _PRIVATE
-    if not expected.issubset(tables):
-        raise RuntimePrincipalError(
-            "Managed schema table inventory differs from the explicit TapDB binding contract"
-        )
-    if any(tables[name]["owner"] != target["operator_user"] for name in expected):
-        raise RuntimePrincipalError(
-            "Schema objects must have the exact configured operator owner"
-        )
-    if any(
-        not tables[name]["rls"] or not tables[name]["force_rls"]
-        for name in expected - {"_tapdb_migrations"}
-    ):
-        raise RuntimePrincipalError(
-            "Every protected table must retain enabled and forced RLS"
-        )
+    _require_managed_tables(target, objects, expected)
     triggers = [
         dict(row)
         for row in connection.execute(
@@ -1010,63 +1080,9 @@ def _build_runtime_principal_binding_plan(
         )
     except RuntimeCatalogContractError as exc:
         raise RuntimePrincipalError(str(exc)) from exc
-    # A restored or previously configured issuer can use the same APP
-    # sequences with a different SITE, registry revision or routing policy.
-    # Read the actual issuer in the same snapshot as the login's scope.
-    namespace = _ident(target["schema_name"])
-    binding = (
-        connection.execute(
-            text(f"""/* tapdb_principal:binding */
-                SELECT pg_catalog.to_jsonb(p) AS installed_profile,
-                    CASE WHEN s.config_identity IS NOT NULL THEN pg_catalog.to_jsonb(s) END
-                        AS existing_scope
-                FROM {namespace}.tapdb_issuance_profile p
-                LEFT JOIN (
-                    SELECT config_identity, schema_name, domain_code, issuer_app_code,
-                        tenant_id, allow_global_rows, additional_tenant_ids
-                    FROM {namespace}.{_SCOPE} WHERE role_name = :role
-                ) s ON TRUE
-                WHERE p.domain_code = :domain AND p.issuer_app_code = :owner
-            """),
-            {
-                "role": target["user"],
-                "domain": target["domain_code"],
-                "owner": target["owner_repo_name"],
-            },
-        )
-        .mappings()
-        .one_or_none()
-    )
-    expected_profile = profile_from_config(target).native_fields()
-    installed = binding["installed_profile"] if binding is not None else {}
-    if any(
-        key not in installed or installed[key] != value
-        for key, value in expected_profile.items()
-    ):
-        raise RuntimePrincipalError(
-            "The installed issuance profile for this domain and owner must match the "
-            "explicit configuration before runtime binding"
-        )
-    existing = binding["existing_scope"]
-    scope = {
-        "config_identity": target["config_path"],
-        "schema_name": target["schema_name"],
-        "domain_code": target["domain_code"],
-        "issuer_app_code": target["owner_repo_name"],
-        "tenant_id": target["tenant_id"] or None,
-        "allow_global_rows": target["allow_global_claims"],
-        "additional_tenant_ids": target["additional_tenant_ids"],
-    }
-    if existing is not None and dict(existing) != scope:
-        raise RuntimePrincipalError(
-            "Runtime principal already has a conflicting immutable scope binding"
-        )
+    existing, scope = _runtime_scope(connection, target)
     grants = []
-    candidates: dict[str, str] = {}
-    sequence_bindings = _managed_sequence_bindings(
-        connection, target, objects,
-        inactive_candidates=candidates if reference_switch else None,
-    )
+    sequence_bindings = _managed_sequence_bindings(connection, target, objects)
     for row in objects:
         name = row["name"]
         if row["kind"] == "S" and name in sequence_bindings:
@@ -1148,12 +1164,8 @@ def _build_runtime_principal_binding_plan(
             connection, cfg, roles=[target["user"]]
         ),
     }
-    inactive = _inactive_template_counters(connection, target, candidates)
-    if inactive:
-        plan["inactive_template_counters"] = inactive
     _verify_bound_permissions(
-        connection, target, plan, unmanaged_only=True, planned_audit_uid_denial=True,
-        inactive_template_counters=frozenset(inactive),
+        connection, target, plan, unmanaged_only=True, planned_audit_uid_denial=True
     )
     return _seal(plan)
 
@@ -1174,13 +1186,12 @@ def _verify_bound_permissions(
     *,
     unmanaged_only: bool = False,
     planned_audit_uid_denial: bool = False,
-    inactive_template_counters: frozenset[str] = frozenset(),
 ) -> None:
     """Reject effective relation, column, routine and grant-option leaks.
 
-    Binding requires effective DENY on preserved objects, with separately
-    planned audit UID revocation. A reference switch alone can retain read
-    and use on counters exclusive to disabled or deleted templates.
+    Preserved objects require effective DENY before binding. The sole planned
+    exception is a separately proven direct grant on the owned audit UID
+    allocator, revoked with RESTRICT before the unchanged final verification.
     PostgreSQL's privilege predicates include PUBLIC and inherited authority.
     """
     grants = {grant["name"]: grant for grant in plan["grants"]}
@@ -1201,8 +1212,6 @@ def _verify_bound_permissions(
         allowed = set(grants.get(obj["name"], {}).get("privileges", []))
         if obj["kind"] == "S":
             privileges = {"USAGE", "SELECT", "UPDATE"}
-            if obj["name"] in inactive_template_counters:
-                allowed.update({"SELECT", "USAGE"})
             checks = [
                 f"pg_catalog.has_sequence_privilege(:role, :object, '{privilege}')"
                 for privilege in sorted(privileges - allowed)
@@ -1791,29 +1800,9 @@ def set_object_reference_access(
     with operator_connection(
         cfg, isolation_level="SERIALIZABLE", read_only=not apply
     ) as connection:
-        current = _reference_enrollment(connection, target)
-        replay = (
-            apply
-            and isinstance(reviewed, dict)
-            and current is not None
-            and current["plan_sha256"] == reviewed.get("sha256")
-        )
-        previous = reviewed.get("previous") if replay else current
-        switching = (
-            enabled
-            and template_version == "3.0"
-            and isinstance(previous, dict)
-            and previous.get("enabled") is True
-            and previous.get("version") == "2.0"
-        )
         with _catalog_search_path(connection):
-            binding = _build_runtime_principal_binding_plan(
-                connection, cfg, reference_switch=switching
-            )
-        if binding["existing_scope"] is None:
-            raise RuntimePrincipalError(
-                "Bind the configured tenant role before enrolling it for object references"
-            )
+            binding = _reference_binding(connection, target)
+        current = _reference_enrollment(connection, target)
         if enabled:
             template = _reference_write_template(connection, target)
             if template_version != template["version"]:
@@ -1836,10 +1825,13 @@ def set_object_reference_access(
             "enabled": enabled,
             "reason": reason,
         }
-        if binding.get("inactive_template_counters"):
-            request["inactive_template_counters"] = binding["inactive_template_counters"]
         has_result = apply and result_path.exists()
-        if replay:
+        if (
+            apply
+            and isinstance(reviewed, dict)
+            and current is not None
+            and current["plan_sha256"] == reviewed.get("sha256")
+        ):
             if reviewed != _seal(reviewed) or any(
                 reviewed.get(k) != v for k, v in request.items()
             ):

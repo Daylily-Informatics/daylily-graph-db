@@ -96,7 +96,11 @@ def object_reference_access(
     receipt: Path = typer.Option(..., "--receipt"),
     apply: bool = typer.Option(False, "--apply"),
 ) -> None:
-    """Plan or apply an atomic reference grant, version switch or revocation."""
+    """Change one bound login's reference enrollment without provisioning the role.
+
+    Plan or apply an atomic grant, version switch or revocation. Existing
+    sequence permissions and counters are outside this operation.
+    """
     from daylily_tapdb.runtime_principal import RuntimePrincipalError
 
     try:

@@ -1672,30 +1672,33 @@ def test_governed_issuer_can_grant_and_revoke_only_the_canonical_user_projection
         engine.dispose()
 
 
-def test_inactive_counter_requires_exclusive_retired_declarations(principal_database):
-    with rp.operator_connection(principal_database) as connection:
-        connection.execute(text("""
-            CREATE TEMP TABLE generic_template (
-                instance_prefix text, bstatus text, is_deleted boolean,
-                domain_code text, issuer_app_code text
-            ) ON COMMIT DROP
-        """))
-        connection.execute(text("""
-            INSERT INTO pg_temp.generic_template VALUES
-                ('AA','disabled',false,'Z','owner'),
-                ('AB','active',true,'Z','owner'),
-                ('AC','inactive',false,'Z','owner'),
-                ('AC','active',false,'Z','owner'),
-                ('AD','disabled',false,'Z','other'),
-                ('AE',NULL,false,'Z','owner'),
-                ('AF','active',false,'Z','owner'),
-                ('AG','inactive',false,'Z','owner')
-        """))
-        target = {"schema_name": "pg_temp", "domain_code": "Z", "owner_repo_name": "owner"}
-        candidates = {p: p.lower() + "_instance_seq" for p in "AA AB AC AD AE AF AG AH".split()}
-        assert rp._inactive_template_counters(connection, target, candidates) == [
-            "aa_instance_seq", "ab_instance_seq", "ag_instance_seq"
-        ]
+def test_reference_enrollment_requires_an_existing_tenant_binding(
+    principal_database, tmp_path
+):
+    cfg = principal_database
+    rp.bootstrap_runtime_principal(cfg, apply=True)
+    _install_schema(cfg)
+    with pytest.raises(rp.RuntimePrincipalError, match="Bind the configured tenant role"):
+        rp.set_object_reference_access(
+            cfg, enabled=True, template_version="3.0",
+            reason="Enroll a writer", receipt_path=tmp_path / "unbound.json",
+        )
+
+
+def _prior_reference_access(connection, cfg, references):
+    """Reproduce an enabled pre-upgrade enrollment with its real template UID."""
+    connection.execute(
+        text(f"""
+            INSERT INTO "{cfg['schema_name']}".tapdb_object_reference_access
+            (role_name, template_uid, enabled, approved_by, reason, plan_sha256)
+            VALUES (:role, :uid, true, session_user, 'Prior release', :digest)
+        """),
+        {
+            "role": cfg["user"],
+            "uid": references["2.0"].uid,
+            "digest": rp._seal({"role": cfg["user"], "version": "2.0"})["sha256"],
+        },
+    )
 
 
 @pytest.mark.parametrize("via_bind", [False, True])
@@ -1719,6 +1722,8 @@ def test_governed_reference_writer_advances_existing_enrollment_atomically(
         rp.set_object_reference_access(cfg, **{**old, "template_version": "auto"})
     with pytest.raises(rp.RuntimePrincipalError, match="tenant login"):
         rp.set_object_reference_access({**cfg, "allow_global_claims": True}, **old)
+    with pytest.raises(rp.RuntimePrincipalError, match="conflicting immutable scope"):
+        rp.set_object_reference_access({**cfg, "tenant_id": TENANT_B}, **new)
     with pytest.raises(rp.RuntimePrincipalError, match="Grant reference template"):
         rp.set_object_reference_access(cfg, **old)
     occupied = {**new, "receipt_path": tmp_path / "unrelated.json"}
@@ -1726,20 +1731,8 @@ def test_governed_reference_writer_advances_existing_enrollment_atomically(
     (tmp_path / "unrelated.result.json").write_text("{}")
     with pytest.raises(rp.RuntimePrincipalError, match="unapplied plan"):
         rp.set_object_reference_access(cfg, **occupied, apply=True)
-    # Reproduce a pre-upgrade grant against a real historical template UID.
     with rp.operator_connection(cfg) as connection:
-        connection.execute(
-            text(f"""
-                INSERT INTO "{cfg['schema_name']}".tapdb_object_reference_access
-                (role_name, template_uid, enabled, approved_by, reason, plan_sha256)
-                VALUES (:role, :uid, true, session_user, 'Prior release', :digest)
-            """),
-            {
-                "role": cfg["user"],
-                "uid": references["2.0"].uid,
-                "digest": rp._seal({"role": cfg["user"], "version": "2.0"})["sha256"],
-            },
-        )
+        _prior_reference_access(connection, cfg, references)
     if via_bind:
         receipt = tmp_path / "upgrade.json"
         pending = rp.bind_runtime_principal(cfg, receipt_path=receipt)
