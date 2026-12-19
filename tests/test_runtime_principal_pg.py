@@ -1672,6 +1672,32 @@ def test_governed_issuer_can_grant_and_revoke_only_the_canonical_user_projection
         engine.dispose()
 
 
+def test_inactive_counter_requires_exclusive_retired_declarations(principal_database):
+    with rp.operator_connection(principal_database) as connection:
+        connection.execute(text("""
+            CREATE TEMP TABLE generic_template (
+                instance_prefix text, bstatus text, is_deleted boolean,
+                domain_code text, issuer_app_code text
+            ) ON COMMIT DROP
+        """))
+        connection.execute(text("""
+            INSERT INTO pg_temp.generic_template VALUES
+                ('AA','disabled',false,'Z','owner'),
+                ('AB','active',true,'Z','owner'),
+                ('AC','inactive',false,'Z','owner'),
+                ('AC','active',false,'Z','owner'),
+                ('AD','disabled',false,'Z','other'),
+                ('AE',NULL,false,'Z','owner'),
+                ('AF','active',false,'Z','owner'),
+                ('AG','inactive',false,'Z','owner')
+        """))
+        target = {"schema_name": "pg_temp", "domain_code": "Z", "owner_repo_name": "owner"}
+        candidates = {p: p.lower() + "_instance_seq" for p in "AA AB AC AD AE AF AG AH".split()}
+        assert rp._inactive_template_counters(connection, target, candidates) == [
+            "aa_instance_seq", "ab_instance_seq", "ag_instance_seq"
+        ]
+
+
 @pytest.mark.parametrize("via_bind", [False, True])
 def test_governed_reference_writer_advances_existing_enrollment_atomically(
     governed_tenant, tmp_path, via_bind

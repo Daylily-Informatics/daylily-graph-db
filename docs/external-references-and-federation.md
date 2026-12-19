@@ -136,6 +136,17 @@ the source tenant. This enrollment permits insertion of an object reference and
 its native audit record. The runtime's general global-claim setting remains
 false. Existing references are reused under their canonical identities.
 
+During a direct switch from an enabled `2.0` enrollment to `3.0`, the operator
+leaves existing SELECT and USAGE permissions alone on a counter only if it
+is outside the current issuance profile and all its template declarations
+belong to the same issuer and are disabled, inactive or soft-deleted.
+The receipt lists these counters under `inactive_template_counters`.
+A missing declaration, an active older version or a shared active prefix
+does not qualify. UPDATE and grant options remain subject to the usual
+checks. The switch does not grant sequence access, advance a counter or
+alter an existing EUID. Initial enrollment, binding and revocation keep
+their existing permission rules.
+
 Import the five public lifecycle types only from
 `daylily_tapdb.external_references`:
 

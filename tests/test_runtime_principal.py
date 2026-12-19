@@ -132,6 +132,28 @@ def install_connection(monkeypatch, connection):
     monkeypatch.setattr(rp, "operator_connection", connect)
 
 
+def test_reference_switch_preserves_only_read_and_use_on_inactive_counter(cfg):
+    name = "aa_instance_seq"
+    plan = {
+        "grants": [], "objects": [{"kind": "S", "name": name}],
+        "routine_grants": [], "functions": [],
+    }
+
+    class Privileges:
+        def execute(self, statement, params):
+            return Result([f"'{self.permission}'" in str(statement)])
+
+    db = Privileges()
+    inactive = frozenset({name})
+    for db.permission in ("USAGE", "SELECT"):
+        with pytest.raises(rp.RuntimePrincipalError, match=name):
+            rp._verify_bound_permissions(db, cfg, plan)
+        rp._verify_bound_permissions(db, cfg, plan, inactive_template_counters=inactive)
+    for db.permission in ("UPDATE", "USAGE WITH GRANT OPTION", "SELECT WITH GRANT OPTION"):
+        with pytest.raises(rp.RuntimePrincipalError, match=name):
+            rp._verify_bound_permissions(db, cfg, plan, inactive_template_counters=inactive)
+
+
 def test_bootstrap_default_is_offline_and_secret_free(cfg, monkeypatch):
     monkeypatch.setattr(rp, "operator_connection", lambda *_: pytest.fail("connected"))
     monkeypatch.setattr(rp, "_credential", lambda *_: pytest.fail("resolved secret"))
