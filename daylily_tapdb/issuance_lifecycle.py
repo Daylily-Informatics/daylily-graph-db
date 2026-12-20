@@ -6,6 +6,7 @@ import json
 from collections.abc import Mapping
 from dataclasses import asdict
 from datetime import UTC, datetime
+from importlib.metadata import version
 from pathlib import Path
 from typing import Any
 
@@ -128,7 +129,11 @@ def _governance(cfg: Mapping[str, Any], after: IssuanceProfile) -> dict[str, Any
             }
             for entity, (prefix, owner) in sorted(owners.items())
         ],
-        "issuance_policy": governance.effective_policy(),
+        "issuance_policy": {
+            **governance.effective_policy(),
+            "wire_version": after.euid_format()["spec_version"],
+            "library_version": version("meridian-euid"),
+        },
         "effective_roles": (
             after.role_prefixes.effective_policy()
             if after.role_prefixes
@@ -582,6 +587,8 @@ def transition_issuance_profile(
             "euid_format": plan["euid_format"],
             "accepted_euid_spec_version": accept_euid_format_change,
             "new_profile": after.to_dict(),
+            "governed_claims": plan["governed_claims"],
+            "issuance_policy": plan["issuance_policy"],
             "retired_runtime_grants": [
                 grant
                 for grant in plan.get("displaced_runtime_grants", [])

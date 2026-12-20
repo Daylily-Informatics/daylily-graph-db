@@ -1161,7 +1161,7 @@ CREATE TRIGGER update_modified_dt_generic_instance_lineage
 --
 -- Example (per-transaction):
 --   SET LOCAL session.current_domain_code = 'Z';
---   SET LOCAL session.current_owner_repo_name = 'lsmc-atlas';
+--   SET LOCAL session.current_owner_repo_name = 'example-atlas';
 --   SET LOCAL session.current_tenant_id   = '00000000-0000-0000-0000-000000000000';
 
 -- ---------------------------------------------------------------------------

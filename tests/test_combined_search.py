@@ -12,13 +12,20 @@ from daylily_tapdb.external_references import (
     ExternalIdentifierTarget,
     ExternalLinkSpec,
     ExternalReferenceService,
+    TapDBObjectTarget,
 )
 from daylily_tapdb.factory import InstanceFactory
 from daylily_tapdb.models.instance import generic_instance
+from daylily_tapdb.revisions import apply_guarded_fields
 from daylily_tapdb.services.combined_search import (
     CombinedSearchRequest,
     PropertyFilter,
+    StaleTraversalError,
     search_combined,
+)
+from daylily_tapdb.services.federation_reverse import (
+    ReverseReferenceRequest,
+    reverse_references,
 )
 from daylily_tapdb.templates.manager import TemplateManager
 from tests.test_integrity_v11 import connection, create
@@ -267,3 +274,71 @@ def test_nested_value_filter(graph):
     assert _euids(hits) == [keys["one"]]
     with pytest.raises(ValidationError):
         PropertyFilter(**(args | {"path": ["credential"]}))
+
+
+def test_change_to_an_intermediate_node_invalidates_page(graph):
+    session, keys = graph
+    query = dict(limit=1, filters=[dict(key="score", op="gte", value=8)])
+    page = _search(session, keys["root"], **query)
+    cursor = page["page"]["next_cursor"]
+    assert cursor is not None
+    intermediate = session.scalar(
+        select(generic_instance).where(generic_instance.euid == keys["left"])
+    )
+    apply_guarded_fields(
+        session, intermediate, {"name": "updated intermediate"},
+        expected_revision=intermediate.record_revision,
+    )
+    with pytest.raises(StaleTraversalError):
+        _search(session, keys["root"], cursor=cursor, **query)
+
+
+def test_reverse_batch_is_exact_scoped_and_revision_bound(db, current_reference_targets):
+    with connection(db) as conn, conn.session_scope() as session:
+        service = ExternalReferenceService(session)
+        local = create(session, "source")
+        targets = []
+        for owner, issued in zip(("beta", "gamma"), current_reference_targets, strict=True):
+            target = dict(
+                target_service_id=owner,
+                target_object_euid=issued,
+                target_euid_spec_version="2.0.0",
+            )
+            targets.append(target)
+            session.refresh(local)
+            service.attach(
+                local,
+                ExternalLinkSpec(
+                    TapDBObjectTarget(**target), "references", "tapdb-test",
+                    datetime.now(UTC), "α" * 2048,
+                ),
+                expected_source_revision=local.record_revision,
+            )
+
+        def read(actor="reader", scope=None, **changes):
+            request = ReverseReferenceRequest(targets=targets, limit=1, **changes)
+            return reverse_references(
+                session, request=request, service_name="alpha",
+                principal=actor, tenant_scope=scope,
+            )
+
+        first = read()
+        cursor = first["page"]["next_cursor"]
+        second = read(cursor=cursor)
+        assert second["page"]["next_cursor"] is None
+        assert first["meta"]["owner_revision"] == second["meta"]["owner_revision"]
+        rows = first["items"] + second["items"]
+        assert [row["target_service_id"] for row in rows] == ["beta", "gamma"]
+        assert all(row["source_euid"] == local.euid for row in rows)
+        assert all(row["assertion_provenance"] == "α" * 2048 for row in rows)
+        assert not read(assertion_authority="other")["items"]
+        assert not read(scope=frozenset({str(uuid4())}))["items"]
+        assert read(max_edges=1)["meta"]["truncated"]
+        with pytest.raises(ValueError, match="cursor"):
+            read(actor="different", cursor=cursor)
+        session.refresh(local)
+        apply_guarded_fields(
+            session, local, {"name": "changed"}, expected_revision=local.record_revision
+        )
+        with pytest.raises(StaleTraversalError):
+            read(cursor=cursor)

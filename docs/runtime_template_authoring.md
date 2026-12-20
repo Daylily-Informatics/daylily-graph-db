@@ -83,6 +83,12 @@ and the native template manager, retaining mapped types, native property default
 and child layouts. The response supplies `instance_euid`, `template_euid`,
 `template_code` and `record_revision`.
 
+For an old or inactive definition, the database refuses the insert before
+allocating an instance EUID. The factory reports `TemplateVersionError`.
+The create API returns HTTP 409 with `X-TapDB-Error: template_version` and
+the reason in `detail`. The service CLI and GUI use this API. A missing or
+hidden template cannot be selected. See [creation rules](template-authoring.md#creating-instances).
+
 Runtime template authoring and the regular instance factory construct the exact
 SQLAlchemy class registered for the selected discriminator. They do not construct
 a generic Python object carrying a different typed discriminator. The existing

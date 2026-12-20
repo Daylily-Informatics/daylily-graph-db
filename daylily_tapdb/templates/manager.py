@@ -63,6 +63,7 @@ class TemplateManager:
         template_code: str,
         *,
         domain_code: Optional[str] = None,
+        include_deleted: bool = False,
     ) -> Optional[generic_template]:
         """
         Get a template by its code string.
@@ -73,6 +74,7 @@ class TemplateManager:
         Args:
             template_code: Template code string.
             domain_code: Required domain code for the effective identity.
+            include_deleted: Include the original binding for exact claim replays.
 
         Returns:
             The template object, or None if not found.
@@ -90,8 +92,9 @@ class TemplateManager:
             generic_template.type == type_,
             generic_template.subtype == subtype,
             generic_template.version == version,
-            generic_template.is_deleted.is_(False),
         )
+        if not include_deleted:
+            query = query.filter(generic_template.is_deleted.is_(False))
 
         return query.one_or_none()
 

@@ -55,41 +55,30 @@ def resolve_bridge_url(value: TapdbUrlResolver | None, request: Request) -> str:
 
 
 def normalize_host_user(payload: Mapping[str, Any] | None) -> dict[str, Any] | None:
-    """Normalize host-authenticated user payloads into TapDB's session shape."""
+    """Project display fields without inventing, coercing or rewriting claims.
 
-    if not isinstance(payload, Mapping):
+    require_host_identity checks the same raw fields as the headless API.
+    In particular an omitted tenant must remain distinct from explicit null.
+    """
+
+    if not isinstance(payload, Mapping) or not payload:
         return None
-
-    email = str(payload.get("email") or payload.get("username") or "").strip().lower()
-    username = str(payload.get("username") or email).strip().lower()
-    if not email and not username:
-        return None
-
-    role = str(payload.get("role") or "user").strip().lower()
-    if role not in {"admin", "user"}:
-        role = "user"
-
-    display_name = str(
-        payload.get("display_name")
-        or payload.get("name")
-        or payload.get("full_name")
-        or email
-        or username
-    ).strip()
-
     return {
-        "uid": payload.get("uid") or username or email,
-        "username": username or email,
         "authentication_source": "host",
-        "actor_kind": payload.get("actor_kind", "human"),
-        "actor_issuer": payload.get("actor_issuer"),
-        "actor_subject": payload.get("actor_subject"),
-        "tenant_id": payload.get("tenant_id"),
-        "email": email or username,
-        "display_name": display_name,
-        "role": role,
-        "is_active": payload.get("is_active", True) is True,
-        "require_password_change": bool(payload.get("require_password_change", False)),
+        **{
+            key: payload[key]
+            for key in (
+                "uid", "username", "email", "role", "actor_kind", "actor_issuer",
+                "actor_subject", "tenant_id", "additional_tenant_ids",
+                "allow_global_claims", "is_active", "require_password_change",
+            )
+            if key in payload
+        },
+        "display_name": str(
+            payload.get("display_name") or payload.get("name")
+            or payload.get("full_name") or payload.get("email")
+            or payload.get("username") or ""
+        ).strip(),
     }
 
 
@@ -150,14 +139,17 @@ def resolve_host_context(
 def _requested_path(request: Request) -> str:
     root_path = str(request.scope.get("root_path") or "").rstrip("/")
     path = str(request.scope.get("path") or "")
-    target = f"{root_path}{path}" or "/"
+    target = path if path == root_path or path.startswith(root_path + "/") else root_path + path
     query_string = request.scope.get("query_string") or b""
     if query_string:
         target = f"{target}?{query_string.decode('utf-8')}"
-    return target
+    return target or "/"
 
 
 def _is_api_scope(scope: Mapping[str, Any]) -> bool:
+    if "tapdb_gui_route" in scope:
+        route = scope["tapdb_gui_route"]
+        return route == "/api" or route.startswith("/api/")
     path = str(scope.get("path") or "")
     if path == "/api" or path.startswith("/api/"):
         return True
@@ -166,6 +158,18 @@ def _is_api_scope(scope: Mapping[str, Any]) -> bool:
         return False
     mounted_api = f"{root_path}/api"
     return path == mounted_api or path.startswith(f"{mounted_api}/")
+
+
+async def resolve_host_user(
+    bridge: TapdbHostBridge, request: Request
+) -> dict[str, Any] | None:
+    """Resolve a verified host identity for a direct router or a mounted app."""
+    if bridge.resolve_user is None:
+        return None
+    identity = bridge.resolve_user(request)
+    if isawaitable(identity):
+        identity = await identity
+    return normalize_host_user(identity)
 
 
 class TapdbHostBridgeMount:
@@ -186,13 +190,7 @@ class TapdbHostBridgeMount:
             return
 
         request = Request(scope, receive)
-        resolve_user = self.bridge.resolve_user
-        identity = resolve_user(request) if resolve_user is not None else None
-        # Await the host in the request task so its verified actor is available
-        # to the mounted application and its transaction context.
-        if isawaitable(identity):
-            identity = await identity
-        user = normalize_host_user(identity)
+        user = await resolve_host_user(self.bridge, request)
         if user is None:
             if _is_api_scope(scope):
                 await JSONResponse(
@@ -204,7 +202,7 @@ class TapdbHostBridgeMount:
             login_url = resolve_bridge_url(self.bridge.login_url, request) or "/login"
             await RedirectResponse(login_url, status_code=302)(scope, receive, send)
             return
-        if not user["is_active"]:
+        if user.get("is_active") is not True:
             await JSONResponse(
                 status_code=403, content={"detail": "tapdb_gui_inactive_user"}
             )(scope, receive, send)

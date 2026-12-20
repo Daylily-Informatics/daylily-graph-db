@@ -88,13 +88,22 @@ def client(env, monkeypatch):
         lambda *args, **kwargs: settings,
     )
     monkeypatch.setattr(
-        "daylily_tapdb.gui.router.get_db_config",
+        "daylily_tapdb.web.management.get_db_config",
         lambda *args, **kwargs: cfg,
     )
     bridge = TapdbHostBridge(
         auth_mode="host_session",
         service_name="testclient",
-        resolve_user=lambda _request: dict(ADMIN),
+        resolve_user=lambda _request: {
+            **ADMIN,
+            "actor_kind": "human",
+            "is_active": True,
+            "username": ADMIN["email"],
+            "actor_issuer": "test-host",
+            "actor_subject": "administrator",
+            "tenant_id": cfg.get("tenant_id"),
+            "allow_global_claims": cfg.get("allow_global_claims") is True,
+        },
     )
     return TestClient(
         create_tapdb_gui_app(config_path=str(cfg["config_path"]), host_bridge=bridge),

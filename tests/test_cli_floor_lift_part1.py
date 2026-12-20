@@ -146,7 +146,7 @@ def test_runtime_connection_sets_search_path_and_audit_username(
         target_name="target",
         engine=SimpleNamespace(),
         SessionFactory=lambda: FakeSession(),
-        cfg={"domain_code": "Z", "owner_repo_name": "lsmc-atlas"},
+        cfg={"domain_code": "Z", "owner_repo_name": "example-atlas"},
         schema_name="tapdb_testdb",
     )
     conn = runtime_mod.RuntimeDBConnection(bundle)
@@ -169,7 +169,7 @@ def test_runtime_connection_sets_search_path_and_audit_username(
     )
     assert settings["search_path"] == "tapdb_testdb"
     assert settings["session.current_domain_code"] == "Z"
-    assert settings["session.current_owner_repo_name"] == "lsmc-atlas"
+    assert settings["session.current_owner_repo_name"] == "example-atlas"
     assert settings["session.current_username"] == "alice@example.com"
 
 

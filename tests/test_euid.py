@@ -116,6 +116,6 @@ def test_resolve_runtime_owner_repo_name_requires_env():
 
 def test_resolve_runtime_owner_repo_name_normalizes_env():
     assert (
-        resolve_runtime_owner_repo_name({"TAPDB_OWNER_REPO": " lsmc-atlas "})
-        == "lsmc-atlas"
+        resolve_runtime_owner_repo_name({"TAPDB_OWNER_REPO": " example-atlas "})
+        == "example-atlas"
     )

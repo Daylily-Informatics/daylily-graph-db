@@ -53,7 +53,10 @@ def _shared(**changes):
 
 def _graph(*nodes, edges=(), owner="catalog"):
     return {
-        "meta": {"contract": "dag:v2", "service_id": owner},
+        "meta": {
+            "contract": "dag:v2", "service_id": owner, "graph_revision": "a" * 64,
+            "truncated": False, "truncation_reason": None,
+        },
         "elements": {"nodes": list(nodes), "edges": list(edges)},
     }
 
@@ -156,7 +159,9 @@ async def test_overlapping_neighborhoods_stop_on_a_diagnostic_difference_alone()
         transport,
     )
 
-    result = await client.graph(federation.FederatedObjectKey("origin", "source"))
+    result = await client.graph(
+        federation.FederatedObjectKey("origin", "source"), mode="partial"
+    )
 
     nodes = {row["data"]["id"]: row["data"] for row in result["elements"]["nodes"]}
     assert set(nodes) == {

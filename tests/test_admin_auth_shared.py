@@ -12,9 +12,26 @@ import admin.auth as auth
 from admin.login_attempts import Attempts, PasswordChallenge
 
 
+def _host_claims(**changes):
+    return {
+        "username": "AuthenticatedOperator",
+        "email": "new@example.com",
+        "role": "user",
+        "actor_kind": "human",
+        "actor_issuer": "host",
+        "actor_subject": "subject",
+        "tenant_id": None,
+        "is_active": True,
+        **changes,
+    }
+
+
 @pytest.mark.anyio
 async def test_embedded_scope_does_not_revive_an_inactive_host_actor():
     actor = {
+        "username": "operator",
+        "actor_kind": "human",
+        "tenant_id": None,
         "email": "operator@example.org",
         "actor_issuer": "host",
         "actor_subject": "operator",
@@ -78,26 +95,14 @@ def test_extract_bloom_user_parses_signed_cookie(monkeypatch: pytest.MonkeyPatch
     cookie = _signed_bloom_cookie(
         secret="secret-a",
         payload={
-            "user_data": {
-                "email": "ADMIN@EXAMPLE.COM",
-                "role": "admin",
-                "actor_issuer": "host",
-                "actor_subject": "subject",
-            }
+            "user_data": _host_claims(email="ADMIN@EXAMPLE.COM", role="admin")
         },
     )
     request = SimpleNamespace(cookies={"session": cookie})
 
     user = auth._extract_bloom_user(request)
 
-    assert user == {
-        "email": "admin@example.com",
-        "role": "admin",
-        "actor_issuer": "host",
-        "actor_subject": "subject",
-        "tenant_id": None,
-        "require_password_change": False,
-    }
+    assert user == _host_claims(email="admin@example.com", role="admin")
 
 
 def test_extract_bloom_user_invalid_cookie_returns_none(
@@ -117,7 +122,7 @@ def test_extract_bloom_user_invalid_cookie_returns_none(
     assert auth._extract_bloom_user(request) is None
 
 
-def test_extract_bloom_user_invalid_role_defaults_to_user(
+def test_signed_cookie_cannot_substitute_an_unknown_role(
     monkeypatch: pytest.MonkeyPatch,
 ):
     monkeypatch.setattr(
@@ -131,25 +136,25 @@ def test_extract_bloom_user_invalid_role_defaults_to_user(
     )
     cookie = _signed_bloom_cookie(
         secret="secret-a",
-        payload={"user_data": {"email": "user@example.com", "role": "super-admin"}},
+        payload={"user_data": _host_claims(role="super-admin")},
     )
-    request = SimpleNamespace(cookies={"session": cookie})
-
-    assert auth._extract_bloom_user(request) == {
-        "email": "user@example.com",
-        "role": "user",
-        "actor_issuer": None,
-        "actor_subject": None,
-        "tenant_id": None,
-        "require_password_change": False,
-    }
+    request = SimpleNamespace(cookies={"session": cookie}, session={})
+    monkeypatch.setattr(
+        "daylily_tapdb.cli.db_config.get_db_config", lambda: {"client_id": "tests"}
+    )
+    with pytest.raises(HTTPException) as error:
+        auth._resolve_shared_auth_user(request)
+    assert error.value.status_code == 403
 
 
 def test_resolve_shared_auth_user_reuses_existing_user(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(
+        "daylily_tapdb.cli.db_config.get_db_config", lambda: {"client_id": "tests"}
+    )
+    monkeypatch.setattr(
         auth,
         "_extract_bloom_user",
-        lambda _request: {"email": "admin@example.com", "role": "admin"},
+        lambda _request: _host_claims(email="admin@example.com", role="admin"),
     )
     monkeypatch.setattr(
         auth,
@@ -172,6 +177,7 @@ def test_resolve_shared_auth_user_reuses_existing_user(monkeypatch: pytest.Monke
 
     assert user is not None
     assert user["uid"] == 42
+    assert user["username"] == "AuthenticatedOperator"
     assert user["authentication_source"] == "host"
     assert request.session == {}
 
@@ -182,12 +188,7 @@ def test_resolve_shared_auth_user_creates_missing_user(monkeypatch: pytest.Monke
     monkeypatch.setattr(
         auth,
         "_extract_bloom_user",
-        lambda _request: {
-            "email": "new@example.com",
-            "role": "user",
-            "actor_issuer": "host",
-            "actor_subject": "subject",
-        },
+        lambda _request: _host_claims(),
     )
     monkeypatch.setattr(auth, "get_user_by_username", lambda _username: None)
 
@@ -222,12 +223,7 @@ def test_resolve_shared_auth_user_handles_create_error(
     monkeypatch.setattr(
         auth,
         "_extract_bloom_user",
-        lambda _request: {
-            "email": "new@example.com",
-            "role": "user",
-            "actor_issuer": "host",
-            "actor_subject": "subject",
-        },
+        lambda _request: _host_claims(),
     )
     monkeypatch.setattr(auth, "get_user_by_username", lambda _username: None)
 
@@ -248,24 +244,27 @@ def test_resolve_shared_auth_user_handles_create_error(
 
 def test_shared_user_provisioning_requires_stable_actor(monkeypatch):
     monkeypatch.setattr(
+        "daylily_tapdb.cli.db_config.get_db_config", lambda: {"client_id": "tests"}
+    )
+    monkeypatch.setattr(
         auth,
         "_extract_bloom_user",
-        lambda request: {
-            "email": "new@example.com",
-            "role": "user",
-        },
+        lambda request: _host_claims(actor_subject=None),
     )
     monkeypatch.setattr(auth, "get_user_by_username", lambda username: None)
     request = SimpleNamespace(session={})
     with pytest.raises(HTTPException) as error:
         auth._resolve_shared_auth_user(request)
-    assert error.value.status_code == 503
+    assert error.value.status_code == 401
     assert request.session == {}
 
 
 @pytest.mark.anyio
 async def test_shared_auth_is_exclusive_and_keeps_host_actor(monkeypatch):
-    from daylily_tapdb.gui.integrity import authenticated_attribution
+    monkeypatch.setattr(
+        "daylily_tapdb.cli.db_config.get_db_config", lambda: {"client_id": "tests"}
+    )
+    from daylily_tapdb.web.principal import authenticated_attribution
 
     settings = {"auth_mode": "shared_host", "shared_host_session_secret": "host-secret"}
     monkeypatch.setattr(auth, "_admin_settings", lambda: settings)
@@ -274,12 +273,7 @@ async def test_shared_auth_is_exclusive_and_keeps_host_actor(monkeypatch):
         auth, "get_user_by_uid", lambda uid: pytest.fail("native lookup")
     )
     request = SimpleNamespace(scope={}, cookies={}, session={})
-    claims = {
-        "email": "shared@example.com",
-        "role": "user",
-        "actor_issuer": "host",
-        "actor_subject": "subject",
-    }
+    claims = _host_claims(email="shared@example.com")
 
     def sign(data):
         request.cookies["session"] = _signed_bloom_cookie(
@@ -302,8 +296,9 @@ async def test_shared_auth_is_exclusive_and_keeps_host_actor(monkeypatch):
     actor = authenticated_attribution(user, conn)
     assert actor.actor_issuer == "host" and actor.actor_subject == "subject"
     sign({"user_data": {**claims, "actor_subject": None}})
-    with pytest.raises(ValueError, match="actor_issuer and actor_subject"):
-        authenticated_attribution(await auth.get_current_user(request), conn)
+    with pytest.raises(HTTPException) as denied:
+        await auth.get_current_user(request)
+    assert denied.value.status_code == 401
     sign({"user_data": {**claims, "role": "admin"}})
     account["role"] = "user"
     assert (await auth.get_current_user(request))["role"] == "user"
@@ -318,7 +313,7 @@ async def test_shared_auth_checks_tenant_before_user_provisioning(monkeypatch):
     from uuid import uuid4
 
     tenant = str(uuid4())
-    claims = {"email": "shared@example.com", "role": "admin"}
+    claims = _host_claims(email="shared@example.com", role="admin")
     monkeypatch.setattr(auth, "_admin_settings", lambda: {"auth_mode": "shared_host"})
     monkeypatch.setattr(auth, "_extract_bloom_user", lambda request: claims)
     monkeypatch.setattr(

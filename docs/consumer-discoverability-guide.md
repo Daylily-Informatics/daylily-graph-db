@@ -145,10 +145,10 @@ from daylily_tapdb.federation import (
 async def compose(authenticated_transport, query_text, candidate_euid):
     client = DagV2FederationClient(
         [
-            DagServiceTarget("atlas", "https://atlas.day.lsmc.bio"),
-            DagServiceTarget("bloom", "https://bloom.day.lsmc.bio"),
-            DagServiceTarget("ursa", "https://ursa.day.lsmc.bio"),
-            DagServiceTarget("dewey", "https://dewey.day.lsmc.bio"),
+            DagServiceTarget("atlas", "https://atlas.example.org"),
+            DagServiceTarget("bloom", "https://bloom.example.org"),
+            DagServiceTarget("ursa", "https://ursa.example.org"),
+            DagServiceTarget("dewey", "https://dewey.example.org"),
         ],
         authenticated_transport,
         limits=FederationLimits(max_services=4, concurrency=4),

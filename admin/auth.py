@@ -180,24 +180,24 @@ def _extract_bloom_user(request: Request) -> Optional[dict]:
     if not isinstance(data, dict):
         return None
     user_data = data.get("user_data")
-    if not isinstance(user_data, dict) or user_data.get("is_active", True) is not True:
+    if not isinstance(user_data, dict) or user_data.get("is_active") is not True:
         return None
 
     email = user_data.get("email")
     if not isinstance(email, str) or not email.strip():
         return None
 
-    role = str(user_data.get("role") or "user").strip().lower()
-    if role not in {"admin", "user"}:
-        role = "user"
-
     return {
         "email": email.strip().lower(),
-        "role": role,
-        "actor_issuer": user_data.get("actor_issuer"),
-        "actor_subject": user_data.get("actor_subject"),
-        "tenant_id": user_data.get("tenant_id"),
-        "require_password_change": bool(user_data.get("require_password_change")),
+        **{
+            key: user_data[key]
+            for key in (
+                "username", "role", "is_active", "actor_kind", "actor_issuer",
+                "actor_subject", "tenant_id", "additional_tenant_ids",
+                "allow_global_claims", "require_password_change",
+            )
+            if key in user_data
+        },
     }
 
 
@@ -210,12 +210,10 @@ def _resolve_shared_auth_user(request: Request) -> Optional[dict]:
     if not bloom_user:
         return None
 
-    tenant = bloom_user.get("tenant_id")
-    if tenant is not None:
-        cfg = get_db_config()
-        allowed = (cfg.get("tenant_id"), *cfg.get("additional_tenant_ids", ()))
-        if not isinstance(tenant, str) or not tenant or tenant not in allowed:
-            raise HTTPException(403, "tapdb_gui_tenant_denied")
+    from daylily_tapdb.web.principal import require_host_identity
+
+    cfg = get_db_config()
+    bloom_user = require_host_identity(bloom_user, cfg=cfg)
 
     email = bloom_user["email"]
     user = get_user_by_username(email)
@@ -224,19 +222,14 @@ def _resolve_shared_auth_user(request: Request) -> Optional[dict]:
 
         from daylily_tapdb.security_context import Attribution
 
-        if not bloom_user.get("actor_issuer") or not bloom_user.get("actor_subject"):
-            raise HTTPException(
-                503,
-                "Shared host must supply stable actor_issuer and actor_subject for TapDB 11 user provisioning",
-            )
         user = get_or_create_user_from_email(
             email,
             role=bloom_user["role"],
             attribution=Attribution(
-                "human",
+                bloom_user["actor_kind"],
                 bloom_user["actor_issuer"],
                 bloom_user["actor_subject"],
-                get_db_config()["client_id"],
+                cfg["client_id"],
                 str(uuid4()),
                 str(uuid4()),
             ),
@@ -252,9 +245,13 @@ def _resolve_shared_auth_user(request: Request) -> Optional[dict]:
     return {
         **user,
         "authentication_source": "host",
-        "actor_issuer": bloom_user.get("actor_issuer"),
-        "actor_subject": bloom_user.get("actor_subject"),
-        "tenant_id": tenant,
+        "username": bloom_user["username"],
+        "actor_issuer": bloom_user["actor_issuer"],
+        "actor_subject": bloom_user["actor_subject"],
+        "actor_kind": bloom_user["actor_kind"],
+        "tenant_id": bloom_user["tenant_id"],
+        "additional_tenant_ids": bloom_user.get("additional_tenant_ids", ()),
+        "allow_global_claims": bloom_user.get("allow_global_claims") is True,
         "role": "admin" if user["role"] == bloom_user["role"] == "admin" else "user",
         "require_password_change": bool(
             user.get("require_password_change")
@@ -455,7 +452,7 @@ def update_last_login(user_uid: int | str) -> None:
     """Update user's last login timestamp."""
     with get_db() as conn:
         conn.app_username = "system"
-        from daylily_tapdb.gui.integrity import authenticated_attribution
+        from daylily_tapdb.web.principal import authenticated_attribution
 
         user = get_user_by_uid(user_uid)
         if user is None:
@@ -469,7 +466,7 @@ async def get_current_user(request: Request) -> Optional[dict]:
     """Get current user from session."""
     if request.scope.get("tapdb_host_user") is not None:
         host_user = normalize_host_user(request.scope["tapdb_host_user"])
-        return host_user if host_user and host_user["is_active"] else None
+        return host_user if host_user and host_user.get("is_active") is True else None
 
     if _auth_disabled():
         return _disabled_auth_user()

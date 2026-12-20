@@ -234,7 +234,6 @@ def _runtime_connection(
 
 def _set_runtime_prefix_env(monkeypatch, prefix=_UNSET) -> None:
     monkeypatch.delenv("MERIDIAN_ENVIRONMENT", raising=False)
-    monkeypatch.delenv("LSMC_ENV", raising=False)
     if prefix is _UNSET:
         monkeypatch.setenv("MERIDIAN_DOMAIN_CODE", "T")
     else:

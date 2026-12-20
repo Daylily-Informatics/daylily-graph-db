@@ -152,6 +152,25 @@ def versioned_issuance_config(tmp_path):
 
 
 @pytest.fixture
+def current_reference_targets(
+    pg_instance, versioned_issuance_config, tmp_path, request, attributed_write
+):
+    """Use real target EUIDs from a second issuer, independent of the source profile."""
+    from tests.test_runtime_principal_pg import (
+        isolated_principal_database,
+        provision_governed_tenant,
+    )
+
+    root = tmp_path / "target-service"
+    root.mkdir()
+    with isolated_principal_database(pg_instance, root, request) as remote:
+        _, _, templates = provision_governed_tenant(
+            remote, versioned_issuance_config, root
+        )
+        yield templates["2.0"].euid, templates["3.0"].euid
+
+
+@pytest.fixture
 def attributed_write(request):
     """Explicit service identity for cases that write audited fixture rows."""
     from daylily_tapdb.security_context import (

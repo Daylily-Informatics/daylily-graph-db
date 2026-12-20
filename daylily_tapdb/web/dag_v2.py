@@ -24,6 +24,7 @@ from daylily_tapdb.dag_contract import (
 from daylily_tapdb.security_context import configured_graph_tenant_scope
 from daylily_tapdb.services.combined_search import (
     CombinedSearchRequest,
+    StaleTraversalError,
     search_combined,
 )
 from daylily_tapdb.services.graph_payloads import (
@@ -39,6 +40,8 @@ from daylily_tapdb.services.object_search import (
 )
 
 from . import runtime as dag_runtime
+from .federation import reverse_reference_router
+from .principal import bind_request_target
 
 DagAuthDependency = Callable[[Request], Any | Awaitable[Any]]
 
@@ -107,7 +110,15 @@ def _build_router(
     manifest: DagV2Manifest,
     auth_dependency: DagAuthDependency,
 ) -> APIRouter:
-    router = APIRouter()
+    router = APIRouter(dependencies=[Depends(bind_request_target(config_path))])
+    router.include_router(
+        reverse_reference_router(
+            config_path=config_path,
+            manifest=manifest,
+            auth_dependency=auth_dependency,
+            actor_from_auth=_actor_from_auth,
+        )
+    )
 
     @router.get("/api/dag/manifest")
     async def dag_v2_manifest(
@@ -159,10 +170,15 @@ def _build_router(
                         session,
                         request=query,
                         service_name=manifest.service_id,
+                        principal=actor,
                         tenant_scope=configured_graph_tenant_scope(
                             get_db_config(config_path=config_path)
                         ),
                     )
+                except StaleTraversalError as exc:
+                    raise HTTPException(
+                        status_code=409, detail="stale_traversal"
+                    ) from exc
                 except LookupError as exc:
                     raise HTTPException(
                         status_code=404, detail="object_not_owned"
@@ -208,6 +224,7 @@ def _build_router(
         start_euid: str,
         depth: int = Query(0, ge=0),
         max_nodes: int | None = Query(None, ge=1),
+        include_revisions: bool = Query(False),
         authenticated: Any = Depends(auth_dependency),
     ) -> dict[str, Any]:
         actor = _actor_from_auth(authenticated)
@@ -231,6 +248,7 @@ def _build_router(
                         service_id=manifest.service_id,
                         depth=depth,
                         max_nodes=effective_nodes,
+                        include_revisions=include_revisions,
                         lineage_reader=GraphLineageReader(session),
                         tenant_scope=configured_graph_tenant_scope(
                             get_db_config(config_path=config_path)
@@ -275,7 +293,9 @@ def _build_router(
             )
         with dag_runtime.get_db(config_path) as conn:
             conn.app_username = actor
-            with conn.session_scope() as session:
+            with conn.session_scope(
+                isolation_level="REPEATABLE READ", read_only=True
+            ) as session:
                 try:
                     external_values = (
                         external_service_id,

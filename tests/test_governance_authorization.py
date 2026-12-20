@@ -27,15 +27,15 @@ from daylily_tapdb.templates import loader, repository
 
 DOMAIN_METADATA = {
     "M": {
-        "name": "LSMC",
+        "name": "ACME",
         "status": "reserved",
-        "reserved_for": "LSMC",
+        "reserved_for": "ACME",
         "non_production_policy": "triple_approval_required",
     },
     "Z": {"name": "test"},
 }
 PRODUCTION_AUTHORIZATION = {
-    "reserved_for": "LSMC",
+    "reserved_for": "ACME",
     "deployment_environment": "production",
     "approval_tokens": [],
 }
@@ -135,14 +135,14 @@ def _config(tmp_path: Path, authorization=None) -> Path:
             {"reserved_for": "other", "deployment_environment": "production"},
             "not 'other'",
         ),
-        ({"reserved_for": "LSMC"}, "deployment_environment is required"),
+        ({"reserved_for": "ACME"}, "deployment_environment is required"),
         (
-            {"reserved_for": "LSMC", "deployment_environment": "development"},
+            {"reserved_for": "ACME", "deployment_environment": "development"},
             "three explicit approval tokens",
         ),
         (
             {
-                "reserved_for": "LSMC",
+                "reserved_for": "ACME",
                 "deployment_environment": "development",
                 "approval_tokens": ["fixture-approval-one", "fixture-approval-two"],
             },
@@ -150,7 +150,7 @@ def _config(tmp_path: Path, authorization=None) -> Path:
         ),
         (
             {
-                "reserved_for": "LSMC",
+                "reserved_for": "ACME",
                 "deployment_environment": "development",
                 "approval_tokens": [
                     "fixture-approval-one",
@@ -162,7 +162,7 @@ def _config(tmp_path: Path, authorization=None) -> Path:
         ),
         (
             {
-                "reserved_for": "LSMC",
+                "reserved_for": "ACME",
                 "deployment_environment": "development",
                 "approval_tokens": ["one", "two", "three", "four"],
             },
@@ -184,7 +184,7 @@ def test_meridian_policy_rejections_are_preserved(authorization, message):
     [
         PRODUCTION_AUTHORIZATION,
         {
-            "reserved_for": "LSMC",
+            "reserved_for": "ACME",
             "deployment_environment": "development",
             "approval_tokens": [
                 "fixture-approval-one",
@@ -286,7 +286,7 @@ def test_no_authorization_is_inferred_from_safety_registry_or_environment(
     tmp_path, monkeypatch
 ):
     config = _config(tmp_path)
-    monkeypatch.setenv("QEO_TAPDB_RESERVED_FOR", "LSMC")
+    monkeypatch.setenv("QEO_TAPDB_RESERVED_FOR", "ACME")
     monkeypatch.setenv("QEO_TAPDB_GOVERNANCE_ENVIRONMENT", "production")
     with pytest.raises(EUIDGovernanceError, match="reserved_for is required"):
         get_db_config(config_path=config)
@@ -305,9 +305,9 @@ def test_unrestricted_domain_remains_usable_without_authorization(tmp_path):
 @pytest.mark.parametrize(
     "malformed",
     [
-        "LSMC",
+        "ACME",
         [],
-        {"owner": "LSMC"},
+        {"owner": "ACME"},
         {"reserved_for": 1},
         {"deployment_environment": " "},
         {"approval_tokens": "abc"},
@@ -436,7 +436,7 @@ def test_public_config_controls_can_authorize_an_existing_rejected_config(
             "db-config",
             "update",
             "--governance-authorization-json",
-            '"LSMC"',
+            '"ACME"',
         ],
     )
     assert result.exit_code != 0
@@ -503,15 +503,15 @@ def test_dedicated_public_update_preserves_operator_config_without_admin(
 def test_dedicated_update_replaces_existing_block_and_validates_before_write(tmp_path):
     from daylily_tapdb.cli.governance_config import set_governance_authorization
 
-    config = _config(tmp_path, {"reserved_for": "LSMC"})
+    config = _config(tmp_path, {"reserved_for": "ACME"})
     config.write_text(
         config.read_text().replace(
-            "    reserved_for: LSMC\n",
-            "    reserved_for: LSMC\n  # Keep this metadata comment verbatim.\n",
+            "    reserved_for: ACME\n",
+            "    reserved_for: ACME\n  # Keep this metadata comment verbatim.\n",
         )
     )
     before = config.read_bytes()
-    invalid = {"reserved_for": "LSMC", "deployment_environment": "development"}
+    invalid = {"reserved_for": "ACME", "deployment_environment": "development"}
     with pytest.raises(EUIDGovernanceError, match="three explicit approval tokens"):
         set_governance_authorization(config, invalid)
     assert config.read_bytes() == before
@@ -547,7 +547,7 @@ def test_dedicated_update_rejects_ambiguous_metadata_without_rewriting(tmp_path)
 
 
 def test_gui_meridian_validation_reuses_explicit_config_authorization(tmp_path):
-    from daylily_tapdb.gui.router import _meridian_validation_payload
+    from daylily_tapdb.web.management import _meridian_validation_payload
 
     config = _config(tmp_path, PRODUCTION_AUTHORIZATION)
     result = _meridian_validation_payload(
@@ -804,7 +804,7 @@ def test_versioned_private_holder_and_approval_requirements(
     with pytest.raises(EUIDGovernanceError, match="authorized holder"):
         GovernanceContext.for_config(cfg, profile)
     authorization = cfg["governance_authorization"]
-    authorization["reserved_for"] = "LSMC"
+    authorization["reserved_for"] = "ACME"
     with pytest.raises(EUIDGovernanceError, match="three explicit"):
         GovernanceContext.for_config(cfg, profile)
     authorization["approval_tokens"] = ["one", "two", "three"]

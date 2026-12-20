@@ -16,7 +16,7 @@ def provisioning_fields() -> dict:
         "operator_user": "tapdb_operator",
         "runtime_user": "tapdb_runtime",
         "iam_auth": False,
-        "tags": {"lsmc-cost-center": "testing", "lsmc-project": "tapdb-dev"},
+        "tags": {"tapdb-cost-center": "testing", "tapdb-project": "tapdb-dev"},
     }
 
 

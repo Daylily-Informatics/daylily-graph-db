@@ -42,10 +42,9 @@ from daylily_tapdb.security_context import (
 )
 
 _FORMAT = "tapdb-runtime-principal/v1"
+_GRAPH_TABLES = {"generic_template", "generic_instance", "generic_instance_lineage"}
 _WRITABLE = {
-    "generic_template",
-    "generic_instance",
-    "generic_instance_lineage",
+    *_GRAPH_TABLES,
     "outbox_event",
     "outbox_event_attempt",
     "inbox_message",
@@ -787,16 +786,16 @@ def _catalog_search_path(connection: Any) -> Iterator[None]:
 
 
 def build_runtime_principal_binding_plan(
-    connection: Any, cfg: Mapping[str, Any]
+    connection: Any, cfg: Mapping[str, Any], *, read_only: bool = False
 ) -> dict[str, Any]:
     """Read a canonical catalog without changing the caller's search_path."""
     _target(cfg)
     with _catalog_search_path(connection):
-        return _build_runtime_principal_binding_plan(connection, cfg)
+        return _build_runtime_principal_binding_plan(connection, cfg, read_only=read_only)
 
 
 def _build_runtime_principal_binding_plan(
-    connection: Any, cfg: Mapping[str, Any]
+    connection: Any, cfg: Mapping[str, Any], *, read_only: bool = False
 ) -> dict[str, Any]:
     """Read exact schema catalogs and scope; grant nothing and perform no DDL."""
     target = _target(cfg)
@@ -1020,10 +1019,16 @@ def _build_runtime_principal_binding_plan(
             "Runtime principal already has a conflicting immutable scope binding"
         )
     grants = []
-    sequence_bindings = _managed_sequence_bindings(connection, target, objects)
+    sequence_bindings = (
+        {} if read_only else _managed_sequence_bindings(connection, target, objects)
+    )
     for row in objects:
         name = row["name"]
-        if row["kind"] == "S" and name in sequence_bindings:
+        if read_only:
+            if name not in _GRAPH_TABLES:
+                continue
+            privileges = ["SELECT"]
+        elif row["kind"] == "S" and name in sequence_bindings:
             privileges = ["USAGE", "SELECT"]
         elif name in _WRITABLE:
             privileges = ["SELECT", "INSERT", "UPDATE", "DELETE"]
@@ -1102,6 +1107,20 @@ def _build_runtime_principal_binding_plan(
             connection, cfg, roles=[target["user"]]
         ),
     }
+    if read_only:
+        # Use the existing scope and RLS routines. A graph reader needs no
+        # identity projection, allocator, audit, inbox or outbox grants.
+        plan["read_only"] = True
+        plan["routine_grants"] = [
+            routine for routine in routine_grants
+            if routine["name"] != "tapdb_resolve_user_authorization"
+        ]
+        # Adding a reader to a running database only affects this login.
+        # The existing TEMP policy for the database remains in force.
+        plan["database_revokes"] = [
+            grant for grant in plan["database_revokes"] if grant["grantee_kind"] == "role"
+        ]
+        plan["operator_database_grants"] = []
     _verify_bound_permissions(
         connection, target, plan, unmanaged_only=True, planned_audit_uid_denial=True
     )
@@ -1220,14 +1239,175 @@ def _verify_bound_permissions(
             )
 
 
+def _reference_enrollment(
+    connection: Any, target: Mapping[str, Any]
+) -> dict[str, Any] | None:
+    """The exact previous grant, including retired definitions for revocation."""
+    schema = _ident(target["schema_name"])
+    row = (
+        connection.execute(
+            text(f"""
+                SELECT a.template_uid, a.enabled, a.plan_sha256,
+                       t.euid AS template_euid, t.version
+                  FROM {schema}.{_REFERENCE_ACCESS} a
+                  LEFT JOIN {schema}.generic_template t
+                    ON t.uid = a.template_uid AND t.tenant_id IS NULL
+                   AND t.domain_code = :domain AND t.issuer_app_code = :owner
+                   AND (t.category, t.type, t.subtype) =
+                       ('reference', 'external_identifier', 'tapdb_object')
+                   AND t.polymorphic_discriminator = 'generic_template'
+                 WHERE a.role_name = :role
+            """),
+            {
+                "role": target["user"],
+                "domain": target["domain_code"],
+                "owner": target["owner_repo_name"],
+            },
+        )
+        .mappings()
+        .one_or_none()
+    )
+    if row is None:
+        return None
+    if row["version"] is None:
+        raise RuntimePrincipalError("Reference enrollment conflicts with owner scope")
+    return dict(row)
+
+
+def _reference_write_template(
+    connection: Any, target: Mapping[str, Any]
+) -> dict[str, Any]:
+    """Bind only the released writer's exact definition at the family maximum."""
+    from daylily_tapdb.external_references import OBJECT_REFERENCE_WRITE_VERSION
+
+    schema = _ident(target["schema_name"])
+    templates = (
+        connection.execute(
+            text(f"""
+                SELECT uid, euid, version, bstatus, is_deleted, polymorphic_discriminator
+                  FROM {schema}.generic_template
+                 WHERE domain_code = :domain AND issuer_app_code = :owner
+                   AND tenant_id IS NULL
+                   AND (category, type, subtype) =
+                       ('reference', 'external_identifier', 'tapdb_object')
+            """),
+            {"domain": target["domain_code"], "owner": target["owner_repo_name"]},
+        )
+        .mappings()
+        .all()
+    )
+    required = tuple(map(int, OBJECT_REFERENCE_WRITE_VERSION.split(".")))
+    selected = None
+    for row in templates:
+        version = row["version"]
+        if version == OBJECT_REFERENCE_WRITE_VERSION:
+            selected = row
+        elif (
+            not re.fullmatch(r"[0-9]+(?:[.][0-9]+)*", version)
+            or tuple(map(int, version.split("."))) >= required
+        ):
+            raise RuntimePrincipalError(
+                "The latest reference template conflicts with the released writer"
+            )
+    if (
+        selected is None
+        or selected["is_deleted"]
+        or selected["bstatus"] != "active"
+        or selected["polymorphic_discriminator"] != "generic_template"
+    ):
+        raise RuntimePrincipalError(
+            f"Required reference template {OBJECT_REFERENCE_WRITE_VERSION} is missing or inactive"
+        )
+    return {key: selected[key] for key in ("uid", "euid", "version")}
+
+
+def plan_reference_upgrade(
+    connection: Any, target: Mapping[str, Any]
+) -> dict[str, Any] | None:
+    """Advance existing rights only for the service being bound."""
+    current = _reference_enrollment(connection, target)
+    if current is None or not current["enabled"]:
+        return None
+    if not target["tenant_id"] or target["allow_global_claims"]:
+        raise RuntimePrincipalError("Reference enrollment requires a scoped tenant login")
+    template = _reference_write_template(connection, target)
+    return {
+        "role": target["user"],
+        "previous": current,
+        "template": template,
+        "action": "retain" if current["template_uid"] == template["uid"] else "advance",
+        "reason": "Align the existing reference grant with the current TapDB template",
+    }
+
+
+def _write_reference_access(
+    connection: Any,
+    target: Mapping[str, Any],
+    template: Mapping[str, Any],
+    *,
+    enabled: bool,
+    reason: str,
+    digest: str,
+) -> None:
+    """The caller owns the serializable transaction and reviewed receipt."""
+    schema = _ident(target["schema_name"])
+    connection.execute(
+        text(f"""
+            INSERT INTO {schema}.{_REFERENCE_ACCESS}
+                (role_name, template_uid, enabled, approved_by, reason, plan_sha256)
+            VALUES (:role, :uid, :enabled, session_user, :reason, :digest)
+            ON CONFLICT (role_name) DO UPDATE SET enabled = EXCLUDED.enabled,
+                template_uid = EXCLUDED.template_uid,
+                approved_by = session_user, approved_at = clock_timestamp(),
+                reason = EXCLUDED.reason, plan_sha256 = EXCLUDED.plan_sha256
+        """),
+        {
+            "role": target["user"],
+            "uid": template["uid"],
+            "enabled": enabled,
+            "reason": reason,
+            "digest": digest,
+        },
+    )
+
+
+def _bind_successor_allocators(
+    plan: Mapping[str, Any], transfer: Mapping[str, Any]
+) -> None:
+    """Match the transfer unit to the actual native writer grants.
+
+    Table-owned sequences do not issue Meridian identities. A restored APP
+    must continue its predecessor's allocator, including its sequence name.
+    """
+    authorized = {}
+    for name, state in plan["sequence_bindings"].items():
+        mapping = state["mapping"]
+        if mapping["kind"] != "prefix":
+            continue
+        app = mapping["prefix"]
+        if app in authorized:
+            raise RuntimePrincipalError("More than one writable allocator for an APP")
+        authorized[app] = name
+    if not authorized or sorted(authorized) != transfer["apps"]:
+        raise RuntimePrincipalError(
+            "The successor transfer must cover the exact writable APP set"
+        )
+    if authorized != transfer["source_sequences"]:
+        raise RuntimePrincipalError(
+            "Successor grant differs from the transferred source allocators"
+        )
+
+
 def bind_runtime_principal(
     cfg: Mapping[str, Any],
     *,
     apply: bool = False,
     receipt_path: Path,
     preview_only: bool = False,
+    read_only: bool = False,
+    successor_transfer: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Receipt-bind CONNECT/schema grants, TEMP denial and immutable scope.
+    """Bind CONNECT/schema grants, TEMP denial, scope and existing reference access.
 
     CONNECT is explicit here because a restored target can be created after
     role bootstrap. Existing operator TEMP is preserved, not expanded. Revoking
@@ -1236,6 +1416,15 @@ def bind_runtime_principal(
     """
     if apply and preview_only:
         raise RuntimePrincipalError("A preview cannot apply an access change")
+    transfer = None
+    if successor_transfer is not None:
+        from daylily_tapdb.grants import SuccessorTransfer
+
+        if read_only or not isinstance(successor_transfer, SuccessorTransfer):
+            raise RuntimePrincipalError(
+                "An approved successor transfer requires a writable binding"
+            )
+        transfer = successor_transfer.for_config(cfg)
     target = _target(cfg)
     receipt_path = Path(receipt_path)
     if not receipt_path.is_absolute():
@@ -1265,14 +1454,20 @@ def bind_runtime_principal(
     with operator_connection(
         cfg, isolation_level="SERIALIZABLE", read_only=not apply
     ) as connection:
-        plan = build_runtime_principal_binding_plan(connection, cfg)
+        plan = build_runtime_principal_binding_plan(connection, cfg, read_only=read_only)
+        reference = None if read_only else plan_reference_upgrade(connection, target)
+        if transfer is not None:
+            _bind_successor_allocators(plan, transfer)
+            plan["successor_transfer"] = transfer
+        plan = _seal({**plan, "object_reference_access": reference})
         if not apply:
             if not preview_only:
                 _write_receipt(receipt_path, plan)
             return plan
         if reviewed != plan:
             raise RuntimePrincipalError(
-                "Runtime binding receipt is stale: role, scope, ownership, privileges, or schema changed"
+                "Runtime binding receipt is stale: role, scope, ownership, privileges, "
+                "reference grant, successor transfer or schema changed"
             )
         audit_uid_denial = apply_audit_uid_sequence_denial(
             connection, cfg, plan=plan["audit_uid_sequence_denial"]
@@ -1304,6 +1499,15 @@ def bind_runtime_principal(
                 )
             )
         connection.execute(text(runtime_scope_binding_sql(target["schema_name"], cfg)))
+        if reference is not None and reference["action"] == "advance":
+            _write_reference_access(
+                connection,
+                target,
+                reference["template"],
+                enabled=True,
+                reason=reference["reason"],
+                digest=plan["sha256"],
+            )
         connection.execute(text(f"REVOKE ALL ON SCHEMA {schema} FROM {role}"))
         connection.execute(text(f"GRANT USAGE ON SCHEMA {schema} TO {role}"))
         for grant in plan["grants"]:
@@ -1360,10 +1564,13 @@ def bind_runtime_principal(
             "format": _FORMAT,
             "operation": "bind",
             "status": "applied",
+            **({"read_only": True} if read_only else {}),
+            **({"successor_transfer": transfer} if transfer is not None else {}),
             "plan_sha256": plan["sha256"],
             "target": target,
             "applied_at": datetime.now(UTC).isoformat(),
             "scope": plan["scope"],
+            "object_reference_access": reference,
             "grants": plan["grants"],
             "database_access": database_access,
             "database_grants": plan["database_grants"],
@@ -1572,7 +1779,7 @@ def set_object_reference_access(
     receipt_path: Path,
     apply: bool = False,
 ) -> dict[str, Any]:
-    """Enroll the configured tenant login for canonical object-reference registration."""
+    """Grant, switch or revoke one login's exact reference enrollment atomically."""
     if template_version not in ("2.0", "3.0"):
         raise RuntimePrincipalError("Select reference template version 2.0 or 3.0")
     target = _target(cfg)
@@ -1590,7 +1797,6 @@ def set_object_reference_access(
     if not apply and (receipt_path.exists() or result_path.exists()):
         raise RuntimePrincipalError("Select an unused object-reference plan receipt")
     reviewed = json.loads(receipt_path.read_text()) if apply else None
-    schema = _ident(target["schema_name"])
     with operator_connection(
         cfg, isolation_level="SERIALIZABLE", read_only=not apply
     ) as connection:
@@ -1599,56 +1805,26 @@ def set_object_reference_access(
             raise RuntimePrincipalError(
                 "Bind the configured tenant role before enrolling it for object references"
             )
-        template = (
-            connection.execute(
-                text(f"""
-            SELECT uid, euid FROM {schema}.generic_template
-            WHERE domain_code = :domain AND issuer_app_code = :owner AND tenant_id IS NULL
-              AND (category, type, subtype, version) = ('reference','external_identifier','tapdb_object',:version)
-              AND polymorphic_discriminator = 'generic_template' AND NOT is_deleted AND bstatus = 'active'
-        """),
-                {
-                    "domain": target["domain_code"],
-                    "owner": target["owner_repo_name"],
-                    "version": template_version,
-                },
-            )
-            .mappings()
-            .one_or_none()
-        )
-        if template is None:
-            raise RuntimePrincipalError(
-                "The tenant's canonical TapDB-object reference template is unavailable"
-            )
-        params = {
-            "role": target["user"],
-            "uid": template["uid"],
-            "enabled": enabled,
-            "reason": reason,
-        }
-        current = (
-            connection.execute(
-                text(f"""
-            SELECT template_uid, enabled, plan_sha256 FROM {schema}.{_REFERENCE_ACCESS} WHERE role_name = :role
-        """),
-                params,
-            )
-            .mappings()
-            .one_or_none()
-        )
-        if (
-            current is not None
-            and current["template_uid"] != template["uid"]
-            and (current["enabled"] or not enabled)
-        ):
-            raise RuntimePrincipalError(
-                "Revoke the enrolled template version before selecting another version"
-            )
+        current = _reference_enrollment(connection, target)
+        if enabled:
+            template = _reference_write_template(connection, target)
+            if template_version != template["version"]:
+                raise RuntimePrincipalError(
+                    f"Grant reference template version {template['version']} only"
+                )
+        else:
+            if current is None or current["version"] != template_version:
+                raise RuntimePrincipalError("Revoke only the exact enrolled version")
+            template = {
+                "uid": current["template_uid"],
+                "euid": current["template_euid"],
+                "version": current["version"],
+            }
         request = {
             "format": _FORMAT,
             "operation": "object-reference-access",
             "target": target,
-            "template": {**template, "version": template_version},
+            "template": template,
             "enabled": enabled,
             "reason": reason,
         }
@@ -1672,7 +1848,7 @@ def set_object_reference_access(
                     **request,
                     "status": "planned",
                     "catalog_sha256": binding["sha256"],
-                    "previous": dict(current) if current is not None else None,
+                    "previous": current,
                 }
             )
             if not apply:
@@ -1688,19 +1864,22 @@ def set_object_reference_access(
                 raise RuntimePrincipalError(
                     "An object-reference result already exists for an unapplied plan"
                 )
-            connection.execute(
-                text(f"""
-                INSERT INTO {schema}.{_REFERENCE_ACCESS}
-                    (role_name, template_uid, enabled, approved_by, reason, plan_sha256)
-                VALUES (:role, :uid, :enabled, session_user, :reason, :digest)
-                ON CONFLICT (role_name) DO UPDATE SET enabled = EXCLUDED.enabled,
-                    template_uid = EXCLUDED.template_uid,
-                    approved_by = session_user, approved_at = clock_timestamp(),
-                    reason = EXCLUDED.reason, plan_sha256 = EXCLUDED.plan_sha256
-            """),
-                {**params, "digest": plan["sha256"]},
+            _write_reference_access(
+                connection,
+                target,
+                template,
+                enabled=enabled,
+                reason=reason,
+                digest=plan["sha256"],
             )
-    result = _seal({**request, "status": "applied", "plan_sha256": plan["sha256"]})
+    result = _seal(
+        {
+            **request,
+            "previous": plan["previous"],
+            "status": "applied",
+            "plan_sha256": plan["sha256"],
+        }
+    )
     if has_result:
         if json.loads(result_path.read_text()) != result:
             raise RuntimePrincipalError(
@@ -1756,6 +1935,7 @@ __all__ = [
     "grant_proven_runtime_sequences",
     "operator_connection",
     "operator_session",
+    "plan_reference_upgrade",
     "runtime_schema_grants_sql",
     "runtime_scope_binding_sql",
     "set_runtime_identity_access",

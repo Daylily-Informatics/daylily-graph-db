@@ -364,18 +364,53 @@ BEGIN
             OR NEW.euid_registry_revision IS NOT NULL) THEN
         RAISE EXCEPTION 'Meridian 2.0.0 issuance requires a server-allocated identity';
     END IF;
+    -- The selected UID stays exact. Rank before testing lifecycle state so
+    -- retirement never reopens an older version. Policy also covers supplied
+    -- historical IDs, before any instance sequence is advanced.
+    EXECUTE pg_catalog.format($family$
+        SELECT t.uid, t.category, t.type, t.subtype, t.instance_prefix,
+               t.version, t.is_deleted, t.bstatus, latest.version AS highest
+          FROM %1$I.generic_template t
+          CROSS JOIN LATERAL (
+              SELECT CASE WHEN count(*) = 1 AND count(ranked.components) = 1
+                          THEN min(ranked.version) END AS version
+                FROM (
+                    SELECT f.version,
+                           CASE WHEN f.version ~ '^[0-9]+([.][0-9]+)*$'
+                                THEN string_to_array(f.version, '.')::numeric[] END AS components
+                      FROM %1$I.generic_template f
+                     WHERE f.domain_code = t.domain_code AND f.issuer_app_code = t.issuer_app_code
+                       AND f.tenant_id IS NOT DISTINCT FROM t.tenant_id
+                       AND (f.category, f.type, f.subtype) = (t.category, t.type, t.subtype)
+                     ORDER BY components DESC NULLS FIRST FETCH FIRST 1 ROW WITH TIES
+                ) ranked
+          ) latest
+         WHERE t.uid = $1 AND t.domain_code = $2 AND t.issuer_app_code = $3
+    $family$, TG_TABLE_SCHEMA)
+    INTO template_type USING NEW.template_uid, NEW.domain_code, NEW.issuer_app_code;
+    IF template_type.uid IS NULL THEN
+        RAISE EXCEPTION 'Template unavailable for generic_instance allocation in the current domain and issuer scope'
+            USING HINT = 'Select a live, issuer-owned template in the current transaction.';
+    END IF;
+    IF template_type.highest IS NULL THEN
+        RAISE EXCEPTION 'Template family has no unambiguous numeric maximum'
+            USING ERRCODE = '23514', CONSTRAINT = 'tapdb_template_version';
+    END IF;
+    IF template_type.is_deleted OR template_type.bstatus IS DISTINCT FROM 'active' THEN
+        RAISE EXCEPTION 'Template version % is retired or inactive', template_type.version
+            USING ERRCODE = '23514', CONSTRAINT = 'tapdb_template_version';
+    END IF;
+    IF template_type.version <> template_type.highest THEN
+        RAISE EXCEPTION 'Template version % is superseded. Highest version is %',
+            template_type.version, template_type.highest
+            USING ERRCODE = '23514', CONSTRAINT = 'tapdb_template_version';
+    END IF;
+    IF (NEW.category, NEW.type, NEW.subtype, NEW.version) IS DISTINCT FROM
+       (template_type.category, template_type.type, template_type.subtype, template_type.version) THEN
+        RAISE EXCEPTION 'Instance coordinates do not match the selected template'
+            USING ERRCODE = '23514', CONSTRAINT = 'tapdb_template_version';
+    END IF;
     IF roles IS NOT NULL OR NEW.euid IS NULL OR NEW.euid = '' THEN
-        EXECUTE pg_catalog.format(
-            'SELECT t.uid, t.category, t.type, t.subtype, t.instance_prefix, t.version '
-            'FROM %I.generic_template t WHERE t.uid = $1 AND t.domain_code = $2 '
-            'AND t.issuer_app_code = $3 AND t.is_deleted IS FALSE', TG_TABLE_SCHEMA
-        ) INTO template_type USING NEW.template_uid, NEW.domain_code, NEW.issuer_app_code;
-        -- EXECUTE does not update FOUND. A missing primary key means the
-        -- scoped lookup returned no row, including for a privileged operator.
-        IF template_type.uid IS NULL THEN
-            RAISE EXCEPTION 'Template unavailable for generic_instance allocation in the current domain and issuer scope'
-                USING HINT = 'Select a live, issuer-owned template in the current transaction.';
-        END IF;
         IF roles IS NOT NULL THEN
             prefix := tapdb_role_instance_prefix(template_type.category, template_type.type, template_type.subtype,
                                                 NEW.json_addl->'properties', roles);

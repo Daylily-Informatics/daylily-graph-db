@@ -462,7 +462,7 @@ class TestDetectExistingResources:
                     "StackStatus": "CREATE_COMPLETE",
                     "Outputs": [],
                     "Tags": [
-                        {"Key": "lsmc-project", "Value": "tapdb-us-east-1"},
+                        {"Key": "tapdb-project", "Value": "tapdb-us-east-1"},
                     ],
                 }
             ]

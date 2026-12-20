@@ -142,13 +142,13 @@
         },
         "Tags": [
           {
-            "Key": "lsmc-cost-center",
+            "Key": "tapdb-cost-center",
             "Value": {
               "Ref": "CostCenter"
             }
           },
           {
-            "Key": "lsmc-project",
+            "Key": "tapdb-project",
             "Value": {
               "Ref": "Project"
             }
@@ -180,13 +180,13 @@
         ],
         "Tags": [
           {
-            "Key": "lsmc-cost-center",
+            "Key": "tapdb-cost-center",
             "Value": {
               "Ref": "CostCenter"
             }
           },
           {
-            "Key": "lsmc-project",
+            "Key": "tapdb-project",
             "Value": {
               "Ref": "Project"
             }
@@ -210,13 +210,13 @@
         },
         "Tags": [
           {
-            "Key": "lsmc-cost-center",
+            "Key": "tapdb-cost-center",
             "Value": {
               "Ref": "CostCenter"
             }
           },
           {
-            "Key": "lsmc-project",
+            "Key": "tapdb-project",
             "Value": {
               "Ref": "Project"
             }
@@ -241,13 +241,13 @@
         },
         "Tags": [
           {
-            "Key": "lsmc-cost-center",
+            "Key": "tapdb-cost-center",
             "Value": {
               "Ref": "CostCenter"
             }
           },
           {
-            "Key": "lsmc-project",
+            "Key": "tapdb-project",
             "Value": {
               "Ref": "Project"
             }
@@ -314,13 +314,13 @@
         },
         "Tags": [
           {
-            "Key": "lsmc-cost-center",
+            "Key": "tapdb-cost-center",
             "Value": {
               "Ref": "CostCenter"
             }
           },
           {
-            "Key": "lsmc-project",
+            "Key": "tapdb-project",
             "Value": {
               "Ref": "Project"
             }
@@ -355,13 +355,13 @@
         "PubliclyAccessible": false,
         "Tags": [
           {
-            "Key": "lsmc-cost-center",
+            "Key": "tapdb-cost-center",
             "Value": {
               "Ref": "CostCenter"
             }
           },
           {
-            "Key": "lsmc-project",
+            "Key": "tapdb-project",
             "Value": {
               "Ref": "Project"
             }

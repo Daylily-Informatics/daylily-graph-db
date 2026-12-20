@@ -64,9 +64,16 @@ aurora = [
     "botocore",
 ]
 
-# Optional reusable API surface.
+# API hosts supply their own authentication and ASGI server.
+# No GUI, browser, or templating dependencies are required.
 api = [
     "fastapi",
+]
+
+# Optional read-only source adapters. PostgreSQL is included in core.
+ingestion = [
+    "pymongo>=4,<5",
+    "beautifulsoup4>=4.12,<5",
 ]
 
 # Optional canonical GUI surface for standalone and host-session FastAPI apps.

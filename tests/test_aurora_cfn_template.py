@@ -243,8 +243,8 @@ class TestTags:
         props = template["Resources"][resource]["Properties"]
         assert "Tags" in props
         tag_keys = [t["Key"] for t in props["Tags"]]
-        assert "lsmc-cost-center" in tag_keys
-        assert "lsmc-project" in tag_keys
+        assert "tapdb-cost-center" in tag_keys
+        assert "tapdb-project" in tag_keys
 
 
 # --- Outputs ---

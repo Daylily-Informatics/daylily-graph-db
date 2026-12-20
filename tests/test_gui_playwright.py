@@ -358,6 +358,7 @@ def _object_context(state, euid):
 @pytest.fixture()
 def gui_server(monkeypatch):
     import daylily_tapdb.gui.router as router_mod
+    from daylily_tapdb.web import management
 
     state = _GuiState()
     cfg = {
@@ -369,7 +370,7 @@ def gui_server(monkeypatch):
         "prefix_ownership_registry_path": "daylily_tapdb/etc/prefix_ownership_registry.json",
     }
 
-    monkeypatch.setattr(router_mod, "get_db_config", lambda config_path: cfg)
+    monkeypatch.setattr(management, "get_db_config", lambda config_path: cfg)
     monkeypatch.setattr(
         router_mod,
         "get_admin_settings",
@@ -386,9 +387,9 @@ def gui_server(monkeypatch):
         "mount_tapdb_dag_surfaces",
         lambda *_args, **_kwargs: SimpleNamespace(mounted=True, diagnostic=""),
     )
-    monkeypatch.setattr(router_mod, "get_db", lambda config_path: _Conn(state))
+    monkeypatch.setattr(management, "get_db", lambda config_path: _Conn(state))
     monkeypatch.setattr(
-        router_mod,
+        management,
         "search_objects",
         lambda session, service_name, q, record_type, name_like, euid_like, category, type_name, subtype, limit, cursor, **filters: {
             "items": [
@@ -409,17 +410,17 @@ def gui_server(monkeypatch):
         },
     )
     monkeypatch.setattr(
-        router_mod,
+        management,
         "_object_detail_context",
         lambda session, euid, **pagination: _object_context(state, euid),
     )
     monkeypatch.setattr(
-        router_mod,
+        management,
         "find_object_by_euid",
         lambda session, euid: state.lookup(euid),
     )
     monkeypatch.setattr(
-        router_mod,
+        management,
         "read_graph",
         lambda session, *, start_euid, service_id, depth, max_nodes, max_edges, tenant_scope: {
             "elements": {
@@ -548,11 +549,11 @@ def gui_server(monkeypatch):
             "record_revision": row.record_revision,
         }
 
-    monkeypatch.setattr(router_mod, "author_templates", author_templates)
-    monkeypatch.setattr(router_mod, "_create_instance_from_template", create_instance)
-    monkeypatch.setattr(router_mod, "add_object_lineage", add_lineage)
+    monkeypatch.setattr(management, "author_templates", author_templates)
+    monkeypatch.setattr(management, "_create_instance_from_template", create_instance)
+    monkeypatch.setattr(management, "add_object_lineage", add_lineage)
     monkeypatch.setattr(
-        router_mod,
+        management,
         "_readiness_payload",
         lambda *, config_path, username: {
             "ready": username == "browser@example.com",
@@ -566,7 +567,7 @@ def gui_server(monkeypatch):
         },
     )
     monkeypatch.setattr(
-        router_mod,
+        management,
         "build_metrics_page_context",
         lambda target, limit, config_path: {
             "metrics_enabled": True,
@@ -596,6 +597,8 @@ def gui_server(monkeypatch):
         ),
         resolve_user=lambda request: {
             "username": "browser@example.com",
+            "actor_kind": "human",
+            "tenant_id": None,
             "actor_issuer": "browser_fixture",
             "actor_subject": "browser_user",
             "email": "browser@example.com",

@@ -87,14 +87,16 @@ def identity_access(
 @runtime_principal_app.command("object-reference-access")
 def object_reference_access(
     template_version: str = typer.Option(
-        ..., "--template-version", help="Exact canonical template version, 2.0 or 3.0"
+        ...,
+        "--template-version",
+        help="Grant the current writer version or revoke the exact enrolled version",
     ),
     enabled: bool = typer.Option(..., "--grant/--revoke"),
     reason: str = typer.Option(..., "--reason"),
     receipt: Path = typer.Option(..., "--receipt"),
     apply: bool = typer.Option(False, "--apply"),
 ) -> None:
-    """Plan or apply registration of canonical object references by the bound runtime."""
+    """Plan or apply an atomic reference grant, version switch or revocation."""
     from daylily_tapdb.runtime_principal import RuntimePrincipalError
 
     try:
@@ -121,6 +123,11 @@ def bind(
         "--receipt",
         help="Absolute plan receipt path: create in plan mode, validate and consume with --apply",
     ),
+    read_only: bool = typer.Option(
+        False,
+        "--read-only",
+        help="Grant the reader SELECT on templates, instances and lineage only",
+    ),
     apply: bool = typer.Option(
         False,
         "--apply",
@@ -129,12 +136,14 @@ def bind(
 ) -> dict[str, Any] | None:
     """Bind existing schema access and deny runtime temporary-object creation.
 
-    The plan discloses database-wide PUBLIC TEMP revocation. Apply does not
-    terminate existing sessions or apply/reset/seed the schema.
+    Ordinary runtime binding includes database-wide PUBLIC TEMP revocation.
+    Read-only binding leaves PUBLIC unchanged. Neither mode terminates
+    existing sessions or applies, resets or seeds the schema.
     """
     try:
         result = bind_runtime_principal(
             get_db_config(),
+            read_only=read_only,
             apply=_apply(apply),
             receipt_path=receipt,
             preview_only=_preview_requested(),

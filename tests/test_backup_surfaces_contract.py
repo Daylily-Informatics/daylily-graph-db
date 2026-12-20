@@ -91,7 +91,7 @@ def spy(monkeypatch):
         lambda *a, **k: dict(SETTINGS),
     )
     monkeypatch.setattr(
-        "daylily_tapdb.gui.router.get_db_config", lambda *a, **k: dict(CFG)
+        "daylily_tapdb.web.management.get_db_config", lambda *a, **k: dict(CFG)
     )
     return install
 
@@ -109,7 +109,7 @@ def gui_client(monkeypatch):
         },
     )
     monkeypatch.setattr(
-        "daylily_tapdb.gui.router.get_db_config",
+        "daylily_tapdb.web.management.get_db_config",
         lambda **_kwargs: dict(CFG),
     )
     monkeypatch.setattr(
@@ -123,6 +123,9 @@ def gui_client(monkeypatch):
             "username": "admin@example.com",
             "email": "admin@example.com",
             "role": "admin",
+            "actor_kind": "human",
+            "tenant_id": None,
+            "is_active": True,
             "actor_issuer": "pytest-host",
             "actor_subject": "admin",
         },
@@ -420,6 +423,7 @@ SURFACE_FILES = [
     Path("daylily_tapdb/cli/backup.py"),
     Path("admin/backups.py"),
     Path("daylily_tapdb/gui/router.py"),
+    Path("daylily_tapdb/web/management.py"),
 ]
 
 

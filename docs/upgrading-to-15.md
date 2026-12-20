@@ -1,8 +1,7 @@
 # Upgrading to TapDB 15
 
 TapDB 15.0.0 is a breaking Python and operator release for Python 3.12 or newer.
-It requires `meridian-euid==2.0.2`. The [package release](https://github.com/lsmc-bio/meridian-euid/releases/tag/2.0.2)
-updates the [registry reference to 0.3.0](https://github.com/lsmc-bio/meridian-registry/releases/tag/0.3.0).
+It requires `meridian-euid==2.0.2`. This package references Meridian Registry 0.3.0.
 The codec, checksum and identifier grammar still follow specification `2.0.0`.
 Keep `spec_version` at `2.0.0` for that contract.
 
@@ -12,9 +11,8 @@ nor activates reserved prefixes. The allocator SQL retains its original
 implementation reference. This dependency patch requires no database change
 and leaves persisted identifiers unchanged.
 
-The [2.0.2 migration guide](https://github.com/lsmc-bio/meridian-euid/blob/2.0.2/reference-implementations/python/README.md#moving-from-1x)
-and [2.0.0 Base23 vectors](https://github.com/lsmc-bio/meridian-euid/blob/2.0.2/test-vectors/base23-2.0.0.json)
-are the implementation references. Historical vector-set numbers describe
+Use the Python migration guide and the 2.0.0 Base23 vectors from the
+`meridian-euid` 2.0.2 release as implementation references. Historical vector-set numbers describe
 test collections. They do not select the wire contract for an object.
 
 ## Select the contract before decoding
@@ -58,7 +56,7 @@ RANGE and CHECK errors separately from lookup, denial and availability.
 
 Treat the check letter as a transcription aid. In historical v3 a swap of the
 last body symbol and the check can pass. With the hyphens fixed, the
-[2.0.0 checksum](https://github.com/lsmc-bio/meridian-euid/blob/2.0.2/SPEC.md)
+2.0.0 checksum
 detects every swap of unequal letters through 24 printed bytes. At the
 25-byte maximum the first SITE letter and CHECK have equal weight and can
 trade places undetected. Always resolve the complete, unchanged text against

@@ -13,6 +13,7 @@ import daylily_tapdb.advisory_locks as locks
 import daylily_tapdb.gui.router as gui_router
 from daylily_tapdb.gui import create_tapdb_gui_app
 from daylily_tapdb.templates.repository import repository_pack_bytes
+from daylily_tapdb.web import management
 from daylily_tapdb.web.bridge import TapdbHostBridge
 
 
@@ -124,9 +125,9 @@ def _embedded_client(monkeypatch, *, role: str = "admin"):
         captured.update(session=session, **kwargs)
         return content
 
-    monkeypatch.setattr(gui_router, "get_db", lambda _path: connection)
+    monkeypatch.setattr(management, "get_db", lambda _path: connection)
     monkeypatch.setattr(
-        gui_router, "get_db_config", lambda config_path: _configured_target()
+        management, "get_db_config", lambda config_path: _configured_target()
     )
     monkeypatch.setattr(
         gui_router,
@@ -139,7 +140,7 @@ def _embedded_client(monkeypatch, *, role: str = "admin"):
             "allowed_origins": [],
         },
     )
-    monkeypatch.setattr(gui_router, "repository_pack_bytes", _bytes)
+    monkeypatch.setattr(management, "repository_pack_bytes", _bytes)
     monkeypatch.setattr(
         gui_router,
         "mount_tapdb_dag_surfaces",
@@ -152,6 +153,11 @@ def _embedded_client(monkeypatch, *, role: str = "admin"):
             "username": f"{role}@example.com",
             "email": f"{role}@example.com",
             "role": role,
+            "actor_kind": "human",
+            "tenant_id": None,
+            "is_active": True,
+            "actor_issuer": "test-host",
+            "actor_subject": role,
         },
     )
     client = TestClient(

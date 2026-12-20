@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import uuid
+from contextlib import contextmanager
 from pathlib import Path
 
 import psycopg2
@@ -449,6 +450,12 @@ def test_real_temp_dependent_grant_refuses_cascade_and_rolls_back(
 
 @pytest.fixture
 def principal_database(pg_instance, tmp_path, request, attributed_write):
+    with isolated_principal_database(pg_instance, tmp_path, request) as cfg:
+        yield cfg
+
+
+@contextmanager
+def isolated_principal_database(pg_instance, tmp_path, request):
     suffix = uuid.uuid4().hex[:12]
     operator = f"principal_operator_{suffix}"
     runtime = f"{getattr(request, 'param', 'principal_runtime')}_{suffix}"
@@ -1665,8 +1672,9 @@ def test_governed_issuer_can_grant_and_revoke_only_the_canonical_user_projection
         engine.dispose()
 
 
-def test_governed_reference_writer_upgrade_requires_explicit_revocation(
-    governed_tenant, tmp_path
+@pytest.mark.parametrize("via_bind", [False, True])
+def test_governed_reference_writer_advances_existing_enrollment_atomically(
+    governed_tenant, tmp_path, via_bind
 ):
     cfg, _, references = governed_tenant
     old = {
@@ -1685,35 +1693,66 @@ def test_governed_reference_writer_upgrade_requires_explicit_revocation(
         rp.set_object_reference_access(cfg, **{**old, "template_version": "auto"})
     with pytest.raises(rp.RuntimePrincipalError, match="tenant login"):
         rp.set_object_reference_access({**cfg, "allow_global_claims": True}, **old)
-    occupied = {**old, "receipt_path": tmp_path / "unrelated.json"}
+    with pytest.raises(rp.RuntimePrincipalError, match="Grant reference template"):
+        rp.set_object_reference_access(cfg, **old)
+    occupied = {**new, "receipt_path": tmp_path / "unrelated.json"}
     rp.set_object_reference_access(cfg, **occupied)
     (tmp_path / "unrelated.result.json").write_text("{}")
     with pytest.raises(rp.RuntimePrincipalError, match="unapplied plan"):
         rp.set_object_reference_access(cfg, **occupied, apply=True)
-    original = rp.set_object_reference_access(cfg, **old)
-    assert original["previous"] is None
-    assert original["template"]["euid"] == references["2.0"].euid
+    # Reproduce a pre-upgrade grant against a real historical template UID.
+    with rp.operator_connection(cfg) as connection:
+        connection.execute(
+            text(f"""
+                INSERT INTO "{cfg['schema_name']}".tapdb_object_reference_access
+                (role_name, template_uid, enabled, approved_by, reason, plan_sha256)
+                VALUES (:role, :uid, true, session_user, 'Prior release', :digest)
+            """),
+            {
+                "role": cfg["user"],
+                "uid": references["2.0"].uid,
+                "digest": rp._seal({"role": cfg["user"], "version": "2.0"})["sha256"],
+            },
+        )
+    if via_bind:
+        receipt = tmp_path / "upgrade.json"
+        pending = rp.bind_runtime_principal(cfg, receipt_path=receipt)
+        move = pending["object_reference_access"]
+        assert move["action"] == "advance"
+        assert move["previous"]["template_uid"] == references["2.0"].uid
+        assert move["template"]["uid"] == references["3.0"].uid
+        bound = rp.bind_runtime_principal(cfg, receipt_path=receipt, apply=True)
+        assert bound["object_reference_access"] == move
+    original = rp.set_object_reference_access(cfg, **new)
+    assert original["previous"]["version"] == ("3.0" if via_bind else "2.0")
+    assert original["previous"]["enabled"] is True
+    assert original["template"]["euid"] == references["3.0"].euid
     with pytest.raises(rp.RuntimePrincipalError, match="stale"):
-        rp.set_object_reference_access(cfg, **{**old, "reason": "changed"}, apply=True)
-    applied = rp.set_object_reference_access(cfg, **old, apply=True)
-    assert rp.set_object_reference_access(cfg, **old, apply=True) == applied
+        rp.set_object_reference_access(cfg, **{**new, "reason": "changed"}, apply=True)
+    applied = rp.set_object_reference_access(cfg, **new, apply=True)
+    assert rp.set_object_reference_access(cfg, **new, apply=True) == applied
     with pytest.raises(
         rp.RuntimePrincipalError, match="applied object-reference receipt"
     ):
-        rp.set_object_reference_access(cfg, **{**old, "reason": "changed"}, apply=True)
+        rp.set_object_reference_access(cfg, **{**new, "reason": "changed"}, apply=True)
     with pytest.raises(rp.RuntimePrincipalError, match="Revoke"):
-        rp.set_object_reference_access(cfg, **new)
+        rp.set_object_reference_access(cfg, **{**old, "enabled": False})
     revoke = {
-        **old,
+        **new,
         "enabled": False,
-        "reason": "End historical enrollment",
+        "reason": "End current enrollment",
         "receipt_path": tmp_path / "revoke.json",
     }
     rp.set_object_reference_access(cfg, **revoke)
     rp.set_object_reference_access(cfg, **revoke, apply=True)
+    receipt = tmp_path / "disabled.json"
+    pending = rp.bind_runtime_principal(cfg, receipt_path=receipt)
+    assert pending["object_reference_access"] is None
+    rp.bind_runtime_principal(cfg, receipt_path=receipt, apply=True)
+    new["receipt_path"] = tmp_path / "reenroll.json"
     plan = rp.set_object_reference_access(cfg, **new)
     assert plan["previous"]["enabled"] is False
-    assert plan["previous"]["template_uid"] == references["2.0"].uid
+    assert plan["previous"]["template_uid"] == references["3.0"].uid
     result = rp.set_object_reference_access(cfg, **new, apply=True)
     assert result["template"] == {
         "uid": references["3.0"].uid,
@@ -1721,7 +1760,7 @@ def test_governed_reference_writer_upgrade_requires_explicit_revocation(
         "version": "3.0",
     }
     assert result["enabled"] is True
-    (tmp_path / "new.result.json").write_text("{}")
+    (tmp_path / "reenroll.result.json").write_text("{}")
     with pytest.raises(
         rp.RuntimePrincipalError, match="existing object-reference result"
     ):

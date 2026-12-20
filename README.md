@@ -19,6 +19,11 @@
   <a href="docs/backup-and-recovery.md">Recover</a>
 </p>
 
+**[Why use TapDB on PostgreSQL?](docs/why-tapdb.md)** explains how a service
+can correct a relationship while preserving both endpoints. The
+[comparative study](docs/studies/object-graph/README.md) reports 27 read
+queries across purpose-built SQL, TapDB, MongoDB and GraphDB.
+
 ## Build a traceable record
 
 A webhook can be delivered twice. Use an identity claim to keep one stored
@@ -39,6 +44,35 @@ actor, scope and revision that created it.
 
 **First visit** · [Install](#install) → [Run the example](#quick-start) → [Design a template](docs/template-authoring.md)  
 **Existing service** · [Upgrade to TapDB 19](docs/tapdb-19-release-notes.md) → [Service acceptance](docs/service-readiness.md)
+
+## Working interfaces on `semantic_adaptor`
+
+The [migration guide](docs/semantic-adaptor-migration.md) covers the
+unreleased interfaces and the operator decisions they require. Use the
+[headless API](docs/api-host.md) with the same service contracts as the
+optional GUI.
+
+| Owner question | Contract |
+| --- | --- |
+| Which local assertions support this answer? | [Semantic reads and ordered witnesses](docs/semantic-queries.md) |
+| Which input changed, and what happens on retry? | [Guarded corrections](docs/input-corrections.md) |
+| Which services contributed to this result? | [Federated coverage and saved recall](docs/federated-coverage.md) |
+| How do I map a database, file or page into native objects? | [Import transactions](docs/ingestion.md) and [reader definitions](docs/source-readers.md) |
+| Which writer holds an applied grant? | [Meridian grant lifecycle](docs/grant-lifecycle.md) |
+| When does a PostgreSQL projection pay for itself? | [Evaluation design and decision criteria](docs/semantic-evaluation.md) |
+| How fast are authorized proofs and corrections? | [Local PostgreSQL study and paired timings](docs/studies/semantic-postgres/README.md) |
+
+## TapDB 19.1.0
+
+New instances require the highest version of their template family. The
+selected definition must be active. An old or retired selection fails before
+EUID allocation. Existing objects keep their original definitions and history.
+See [version selection](docs/template-authoring.md#creating-instances).
+
+Review the selected login’s `object_reference_access` in the
+[migration plan](docs/tapdb-19-release-notes.md). Binding advances a prior
+enabled reference grant to template `3.0` atomically. It leaves missing and
+disabled grants alone. Installing the Python package does not upgrade a database.
 
 ## TapDB 19.0.3
 
@@ -186,19 +220,19 @@ Use Python 3.12 or newer. The base distribution includes the database CLI.
 To install from source in a dedicated virtual environment, set
 `TAPDB_SOURCE` to the absolute root of the 19 checkout and run
 `python -m pip install -e "${TAPDB_SOURCE}[api,gui]"`.
-To install TapDB 19.0.3 from PyPI, run the following command.
+To install TapDB 19.1.0 from PyPI, run the following command.
 
 ```bash
-python -m pip install "daylily-tapdb==19.0.3"
+python -m pip install "daylily-tapdb==19.1.0"
 tapdb --help
 ```
 
 | Optional capability | Package selector |
 | --- | --- |
-| Cognito management without the GUI | `daylily-tapdb[cli]==19.0.3` |
-| Reusable FastAPI routes | `daylily-tapdb[api]==19.0.3` |
-| Standalone or embedded console | `daylily-tapdb[gui]==19.0.3` |
-| Aurora management with web support | `daylily-tapdb[aurora,gui]==19.0.3` |
+| Cognito management without the GUI | `daylily-tapdb[cli]==19.1.0` |
+| Reusable FastAPI routes | `daylily-tapdb[api]==19.1.0` |
+| Standalone or embedded console | `daylily-tapdb[gui]==19.1.0` |
+| Aurora management with web support | `daylily-tapdb[aurora,gui]==19.1.0` |
 
 Use a distinct config for each database and credential policy. The
 [operator guide](docs/operator-migrations.md) covers schema changes and
@@ -242,8 +276,7 @@ selected config. Never run the example bootstrap on a service database.
 The Python snippets below illustrate host integration. Supply the service’s
 own actor, config, identity keys and authenticated request handlers.
 
-Meridian 2.1.0 references the public
-[registry release 0.3.2](https://github.com/lsmc-bio/meridian-registry/releases/tag/0.3.2).
+Meridian 2.1.0 references [Meridian Registry 0.3.2](docs/governance-authorization.md).
 It describes allocation policy. A public site entry alone cannot authorize an
 application. Use the approved local snapshots and holder-granted assignments
 documented in the [upgrade guide](docs/upgrading-to-15.md).
@@ -294,7 +327,7 @@ The core pack includes these substrate types. Federated references have separate
 | `governance/relationship/constraint` | Lineage constraint |
 | `governance/position/scheme` | Position scheme |
 | `evidence/repair/record` | Explicit repair evidence |
-| `reference/external_identifier/tapdb_object` | Template 2.0 for Meridian 1.0.1 targets and 3.0 for declared 2.0.0 targets |
+| `reference/external_identifier/tapdb_object` | Create with 3.0 for Meridian 2.0.0 targets. Reuse existing 2.0 references to historical 1.0.1 targets. |
 | `reference/external_identifier/opaque` | Scoped non-federated external identifier |
 | `reference/annotation/generic` | Evidence about an external reference |
 | `governance/correction_receipt/generic` | Correction receipt |

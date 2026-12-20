@@ -9,6 +9,71 @@
   const nextLineage = results.querySelector("#next-lineage");
   let currentRequest = 0;
 
+  const recall = document.querySelector("#recall-search");
+  if (recall) {
+    let recallSequence = 0;
+    const identity = document.querySelector("#recall-identity");
+    const message = document.querySelector("#recall-status");
+    const table = document.querySelector("#recall-items");
+    const evidence = document.querySelector("#recall-evidence");
+    const body = table.querySelector("tbody");
+    function clearRecall() {
+      ++recallSequence;
+      identity.hidden = table.hidden = evidence.hidden = true;
+      identity.textContent = "";
+      body.replaceChildren();
+      evidence.querySelector("pre").textContent = "";
+      message.className = "";
+      message.textContent = "";
+    }
+
+    // Editing an input also invalidates any in-flight response, even if
+    // the user has not submitted another query yet.
+    recall.addEventListener("input", clearRecall);
+    recall.addEventListener("change", clearRecall);
+    recall.addEventListener("submit", async event => {
+      event.preventDefault();
+      clearRecall();
+      const sequence = recallSequence;
+      const input = new FormData(recall);
+      message.textContent = "Requesting owner evidence…";
+      try {
+        const url = recall.dataset.api + "/" + encodeURIComponent(input.get("euid")) + "/run";
+        const {query_euid, query_revision, result} = await TapdbApi.request(url, {
+          expected_revision: Number(input.get("revision")),
+          parameters: {mode: input.get("mode")}
+        });
+        if (sequence !== recallSequence) return;
+        const {items, coverage, receipts, warnings, assertions, meta, returned} = result;
+        identity.textContent = `Query ${query_euid} · Revision ${query_revision} · Mode ${meta.mode}`;
+        if (coverage.complete) {
+          message.textContent = "Complete within the requested scope. Total matches " + returned + ".";
+        } else {
+          message.className = "notice warning";
+          message.textContent = "Incomplete coverage. Visible subtotal " + returned +
+            ". The full impact is unknown. See owner coverage below.";
+        }
+        for (const item of items) {
+          const row = body.insertRow();
+          for (const field of ["service_id", "euid", "record_revision", "name", "depth"]) {
+            row.insertCell().textContent = item[field] ?? "";
+          }
+        }
+        evidence.querySelector("pre").textContent = JSON.stringify(
+          {query_euid, query_revision, mode: meta.mode, coverage, receipts, warnings, assertions},
+          null, 2
+        );
+        identity.hidden = evidence.hidden = false;
+        table.hidden = !items.length;
+      } catch (error) {
+        if (sequence !== recallSequence) return;
+        clearRecall();
+        message.className = "notice warning";
+        message.textContent = "Impact unavailable. " + error.message;
+      }
+    });
+  }
+
   function display(data, combined) {
     results.querySelector("#depth-heading").hidden = !combined;
     for (const item of data.items) {

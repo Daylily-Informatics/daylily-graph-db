@@ -6,6 +6,7 @@ import logging
 import os
 import threading
 from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Generator, Optional
@@ -18,6 +19,7 @@ from daylily_tapdb.aurora.connection import _attach_aurora_password_provider
 from daylily_tapdb.cli.db_config import (
     get_admin_settings,
     get_db_config,
+    request_config_snapshot,
 )
 from daylily_tapdb.issuance import (
     IssuanceProfile,
@@ -147,6 +149,37 @@ _bundle_lock = threading.Lock()
 _bundles: dict[str, RuntimeBundle] = {}
 
 
+@dataclass(slots=True, repr=False)
+class _RequestTarget:
+    scope: object
+    path: Path
+    bundle: RuntimeBundle | None = None
+
+
+_target: ContextVar[_RequestTarget | None] = ContextVar(
+    "tapdb_request_target", default=None
+)
+
+
+@contextmanager
+def request_target(path: Path, scope: object) -> Generator[None, None, None]:
+    """Share one target across middleware, dependencies and worker threads."""
+    if not path.is_absolute():
+        raise ValueError("An explicit absolute TapDB config_path is required")
+    active = _target.get()
+    if active is not None and active.scope is scope:
+        if active.path != path:
+            raise ValueError("A request cannot switch its authorized TapDB target")
+        yield
+        return
+    token = _target.set(_RequestTarget(scope, path))
+    try:
+        with request_config_snapshot(path):
+            yield
+    finally:
+        _target.reset(token)
+
+
 def _create_engine(
     url: URL,
     *,
@@ -272,6 +305,12 @@ def _build_engine_for_cfg(
 def get_db(config_path: str) -> RuntimeDBConnection:
     """Return a pooled DB connection wrapper for the DAG router."""
 
+    active = _target.get()
+    if active is not None:
+        if active.path != Path(config_path):
+            raise ValueError("A request cannot switch its authorized TapDB target")
+        if active.bundle is not None:
+            return RuntimeDBConnection(active.bundle)
     cfg = get_db_config(config_path=config_path)
     schema_name = _require_schema_name(cfg)
     resolved_config_path = str(cfg["config_path"]).strip()
@@ -297,6 +336,8 @@ def get_db(config_path: str) -> RuntimeDBConnection:
 
     if displaced is not None:
         displaced.engine.dispose()
+    if active is not None:
+        active.bundle = bundle
     return RuntimeDBConnection(bundle)
 
 

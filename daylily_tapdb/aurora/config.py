@@ -81,7 +81,7 @@ class AuroraConfig:
             raise ValueError("Operator and runtime users must differ")
         if not isinstance(self.iam_auth, bool):
             raise ValueError("Specify runtime iam_auth as true or false")
-        required = ("lsmc-cost-center", "lsmc-project")
+        required = ("tapdb-cost-center", "tapdb-project")
         missing = [key for key in required if not str(self.tags.get(key) or "").strip()]
         if missing:
             raise ValueError(

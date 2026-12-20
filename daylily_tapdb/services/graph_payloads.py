@@ -23,6 +23,7 @@ from daylily_tapdb.external_references import (
     _canonical_xrf_filter,
     _is_xrf_coordinates,
     _project_outbound_external_references,
+    _require_assertion_provenance,
     _target_from_reference,
 )
 from daylily_tapdb.models.instance import generic_instance
@@ -545,6 +546,8 @@ def _v2_node(
     record_type: str,
     service_id: str,
     outbound_lineages: list[Any] | None = None,
+    include_revisions: bool = False,
+    tenant_scope: frozenset[str | None] | None = None,
 ) -> dict[str, Any]:
     boundary = (
         _unsupported_reference_boundary(obj) if record_type == "instance" else None
@@ -602,13 +605,23 @@ def _v2_node(
         if reference is None or not _is_xrf_coordinates(reference):
             continue
         try:
+            # Boundary projections can include an assertion outside the
+            # retained neighborhood. Apply the same endpoint scope here.
+            _validate_lineage_scope(obj, lineage, reference, tenant_scope)
             # A malformed reference is isolated at its own node; it must not
             # suppress the source's other canonical reference assertions.
             # The authoritative projection validates the target itself.
             external = _project_outbound_external_references(obj, lineages=[lineage])
-        except ExternalReferenceContractError:
+        except (ExternalReferenceContractError, DagV2GraphContractError):
             add_issue(data, relationship_error("invalid_relationship", lineage.euid))
             continue
+        if include_revisions:
+            for item in external["external_refs"] + external["external_identifiers"]:
+                item.update(
+                    source_revision=obj.record_revision,
+                    external_reference_revision=reference.record_revision,
+                    lineage_revision=lineage.record_revision,
+                )
         data["external_refs"].extend(external["external_refs"])
         data["external_identifiers"].extend(external["external_identifiers"])
     return {"data": data}
@@ -712,15 +725,11 @@ def _v2_edge(lineage: Any, *, service_id: str) -> dict[str, Any]:
                 "Lineage must have a persisted EUID for authoritative provenance"
             )
         provenance = f"tapdb.lineage:{lineage_euid}"
-    elif (
-        not isinstance(provenance, str)
-        or not provenance
-        or provenance != provenance.strip()
-        or len(provenance) > 512
-    ):
-        raise DagV2GraphContractError(
-            "Lineage assertion_provenance must be an exact 1-512 character string"
-        )
+    else:
+        try:
+            provenance = _require_assertion_provenance(provenance)
+        except ExternalReferenceContractError as exc:
+            raise DagV2GraphContractError(str(exc)) from exc
     return {
         "data": {
             "id": getattr(lineage, "euid", None),
@@ -945,6 +954,8 @@ def build_graph_v2_payload(
                     node,
                     record_type="instance",
                     service_id=service_id,
+                    include_revisions=include_revisions,
+                    tenant_scope=tenant_scope,
                     outbound_lineages=(
                         lineage_reader.outgoing.get(int(node.uid), [])
                         if lineage_reader is not None
@@ -963,8 +974,8 @@ def build_graph_v2_payload(
         truncation_reason = "+".join(sorted(reasons)) if reasons else None
 
     if include_revisions:
-        # Only the management API and CLI request mutation preconditions.
-        # Federation continues to receive the unchanged DAG-v2 schema.
+        # Explicit readers can carry the owner's revision as evidence.
+        # Reading this value confers no authority to change the record.
         for node_data in nodes:
             data = node_data["data"]
             record = visited[data["euid"]] if record_type == "instance" else obj
@@ -1078,6 +1089,8 @@ def build_visible_graph_v2_payload(
             instance,
             record_type="instance",
             service_id=service_id,
+            include_revisions=include_revisions,
+            tenant_scope=tenant_scope,
             outbound_lineages=(
                 lineage_reader.outgoing[int(instance.uid)]
                 if lineage_reader is not None

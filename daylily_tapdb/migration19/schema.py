@@ -25,6 +25,7 @@ from .state import RecoveryError
 
 BASE = "20261213_150000_versioned_meridian_issuance.sql"
 REFRESH = "20261215_120000_release_runtime.sql"
+CURRENT_TEMPLATES = "20261216_180000_current_instance_templates.sql"
 _INDEX = re.compile(
     r"^CREATE (?:UNIQUE )?INDEX IF NOT EXISTS (?P<name>\w+)\s+ON (?P<table>\w+)[^;]+;",
     re.MULTILINE,
@@ -123,7 +124,10 @@ def release_plan(connection, target: dict) -> tuple[dict, list[str]]:
                 f"Use the release-specific data transformation for {name}"
             )
         pending.append(name)
-        statements.append(_strip_transaction_control(asset["expanded_source"]))
+        # This forward migration serves db schema migrate. The managed release
+        # bundle below already installs both of its canonical SQL assets.
+        if name != CURRENT_TEMPLATES:
+            statements.append(_strip_transaction_control(asset["expanded_source"]))
     if revision not in names or REFRESH not in names or pending:
         if REFRESH not in names:
             pending.append(REFRESH)

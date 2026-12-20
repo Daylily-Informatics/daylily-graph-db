@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import os
 import secrets
@@ -15,7 +16,9 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from daylily_tapdb.federation import (
     DagServiceTarget,
     DagV2FederationClient,
+    FederationContractError,
     FederationLimits,
+    StaleContinuationError,
 )
 from daylily_tapdb.services.combined_search import CombinedSearchRequest
 
@@ -61,7 +64,30 @@ class ServiceEndpoint(BaseModel):
                 },
             )
             response = connection.getresponse()
+            if response.status in (401, 403):
+                raise PermissionError("owner access restricted")
+            if response.status == 404:
+                if path in (
+                    "/api/dag/manifest", "/api/dag/combined/v1/capabilities",
+                    "/api/dag/federation/v1/reverse",
+                ):
+                    raise FederationContractError("owner contract not supported")
+                raise FileNotFoundError("owner resource not visible")
+            if (
+                response.status == 409
+                or response.status == 422 and payload and payload.get("cursor")
+            ) and path in (
+                "/api/dag/combined/v1/search", "/api/dag/federation/v1/reverse",
+            ):
+                raise StaleContinuationError("owner traversal changed between pages")
             if not 200 <= response.status < 300:
+                if (
+                    response.status == 409
+                    and response.getheader("X-TapDB-Error") == "template_version"
+                ):
+                    from daylily_tapdb.factory import TemplateVersionError
+
+                    raise TemplateVersionError(json.load(response)["detail"])
                 raise RuntimeError(f"{self.service_id} returned HTTP {response.status}")
             return cast(dict, json.load(response))
         finally:
@@ -76,7 +102,12 @@ class FleetTransport:
         self.scope = secrets.token_urlsafe()
 
     def combined_scope(self, target: DagServiceTarget) -> str:
-        return self.scope
+        # Process-local only. A credential change retires buffered results.
+        endpoint = self.endpoints[target.service_id]
+        token = os.environ.get(endpoint.token_env)
+        return hashlib.sha256(
+            json.dumps([self.scope, endpoint.prefix, token]).encode()
+        ).hexdigest()
 
     async def _call(self, target: DagServiceTarget, path: str, payload=None):
         endpoint = self.endpoints[target.service_id]
@@ -99,7 +130,9 @@ class FleetTransport:
         return await self._call(
             target,
             "/api/dag/v2/data?"
-            + urlencode(dict(start_euid=euid, depth=depth, max_nodes=max_nodes)),
+            + urlencode(dict(
+                start_euid=euid, depth=depth, max_nodes=max_nodes, include_revisions="true"
+            )),
         )
 
     async def combined_capabilities(self, target):
@@ -109,6 +142,11 @@ class FleetTransport:
         self, target: DagServiceTarget, *, request: Mapping[str, Any]
     ):
         return await self._call(target, "/api/dag/combined/v1/search", dict(request))
+
+    async def reverse_references(
+        self, target: DagServiceTarget, *, request: Mapping[str, Any]
+    ):
+        return await self._call(target, "/api/dag/federation/v1/reverse", dict(request))
 
 
 async def federated_pages(
@@ -122,17 +160,8 @@ async def federated_pages(
     client = DagV2FederationClient(
         [e.target() for e in endpoints], FleetTransport(endpoints)
     )
-    cursor = None
-    items = []
-    while True:
-        result = await client.combined_search(
-            service_id=service_id,
-            request=query,
-            mode="partial" if partial else "strict",
-            continuation=cursor,
-        )
-        items.extend(result["items"])
-        cursor = result["page"]["next_cursor"]
-        if cursor is None:
-            result.pop("page")
-            return {**result, "items": items, "returned": len(items)}
+    return await client.combined_export(
+        service_id=service_id,
+        request=query,
+        mode="partial" if partial else "strict",
+    )

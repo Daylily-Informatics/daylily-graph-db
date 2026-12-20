@@ -14,10 +14,10 @@
     viridis: "Viridis",
     "viridis-dark": "Viridis Dark",
   };
-  const globalStorageKey = "lsmc.ui.theme";
-  const modeStoragePrefix = "lsmc.ui.theme.mode.";
-  const serviceStoragePrefix = "lsmc.ui.theme.service.";
-  const service = document.documentElement.dataset.lsmcService || "tapdb";
+  const globalStorageKey = "tapdb.ui.theme";
+  const modeStoragePrefix = "tapdb.ui.theme.mode.";
+  const serviceStoragePrefix = "tapdb.ui.theme.service.";
+  const service = document.documentElement.dataset.tapdbService || "tapdb";
   const serviceDefaults = {
     "kahlo": "dark",
     "bloom": "dark",
@@ -82,7 +82,7 @@
 
   function initThemeControl() {
     const wrap = document.createElement("div");
-    wrap.className = "lsmc-theme-control";
+    wrap.className = "tapdb-theme-control";
     const label = document.createElement("label");
     label.textContent = "Theme";
     const select = document.createElement("select");
@@ -90,7 +90,7 @@
     select.value = currentTheme();
     label.appendChild(select);
     const modeLabel = document.createElement("label");
-    modeLabel.className = "lsmc-theme-global";
+    modeLabel.className = "tapdb-theme-global";
     const globalCheckbox = document.createElement("input");
     globalCheckbox.type = "checkbox";
     globalCheckbox.checked = isGlobalThemeMode();
@@ -108,10 +108,10 @@
   function initActionHelp() {
     const button = document.createElement("button");
     button.type = "button";
-    button.className = "lsmc-action-help-button";
+    button.className = "tapdb-action-help-button";
     button.textContent = "?";
     const panel = document.createElement("aside");
-    panel.className = "lsmc-action-help-panel";
+    panel.className = "tapdb-action-help-panel";
     panel.hidden = true;
     panel.innerHTML = '<strong>Action Help</strong><pre></pre><button type="button">Copy</button>';
     const output = panel.querySelector("pre");

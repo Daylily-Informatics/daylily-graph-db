@@ -11,14 +11,15 @@ TapDB reads explicit Meridian authorization from the canonical v4 config's
 Neither the registry's owner nor the runtime identity or `safety.safety_tier`
 supplies authorization on behalf of the caller.
 
-For an explicitly authorized LSMC production consumer using domain `M`, retain
-the existing physical target, namespace, owner, domain and registry paths, and
-add this metadata:
+For an authorized production consumer, retain the existing physical target,
+namespace, owner, domain and registry paths. Replace `<reserved-owner>` with
+the exact holder named in the approved registry. This example assumes a policy
+that requires no approval tokens for production.
 
 ```yaml
 meta:
   governance_authorization:
-    reserved_for: LSMC
+    reserved_for: "<reserved-owner>"
     deployment_environment: production
     approval_tokens: []
 ```
@@ -38,9 +39,9 @@ is used. The SDK also accepts an immutable `GovernanceAuthorization` object;
 its token collection is copied to a tuple.
 
 Meridian remains the policy authority. Reserved domains require the matching
-`reserved_for` value. Under the existing LSMC `M` registry policy,
-`deployment_environment` is required; non-production use requires exactly three
-distinct explicit approval tokens. Production does not require those tokens.
+`reserved_for` value. For a domain with the `triple_approval_required`
+non-production policy, `deployment_environment` is required. Non-production use
+requires exactly three distinct explicit approval tokens.
 TapDB does not alter the registry, substitute an owner, or relax prefix claims.
 Unrestricted domains can continue without an authorization object.
 
@@ -51,7 +52,7 @@ sections, use the dedicated native operation:
 
 ```sh
 tapdb --config /absolute/path/tapdb.yaml db-config set-governance-authorization \
-  --authorization-json '{"reserved_for":"LSMC","deployment_environment":"production","approval_tokens":[]}'
+  --authorization-json '{"reserved_for":"<reserved-owner>","deployment_environment":"production","approval_tokens":[]}'
 ```
 
 This replaces only the complete authorization object. It preserves all other

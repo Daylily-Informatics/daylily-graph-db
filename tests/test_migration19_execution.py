@@ -45,6 +45,7 @@ def rig(cfg, recovery, tmp_path, monkeypatch):
 
     def execute(statement, *args, **kwargs):
         value = MagicMock()
+        value.mappings.return_value.one_or_none.return_value = None
         value.scalar_one_or_none.return_value = None
         value.scalar_one.return_value = (
             "snapshot"
@@ -149,7 +150,13 @@ def rig(cfg, recovery, tmp_path, monkeypatch):
         ),
     )
     monkeypatch.setattr(schema, "restore_grants", Mock())
-    bind = Mock(return_value={"scope": {"role": "runtime"}, "status": "applied"})
+    bind = Mock(
+        return_value={
+            "scope": {"role": "runtime"},
+            "status": "applied",
+            "object_reference_access": None,
+        }
+    )
     monkeypatch.setattr(engine, "bind_runtime_principal", bind)
     return SimpleNamespace(
         source=source,
@@ -230,6 +237,21 @@ def test_selected_stages_retain_history_and_restore_under_fence(rig, mode):
         assert rig.bind.call_count == 2
         assert service.run(plan, resume=True)["status"] == "completed"
         assert rig.bind.call_count == 2
+
+
+def test_binding_stops_when_reviewed_enrollment_was_revoked(rig, monkeypatch):
+    path, family, kwargs = start(rig, "internal")
+    move = {"action": "advance", "role": rig.target.cfg["user"]}
+    monkeypatch.setattr(postgres, "plan_reference_upgrade", Mock(return_value=move))
+    with journal(path, family, "owner", write=True) as log:
+        service = Migration(log=log, **kwargs)
+        plan = service.prepare()
+        assert plan["object_reference_access"] == move
+        # The binding preview finds no enabled enrollment after the plan.
+        with pytest.raises(RecoveryError, match="Reference enrollment"):
+            service.run(plan, resume=False)
+        assert rig.bind.call_count == 1
+        assert "apply" not in rig.bind.call_args.kwargs
 
 
 def test_issuer_transition_uses_reviewed_receipt_and_previous_binding(rig, monkeypatch):
@@ -323,6 +345,7 @@ def test_operator_transport_rejects_different_control_and_drift(rig, monkeypatch
             empty=False,
             issuer={**target.cfg["issuance_profile"], "template_prefix": "TX"},
             update=True,
+            binding_target=target.identity()["config"],
         )
     result = MagicMock()
     result.scalar_one_or_none.return_value = 1
@@ -458,6 +481,7 @@ def test_reconcile_applied_receipt_uses_exact_review_and_physical_target(rig, st
             "status": "applied",
             "target": expected,
             "plan_sha256": "reviewed",
+            "object_reference_access": plan["object_reference_access"],
             "new_profile": plan["target_issuer"],
             "physical_target": plan["destination"]["physical_target"],
         }

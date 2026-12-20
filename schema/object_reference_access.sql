@@ -52,13 +52,9 @@ SET search_path FROM CURRENT AS $$
     SELECT candidate @> '{"tenant_id":null,"is_deleted":false,"category":"reference","type":"external_identifier","subtype":"tapdb_object","polymorphic_discriminator":"generic_instance"}'
        AND payload - 'properties' = '{"action_groups":{},"audit_log":[],"identity_claim":{"scope":"global","tenant_id":null,"create_children":false,"command_evidence":{"contract":"tapdb.external-references/v2"}}}'::jsonb
        AND properties ?& ARRAY['target_service_id','target_object_euid','target_object_kind','target_tenant_id']
-       AND (
-           (candidate ->> 'version' = '2.0'
-             AND properties - ARRAY['target_service_id','target_object_euid','target_object_kind','target_tenant_id'] = '{}'::jsonb)
-           OR (candidate ->> 'version' = '3.0'
-             AND properties - ARRAY['target_service_id','target_object_euid','target_object_kind','target_tenant_id'] =
-                 '{"target_euid_spec_version":"2.0.0"}'::jsonb)
-       )
+       AND candidate ->> 'version' = '3.0'
+       AND properties - ARRAY['target_service_id','target_object_euid','target_object_kind','target_tenant_id'] =
+           '{"target_euid_spec_version":"2.0.0"}'::jsonb
        AND jsonb_typeof(properties -> 'target_service_id') = 'string'
        AND (
            properties -> 'target_tenant_id' = 'null'::jsonb
@@ -83,6 +79,7 @@ SET search_path FROM CURRENT AS $$
            JOIN generic_template enrolled ON enrolled.uid = access.template_uid
            WHERE access.role_name = session_user AND access.enabled
              AND enrolled.version = candidate ->> 'version' AND NOT enrolled.is_deleted
+             AND enrolled.bstatus = 'active'
              AND scope.tenant_id IS NOT NULL
              AND scope.domain_code = candidate ->> 'domain_code'
              AND scope.issuer_app_code = candidate ->> 'issuer_app_code'

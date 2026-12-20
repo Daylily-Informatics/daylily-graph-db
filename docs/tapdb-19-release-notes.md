@@ -1,4 +1,51 @@
-# TapDB 19.0.3 migration and recovery guide
+# TapDB 19.1.0 migration and recovery guide
+
+## Adopting 19.1.0
+
+Update callers that instantiate superseded templates, including nested
+layouts. [Creation requires the highest version](template-authoring.md#creating-instances)
+and that version must be active. Pinning an older code or EUID fails.
+Read and replay paths preserve prior records. The recovery format stays at 19.
+
+For an existing database, plan `db migrate --internal-update-only` with the
+target configuration and recovery state as described below. A full move
+also installs the new SQL. A transfer that skips the internal update needs
+the source to have the current SQL already.
+
+```mermaid
+flowchart LR
+    A[Plan selected runtime] --> B{Reference grant enabled?}
+    B -->|No| C[Keep access unchanged]
+    B -->|Yes| D[Record prior and required definitions]
+    D --> E[Apply SQL and bind runtime]
+    E --> F[Commit grant and binding together]
+    E -->|Binding fails| G[Keep prior grant and use migration recovery]
+```
+
+Review `object_reference_access` in the plan. A null value means no enabled
+grant. Otherwise the plan names the role, previous template, required
+template, reason and action (`retain` or `advance`). Only an already enabled
+grant for the selected tenant login can advance. The installed global
+definition must be the approved current version for this domain and owner.
+If it is missing, supply the released definition through the operator's
+core template seed process. A higher unsupported definition stops planning.
+
+The binding transaction rejects a changed enrollment and records the outcome
+in its normal result receipt. A failed binding does not undo earlier committed
+migration stages. Use the recovery procedure below. The separate
+`db schema migrate` path installs the SQL and still requires the reviewed
+`db runtime-principal bind` operation. No other login is enrolled.
+
+New object references require template `3.0` and an explicitly declared target
+EUID specification of `2.0.0`. Existing `2.0` references remain available.
+See [the reference contract](external-references-and-federation.md#public-lifecycle-api).
+
+## Earlier changes in the 19 series
+
+Version 19.0.5 accepts up to 2,048 characters of assertion provenance in
+the external reference writer, persisted reader and DAG v2 export. Existing
+assertions keep their original values and timestamps. This patch needs no
+schema migration or new database grants on 19.0.4.
 
 Version 19.0.3 restores the [read-only graph browser](graph-browser.md)
 and the four packaged assets that embedded hosts load from the wheel.

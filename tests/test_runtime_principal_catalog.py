@@ -112,10 +112,11 @@ def test_allocator_api_and_resolution_are_explicitly_schema_bound():
     assert helper["security_definer"] is False
     assert "FROM %I.tapdb_identity_prefix_config" in helper["source"]
     assert "pg_catalog.current_schema()" in helper["source"]
-    assert (
-        "FROM %I.generic_template"
-        in contract["functions"][("set_generic_instance_euid", "")]["source"]
-    )
+    allocator = contract["functions"][("set_generic_instance_euid", "")]["source"]
+    # The exact selection and family ranking share the same schema argument.
+    assert "FROM %1$I.generic_template t" in allocator
+    assert "FROM %1$I.generic_template f" in allocator
+    assert "$family$, TG_TABLE_SCHEMA)" in allocator
 
 
 @pytest.mark.parametrize(

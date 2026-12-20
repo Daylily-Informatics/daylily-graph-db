@@ -118,7 +118,7 @@ def test_backup_permission_remains_admin_only():
 
 
 def test_every_json_route_delegates_to_the_shared_backup_adapter():
-    tree = ast.parse(Path("daylily_tapdb/gui/router.py").read_text())
+    tree = ast.parse(Path("daylily_tapdb/web/management.py").read_text())
     handlers = [
         node
         for node in ast.walk(tree)

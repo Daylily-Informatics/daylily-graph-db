@@ -322,7 +322,7 @@ def test_admin_domain_access_full_decision_surface():
     assert domain_access.is_approved_domain("") is False
     assert domain_access.is_approved_domain("api.dyly.bio") is True
     assert domain_access.is_allowed_host("", allow_local=True) is False
-    assert domain_access.is_allowed_host("portal.lsmc.bio", allow_local=False) is True
+    assert domain_access.is_allowed_host("portal.dyly.bio", allow_local=False) is True
     assert domain_access.is_allowed_host("localhost", allow_local=False) is False
     assert domain_access.is_allowed_origin("", allow_local=True) is False
     assert (

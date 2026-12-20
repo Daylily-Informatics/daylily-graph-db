@@ -11,7 +11,7 @@ from daylily_tapdb.graph_contracts import (
     metadata_location_label,
     v0_edge_metadata_from_lineage,
 )
-from daylily_tapdb.graph_contracts.lsmc_v0 import v0_edge_metadata_from_json_addl
+from daylily_tapdb.graph_contracts.v0 import v0_edge_metadata_from_json_addl
 
 
 class _Lineage:
@@ -44,7 +44,7 @@ def test_build_v0_edge_metadata_normalizes_legacy_evidence_refs() -> None:
         causation_id="cause-1",
     )
 
-    assert metadata["contract"] == "LSMC_V0"
+    assert metadata["contract"] == "TAPDB_V0"
     assert metadata["edge_type"] == "HOLDS_MATERIAL"
     assert metadata["semantic_source"] == {"euid": "Z-BCT-1", "role": "source"}
     assert metadata["semantic_target"] == {"euid": "Z-BNG-1", "role": "target"}
@@ -101,7 +101,7 @@ def test_build_v0_edge_metadata_rejects_invalid_required_fields() -> None:
         "causation_id": "cause-1",
     }
 
-    with pytest.raises(ValueError, match="Unsupported LSMC v0 edge type"):
+    with pytest.raises(ValueError, match="Unsupported TapDB v0 edge type"):
         build_v0_edge_metadata(**{**base, "edge_type": "not-a-contract-edge"})
     with pytest.raises(ValueError, match=r"semantic_source\.euid is required"):
         build_v0_edge_metadata(

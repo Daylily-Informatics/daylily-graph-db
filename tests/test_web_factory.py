@@ -52,7 +52,12 @@ def test_host_bridge_mount_injects_user_into_scope() -> None:
         auth_mode="host_session",
         resolve_user=lambda _request: {
             "email": "operator@example.com",
-            "sub": "sub-1",
+            "username": "Operator",
+            "actor_kind": "service",
+            "actor_issuer": "host",
+            "actor_subject": "verified-operator",
+            "is_active": True,
+            "tenant_id": None,
             "role": "admin",
         },
     )
@@ -64,18 +69,16 @@ def test_host_bridge_mount_injects_user_into_scope() -> None:
     assert response.status_code == 200
     assert response.json() == {
         "user": {
-            "uid": "operator@example.com",
             "authentication_source": "host",
-            "actor_kind": "human",
-            "actor_issuer": None,
-            "actor_subject": None,
+            "actor_kind": "service",
+            "actor_issuer": "host",
+            "actor_subject": "verified-operator",
             "tenant_id": None,
-            "username": "operator@example.com",
+            "username": "Operator",
             "email": "operator@example.com",
             "display_name": "operator@example.com",
             "role": "admin",
             "is_active": True,
-            "require_password_change": False,
         },
         "requested_path": "/?foo=bar",
     }

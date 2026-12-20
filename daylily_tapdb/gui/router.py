@@ -5,14 +5,11 @@ from __future__ import annotations
 import json
 from collections.abc import Mapping
 from contextlib import asynccontextmanager
-from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlencode
-from uuid import UUID
 
 from fastapi import APIRouter, Depends, FastAPI, HTTPException, Query, Request
-from fastapi.encoders import jsonable_encoder
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import (
     HTMLResponse,
@@ -20,14 +17,10 @@ from fastapi.responses import (
     Response,
 )
 from jinja2 import ChoiceLoader, Environment, FileSystemLoader, select_autoescape
-from meridian_euid import CodecError
-from pydantic import ValidationError
-from sqlalchemy.exc import IntegrityError
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from admin.auth import native_session_key
 from admin.db_metrics import (
-    build_metrics_page_context,
     request_method_var,
     request_path_var,
     stop_all_writers,
@@ -39,91 +32,28 @@ from admin.domain_access import (
     is_allowed_origin,
     validate_allowed_origins,
 )
-from daylily_tapdb import InstanceFactory, TemplateManager, __version__
-from daylily_tapdb.cli.context import request_config_path
-from daylily_tapdb.cli.db_config import get_admin_settings, get_db_config
-from daylily_tapdb.euid import parse_euid
-from daylily_tapdb.external_references import (
-    _BASE23_TEMPLATE_CODE,
-    OPAQUE_IDENTIFIER_TEMPLATE_CODE,
-    TAPDB_OBJECT_TEMPLATE_CODE,
-    _canonical_xrf_filter,
-    _is_xrf_coordinates,
-)
-from daylily_tapdb.governance import GovernanceContext
-from daylily_tapdb.issuance import profile_from_config
-from daylily_tapdb.models.template import generic_template
-from daylily_tapdb.revisions import RevisionConflict
-from daylily_tapdb.security_context import configured_graph_tenant_scope
-from daylily_tapdb.services import gui_admin
-from daylily_tapdb.services.gui_graph import read_graph
-from daylily_tapdb.services.gui_lineage import (
-    LineageInputError,
-    add_object_lineage,
-    object_relationships,
-)
-from daylily_tapdb.services.gui_templates import (
-    _example_template_pack,
-    _record_to_dict,
-    _template_code,
-    creation_template,
-    seed_template_pack,
-    template_catalog,
-)
-from daylily_tapdb.services.object_lookup import find_object_by_euid
-from daylily_tapdb.services.object_operations import (
-    ObjectSelector,
-    repair_object,
-    soft_delete_object,
-    update_object,
-)
-from daylily_tapdb.services.object_search import search_objects
-from daylily_tapdb.services.saved_queries import QueryExecutor, is_saved_definition
+from daylily_tapdb import __version__
+from daylily_tapdb.cli.db_config import get_admin_settings
+from daylily_tapdb.services.saved_queries import QueryExecutor
+from daylily_tapdb.services.saved_federation import RECALL
 from daylily_tapdb.templates.loader import ConfigIssue
-from daylily_tapdb.templates.repository import (
-    export_repository_pack,
-    import_repository_pack,
-    repository_inventory,
-    repository_pack_bytes,
-)
-from daylily_tapdb.templates.runtime import (
-    RuntimeTemplatePack,
-    TemplateExistsError,
-    TemplatePermissionError,
-    author_templates,
-)
-from daylily_tapdb.validation.governance import (
-    assess_object,
-    editor_data_for_object,
-)
+from daylily_tapdb.web import management
 from daylily_tapdb.web.bridge import (
     TapdbHostBridge,
     TapdbHostBridgeMount,
+    _is_api_scope,
+    _requested_path,
+    resolve_bridge_url,
     resolve_host_context,
+    resolve_host_user,
     resolve_host_shell,
 )
 from daylily_tapdb.web.dag_v2 import DagV2Limits, mount_tapdb_dag_surfaces
-from daylily_tapdb.web.runtime import dispose_all_runtime_engines, get_db
+from daylily_tapdb.web.principal import require_host_identity
+from daylily_tapdb.web.runtime import dispose_all_runtime_engines, request_target
 
 BASE_DIR = Path(__file__).resolve().parent
 TEMPLATES_DIR = BASE_DIR / "templates"
-SEARCH_RECORD_TYPES = {"all", "template", "instance", "lineage"}
-IMMUTABLE_OBJECT_FIELDS = {
-    "kind",
-    "record_type",
-    "uid",
-    "euid",
-    "created_dt",
-    "modified_dt",
-    "category",
-    "type",
-    "subtype",
-    "version",
-    "template_uid",
-    "template_ref",
-    "template_euid",
-    "polymorphic_discriminator",
-}
 
 
 def _build_templates(bridge: TapdbHostBridge | None) -> Environment:
@@ -140,6 +70,7 @@ def _build_templates(bridge: TapdbHostBridge | None) -> Environment:
         loader=ChoiceLoader(loaders),
         autoescape=select_autoescape(["html", "htm", "xml"]),
     )
+    env.globals["tapdb_gui_base_path"] = gui_base_path
     env.globals["tapdb_gui_url"] = gui_url
     env.globals["tapdb_gui_nav_links"] = gui_nav_links
     env.globals["tapdb_gui_host_shell"] = lambda request: resolve_host_shell(
@@ -153,7 +84,8 @@ def _build_templates(bridge: TapdbHostBridge | None) -> Environment:
 
 
 def gui_base_path(request: Request) -> str:
-    return str(request.scope.get("root_path") or "").rstrip("/")
+    root = str(request.scope.get("root_path") or "").rstrip("/")
+    return root + request.scope.get("tapdb_gui_prefix", "")
 
 
 def gui_url(request: Request, path: str) -> str:
@@ -244,26 +176,14 @@ async def require_tapdb_gui_user(request: Request) -> dict[str, Any]:
 
         user = await get_current_user(request)
     if not user:
-        path = str(request.scope.get("path") or "")
-        if path == "/api" or path.startswith("/api/"):
+        if _is_api_scope(request.scope):
             raise HTTPException(status_code=401, detail="tapdb_gui_auth_required")
-        next_path = str(request.scope.get("root_path") or "") + path
-        query_string = request.scope.get("query_string") or b""
-        if query_string:
-            next_path += f"?{query_string.decode('utf-8')}"
-        location = gui_url_with_query(request, "/login", next=next_path or "/")
+        location = gui_url_with_query(request, "/login", next=_requested_path(request))
         raise HTTPException(status_code=302, headers={"Location": location})
     if user.get("is_active", True) is not True:
         raise HTTPException(status_code=403, detail="tapdb_gui_inactive_user")
-    tenant = user.get("tenant_id")
-    if tenant is not None:
-        cfg = get_db_config()
-        allowed = (cfg.get("tenant_id"), *cfg.get("additional_tenant_ids", ()))
-        if not isinstance(tenant, str) or not tenant or tenant not in allowed:
-            raise HTTPException(status_code=403, detail="tapdb_gui_tenant_denied")
     if user.get("require_password_change"):
-        path = str(request.scope.get("path") or "")
-        if path == "/api" or path.startswith("/api/"):
+        if _is_api_scope(request.scope):
             raise HTTPException(
                 status_code=403, detail="tapdb_gui_password_change_required"
             )
@@ -271,6 +191,15 @@ async def require_tapdb_gui_user(request: Request) -> dict[str, Any]:
             status_code=302,
             headers={"Location": gui_url(request, "/change-password")},
         )
+    if host_user is not None or user.get("authentication_source") == "host":
+        config_path = getattr(request.state, "tapdb_config_path", None)
+        if config_path is None:
+            config_path = request.app.state.tapdb_config_path
+        user = require_host_identity(
+            user, cfg=management.host_target_config(config_path)
+        )
+    elif user.get("euid") and type(user.get("uid")) is int and user["uid"] > 0:
+        user = {**user, "authentication_source": "tapdb"}
     request.state.user = user
     return user
 
@@ -300,44 +229,6 @@ def _render(
     return HTMLResponse(html)
 
 
-def _object_detail_context(
-    session: Any,
-    euid: str,
-    *,
-    relationship_limit: int,
-    children_after: int,
-    parents_after: int,
-) -> dict[str, Any]:
-    obj, record_type = find_object_by_euid(session, euid)
-    if obj is None or record_type is None:
-        raise HTTPException(status_code=404, detail=f"Object not found: {euid}")
-    payload = _record_to_dict(obj, record_type)
-    relationships = object_relationships(
-        session,
-        obj,
-        record_type,
-        relationship_limit=relationship_limit,
-        children_after=children_after,
-        parents_after=parents_after,
-    )
-    dedicated_definition = _is_xrf_coordinates(obj) or is_saved_definition(obj)
-    if record_type == "lineage":
-        dedicated_definition = any(
-            _is_xrf_coordinates(item) or is_saved_definition(item)
-            for item in (obj.parent_instance, obj.child_instance)
-        )
-    return {
-        "obj": payload,
-        "record_type": record_type,
-        **relationships,
-        "manual_create_allowed": not (
-            _is_xrf_coordinates(obj) or is_saved_definition(obj)
-        ),
-        "dedicated_definition": dedicated_definition,
-        "editor": editor_data_for_object(session, euid),
-    }
-
-
 def _parse_json_object(raw: str, *, label: str) -> dict[str, Any]:
     try:
         payload = json.loads(raw)
@@ -350,29 +241,6 @@ def _parse_json_object(raw: str, *, label: str) -> dict[str, Any]:
     return payload
 
 
-def _reject_immutable_object_fields(payload: dict[str, Any]) -> None:
-    immutable = sorted(IMMUTABLE_OBJECT_FIELDS.intersection(payload))
-    if immutable:
-        raise HTTPException(
-            status_code=400,
-            detail=(
-                "Immutable object field(s) cannot be edited through TapDB GUI/API: "
-                + ", ".join(immutable)
-            ),
-        )
-
-
-def _reject_unknown_payload_fields(
-    payload: dict[str, Any], *, allowed: set[str]
-) -> None:
-    unknown = sorted(set(payload).difference(allowed))
-    if unknown:
-        raise HTTPException(
-            status_code=400,
-            detail="Unexpected payload field(s): " + ", ".join(unknown),
-        )
-
-
 async def _read_urlencoded_form(request: Request) -> dict[str, str]:
     content_type = str(request.headers.get("content-type") or "").split(";", 1)[0]
     if content_type and content_type != "application/x-www-form-urlencoded":
@@ -383,21 +251,6 @@ async def _read_urlencoded_form(request: Request) -> dict[str, str]:
     body = (await request.body()).decode("utf-8")
     parsed = parse_qs(body, keep_blank_values=True)
     return {key: values[-1] if values else "" for key, values in parsed.items()}
-
-
-async def _read_optional_json_object(request: Request) -> dict[str, Any]:
-    body = await request.body()
-    if not body.strip():
-        return {}
-    try:
-        payload = json.loads(body)
-    except json.JSONDecodeError as exc:
-        raise HTTPException(
-            status_code=400, detail=f"JSON body invalid: {exc}"
-        ) from exc
-    if not isinstance(payload, dict):
-        raise HTTPException(status_code=400, detail="JSON body must be an object")
-    return payload
 
 
 def _template_properties_form_json(template_payload: dict[str, Any]) -> str:
@@ -508,333 +361,6 @@ def _template_editor_context(
     }
 
 
-def _validate_template_payload(payload: dict[str, Any]) -> list[ConfigIssue]:
-    try:
-        RuntimeTemplatePack.model_validate(payload)
-    except ValidationError as exc:
-        return [ConfigIssue(level="error", message=str(exc))]
-    return []
-
-
-def _create_instance_from_template(
-    session: Any,
-    *,
-    cfg: dict[str, Any],
-    template_euid: str,
-    name: str,
-    properties: dict[str, Any],
-    create_children: bool,
-) -> dict[str, Any]:
-    try:
-        creation = creation_template(session, template_euid=template_euid)
-    except LookupError as exc:
-        raise HTTPException(404, str(exc)) from exc
-    except PermissionError as exc:
-        raise HTTPException(403, str(exc)) from exc
-    factory = InstanceFactory(TemplateManager(), domain_code=str(cfg["domain_code"]))
-    instance = factory.create_instance(
-        session,
-        creation["template_code"],
-        name=name.strip(),
-        properties=properties,
-        create_children=create_children,
-        tenant_id=UUID(str(cfg["tenant_id"])) if cfg.get("tenant_id") else None,
-    )
-    return {
-        "template_euid": creation["template"]["euid"],
-        "template_code": creation["template_code"],
-        "instance_euid": instance.euid,
-        "record_revision": instance.record_revision,
-        "create_children": create_children,
-    }
-
-
-def _create_object_repair(
-    session: Any,
-    *,
-    cfg: dict[str, Any],
-    euid: str,
-    actor: str,
-    reason: str,
-    repair_payload: dict[str, Any],
-    dry_run: bool = False,
-) -> dict[str, Any]:
-    try:
-        return repair_object(
-            session,
-            ObjectSelector(euid=euid),
-            domain_code=str(cfg.get("domain_code") or ""),
-            actor=actor,
-            reason=reason,
-            repair_payload=repair_payload,
-            dry_run=dry_run,
-        )
-    except LookupError as exc:
-        message = str(exc)
-        status = 404 if message.lower().startswith("object not found") else 422
-        raise HTTPException(status_code=status, detail=message) from exc
-    except RevisionConflict as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
-    except PermissionError as exc:
-        raise HTTPException(status_code=403, detail=str(exc)) from exc
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-
-
-def _update_object_name(
-    session: Any,
-    *,
-    euid: str,
-    name: str,
-    actor: str = "",
-    dry_run: bool = False,
-    expected_revision: int | None = None,
-) -> dict[str, Any]:
-    value = str(name or "").strip()
-    if not value:
-        raise HTTPException(status_code=400, detail="name is required")
-    obj, record_type = find_object_by_euid(session, euid)
-    if obj is None or record_type is None:
-        raise HTTPException(status_code=404, detail=f"Object not found: {euid}")
-    if record_type == "template":
-        raise HTTPException(status_code=403, detail="Templates are read-only")
-    try:
-        return update_object(
-            session,
-            ObjectSelector(euid=euid),
-            {"name": value},
-            actor=actor,
-            dry_run=dry_run,
-            expected_revision=expected_revision,
-        )
-    except LookupError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
-    except RevisionConflict as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
-    except PermissionError as exc:
-        raise HTTPException(status_code=403, detail=str(exc)) from exc
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-
-
-def _update_object_status(
-    session: Any,
-    *,
-    euid: str,
-    bstatus: str,
-    actor: str = "",
-    dry_run: bool = False,
-    expected_revision: int | None = None,
-) -> dict[str, Any]:
-    status = str(bstatus or "").strip()
-    if not status:
-        raise HTTPException(status_code=400, detail="bstatus is required")
-    obj, record_type = find_object_by_euid(session, euid)
-    if obj is None or record_type is None:
-        raise HTTPException(status_code=404, detail=f"Object not found: {euid}")
-    if record_type == "template":
-        raise HTTPException(status_code=403, detail="Templates are read-only")
-    try:
-        return update_object(
-            session,
-            ObjectSelector(euid=euid),
-            {"bstatus": status},
-            actor=actor,
-            dry_run=dry_run,
-            expected_revision=expected_revision,
-        )
-    except LookupError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
-    except RevisionConflict as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
-    except PermissionError as exc:
-        raise HTTPException(status_code=403, detail=str(exc)) from exc
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-
-
-def _meridian_validation_payload(
-    *,
-    config_path: str,
-    euid: str,
-    prefix: str,
-    spec_version: str,
-) -> dict[str, Any]:
-    cfg = get_db_config(config_path=config_path)
-    governance = GovernanceContext.load(
-        domain_code=str(cfg["domain_code"]),
-        owner_repo_name=str(cfg["owner_repo_name"]),
-        domain_registry_path=str(cfg["domain_registry_path"]),
-        prefix_ownership_registry_path=str(cfg["prefix_ownership_registry_path"]),
-        governance_authorization=cfg.get("governance_authorization"),
-        issuance_profile=cfg["issuance_profile"],
-    )
-    euid_valid = None
-    euid_error = None
-    if euid:
-        try:
-            parse_euid(euid, spec_version=spec_version)
-            euid_valid = True
-        except CodecError as exc:
-            euid_valid = False
-            euid_error = exc.code
-    prefix_owner = None
-    prefix_error = None
-    if prefix:
-        try:
-            prefix_owner = governance.require_prefix(prefix)
-        except ValueError as exc:
-            prefix_error = str(exc)
-    return {
-        "governance": governance,
-        "domain_code": governance.domain_code,
-        "euid": euid,
-        "euid_valid": euid_valid,
-        "euid_error": euid_error,
-        "spec_version": spec_version,
-        "prefix": prefix,
-        "prefix_owner": prefix_owner,
-        "prefix_error": prefix_error,
-        "public_domain_registry": {
-            "repository": governance.public_domain_registry_repository,
-            "version": governance.public_domain_registry_version,
-            "revision": governance.registry_revision,
-            "index_url": governance.public_domain_registry_index_url,
-        },
-    }
-
-
-def _readiness_payload(*, config_path: str, username: str) -> dict[str, Any]:
-    cfg = get_db_config(config_path=config_path)
-    checks: list[dict[str, Any]] = [
-        {
-            "name": "config",
-            "ok": True,
-            "detail": f"Loaded explicit config path: {config_path}",
-        }
-    ]
-    governance = GovernanceContext.load(
-        domain_code=str(cfg["domain_code"]),
-        owner_repo_name=str(cfg["owner_repo_name"]),
-        domain_registry_path=str(cfg["domain_registry_path"]),
-        prefix_ownership_registry_path=str(cfg["prefix_ownership_registry_path"]),
-        governance_authorization=cfg.get("governance_authorization"),
-        issuance_profile=cfg["issuance_profile"],
-    )
-    checks.append(
-        {
-            "name": "governance",
-            "ok": True,
-            "detail": (
-                f"Domain {governance.domain_code}; owner "
-                f"{governance.owner_repo_name}; public registry "
-                f"{governance.public_domain_registry_version}"
-            ),
-        }
-    )
-    with get_db(config_path) as conn:
-        conn.app_username = username
-        with conn.session_scope() as session:
-            external_templates = (
-                session.query(generic_template)
-                .filter_by(
-                    category="reference",
-                    type="external_identifier",
-                    is_deleted=False,
-                )
-                .filter(_canonical_xrf_filter(generic_template))
-                .all()
-            )
-            external_template_codes = sorted(
-                _template_code(template) for template in external_templates
-            )
-            external_templates_ready = external_template_codes == [
-                OPAQUE_IDENTIFIER_TEMPLATE_CODE,
-                TAPDB_OBJECT_TEMPLATE_CODE,
-                _BASE23_TEMPLATE_CODE,
-            ]
-            template_count = len(
-                session.query(generic_template)
-                .filter_by(is_deleted=False)
-                .limit(500)
-                .all()
-            )
-    checks.append(
-        {
-            "name": "canonical_external_reference_templates",
-            "ok": external_templates_ready,
-            "detail": ", ".join(external_template_codes)
-            or "Canonical external-reference templates are not seeded",
-        }
-    )
-    checks.append(
-        {
-            "name": "template_inventory",
-            "ok": bool(template_count),
-            "detail": f"{template_count} active template(s) visible",
-        }
-    )
-    return {
-        "ready": all(check["ok"] for check in checks),
-        "config_path": config_path,
-        "client_id": cfg.get("client_id"),
-        "domain_code": cfg.get("domain_code"),
-        "owner_repo_name": cfg.get("owner_repo_name"),
-        "public_domain_registry": {
-            "repository": governance.public_domain_registry_repository,
-            "version": governance.public_domain_registry_version,
-            "revision": governance.registry_revision,
-            "index_url": governance.public_domain_registry_index_url,
-        },
-        "checks": checks,
-    }
-
-
-def _overview_payload(*, config_path: str, username: str) -> dict[str, Any]:
-    with get_db(config_path) as conn:
-        conn.app_username = username
-        with conn.session_scope() as session:
-            return gui_admin.overview(session)
-
-
-def _inventory_payload(*, config_path: str, username: str) -> dict[str, Any]:
-    with get_db(config_path) as conn:
-        conn.app_username = username
-        with conn.session_scope() as session:
-            return gui_admin.inventory(session)
-
-
-def _audit_payload(
-    *,
-    config_path: str,
-    user: dict[str, Any],
-    euid: str,
-    changed_by: str,
-    operation_type: str,
-    limit: int,
-    cursor: str | None = None,
-) -> dict[str, Any]:
-    from daylily_tapdb.gui.integrity import authenticated_attribution
-
-    is_admin = str(user.get("role") or "").strip().lower() == "admin"
-    current_identifier = str(user.get("username") or user.get("email") or "").strip()
-    with get_db(config_path) as conn:
-        conn.app_username = current_identifier
-        initiator = authenticated_attribution(user, conn) if not is_admin else None
-        with conn.session_scope() as session:
-            return gui_admin.audit(
-                session,
-                is_admin=is_admin,
-                current_identifier=current_identifier,
-                initiator=initiator,
-                euid=euid,
-                changed_by=changed_by,
-                operation_type=operation_type,
-                limit=limit,
-                cursor=cursor,
-            )
-
-
 def create_tapdb_gui_router(
     *,
     config_path: str,
@@ -847,14 +373,49 @@ def create_tapdb_gui_router(
     if not resolved_config_path:
         raise ValueError("config_path is required for TapDB GUI")
     templates = _build_templates(host_bridge)
-    target = Path(resolved_config_path).expanduser().resolve()
+    async def bind_gui_route(request: Request):
+        # Resolve the local path through the router. FastAPI can retain nested
+        # routers lazily, and an ASGI mount contributes a separate root_path.
+        route = request.scope["route"]
+        params = {k: request.path_params[k] for k in route.param_convertors}
+        relative = str(router.url_path_for(route.name, **params))
+        root = request.scope.get("root_path", "").rstrip("/")
+        path = request.scope["path"].removeprefix(root)
+        if not path.endswith(relative):
+            raise RuntimeError("Matched path does not identify the TapDB route")
+        request.scope["tapdb_gui_route"] = relative
+        request.scope["tapdb_gui_prefix"] = path.removesuffix(relative)
 
-    async def select_target():
-        # Direct router inclusion has no enclosing TapDB app middleware.
-        with request_config_path(target):
-            yield
+    dependencies = [bind_gui_route]
+    if host_bridge is not None and host_bridge.auth_mode == "host_session":
+        if not callable(host_bridge.resolve_user):
+            raise ValueError("A host_session bridge requires resolve_user")
 
-    router = APIRouter(dependencies=[Depends(select_target)])
+        async def bind_host_user(request: Request):
+            # A full app mount already authenticates before reaching the router.
+            # Direct include_router mounts must never fall through to native auth.
+            if request.scope.get("tapdb_host_user") is not None:
+                return
+            actor = await resolve_host_user(host_bridge, request)
+            if actor is None:
+                if _is_api_scope(request.scope):
+                    raise HTTPException(401, "host_session_required")
+                raise HTTPException(
+                    302,
+                    headers={"Location": resolve_bridge_url(host_bridge.login_url, request)},
+                )
+            request.scope["tapdb_host_user"] = actor
+
+        dependencies.append(bind_host_user)
+
+    api = management.build_management_surface(
+        config_path=resolved_config_path,
+        require_user=require_tapdb_gui_user,
+        require_admin=require_tapdb_gui_admin,
+        saved_query_executors=saved_query_executors,
+        request_dependencies=dependencies,
+    )
+    router = api.router
 
     @router.get("/static/tapdb-gui.css")
     async def gui_css():
@@ -867,9 +428,9 @@ def create_tapdb_gui_router(
             media_type="text/css",
         )
 
-    @router.get("/static/lsmc-ui.js")
-    async def gui_lsmc_ui_js():
-        js_path = BASE_DIR / "static" / "js" / "lsmc-ui.js"
+    @router.get("/static/tapdb-ui.js")
+    async def gui_tapdb_ui_js():
+        js_path = BASE_DIR / "static" / "js" / "tapdb-ui.js"
         return HTMLResponse(
             js_path.read_text(encoding="utf-8"), media_type="application/javascript"
         )
@@ -918,8 +479,8 @@ def create_tapdb_gui_router(
         request: Request,
         user: dict[str, Any] = Depends(require_tapdb_gui_user),
     ):
-        overview = await overview_api(user=user)
-        recent = await audit_api(
+        overview = await api.overview_api(user=user)
+        recent = await api.audit_api(
             user=user,
             euid="",
             changed_by="",
@@ -943,15 +504,6 @@ def create_tapdb_gui_router(
     ):
         return await home(request=request, user=user)
 
-    @router.get("/api/admin/overview")
-    async def overview_api(
-        user: dict[str, Any] = Depends(require_tapdb_gui_user),
-    ):
-        return _overview_payload(
-            config_path=resolved_config_path,
-            username=str(user.get("username") or ""),
-        )
-
     @router.get("/audit", response_class=HTMLResponse)
     async def audit_page(
         request: Request,
@@ -962,7 +514,7 @@ def create_tapdb_gui_router(
         cursor: str = "",
         user: dict[str, Any] = Depends(require_tapdb_gui_user),
     ):
-        audit = await audit_api(
+        audit = await api.audit_api(
             euid=euid,
             changed_by=changed_by,
             operation_type=operation_type,
@@ -986,30 +538,6 @@ def create_tapdb_gui_router(
             ),
         )
 
-    @router.get("/api/audit")
-    async def audit_api(
-        euid: str = "",
-        changed_by: str = "",
-        operation_type: str = "ALL",
-        limit: int = Query(50, ge=1, le=500),
-        cursor: str | None = "",
-        user: dict[str, Any] = Depends(require_tapdb_gui_user),
-    ):
-        try:
-            return jsonable_encoder(
-                _audit_payload(
-                    config_path=resolved_config_path,
-                    user=user,
-                    euid=euid,
-                    changed_by=changed_by,
-                    operation_type=operation_type,
-                    limit=limit,
-                    cursor=cursor,
-                )
-            )
-        except ValueError as exc:
-            raise HTTPException(status_code=422, detail=str(exc)) from exc
-
     @router.get("/help", response_class=HTMLResponse)
     async def help_page(
         request: Request,
@@ -1028,63 +556,9 @@ def create_tapdb_gui_router(
         user: dict[str, Any] = Depends(require_tapdb_gui_user),
     ):
         return _render(
-            templates, request, "search.html", user=user, query=request.query_params
+            templates, request, "search.html", user=user, query=request.query_params,
+            recall_enabled=RECALL in (saved_query_executors or {}),
         )
-
-    @router.get("/api/search")
-    async def search_api(
-        q: str = "",
-        euid: str = "",
-        tenant_id: str = "",
-        relationship_type: str = "",
-        name_like: str = "",
-        euid_like: str = "",
-        record_type: str = "all",
-        category: str = "",
-        type: str = "",
-        subtype: str = "",
-        limit: int = Query(25, ge=1, le=100),
-        cursor: str = "",
-        user: dict[str, Any] = Depends(require_tapdb_gui_user),
-    ):
-        if record_type not in SEARCH_RECORD_TYPES:
-            raise HTTPException(
-                status_code=400, detail=f"Invalid record_type: {record_type}"
-            )
-        cfg = get_db_config(config_path=resolved_config_path)
-        with get_db(resolved_config_path) as conn:
-            conn.app_username = user.get("username")
-            with conn.session_scope() as session:
-                try:
-                    return search_objects(
-                        session,
-                        service_name=cfg["client_id"],
-                        q=q,
-                        euid=euid,
-                        tenant_id=tenant_id,
-                        relationship_type=relationship_type,
-                        name_like=name_like,
-                        euid_like=euid_like,
-                        record_type=record_type,
-                        category=category,
-                        type_name=type,
-                        subtype=subtype,
-                        limit=limit,
-                        cursor=cursor,
-                    )
-                except (CodecError, ValueError) as exc:
-                    raise HTTPException(422, str(exc)) from exc
-
-    @router.get("/api/templates")
-    def templates_api(
-        category: str = "",
-        user: dict[str, Any] = Depends(require_tapdb_gui_user),
-    ):
-        """Return active templates visible to the caller and flag truncation."""
-        with get_db(resolved_config_path) as conn:
-            conn.app_username = user["username"]
-            with conn.session_scope() as session:
-                return template_catalog(session, category=category)
 
     @router.get("/templates", response_class=HTMLResponse)
     async def templates_page(
@@ -1092,12 +566,12 @@ def create_tapdb_gui_router(
         repository_pack: str = "",
         repository_error: str = "",
         user: dict[str, Any] = Depends(require_tapdb_gui_user),
-        catalog: dict[str, Any] = Depends(templates_api),
+        catalog: dict[str, Any] = Depends(api.templates_api),
     ):
         inventory = None
         if repository_pack and str(user.get("role") or "").lower() == "admin":
             try:
-                inventory = await templates_repository_status_api(
+                inventory = await api.templates_repository_status_api(
                     repository_pack=repository_pack, user=user
                 )
             except HTTPException as exc:
@@ -1124,149 +598,11 @@ def create_tapdb_gui_router(
             repository_error=repository_error,
         )
 
-    @router.get("/api/templates/repository/status")
-    async def templates_repository_status_api(
-        repository_pack: str,
-        user: dict[str, Any] = Depends(require_tapdb_gui_admin),
-    ):
-        cfg = get_db_config(config_path=resolved_config_path)
-        with get_db(resolved_config_path) as conn:
-            conn.app_username = user.get("username")
-            with conn.session_scope() as session:
-                try:
-                    return repository_inventory(
-                        session,
-                        repository_pack,
-                        domain_code=str(cfg["domain_code"]),
-                        issuer_app_code=str(cfg["owner_repo_name"]),
-                    )
-                except Exception as exc:
-                    raise HTTPException(status_code=400, detail=str(exc)) from exc
-
-    @router.get("/api/templates/repository/download")
-    async def templates_repository_download_api(
-        euid: str = "",
-        user: dict[str, Any] = Depends(require_tapdb_gui_admin),
-    ):
-        """Download canonical pack bytes without creating a server-side artifact."""
-
-        cfg = get_db_config(config_path=resolved_config_path)
-        with get_db(resolved_config_path) as conn:
-            conn.app_username = user.get("username")
-            with conn.session_scope() as session:
-                try:
-                    content = repository_pack_bytes(
-                        session,
-                        domain_code=str(cfg["domain_code"]),
-                        issuer_app_code=str(cfg["owner_repo_name"]),
-                        template_euid=euid or None,
-                    )
-                except LookupError as exc:
-                    raise HTTPException(status_code=404, detail=str(exc)) from exc
-                except Exception as exc:
-                    raise HTTPException(status_code=400, detail=str(exc)) from exc
-        return Response(
-            content=content,
-            media_type="application/json",
-            headers={
-                "Content-Disposition": (
-                    'attachment; filename="tapdb-repository-template-pack.json"'
-                ),
-                "X-Content-Type-Options": "nosniff",
-            },
-        )
-
-    @router.post("/api/templates/repository/export")
-    async def templates_repository_export_api(
-        request: Request,
-        user: dict[str, Any] = Depends(require_tapdb_gui_admin),
-    ):
-        payload = await _read_optional_json_object(request)
-        cfg = get_db_config(config_path=resolved_config_path)
-        with get_db(resolved_config_path) as conn:
-            conn.app_username = user.get("username")
-            with conn.session_scope() as session:
-                try:
-                    return export_repository_pack(
-                        session,
-                        str(payload.get("repository_pack") or ""),
-                        domain_code=str(cfg["domain_code"]),
-                        issuer_app_code=str(cfg["owner_repo_name"]),
-                        prefix_registry_path=str(cfg["prefix_ownership_registry_path"]),
-                        actor=str(user.get("username") or ""),
-                        issuance_profile=profile_from_config(cfg),
-                        template_euid=str(payload.get("euid") or "") or None,
-                    )
-                except FileExistsError as exc:
-                    raise HTTPException(status_code=409, detail=str(exc)) from exc
-                except Exception as exc:
-                    raise HTTPException(status_code=400, detail=str(exc)) from exc
-
-    @router.post("/api/templates/repository/import")
-    async def templates_repository_import_api(
-        request: Request,
-        user: dict[str, Any] = Depends(require_tapdb_gui_admin),
-    ):
-        payload = await _read_optional_json_object(request)
-        cfg = get_db_config(config_path=resolved_config_path)
-        apply = payload.get("apply") is True
-        with get_db(resolved_config_path) as conn:
-            conn.app_username = user.get("username")
-            from daylily_tapdb.gui.integrity import authenticated_attribution
-
-            conn.attribution = authenticated_attribution(user, conn) if apply else None
-            with conn.session_scope(commit=apply) as session:
-                try:
-                    return asdict(
-                        import_repository_pack(
-                            session,
-                            str(payload.get("repository_pack") or ""),
-                            domain_code=str(cfg["domain_code"]),
-                            owner_repo_name=str(cfg["owner_repo_name"]),
-                            domain_registry_path=str(cfg["domain_registry_path"]),
-                            prefix_registry_path=str(
-                                cfg["prefix_ownership_registry_path"]
-                            ),
-                            issuance_profile=profile_from_config(cfg),
-                            execution="runtime",
-                            governance_authorization=cfg.get(
-                                "governance_authorization"
-                            ),
-                            dry_run=not apply,
-                        )
-                    )
-                except TemplatePermissionError as exc:
-                    raise HTTPException(status_code=403, detail=str(exc)) from exc
-                except Exception as exc:
-                    raise HTTPException(status_code=400, detail=str(exc)) from exc
-
-    @router.get("/api/templates/seed")
-    def template_seed_api(
-        seed_euid: str = "",
-        user: dict[str, Any] = Depends(require_tapdb_gui_admin),
-    ):
-        """Return an editable pack from a seed template or the issuance profile."""
-        if not seed_euid:
-            cfg = get_db_config(config_path=resolved_config_path)
-            payload = _example_template_pack(
-                instance_prefix=profile_from_config(cfg).prefix or ""
-            )
-            return {"payload": payload, "seed_template": None}
-        with get_db(resolved_config_path) as conn:
-            conn.app_username = user["username"]
-            with conn.session_scope() as session:
-                try:
-                    return seed_template_pack(session, seed_euid=seed_euid)
-                except LookupError as exc:
-                    raise HTTPException(404, str(exc)) from exc
-                except (CodecError, ValueError) as exc:
-                    raise HTTPException(422, str(exc)) from exc
-
     @router.get("/templates/new", response_class=HTMLResponse)
     async def template_new_page(
         request: Request,
         user: dict[str, Any] = Depends(require_tapdb_gui_admin),
-        seed: dict[str, Any] = Depends(template_seed_api),
+        seed: dict[str, Any] = Depends(api.template_seed_api),
     ):
         return _render(
             templates,
@@ -1284,7 +620,7 @@ def create_tapdb_gui_router(
     async def template_validate_get_page(
         request: Request,
         user: dict[str, Any] = Depends(require_tapdb_gui_admin),
-        seed: dict[str, Any] = Depends(template_seed_api),
+        seed: dict[str, Any] = Depends(api.template_seed_api),
     ):
         return _render(
             templates,
@@ -1311,106 +647,22 @@ def create_tapdb_gui_router(
         form = await _read_urlencoded_form(request)
         template_json = str(form.get("template_json") or "")
         payload = _parse_json_object(template_json, label="template_json")
-        issues = _validate_template_payload(payload)
+        result = await api.template_validate_api(payload=payload, user=user)
         return _render(
             templates,
             request,
             "template_editor.html",
             user=user,
             **_template_editor_context(payload),
-            issues=issues,
+            issues=result["issues"],
             saved=None,
         )
-
-    @router.post("/api/templates/validate")
-    async def template_validate_api(
-        request: Request,
-        user: dict[str, Any] = Depends(require_tapdb_gui_admin),
-    ):
-        del user
-        try:
-            payload = await request.json()
-        except json.JSONDecodeError as exc:
-            raise HTTPException(
-                status_code=400,
-                detail=f"template payload invalid JSON: {exc}",
-            ) from exc
-        if not isinstance(payload, dict):
-            raise HTTPException(
-                status_code=400,
-                detail="template payload must be a JSON object",
-            )
-        issues = _validate_template_payload(payload)
-        return {
-            "valid": not any(issue.level == "error" for issue in issues),
-            "issues": [jsonable_encoder(issue) for issue in issues],
-        }
-
-    @router.post("/api/templates", status_code=201)
-    async def template_create_api(
-        payload: RuntimeTemplatePack,
-        user: dict[str, Any] = Depends(require_tapdb_gui_admin),
-    ):
-        try:
-            cfg = get_db_config(config_path=resolved_config_path)
-            governance = GovernanceContext.load(
-                domain_code=str(cfg["domain_code"]),
-                owner_repo_name=str(cfg["owner_repo_name"]),
-                domain_registry_path=cfg["domain_registry_path"],
-                prefix_ownership_registry_path=cfg["prefix_ownership_registry_path"],
-                governance_authorization=cfg.get("governance_authorization"),
-                issuance_profile=cfg["issuance_profile"],
-            )
-            profile = profile_from_config(cfg)
-            with get_db(resolved_config_path) as conn:
-                conn.app_username = user.get("username")
-                from daylily_tapdb.gui.integrity import authenticated_attribution
-
-                conn.attribution = authenticated_attribution(user, conn)
-                with conn.session_scope(commit=True) as session:
-                    result = author_templates(
-                        session,
-                        payload.model_dump(),
-                        governance=governance,
-                        issuance_profile=profile,
-                    )
-            return jsonable_encoder(result)
-        except TemplateExistsError as exc:
-            raise HTTPException(409, str(exc)) from exc
-        except IntegrityError as exc:
-            raise HTTPException(
-                409, "Template coordinates already exist or violate a native constraint"
-            ) from exc
-        except PermissionError as exc:
-            raise HTTPException(403, str(exc)) from exc
-        except (ValueError, KeyError, OSError, RuntimeError) as exc:
-            raise HTTPException(422, str(exc)) from exc
-
-    @router.get("/api/create/{template_euid}")
-    def creation_template_api(
-        template_euid: str,
-        user: dict[str, Any] = Depends(require_tapdb_gui_admin),
-    ):
-        """Read the exact template and code allowed for generic instance creation."""
-        with get_db(resolved_config_path) as conn:
-            conn.app_username = user["username"]
-            with conn.session_scope() as session:
-                try:
-                    return jsonable_encoder(
-                        creation_template(session, template_euid=template_euid)
-                    )
-                except LookupError as exc:
-                    raise HTTPException(404, str(exc)) from exc
-                except PermissionError as exc:
-                    raise HTTPException(403, str(exc)) from exc
-                except (CodecError, ValueError) as exc:
-                    raise HTTPException(422, str(exc)) from exc
 
     @router.get("/create/{template_euid}", response_class=HTMLResponse)
     async def create_page(
         request: Request,
         user: dict[str, Any] = Depends(require_tapdb_gui_admin),
-        creation: dict[str, Any] = Depends(creation_template_api),
+        creation: dict[str, Any] = Depends(api.creation_template_api),
     ):
         return _render(
             templates,
@@ -1423,52 +675,6 @@ def create_tapdb_gui_router(
                 "properties_json": _template_properties_form_json(creation["template"])
             },
         )
-
-    @router.post("/api/create/{template_euid}", status_code=201)
-    async def create_api(
-        request: Request,
-        template_euid: str,
-        user: dict[str, Any] = Depends(require_tapdb_gui_admin),
-    ):
-        payload = await _read_optional_json_object(request)
-        _reject_unknown_payload_fields(
-            payload, allowed={"name", "properties", "create_children"}
-        )
-        name = payload.get("name")
-        properties = payload.get("properties")
-        create_children = payload.get("create_children")
-        if not isinstance(name, str) or not name.strip() or name != name.strip():
-            raise HTTPException(422, "name must be nonblank exact text")
-        if not isinstance(properties, dict):
-            raise HTTPException(422, "properties must be a JSON object")
-        if type(create_children) is not bool:
-            raise HTTPException(422, "create_children must be an explicit boolean")
-        cfg = get_db_config(config_path=resolved_config_path)
-        try:
-            with get_db(resolved_config_path) as conn:
-                conn.app_username = user.get("username")
-                from daylily_tapdb.gui.integrity import authenticated_attribution
-
-                conn.attribution = authenticated_attribution(user, conn)
-                with conn.session_scope(commit=True) as session:
-                    result = _create_instance_from_template(
-                        session,
-                        cfg=cfg,
-                        template_euid=template_euid,
-                        name=name,
-                        properties=properties,
-                        create_children=create_children,
-                    )
-            return jsonable_encoder(result)
-        except PermissionError as exc:
-            raise HTTPException(403, str(exc)) from exc
-        except (ValueError, RuntimeError) as exc:
-            raise HTTPException(422, str(exc)) from exc
-        except IntegrityError as exc:
-            raise HTTPException(
-                409,
-                "Instance creation violates a native identity or lineage constraint",
-            ) from exc
 
     @router.get("/graph", response_class=HTMLResponse)
     def graph_page(
@@ -1490,35 +696,6 @@ def create_tapdb_gui_router(
             max_edges=max_edges,
         )
 
-    @router.get("/api/graph")
-    def graph_api(
-        start_euid: str = "",
-        depth: int = Query(4, ge=0, le=10),
-        max_nodes: int = Query(200, ge=1, le=1_000),
-        max_edges: int = Query(500, ge=1, le=5_000),
-        user: dict[str, Any] = Depends(require_tapdb_gui_user),
-    ):
-        cfg = get_db_config(config_path=resolved_config_path)
-        with get_db(resolved_config_path) as conn:
-            conn.app_username = user.get("username")
-            with conn.session_scope(
-                isolation_level="REPEATABLE READ", read_only=True
-            ) as session:
-                try:
-                    return read_graph(
-                        session,
-                        service_id=cfg["client_id"],
-                        start_euid=start_euid,
-                        depth=depth,
-                        max_nodes=max_nodes,
-                        max_edges=max_edges,
-                        tenant_scope=configured_graph_tenant_scope(cfg),
-                    )
-                except LookupError as exc:
-                    raise HTTPException(404, str(exc)) from exc
-                except (CodecError, ValueError) as exc:
-                    raise HTTPException(422, str(exc)) from exc
-
     @router.get("/object/{euid}/graph", response_class=HTMLResponse)
     def object_graph_page(
         request: Request,
@@ -1537,58 +714,13 @@ def create_tapdb_gui_router(
             max_edges=500,
         )
 
-    @router.get("/api/object/{euid}/graph")
-    def object_graph_api(
-        euid: str,
-        depth: int = Query(4, ge=0, le=10),
-        user: dict[str, Any] = Depends(require_tapdb_gui_user),
-    ):
-        return graph_api(
-            start_euid=euid, depth=depth, max_nodes=1_000, max_edges=500, user=user
-        )
-
-    @router.get("/api/object/{euid}")
-    async def object_api(
-        euid: str,
-        relationship_limit: int = Query(25, ge=1, le=100),
-        children_after: int = Query(0, ge=0),
-        parents_after: int = Query(0, ge=0),
-        user: dict[str, Any] = Depends(require_tapdb_gui_user),
-    ):
-        """Page active lineages by exclusive UID. References follow the children page."""
-        with get_db(resolved_config_path) as conn:
-            conn.app_username = user.get("username")
-            with conn.session_scope() as session:
-                try:
-                    from daylily_tapdb.gui.integrity import authenticated_attribution
-
-                    context = _object_detail_context(
-                        session,
-                        euid,
-                        relationship_limit=relationship_limit,
-                        children_after=children_after,
-                        parents_after=parents_after,
-                    )
-                    is_admin = str(user.get("role") or "").strip().lower() == "admin"
-                    context["audit_rows"] = gui_admin.object_audit(
-                        session,
-                        euid,
-                        is_admin=is_admin,
-                        initiator=None
-                        if is_admin
-                        else authenticated_attribution(user, conn),
-                    )
-                    return jsonable_encoder(context)
-                except (CodecError, ValueError) as exc:
-                    raise HTTPException(422, str(exc)) from exc
-
     @router.get("/object/{euid}", response_class=HTMLResponse)
     async def object_page(
         request: Request,
         euid: str,
         notice: str = "",
         user: dict[str, Any] = Depends(require_tapdb_gui_user),
-        context: dict[str, Any] = Depends(object_api),
+        context: dict[str, Any] = Depends(api.object_api),
     ):
         # FastAPI resolves the same authenticated API in-process for HTML.
         return _render(
@@ -1603,366 +735,6 @@ def create_tapdb_gui_router(
             ),
         )
 
-    @router.patch("/api/objects/{euid}")
-    async def governed_object_update_api(
-        request: Request,
-        euid: str,
-        user: dict[str, Any] = Depends(require_tapdb_gui_admin),
-    ):
-        payload = await _read_optional_json_object(request)
-        _reject_unknown_payload_fields(
-            payload,
-            allowed={"changes", "apply", "expected_revision", "reason"},
-        )
-        changes = payload.get("changes")
-        if not isinstance(changes, dict):
-            raise HTTPException(status_code=400, detail="changes must be an object")
-        apply = payload.get("apply") is True
-        with get_db(resolved_config_path) as conn:
-            conn.app_username = user.get("username")
-            from daylily_tapdb.gui.integrity import authenticated_attribution
-
-            conn.attribution = (
-                authenticated_attribution(
-                    user,
-                    conn,
-                    reason=payload.get("reason"),
-                )
-                if apply
-                else None
-            )
-            with conn.session_scope(commit=apply) as session:
-                try:
-                    return update_object(
-                        session,
-                        ObjectSelector(euid=euid),
-                        changes,
-                        actor=str(user.get("username") or ""),
-                        dry_run=not apply,
-                        expected_revision=payload.get("expected_revision"),
-                    )
-                except LookupError as exc:
-                    raise HTTPException(status_code=404, detail=str(exc)) from exc
-                except RevisionConflict as exc:
-                    raise HTTPException(status_code=409, detail=str(exc)) from exc
-                except PermissionError as exc:
-                    raise HTTPException(status_code=403, detail=str(exc)) from exc
-                except Exception as exc:
-                    raise HTTPException(status_code=400, detail=str(exc)) from exc
-
-    @router.delete("/api/objects/{euid}")
-    async def governed_object_delete_api(
-        euid: str,
-        apply: bool = False,
-        expected_revision: int | None = None,
-        user: dict[str, Any] = Depends(require_tapdb_gui_admin),
-    ):
-        with get_db(resolved_config_path) as conn:
-            conn.app_username = user.get("username")
-            from daylily_tapdb.gui.integrity import authenticated_attribution
-
-            conn.attribution = authenticated_attribution(user, conn) if apply else None
-            with conn.session_scope(commit=apply) as session:
-                try:
-                    return soft_delete_object(
-                        session,
-                        ObjectSelector(euid=euid),
-                        actor=str(user.get("username") or ""),
-                        dry_run=not apply,
-                        expected_revision=expected_revision,
-                    )
-                except LookupError as exc:
-                    raise HTTPException(status_code=404, detail=str(exc)) from exc
-                except RevisionConflict as exc:
-                    raise HTTPException(status_code=409, detail=str(exc)) from exc
-                except PermissionError as exc:
-                    raise HTTPException(status_code=403, detail=str(exc)) from exc
-                except Exception as exc:
-                    raise HTTPException(status_code=400, detail=str(exc)) from exc
-
-    @router.get("/api/object/{euid}/editor-data")
-    async def object_editor_data_api(
-        euid: str,
-        user: dict[str, Any] = Depends(require_tapdb_gui_user),
-    ):
-        with get_db(resolved_config_path) as conn:
-            conn.app_username = user.get("username")
-            with conn.session_scope() as session:
-                try:
-                    return jsonable_encoder(editor_data_for_object(session, euid))
-                except LookupError as exc:
-                    raise HTTPException(status_code=404, detail=str(exc)) from exc
-
-    @router.post("/api/object/{euid}/assess")
-    async def object_assess_api(
-        request: Request,
-        euid: str,
-        user: dict[str, Any] = Depends(require_tapdb_gui_user),
-    ):
-        payload = await _read_optional_json_object(request)
-        context = (
-            payload.get("context") if isinstance(payload.get("context"), dict) else {}
-        )
-        with get_db(resolved_config_path) as conn:
-            conn.app_username = user.get("username")
-            with conn.session_scope() as session:
-                try:
-                    assessment = assess_object(
-                        session,
-                        euid,
-                        validator_ref=str(payload.get("validator_ref") or ""),
-                        context=context,
-                    )
-                except LookupError as exc:
-                    raise HTTPException(status_code=404, detail=str(exc)) from exc
-        return jsonable_encoder(assessment.to_dict())
-
-    @router.post("/api/object/{euid}/revalidate")
-    async def object_revalidate_api(
-        request: Request,
-        euid: str,
-        user: dict[str, Any] = Depends(require_tapdb_gui_user),
-    ):
-        payload = await _read_optional_json_object(request)
-        context = (
-            payload.get("context") if isinstance(payload.get("context"), dict) else {}
-        )
-        with get_db(resolved_config_path) as conn:
-            conn.app_username = user.get("username")
-            with conn.session_scope() as session:
-                try:
-                    assessment = assess_object(
-                        session,
-                        euid,
-                        validator_ref=str(payload.get("validator_ref") or ""),
-                        context={**context, "operation": "revalidate"},
-                    )
-                except LookupError as exc:
-                    raise HTTPException(status_code=404, detail=str(exc)) from exc
-        return jsonable_encoder(
-            {"revalidated": True, "assessment": assessment.to_dict()}
-        )
-
-    @router.get("/api/object/{euid}/repair-recommendations")
-    async def object_repair_recommendations_api(
-        euid: str,
-        user: dict[str, Any] = Depends(require_tapdb_gui_user),
-    ):
-        with get_db(resolved_config_path) as conn:
-            conn.app_username = user.get("username")
-            with conn.session_scope() as session:
-                try:
-                    assessment = assess_object(session, euid)
-                except LookupError as exc:
-                    raise HTTPException(status_code=404, detail=str(exc)) from exc
-        return jsonable_encoder(
-            {
-                "subject_ref": assessment.subject_ref,
-                "validator_ref": assessment.validator_ref,
-                "repair_recommendations": [
-                    recommendation.__dict__
-                    for recommendation in assessment.repair_recommendations
-                ],
-                "subject_mutated": False,
-            }
-        )
-
-    @router.post("/api/object/{euid}/repairs")
-    async def create_repair_api(
-        request: Request,
-        euid: str,
-        user: dict[str, Any] = Depends(require_tapdb_gui_admin),
-    ):
-        payload = await _read_optional_json_object(request)
-        _reject_immutable_object_fields(payload)
-        _reject_unknown_payload_fields(
-            payload, allowed={"apply", "reason", "repair_payload"}
-        )
-        repair_payload = payload.get("repair_payload")
-        if not isinstance(repair_payload, dict):
-            raise HTTPException(
-                status_code=400, detail="repair_payload must be a JSON object"
-            )
-        cfg = get_db_config(config_path=resolved_config_path)
-        apply = payload.get("apply") is True
-        with get_db(resolved_config_path) as conn:
-            conn.app_username = user.get("username")
-            from daylily_tapdb.gui.integrity import authenticated_attribution
-
-            conn.attribution = authenticated_attribution(user, conn) if apply else None
-            with conn.session_scope(commit=apply) as session:
-                return jsonable_encoder(
-                    _create_object_repair(
-                        session,
-                        cfg=cfg,
-                        euid=euid,
-                        actor=str(user.get("username") or ""),
-                        reason=str(payload.get("reason") or ""),
-                        repair_payload=repair_payload,
-                        dry_run=not apply,
-                    )
-                )
-
-    @router.post("/api/object/{euid}/name")
-    async def edit_name_api(
-        request: Request,
-        euid: str,
-        user: dict[str, Any] = Depends(require_tapdb_gui_admin),
-    ):
-        payload = await _read_optional_json_object(request)
-        _reject_immutable_object_fields(payload)
-        _reject_unknown_payload_fields(
-            payload, allowed={"apply", "name", "expected_revision"}
-        )
-        apply = payload.get("apply") is True
-        with get_db(resolved_config_path) as conn:
-            conn.app_username = user.get("username")
-            from daylily_tapdb.gui.integrity import authenticated_attribution
-
-            conn.attribution = authenticated_attribution(user, conn) if apply else None
-            with conn.session_scope(commit=apply) as session:
-                return jsonable_encoder(
-                    _update_object_name(
-                        session,
-                        euid=euid,
-                        name=str(payload.get("name") or ""),
-                        actor=str(user.get("username") or ""),
-                        expected_revision=payload.get("expected_revision"),
-                        dry_run=not apply,
-                    )
-                )
-
-    @router.post("/api/object/{euid}/edit-json")
-    async def edit_json_api(
-        request: Request,
-        euid: str,
-        user: dict[str, Any] = Depends(require_tapdb_gui_admin),
-    ):
-        payload = await _read_optional_json_object(request)
-        _reject_unknown_payload_fields(
-            payload,
-            allowed={"apply", "json_addl", "reason", "expected_revision"},
-        )
-        json_addl = payload.get("json_addl")
-        if not isinstance(json_addl, dict):
-            raise HTTPException(422, "json_addl must be a JSON object")
-        reason = payload.get("reason")
-        if not isinstance(reason, str) or not reason.strip():
-            raise HTTPException(422, "A reason is required for the JSON change")
-        apply = payload.get("apply") is True
-        try:
-            with get_db(resolved_config_path) as conn:
-                conn.app_username = user.get("username")
-                from daylily_tapdb.gui.integrity import authenticated_attribution
-
-                conn.attribution = (
-                    authenticated_attribution(user, conn, reason=reason)
-                    if apply
-                    else None
-                )
-                with conn.session_scope(commit=apply) as session:
-                    result = update_object(
-                        session,
-                        ObjectSelector(euid=euid),
-                        {"json_addl": json_addl},
-                        actor=str(user.get("username") or ""),
-                        dry_run=not apply,
-                        expected_revision=payload.get("expected_revision"),
-                    )
-            return jsonable_encoder(result)
-        except LookupError as exc:
-            raise HTTPException(404, str(exc)) from exc
-        except RevisionConflict as exc:
-            raise HTTPException(409, str(exc)) from exc
-        except PermissionError as exc:
-            raise HTTPException(403, str(exc)) from exc
-        except ValueError as exc:
-            raise HTTPException(422, str(exc)) from exc
-
-    @router.post("/api/object/{euid}/status")
-    async def edit_status_api(
-        request: Request,
-        euid: str,
-        user: dict[str, Any] = Depends(require_tapdb_gui_admin),
-    ):
-        payload = await _read_optional_json_object(request)
-        _reject_immutable_object_fields(payload)
-        _reject_unknown_payload_fields(
-            payload, allowed={"apply", "bstatus", "expected_revision"}
-        )
-        apply = payload.get("apply") is True
-        with get_db(resolved_config_path) as conn:
-            conn.app_username = user.get("username")
-            from daylily_tapdb.gui.integrity import authenticated_attribution
-
-            conn.attribution = authenticated_attribution(user, conn) if apply else None
-            with conn.session_scope(commit=apply) as session:
-                return jsonable_encoder(
-                    _update_object_status(
-                        session,
-                        euid=euid,
-                        bstatus=str(payload.get("bstatus") or ""),
-                        actor=str(user.get("username") or ""),
-                        expected_revision=payload.get("expected_revision"),
-                        dry_run=not apply,
-                    )
-                )
-
-    @router.post("/api/object/{euid}/lineage")
-    async def add_lineage_api(
-        request: Request,
-        euid: str,
-        user: dict[str, Any] = Depends(require_tapdb_gui_admin),
-    ):
-        payload = await _read_optional_json_object(request)
-        _reject_unknown_payload_fields(
-            payload,
-            allowed={
-                "related_euid",
-                "expected_revision",
-                "related_expected_revision",
-                "direction",
-                "relationship_type",
-                "v0_edge",
-            },
-        )
-        if "v0_edge" in payload and not isinstance(payload["v0_edge"], dict):
-            raise HTTPException(422, "v0_edge must be an object when supplied")
-        with get_db(resolved_config_path) as conn:
-            conn.app_username = user.get("username")
-            from daylily_tapdb.gui.integrity import authenticated_attribution
-
-            conn.attribution = authenticated_attribution(user, conn)
-            with conn.session_scope(commit=True) as session:
-                try:
-                    result = add_object_lineage(
-                        session,
-                        euid=euid,
-                        related_euid=payload.get("related_euid"),
-                        expected_revision=payload.get("expected_revision"),
-                        related_expected_revision=payload.get(
-                            "related_expected_revision"
-                        ),
-                        direction=payload.get("direction"),
-                        relationship_type=payload.get("relationship_type"),
-                        v0_edge=payload.get("v0_edge"),
-                    )
-                    return jsonable_encoder(result)
-                except LineageInputError as exc:
-                    raise HTTPException(422, str(exc)) from exc
-                except LookupError as exc:
-                    raise HTTPException(404, str(exc)) from exc
-                except PermissionError as exc:
-                    raise HTTPException(403, str(exc)) from exc
-                except RevisionConflict as exc:
-                    raise HTTPException(409, str(exc)) from exc
-                except IntegrityError as exc:
-                    raise HTTPException(
-                        409, "Lineage already exists or violates a DB constraint"
-                    ) from exc
-                except (CodecError, ValueError) as exc:
-                    raise HTTPException(400, str(exc)) from exc
-
     @router.get("/admin/readiness", response_class=HTMLResponse)
     async def readiness_page(
         request: Request,
@@ -1973,17 +745,7 @@ def create_tapdb_gui_router(
             request,
             "readiness.html",
             user=user,
-            readiness=await readiness_api(user=user),
-        )
-
-    @router.get("/api/admin/readiness")
-    async def readiness_api(
-        user: dict[str, Any] = Depends(require_tapdb_gui_admin),
-    ):
-        return jsonable_encoder(
-            _readiness_payload(
-                config_path=resolved_config_path, username=user["username"]
-            )
+            readiness=await api.readiness_api(user=user),
         )
 
     @router.get("/admin/inventory", response_class=HTMLResponse)
@@ -1992,7 +754,7 @@ def create_tapdb_gui_router(
         user: dict[str, Any] = Depends(require_tapdb_gui_admin),
     ):
         try:
-            inventory = await inventory_api(user=user)
+            inventory = await api.inventory_api(user=user)
             error = None
         except HTTPException as exc:
             inventory = None
@@ -2006,18 +768,6 @@ def create_tapdb_gui_router(
             error=error,
         )
 
-    @router.get("/api/admin/inventory")
-    async def inventory_api(
-        user: dict[str, Any] = Depends(require_tapdb_gui_admin),
-    ):
-        try:
-            return _inventory_payload(
-                config_path=resolved_config_path,
-                username=str(user.get("username") or ""),
-            )
-        except Exception as exc:
-            raise HTTPException(status_code=503, detail=str(exc)) from exc
-
     @router.get("/admin/meridian", response_class=HTMLResponse)
     async def meridian_page(
         request: Request,
@@ -2026,58 +776,15 @@ def create_tapdb_gui_router(
         spec_version: str = "",
         user: dict[str, Any] = Depends(require_tapdb_gui_admin),
     ):
-        validation = _meridian_validation_payload(
-            config_path=resolved_config_path,
-            euid=euid,
-            prefix=prefix,
-            spec_version=spec_version,
+        validation = await api.meridian_validate_api(
+            euid=euid, prefix=prefix, spec_version=spec_version, user=user
         )
         return _render(
             templates,
             request,
             "meridian.html",
             user=user,
-            governance=validation["governance"],
-            euid=validation["euid"],
-            euid_valid=validation["euid_valid"],
-            euid_error=validation["euid_error"],
-            spec_version=validation["spec_version"],
-            prefix=validation["prefix"],
-            prefix_owner=validation["prefix_owner"],
-            prefix_error=validation["prefix_error"],
-        )
-
-    @router.get("/api/admin/meridian/validate")
-    async def meridian_validate_api(
-        euid: str = "",
-        prefix: str = "",
-        spec_version: str = "",
-        user: dict[str, Any] = Depends(require_tapdb_gui_admin),
-    ):
-        del user
-        validation = _meridian_validation_payload(
-            config_path=resolved_config_path,
-            euid=euid,
-            prefix=prefix,
-            spec_version=spec_version,
-        )
-        return jsonable_encoder(
-            {
-                key: value
-                for key, value in validation.items()
-                if key
-                in {
-                    "domain_code",
-                    "spec_version",
-                    "euid",
-                    "euid_valid",
-                    "euid_error",
-                    "prefix",
-                    "prefix_owner",
-                    "prefix_error",
-                    "public_domain_registry",
-                }
-            }
+            **validation,
         )
 
     @router.get("/admin/metrics", response_class=HTMLResponse)
@@ -2086,7 +793,7 @@ def create_tapdb_gui_router(
         limit: int = Query(5000, ge=1, le=50000),
         user: dict[str, Any] = Depends(require_tapdb_gui_admin),
     ):
-        metrics = await metrics_api(limit=limit, user=user)
+        metrics = await api.metrics_api(limit=limit, user=user)
         return _render(
             templates,
             request,
@@ -2094,18 +801,6 @@ def create_tapdb_gui_router(
             user=user,
             metrics=metrics,
             limit=limit,
-        )
-
-    @router.get("/api/admin/metrics")
-    async def metrics_api(
-        limit: int = Query(5000, ge=1, le=50000),
-        user: dict[str, Any] = Depends(require_tapdb_gui_admin),
-    ):
-        del user
-        return jsonable_encoder(
-            build_metrics_page_context(
-                "target", limit=limit, config_path=resolved_config_path
-            )
         )
 
     @router.get("/admin/runtime", response_class=HTMLResponse)
@@ -2118,80 +813,7 @@ def create_tapdb_gui_router(
             request,
             "runtime.html",
             user=user,
-            runtime_info=await runtime_info_api(user=user),
-        )
-
-    @router.get("/api/admin/runtime")
-    async def runtime_info_api(
-        user: dict[str, Any] = Depends(require_tapdb_gui_admin),
-    ):
-        del user
-        from daylily_tapdb.runtime_info import build_runtime_info
-
-        return build_runtime_info(
-            config_path=resolved_config_path,
-            resolved_config=get_db_config(config_path=resolved_config_path),
-        )
-
-    # ------------------------------------------------------------------
-    # Backup and recovery lifecycle
-    #
-    # Every page is paired with a JSON route so the GUI is self-sufficient
-    # when a host app embeds it. All of it
-    # is admin-gated, and the restore form posts into
-    # ``views.apply_restore_from_review`` -- the same function the management
-    # JSON routes call, so HTML and JSON cannot enforce different rules.
-    # ------------------------------------------------------------------
-
-    def _backup_env():
-        from daylily_tapdb.cli.db_config import get_backup_settings
-
-        try:
-            return (
-                get_db_config(config_path=resolved_config_path),
-                get_backup_settings(config_path=resolved_config_path),
-            )
-        except Exception as exc:
-            raise HTTPException(
-                status_code=503,
-                detail={
-                    "error": "backup_unavailable",
-                    "message": f"Cannot resolve TapDB backup configuration: {exc}",
-                },
-            ) from exc
-
-    def _validated_backup_ref(ref: str) -> str:
-        """Validate a backup reference from the URL, or 400.
-
-        Delegates to the shared validator so GUI HTML and JSON cannot disagree
-        about what a valid reference is.
-        """
-        from daylily_tapdb.backup.views import validate_backup_ref
-
-        try:
-            return validate_backup_ref(ref)
-        except ValueError as exc:
-            raise HTTPException(status_code=400, detail="invalid_backup_ref") from exc
-
-    # FastAPI runs synchronous handlers in its worker pool. Read request bodies
-    # asynchronously first, then return the service's terminal result and receipts.
-    @router.get("/api/admin/backups")
-    def backups_api(
-        backup_class: str | None = Query(None, alias="class"),
-        limit: int | None = Query(None, ge=0, le=1_000),
-        user: dict[str, Any] = Depends(require_tapdb_gui_admin),
-    ):
-        del user
-        from admin import backups as backups_api
-
-        cfg, settings = _backup_env()
-        return jsonable_encoder(
-            backups_api.list_payload(
-                cfg,
-                settings,
-                backup_class=backup_class,
-                limit=limit,
-            )
+            runtime_info=await api.runtime_info_api(user=user),
         )
 
     @router.get("/admin/backups", response_class=HTMLResponse)
@@ -2200,7 +822,7 @@ def create_tapdb_gui_router(
         notice: str = "",
         error: str = "",
         user: dict[str, Any] = Depends(require_tapdb_gui_admin),
-        backups: dict[str, Any] = Depends(backups_api),
+        backups: dict[str, Any] = Depends(api.backups_api),
     ):
         return _render(
             templates,
@@ -2225,25 +847,11 @@ def create_tapdb_gui_router(
             ),
         )
 
-    @router.get("/api/admin/backups/receipts/{receipt_id}")
-    def backup_receipt_api(
-        receipt_id: str,
-        user: dict[str, Any] = Depends(require_tapdb_gui_admin),
-    ):
-        """Read one persisted backup service receipt, including its recorded checks."""
-        _cfg, settings = _backup_env()
-        try:
-            return gui_admin.backup_receipt(settings, receipt_id)
-        except LookupError as exc:
-            raise HTTPException(404, str(exc)) from exc
-        except ValueError as exc:
-            raise HTTPException(400, "invalid_backup_ref") from exc
-
     @router.get("/admin/backups/receipts/{receipt_id}", response_class=HTMLResponse)
     def backups_receipt(
         request: Request,
         user: dict[str, Any] = Depends(require_tapdb_gui_admin),
-        receipt: dict[str, Any] = Depends(backup_receipt_api),
+        receipt: dict[str, Any] = Depends(api.backup_receipt_api),
     ):
         checks = list(receipt["detail"].get("checks") or [])
         return _render(
@@ -2257,181 +865,13 @@ def create_tapdb_gui_router(
             backups_url=gui_url(request, "/admin/backups"),
         )
 
-    @router.get("/api/admin/backups/status")
-    def backups_status_api(
-        user: dict[str, Any] = Depends(require_tapdb_gui_admin),
-    ):
-        del user
-        from daylily_tapdb.backup import views as backup_views
-
-        cfg, settings = _backup_env()
-        return jsonable_encoder(backup_views.status_context(cfg, settings))
-
-    @router.get("/api/admin/backups/health")
-    def backups_health_api(
-        user: dict[str, Any] = Depends(require_tapdb_gui_admin),
-    ):
-        """Return the same recovery-health verdict as the backup CLI."""
-        del user
-        from admin import backups as backups_api
-
-        cfg, settings = _backup_env()
-        return jsonable_encoder(backups_api.health_payload(cfg, settings))
-
-    @router.get("/api/admin/backups/plan")
-    def backups_plan_api(
-        backup_class: str | None = Query(None, alias="class"),
-        strict: bool = Query(False),
-        user: dict[str, Any] = Depends(require_tapdb_gui_admin),
-    ):
-        """Preview a backup without writing an artifact or receipt."""
-        del user
-        from admin import backups as backups_api
-
-        cfg, settings = _backup_env()
-        return jsonable_encoder(
-            backups_api.plan_payload(
-                cfg,
-                settings,
-                backup_class=backup_class,
-                strict=strict,
-            )
-        )
-
-    @router.post("/api/admin/backups", status_code=201)
-    def backups_create_api(
-        request: Request,
-        user: dict[str, Any] = Depends(require_tapdb_gui_admin),
-        body: dict[str, Any] = Depends(_read_optional_json_object),
-    ):
-        """Create a backup through the canonical GUI JSON surface."""
-        del user
-        from admin import backups as backups_api
-
-        cfg, settings = _backup_env()
-        return jsonable_encoder(
-            backups_api.create_payload(
-                cfg,
-                settings,
-                body=body,
-                actor=backups_api.api_actor(request),
-            )
-        )
-
-    @router.post("/api/admin/backups/{ref}/verify")
-    def backups_verify_api(
-        request: Request,
-        ref: str,
-        user: dict[str, Any] = Depends(require_tapdb_gui_admin),
-        body: dict[str, Any] = Depends(_read_optional_json_object),
-    ):
-        """Verify one backup and return its complete evidence payload."""
-        del user
-        from admin import backups as backups_api
-
-        cfg, settings = _backup_env()
-        return jsonable_encoder(
-            backups_api.verify_payload(
-                cfg,
-                settings,
-                ref=ref,
-                level=str(body.get("level") or "deep"),
-                actor=backups_api.api_actor(request),
-            )
-        )
-
-    @router.post("/api/admin/backups/{ref}/restore/stage")
-    def backups_restore_stage_api(
-        request: Request,
-        ref: str,
-        user: dict[str, Any] = Depends(require_tapdb_gui_admin),
-        body: dict[str, Any] = Depends(_read_optional_json_object),
-    ):
-        """Stage a restore and return the fingerprint; never mutates the target."""
-        del user
-        from admin import backups as backups_api
-
-        cfg, settings = _backup_env()
-        return jsonable_encoder(
-            backups_api.stage_payload(
-                cfg,
-                settings,
-                ref=ref,
-                body=body,
-            )
-        )
-
-    @router.post("/api/admin/backups/{ref}/restore/apply")
-    def backups_restore_apply_api(
-        request: Request,
-        ref: str,
-        user: dict[str, Any] = Depends(require_tapdb_gui_admin),
-        body: dict[str, Any] = Depends(_read_optional_json_object),
-    ):
-        """Apply an exactly staged restore through the shared recovery view."""
-        del user
-        from admin import backups as backups_api
-
-        cfg, settings = _backup_env()
-        return jsonable_encoder(
-            backups_api.apply_payload(
-                cfg,
-                settings,
-                ref=ref,
-                body=body,
-                actor=backups_api.api_actor(request),
-            )
-        )
-
-    @router.post("/api/admin/backups/{ref}/rehearse")
-    def backups_rehearse_api(
-        request: Request,
-        ref: str,
-        user: dict[str, Any] = Depends(require_tapdb_gui_admin),
-        body: dict[str, Any] = Depends(_read_optional_json_object),
-    ):
-        """Rehearse a restore into a throwaway target and return receipts."""
-        del user
-        from admin import backups as backups_api
-
-        cfg, settings = _backup_env()
-        return jsonable_encoder(
-            backups_api.rehearse_payload(
-                cfg,
-                settings,
-                ref=ref,
-                body=body,
-                actor=backups_api.api_actor(request),
-            )
-        )
-
-    @router.get("/api/admin/backups/{ref}/restore")
-    def backups_restore_review_api(
-        ref: str,
-        mode: str = "isolated",
-        user: dict[str, Any] = Depends(require_tapdb_gui_admin),
-    ):
-        del user
-        from daylily_tapdb.backup import verify as backup_verify
-        from daylily_tapdb.backup import views as backup_views
-
-        cfg, settings = _backup_env()
-        return jsonable_encoder(
-            backup_views.restore_review_context(
-                cfg,
-                settings,
-                backup_id=_validated_backup_ref(ref),
-                options=backup_verify.RestoreOptions(mode=mode or "isolated"),
-            )
-        )
-
     @router.get("/admin/backups/{ref}/restore", response_class=HTMLResponse)
     def backups_restore_review(
         request: Request,
         ref: str,
         error: str = "",
         user: dict[str, Any] = Depends(require_tapdb_gui_admin),
-        review: dict[str, Any] = Depends(backups_restore_review_api),
+        review: dict[str, Any] = Depends(api.backups_restore_review_api),
     ):
         return _render(
             templates,
@@ -2446,24 +886,6 @@ def create_tapdb_gui_router(
             backups_url=gui_url(request, "/admin/backups"),
         )
 
-    from daylily_tapdb.web.saved_queries import saved_queries_router
-
-    router.include_router(
-        saved_queries_router(
-            config_path=resolved_config_path,
-            require_user=require_tapdb_gui_user,
-            executors=saved_query_executors,
-        )
-    )
-    from daylily_tapdb.gui.integrity import integrity_router
-
-    router.include_router(
-        integrity_router(
-            config_path=resolved_config_path,
-            require_user=require_tapdb_gui_user,
-            require_admin=require_tapdb_gui_admin,
-        )
-    )
     return router
 
 
@@ -2475,8 +897,8 @@ def create_tapdb_gui_app(
 ):
     """Build TapDB's single standalone and embeddable ASGI application."""
 
-    target = Path(config_path).expanduser().resolve()
-    resolved_config_path = str(target)
+    resolved_config_path = management.target_path(config_path)
+    target = Path(resolved_config_path)
     settings = get_admin_settings(config_path=resolved_config_path)
     target_name = str(settings.get("target_name") or "target").strip().lower()
     production_like = (
@@ -2535,7 +957,7 @@ def create_tapdb_gui_app(
         token_path = request_path_var.set(request.url.path)
         token_method = request_method_var.set(request.method)
         try:
-            with request_config_path(target):
+            with request_target(target, request.scope):
                 return await call_next(request)
         finally:
             request_path_var.reset(token_path)
@@ -2589,7 +1011,7 @@ def create_tapdb_gui_app(
     from daylily_tapdb.admin_health import install_tapdb_admin_health_routes
 
     install_tapdb_admin_health_routes(app, config_path=resolved_config_path)
-    cfg = get_db_config(config_path=resolved_config_path)
+    cfg = management.get_db_config(config_path=resolved_config_path)
     service_id = str(
         (host_bridge.service_name if host_bridge is not None else "")
         or cfg.get("client_id")

@@ -1,17 +1,17 @@
 <!doctype html>
 {% set shell = tapdb_gui_host_shell(request) %}
 {% set default_theme = 'dark' if shell.service_name in ['kahlo', 'bloom', 'dewey', 'qeo'] else 'original' %}
-<html lang="en" data-lsmc-service="{{ shell.service_name | default('tapdb') }}" data-theme="{{ default_theme }}">
+<html lang="en" data-tapdb-service="{{ shell.service_name | default('tapdb') }}" data-theme="{{ default_theme }}">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>{% block title %}TapDB{% endblock %}</title>
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/jsoneditor@10.4.3/dist/jsoneditor.min.css" crossorigin="anonymous">
-  <link rel="stylesheet" href="{{ tapdb_gui_url(request, '/static/tapdb-gui.css') }}?v=jsoneditor-10.4.3">
+  <link rel="stylesheet" href="{{ tapdb_gui_url(request, '/static/tapdb-gui.css') }}?v=tapdb-ui-1">
   {% for stylesheet in shell.extra_stylesheets %}
   <link rel="stylesheet" href="{{ stylesheet }}">
   {% endfor %}
-  <script>window.TAPDB_BASE_PATH = "{{ request.scope.get('root_path', '') }}";</script>
+  <script>window.TAPDB_BASE_PATH = {{ tapdb_gui_base_path(request) | tojson }};</script>
   {% block head %}{% endblock %}
 </head>
 <body>
@@ -32,7 +32,7 @@
   <footer>TapDB {{ tapdb_version }}</footer>
   <script src="https://cdn.jsdelivr.net/npm/jsoneditor@10.4.3/dist/jsoneditor.min.js" crossorigin="anonymous"></script>
   <script src="{{ tapdb_gui_url(request, '/static/tapdb-json-editor.js') }}?v=jsoneditor-10.4.3"></script>
-  <script src="{{ tapdb_gui_url(request, '/static/lsmc-ui.js') }}?v=jsoneditor-10.4.3"></script>
+  <script src="{{ tapdb_gui_url(request, '/static/tapdb-ui.js') }}?v=tapdb-ui-1"></script>
   <script src="{{ tapdb_gui_url(request, '/static/tapdb-api.js') }}"></script>
   {% block scripts %}{% endblock %}
 </body>

@@ -321,8 +321,9 @@ def test_binding_stale_receipt_has_no_writes(cfg, monkeypatch, tmp_path):
     monkeypatch.setattr(
         rp,
         "build_runtime_principal_binding_plan",
-        lambda *_: {**plan, "schema": "changed"},
+        lambda *_, **__: {**plan, "schema": "changed"},
     )
+    monkeypatch.setattr(rp, "plan_reference_upgrade", lambda *_: None)
     with pytest.raises(rp.RuntimePrincipalError, match="stale"):
         rp.bind_runtime_principal(cfg, apply=True, receipt_path=receipt)
     assert connection.commands == []
@@ -550,6 +551,86 @@ def catalog(cfg, monkeypatch):
         },
     )
     return CatalogConnection(cfg)
+
+
+def test_successor_matches_the_entire_native_allocator_set():
+    def prefix(app):
+        return {"mapping": {"kind": "prefix", "prefix": app}}
+
+    plan = {"sequence_bindings": {
+        "wx_instance_seq": prefix("WX"),
+        "ay_instance_seq": prefix("AY"),
+        "row_uid_seq": {"mapping": {"kind": "owned_column"}},
+    }}
+    transfer = {
+        "apps": ["AY", "WX"],
+        "source_sequences": {"AY": "ay_instance_seq", "WX": "wx_instance_seq"},
+    }
+    rp._bind_successor_allocators(plan, transfer)
+    with pytest.raises(rp.RuntimePrincipalError, match="exact writable APP set"):
+        rp._bind_successor_allocators(plan, {**transfer, "apps": ["WX"]})
+    with pytest.raises(rp.RuntimePrincipalError, match="transferred source allocators"):
+        rp._bind_successor_allocators(plan, {
+            **transfer, "source_sequences": {"AY": "old_sequence", "WX": "wx_instance_seq"}
+        })
+    plan["sequence_bindings"]["other_seq"] = prefix("AY")
+    with pytest.raises(rp.RuntimePrincipalError, match="More than one"):
+        rp._bind_successor_allocators(plan, transfer)
+
+
+def test_native_binding_carries_reviewed_transfer_and_rejects_substitution(
+    cfg, catalog, monkeypatch, tmp_path
+):
+    from unittest.mock import Mock
+
+    from daylily_tapdb.grants import SuccessorTransfer
+
+    # The holder and recovery admission cases live with the grants service.
+    # This catalog double has one writable allocator.
+    install_connection(monkeypatch, catalog)
+    payload = {
+        "apps": ["WX"],
+        "source_sequences": {"WX": "wx_instance_seq"},
+        "restore_receipt_id": "original",
+        "decisions": {"WX": {"decision_id": "approved-transfer"}},
+    }
+    transfer = Mock(spec=SuccessorTransfer)
+    transfer.for_config.return_value = payload
+    path = tmp_path / "successor.json"
+    with pytest.raises(rp.RuntimePrincipalError, match="writable binding"):
+        rp.bind_runtime_principal(cfg, receipt_path=path, successor_transfer=payload)
+    with pytest.raises(rp.RuntimePrincipalError, match="writable binding"):
+        rp.bind_runtime_principal(
+            cfg, receipt_path=path, read_only=True, successor_transfer=transfer
+        )
+    planned = rp.bind_runtime_principal(cfg, receipt_path=path, successor_transfer=transfer)
+    assert planned["successor_transfer"] == payload
+    transfer.for_config.return_value = {**payload, "restore_receipt_id": "different"}
+    with pytest.raises(rp.RuntimePrincipalError, match="stale"):
+        rp.bind_runtime_principal(
+            cfg, receipt_path=path, apply=True, successor_transfer=transfer
+        )
+    with pytest.raises(rp.RuntimePrincipalError, match="stale"):
+        rp.bind_runtime_principal(cfg, receipt_path=path, apply=True)
+    transfer.for_config.return_value = payload
+    applied = rp.bind_runtime_principal(
+        cfg, receipt_path=path, apply=True, successor_transfer=transfer
+    )
+    assert applied["successor_transfer"] == planned["successor_transfer"]
+    assert applied["plan_sha256"] == planned["sha256"]
+
+
+def test_read_only_plan_cannot_advance_reference_grants(cfg, catalog, monkeypatch, tmp_path):
+    install_connection(monkeypatch, catalog)
+    monkeypatch.setattr(
+        rp, "plan_reference_upgrade", lambda *_: pytest.fail("reader requested a writer grant")
+    )
+    preview = rp.bind_runtime_principal(
+        cfg, receipt_path=tmp_path / "reader.json", read_only=True, preview_only=True
+    )
+    assert preview["read_only"] and preview["object_reference_access"] is None
+    assert "successor_transfer" not in preview
+    assert all(row["privileges"] == ["SELECT"] for row in preview["grants"])
 
 
 def test_binding_plan_and_apply_exact_grants(cfg, catalog, monkeypatch, tmp_path):

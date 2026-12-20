@@ -299,7 +299,7 @@ specification version `2.0.0`. A package install does not change the active
 issuer. See [Upgrading to TapDB 15](upgrading-to-15.md) for the policy inputs,
 registry revision, role assignments and the reviewed transition.
 
-The package references [Meridian registry 0.3.2](https://github.com/lsmc-bio/meridian-registry/releases/tag/0.3.2).
+The package references [Meridian Registry 0.3.2](governance-authorization.md).
 The `0.1.1` shown by the GUI describes the public index format. TapDB consumes
 the selected local policy and assigned grants.
 Keep owner, access, tenant and deployment identity explicit in configuration.
@@ -450,6 +450,20 @@ IAM signing; TapDB does not guess it.
   Recreate old runtime connections separately. Binding leaves existing
   sessions and their temporary objects in place. See [service readiness](service-readiness.md).
 
+### How do I bind a graph reader?
+
+Use a separate runtime login on the existing database. Supply its own explicit
+configuration, issuer and authorized tenant scope. Run the normal bootstrap,
+then use `db runtime-principal bind --read-only --receipt` with an absolute
+receipt path. Review the plan and repeat that command with `--apply`, keeping
+`--read-only` and the same receipt. The receipt records the selected grants.
+
+The reader gets schema usage and SELECT on `generic_template`,
+`generic_instance` and `generic_instance_lineage`. Standard row policies govern
+visibility. The reader receives no sequence, audit table or data modification
+privileges. The database must already deny PUBLIC TEMP. Adding a reader leaves
+the other logins and database-wide grants unchanged.
+
 ## Scoped configuration updates
 
 `tapdb --config ABSOLUTE_CONFIG_PATH db-config update` requires only the
@@ -489,6 +503,11 @@ tapdb --config "$CONFIG" aurora create --region "$REGION" \
   --writer-parameter-group-name "$WRITER_PARAMETER_GROUP" \
   --engine-version 18.6 --cost-center "$COST_CENTER" --project "$PROJECT"
 ```
+
+The SDK requires `tapdb-cost-center` and `tapdb-project` in `AuroraConfig.tags`.
+The CLI sets these keys from `--cost-center` and `--project`. Stack discovery
+uses the `tapdb-project` key with a value starting with `tapdb-`. Existing
+stacks with different tag keys require separate retagging for discovery.
 
 Creation records the selected names in the stack's own template.
 `AuroraStackManager.update_stack` rejects group selections and preserves

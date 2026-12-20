@@ -130,7 +130,7 @@ def _creation_config(
         instance_class=instance_class,
         engine_version=engine_version,
         deletion_protection=deletion_protection,
-        tags={"lsmc-cost-center": cost_center, "lsmc-project": project},
+        tags={"tapdb-cost-center": cost_center, "tapdb-project": project},
     )
 
 
@@ -569,7 +569,7 @@ def aurora_list(
         if "FAILED" in status:
             color = "red"
         endpoint = info.get("outputs", {}).get("ClusterEndpoint", "-")
-        cost = info.get("tags", {}).get("lsmc-cost-center", "-")
+        cost = info.get("tags", {}).get("tapdb-cost-center", "-")
         table.add_row(name, f"[{color}]{status}[/{color}]", endpoint, cost)
 
     print_renderable(table)

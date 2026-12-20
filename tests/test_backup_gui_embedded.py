@@ -137,7 +137,7 @@ def gui(monkeypatch):
     calls: dict = {"applied": [], "created": [], "verified": [], "rehearsed": []}
 
     monkeypatch.setattr(
-        "daylily_tapdb.gui.router.get_db_config",
+        "daylily_tapdb.web.management.get_db_config",
         lambda config_path: {
             "client_id": "testclient",
             "domain_code": "Z",
@@ -243,6 +243,9 @@ def gui(monkeypatch):
                 "username": f"{role}@example.com",
                 "email": f"{role}@example.com",
                 "role": role,
+                "actor_kind": "human",
+                "tenant_id": None,
+                "is_active": True,
                 "actor_issuer": "pytest-host",
                 "actor_subject": role,
             },
