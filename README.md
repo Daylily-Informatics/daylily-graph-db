@@ -45,6 +45,58 @@ actor, scope and revision that created it.
 **First visit** · [Install](#install) → [Run the example](#quick-start) → [Design a template](docs/template-authoring.md)  
 **Existing service** · [Upgrade to TapDB 19](docs/tapdb-19-release-notes.md) → [Service acceptance](docs/service-readiness.md)
 
+## What does a semantic rule add to a lineage graph?
+
+A tube can share a rack with a specimen without contributing material to it.
+To answer “Which specimens contributed to this pool?”, the owning service
+defines a versioned rule that follows material contributions and excludes
+placement and receipt records. TapDB evaluates that rule in PostgreSQL under
+the caller's access policy. The answer names the rule, the visible origins
+and a supporting path with revisions for each origin.
+
+```mermaid
+flowchart LR
+    S[One specimen] -->|contributes| A[Portion A]
+    S -->|contributes| B[Portion B]
+    A -->|input| P[Pool]
+    B -->|input| P
+    R[Rack] -. placement only .-> A
+```
+
+There are two contribution paths and one origin. Correcting the first claim
+leaves the second as support. Withdrawing the last removes the origin from
+the current answer while preserving the recorded history. A witness proves
+one path. To count contributions, enumerate the authorized input assertions.
+
+Local reasoning stops at a typed reference to another owner. A separate,
+authorized request can follow it. A strict federated query fails when required
+evidence is unavailable. An explicitly partial query reports the gap.
+Neither result authorizes a physical action.
+
+### Which approach fits the question?
+
+| Approach | Strength | Work the application still owns |
+| --- | --- | --- |
+| Fixed PostgreSQL tables and SQL | Fast, predictable joins and constraints for stable paths | Define history, correction rules and authorized proof for each question. |
+| TapDB on PostgreSQL | Add typed objects and versioned questions over shared lineage, with an optional GUI | Define valid relationships, visibility and corrections. Rule interpretation and proof assembly cost time. |
+| MongoDB | Embed data read together and traverse indexed document references | Model independent contributions, history and access across documents. |
+| GraphDB with RDF and SPARQL | Share formal vocabularies and evaluate explicit or inferred paths | Map source revisions and visibility, then account for inference refresh and retraction. |
+
+**How much did proof cost?** In the [local PostgreSQL 16.14 study](docs/studies/semantic-postgres/README.md),
+all 1,280 impact and provenance reads matched the expected visible answers.
+For whole-run impact at 384 specimens with full access, median fixed SQL
+latency was 8.30 and 9.45 ms in the two trial orders. The semantic API took
+20.64 and 23.88 ms and returned additional rule metadata. A stable hot path
+can merit a specialized query. Those timings establish no Aurora target.
+
+The earlier [27-question comparison](docs/studies/object-graph/README.md)
+measured warm identifier sets. For the 384-specimen run, median latency was
+1.69 ms for fixed SQL, 10.03 ms for the TapDB prototype, 15.57 ms for
+GraphDB paths and 7.29 ms for GraphDB with inference already built.
+Inference construction and correction freshness were outside that comparison.
+GraphDB is a benchmark comparator. TapDB requires no second database engine.
+See the [engineering guide](docs/why-tapdb.md) for the full tradeoffs.
+
 ## Working interfaces on `semantic_adaptor`
 
 The [migration guide](docs/semantic-adaptor-migration.md) covers the

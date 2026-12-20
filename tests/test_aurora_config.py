@@ -253,7 +253,7 @@ class TestDatabaseNameNormalization:
 
     @pytest.mark.parametrize(
         "schema_name",
-        ["tapdb_app_dev", "_tapdb_app_dev", "tapdb_app_123"],
+        ["tapdb_app_dev", "_tapdb_app_dev", "tapdb_app_123", "catalog-reader-semantic"],
     )
     def test_validate_postgres_identifier_component_accepts_safe_values(
         self, schema_name: str
@@ -270,7 +270,7 @@ class TestDatabaseNameNormalization:
 
     @pytest.mark.parametrize(
         "schema_name",
-        ["", "TapDB_App", "tapdb-app", "1tapdb", "tapdb.app", "a" * 64],
+        ["", "TapDB_App", "-app", "app-", "a--b", "a -b", "1tapdb", "tapdb.app", "a" * 64],
     )
     def test_validate_postgres_identifier_component_rejects_unsafe_values(
         self, schema_name: str
@@ -289,8 +289,16 @@ class TestDatabaseNameNormalization:
         with pytest.raises(RuntimeError, match="target.schema_name"):
             get_db_config()
 
+    def test_explicit_hyphenated_target_keeps_exact_names(self, tmp_path: Path):
+        target = _local_target(schema_name="catalog-reader-semantic")
+        target["database"] = "tapdb-semantic"
+        _write_config(tmp_path, target)
+        cfg = get_db_config()
+        assert cfg["database"] == "tapdb-semantic"
+        assert cfg["schema_name"] == "catalog-reader-semantic"
+
     def test_get_db_config_rejects_unsafe_schema_name(self, tmp_path: Path):
-        _write_config(tmp_path, _local_target(schema_name="tapdb-dev"))
+        _write_config(tmp_path, _local_target(schema_name="tapdb--dev"))
 
         with pytest.raises(RuntimeError, match="target.schema_name"):
             get_db_config()

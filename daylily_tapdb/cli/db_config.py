@@ -64,7 +64,7 @@ DEFAULT_BACKUP_EXPECTED_REHEARSAL_INTERVAL_DAYS = 0.0
 #: 50 GB dump polled every five minutes.
 DEFAULT_BACKUP_HEALTH_VERIFY_MAX_BYTES = 1024 * 1024 * 1024
 _POSTGRES_IDENTIFIER_RE = re.compile(r"[^a-z0-9_]+")
-_SAFE_POSTGRES_IDENTIFIER_COMPONENT_RE = re.compile(r"[a-z_][a-z0-9_]{0,62}")
+_SAFE_POSTGRES_IDENTIFIER_COMPONENT_RE = re.compile(r"[a-z_][a-z0-9_]*(?:-[a-z0-9_]+)*")
 _SUPPORTED_ENGINE_TYPES = {"aurora", "compose", "local"}
 
 
@@ -139,13 +139,16 @@ def default_schema_name_for_database(database_name: str, env_name: str = "") -> 
 def validate_postgres_identifier_component(value: str, *, field_name: str) -> str:
     """Validate an explicitly configured PostgreSQL identifier component."""
 
-    raw = str(value or "").strip()
+    # Keep explicit physical names intact. An interior hyphen is part of
+    # the quoted identifier, never a request to derive an underscore alias.
+    raw = str(value or "")
     if not raw:
         raise RuntimeError(f"{field_name} is required")
-    if not _SAFE_POSTGRES_IDENTIFIER_COMPONENT_RE.fullmatch(raw):
+    if len(raw) > 63 or not _SAFE_POSTGRES_IDENTIFIER_COMPONENT_RE.fullmatch(raw):
         raise RuntimeError(
             f"{field_name} must be a safe PostgreSQL identifier component "
-            "([a-z_][a-z0-9_]{0,62})"
+            "(up to 63 lowercase ASCII letters, digits or underscores, "
+            "with optional interior single hyphens and no leading digit)"
         )
     return raw
 
