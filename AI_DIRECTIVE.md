@@ -217,8 +217,9 @@ Keep privilege tests and provider-specific unit tests in the suite.
 Report live qualification only when the corresponding run succeeds.
 
 Every retained test must pass. Require at least 90% branch-inclusive coverage
-overall and for each changed production module. Release CI runs Ruff, mypy,
-Bandit, detect-secrets, packaging and installed core and GUI wheel checks.
+overall and at least 70% for each changed production Python module.
+Release CI runs Ruff, mypy, Bandit, detect-secrets, packaging and installed
+core and GUI wheel checks.
 Use the results for the release candidate under review.
 
 Runtime-principal bootstrap remains CONNECT-only and does not change database

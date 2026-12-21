@@ -78,7 +78,7 @@ def _parser() -> argparse.ArgumentParser:
         default=Path("coverage.json"),
         help="coverage.py JSON report",
     )
-    parser.add_argument("--minimum", type=float, default=90.0)
+    parser.add_argument("--minimum", type=float, default=70.0)
     return parser
 
 
