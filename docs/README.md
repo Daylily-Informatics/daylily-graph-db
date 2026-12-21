@@ -1,6 +1,11 @@
 # TapDB documentation
 
-**18.0.0** · [Upgrade and integration changes](tapdb-18-release-notes.md) · [Lineage and JSONB search](combined-search.md) · [Authenticated service commands](service-cli.md)
+**TapDB 20.0.0** · [Semantic lineage and breaking changes](tapdb-20-release-notes.md) · [Upgrade from 19.x](semantic-adaptor-migration.md) · [Write a semantic rule](semantic-queries.md)
+
+Which inputs contributed to a result, and which merely shared a location?
+The owning service defines the rule. TapDB returns a visible supporting
+path for each answer and tells the caller whether coverage is complete.
+Start with the [two-path example](tapdb-20-release-notes.md#why-might-a-result-stay-in-the-answer-after-a-correction).
 
 [Quick start](../README.md) · [Upgrade to 17.0.0](tapdb-17-release-notes.md) · [16.0.0 migration and historical copies](tapdb-16-release-notes.md) · [15.0.2 patch](tapdb-15.0.2-release-notes.md) · [15.0.1 patch](tapdb-15.0.1-release-notes.md) · [15.0.0 release](tapdb-15-release-notes.md) · [Upgrade from 14.x](upgrading-to-15.md)
 
@@ -9,6 +14,11 @@ share one typed persistence model and one explicit database target.
 
 | I want to… | Start here | Then read |
 | --- | --- | --- |
+| Explain a result or follow its supporting path | [Semantic queries](semantic-queries.md) | [Headless HTTP API](api-host.md) |
+| Replace a disputed input and preserve the record | [Input corrections](input-corrections.md) | [History and integrity](tapdb-11-integrity.md) |
+| Understand gaps across owners | [Federated coverage](federated-coverage.md) | [Combined search](combined-search.md) |
+| Trace imported data back to its source | [Ingestion](ingestion.md) | [Source readers](source-readers.md) |
+| Evaluate the cost of returning evidence | [PostgreSQL measurements](studies/semantic-postgres/README.md) | [Evaluation design](semantic-evaluation.md) |
 | Choose a persistence model | [Why use TapDB on PostgreSQL?](why-tapdb.md) | [Comparative study and timings](studies/object-graph/README.md) |
 | Decide if a migration is needed | [Typed migrations](typed-migrations.md) | [Recovery](backup-and-recovery.md) |
 | Page through recent history | [Query windows](query-windows.md) | [Search and graph](search-and-graph.md) |
@@ -33,6 +43,9 @@ share one typed persistence model and one explicit database target.
 2. Make writes with a verified actor, explicit tenant scope and approved issuer.
 3. Plan schema changes, recovery and new issuance independently. A client install changes none of them.
 
-Earlier release notes and repository reviews describe the versions named
-in their titles. Use the [15.0.0 upgrade procedure](upgrading-to-15.md)
-for current configuration, reader compatibility and issuer transitions.
+## Earlier releases
+
+Use the [19-series recovery guide](tapdb-19-release-notes.md) for the
+operator procedure and the [18.0.0 release notes](tapdb-18-release-notes.md)
+for earlier changes to combined search and service commands. Follow the
+[20.0.0 migration guide](semantic-adaptor-migration.md) for current adoption.

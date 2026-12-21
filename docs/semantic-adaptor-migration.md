@@ -1,10 +1,9 @@
-# Which consumers can move to the new interfaces?
+# Upgrading to TapDB 20.0.0
 
-This guide covers working source on `semantic_adaptor`. Release grouping,
-a target version, runtime qualification and cutover decisions remain open.
-Use the [TapDB 19 operator guide](operator-migrations.md) for an existing
-released migration. The changes here do not start a database transfer or
-activate a new writer.
+Start with [what semantic lineage changes](tapdb-20-release-notes.md).
+Then identify the interfaces and writer permissions that each service uses.
+A consumer can adopt a semantic read without changing who issues identifiers.
+The database operator owns [migration and recovery](operator-migrations.md).
 
 **FIG-1 / What can change before the first write?**
 
@@ -29,14 +28,16 @@ flowchart TD
 | 19.0.3 | Consumers may still impose the earlier short export limit. Carry the 19.0.4 optional read-only principal and the 19.0.5 assertion-provenance behavior through readers, maintenance tools and restore clients. Update consumers before allowing longer writes. |
 | 19.0.5 | Keep supported assertion provenance through 2,048 characters end to end. Preserve source, reference and assertion identities independently. A change to assertion proof leaves the target key intact. |
 | 19.1.0 | Keep the current-template rule. The service writer policy supersedes per-version grants. This source integrates them with the 19.0.4 read-only login and 19.0.5 assertion-provenance changes. Reuse a prior identity at its original coordinates. Only the active highest numeric family version can create an identity. |
+| 19.1.1 | Replace use of `db runtime-principal object-reference-access`. Review all tenant writers with instance insert access, including those never enrolled. An existing explicit revocation blocks migration. Resolve it with the owner under the previous release. |
 
 ### Which changes require an operator?
 
-For an earlier database follow the [19.1.0 upgrade](tapdb-19-release-notes.md#adopting-1910).
-Apply the [writer policy](tapdb-19-release-notes.md#service-writer-references)
-through the database operator. Review tenant writer scope before applying
-the SQL. Read-only bindings retain SELECT only. Keep successor transfers
-and allocator ownership independent of object registration.
+Before installing the [20.0.0 writer policy](tapdb-20-release-notes.md#who-can-create-an-object-reference),
+compare the current tenant bindings, instance insert rights and active issuer
+templates with historical approvals. Review newly eligible writers with
+the owner. Preserve the original grants and revocations as evidence.
+Read-only bindings retain SELECT only. Keep successor transfers and
+allocator ownership independent of object registration.
 
 Carry an existing reference to a historical 1.0.1 target using its stored
 2.0 definition. New TapDB object references require the 3.0 template and
@@ -54,7 +55,7 @@ APP cannot admit an entire multi-APP profile. Close the prior runtime
 sessions before binding and create fresh sessions afterward.
 
 A restored database retains its recorded writer, allocator history,
-templates and labels. The candidate has no approval to overwrite them.
+templates and labels. Installing the package leaves them unchanged.
 The [reference guide](external-references-and-federation.md) distinguishes
 opaque external identifiers from typed TapDB targets. Keep the original
 identifier specification on existing data. Do not reinterpret external text
