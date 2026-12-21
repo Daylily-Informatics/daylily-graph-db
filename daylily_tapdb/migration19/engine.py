@@ -111,12 +111,10 @@ class Migration:
                 after.to_dict(),
             )
         active = self.source if self.source else self.target
-        binding_target = self.target.identity()["config"]
         installed = active.inspect(
             empty=False,
             issuer=state.issuer,
             update=self.mode != "transfer",
-            binding_target=binding_target,
         )
         if installed["member"] != state.member:
             raise RecoveryError("Only the active physical member can migrate")
@@ -126,7 +124,6 @@ class Migration:
                 empty=True,
                 issuer=state.issuer,
                 update=False,
-                binding_target=binding_target,
             )["member"]
             if (
                 destination["physical_target"] == state.member["physical_target"]
@@ -142,7 +139,6 @@ class Migration:
             "active_member": state.member,
             "destination": destination,
             "sql": installed.get("sql", {"status": "skipped"}),
-            "object_reference_access": installed["object_reference_access"],
             "previous_issuer": state.issuer,
             "target_issuer": after.to_dict(),
             "requires_acceptance": after.spec_version
@@ -356,18 +352,13 @@ class Migration:
                 }
             if stage == "binding":
                 receipt = folder / "binding.json"
-                pending = bind_runtime_principal(target.cfg, receipt_path=receipt)
-                if pending["object_reference_access"] != plan["object_reference_access"]:
-                    raise RecoveryError(
-                        "Reference enrollment or template changed since migration planning"
-                    )
+                bind_runtime_principal(target.cfg, receipt_path=receipt)
                 outcome = bind_runtime_principal(
                     target.cfg, receipt_path=receipt, apply=True
                 )
                 return {
                     "receipt": str(receipt.with_suffix(".result.json")),
                     "scope": outcome["scope"],
-                    "object_reference_access": outcome["object_reference_access"],
                     "status": outcome["status"],
                 }
         raise RecoveryError("Unknown migration stage")
@@ -449,10 +440,6 @@ class Migration:
             or result["physical_target"] != plan["destination"]["physical_target"]
         ):
             raise RecoveryError("Foreign issuer result")
-        if stage == "binding" and (
-            result["object_reference_access"] != plan["object_reference_access"]
-        ):
-            raise RecoveryError("Foreign reference grant result")
         self._finish(
             plan,
             stage,
@@ -462,10 +449,5 @@ class Migration:
                 "status": "applied",
                 "receipt": str(result_path),
                 "reconciled": True,
-                **(
-                    {"object_reference_access": result["object_reference_access"]}
-                    if stage == "binding"
-                    else {}
-                ),
             },
         )

@@ -94,6 +94,11 @@ def test_release_sql_is_incremental_and_rejects_drift(monkeypatch):
     tracking.append({"filename": schema.BASE})
     planned, statements = schema.release_plan(connection, target)
     assert schema.REFRESH in planned["migrations"]
+    assert schema.WRITER_REFERENCES in planned["migrations"]
+    assert sum(
+        sql.count("CREATE OR REPLACE FUNCTION tapdb_can_register_object_reference")
+        for sql in statements
+    ) == 1
     assert set(planned["indexes"]) == schema._REQUIRED
     assert any("CREATE TRIGGER" in sql for sql in statements)
     with pytest.raises(RecoveryError, match="plan changed"):

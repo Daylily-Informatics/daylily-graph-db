@@ -133,10 +133,9 @@ schema cannot change it.
 The version 2.0 object-reference template retains the historical target
 contract. Version 3.0 explicitly carries the remote 2.0.0 declaration.
 Opaque identifiers remain distinct. Use typed external-reference instances
-and `generic_instance_lineage` for cross-service assertions. The operator
-command `db runtime-principal object-reference-access` requires an explicit
-`--template-version` and reviewed grant or revoke receipt. Revoke the old
-writer enrollment before granting a different one. Do not rewrite old links.
+and `generic_instance_lineage` for cross-service assertions. Preserve old links.
+When moving on to the current writer policy, follow the
+[service writer migration](tapdb-19-release-notes.md#service-writer-references).
 
 ### Template allocation diagnostics
 

@@ -12,29 +12,25 @@ target configuration and recovery state as described below. A full move
 also installs the new SQL. A transfer that skips the internal update needs
 the source to have the current SQL already.
 
-```mermaid
-flowchart LR
-    A[Plan selected runtime] --> B{Reference grant enabled?}
-    B -->|No| C[Keep access unchanged]
-    B -->|Yes| D[Record prior and required definitions]
-    D --> E[Apply SQL and bind runtime]
-    E --> F[Commit grant and binding together]
-    E -->|Binding fails| G[Keep prior grant and use migration recovery]
-```
+### Service writer references
 
-Review `object_reference_access` in the plan. A null value means no enabled
-grant. Otherwise the plan names the role, previous template, required
-template, reason and action (`retain` or `advance`). Only an already enabled
-grant for the selected tenant login can advance. The installed global
-definition must be the approved current version for this domain and owner.
-If it is missing, supply the released definition through the operator's
-core template seed process. A higher unsupported definition stops planning.
+This source supersedes the separate reference enrollment used by earlier
+19.1 operators. Upgrade the operator and installed SQL together. Review
+which tenant logins already have instance INSERT for an issuer with the
+canonical global reference template. Those writers can register references,
+including writers with no previous enrollment. Readers remain read-only.
 
-The binding transaction rejects a changed enrollment and records the outcome
-in its normal result receipt. A failed binding does not undo earlier committed
-migration stages. Use the recovery procedure below. The separate
-`db schema migrate` path installs the SQL and still requires the reviewed
-`db runtime-principal bind` operation. No other login is enrolled.
+On an existing installation the forward migration preserves old approvals
+in place with operator-only read access. An explicit revocation stops the
+transaction and identifies the affected login. Resolve that restriction
+with the owner under the previous release before retrying. A fresh schema
+has no reference enrollment table. Template changes never update a role.
+
+Use the normal binding receipt when provisioning or restoring a writer.
+The separate `db schema migrate` path still needs the reviewed runtime
+binding. A failed binding leaves prior committed stages in place. Use the
+recovery procedure below. Keep historical migration and grant receipts.
+A package installation alone does not change a running database.
 
 New object references require template `3.0` and an explicitly declared target
 EUID specification of `2.0.0`. Existing `2.0` references remain available.

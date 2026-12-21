@@ -130,7 +130,6 @@ def test_a_neighbouring_schema_is_not_captured(env, neighbour_schema):
         "tapdb_history_epoch",
         "tapdb_identity_prefix_config",
         "tapdb_issuance_profile",
-        "tapdb_object_reference_access",
         "tapdb_runtime_identity_access",
         "tapdb_runtime_principal_scope",
         "outbox_event",

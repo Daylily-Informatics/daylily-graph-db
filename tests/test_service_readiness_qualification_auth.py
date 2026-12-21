@@ -31,7 +31,6 @@ CORE_TABLES = (
     "tapdb_identity_prefix_config",
     "tapdb_issuance_profile",
     "tapdb_runtime_identity_access",
-    "tapdb_object_reference_access",
     "tapdb_legacy_outbox_mapping",
     "tapdb_runtime_principal_scope",
 )
@@ -80,7 +79,6 @@ class _OfflineCatalog:
             if obj["name"] not in {
                 "tapdb_runtime_principal_scope",
                 "tapdb_runtime_identity_access",
-                "tapdb_object_reference_access",
             }:
                 self.policies.append(
                     self.policy(

@@ -47,10 +47,10 @@ selected definition must be active. An old or retired selection fails before
 EUID allocation. Existing objects keep their original definitions and history.
 See [version selection](docs/template-authoring.md#creating-instances).
 
-Review the selected login’s `object_reference_access` in the
-[migration plan](docs/tapdb-19-release-notes.md). Binding advances a prior
-enabled reference grant to template `3.0` atomically. It leaves missing and
-disabled grants alone. Installing the Python package does not upgrade a database.
+For the current source, [upgrade the writer policy](docs/tapdb-19-release-notes.md#service-writer-references)
+with the schema. A bound tenant writer can register its issuer's canonical
+reference through the same write path as its other objects. Existing
+references retain their identities and audit history.
 
 ## TapDB 19.0.3
 
