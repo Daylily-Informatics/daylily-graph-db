@@ -37,6 +37,45 @@ def adoption(tmp_path):
                 definitions={NAME: sequence_definition(seq)}, selected={})
 
 
+@pytest.mark.parametrize("change", [
+    None, "no_upgrade", "wrong_prefix", "wrong_table", "missing_rows", "annotation", "assignment",
+])
+def test_called_reference_retirement_preserves_both_mappings(adoption, change):
+    seq = adoption["current"]["sequences"][0]
+    rows = {"source": "stored_rows", "table": "generic_instance"}
+    binding = {"source": "external_reference_binding", "table": "tapdb_issuance_profile"}
+    annotation = {"source": "catalog_annotation", "annotation": "tapdb-prefix-binding/v1:GX"}
+    before = {**seq["mapping"], "evidence": [rows, binding, annotation]}
+    after = {**seq["mapping"], "evidence": [rows, annotation]}
+    prefix = "GX"
+    if change == "no_upgrade":
+        prefix = None
+    elif change == "wrong_prefix":
+        prefix = "TX"
+    elif change == "wrong_table":
+        binding["table"] = "other"
+    elif change == "missing_rows":
+        after["evidence"] = [annotation]
+    elif change == "annotation":
+        after["evidence"] = [rows, {**annotation, "annotation": "tapdb-prefix-binding/v1:TX"}]
+    proof = adoption["history"]["positions"]["committed_allocator"]
+    proof["inventory"] = inventory(dict(seq, mapping=before))
+    current = dict(seq, mapping=after)
+    if change == "assignment":
+        current["assigned_floor"] += 1
+    adoption["current"] = inventory(current)
+    if change:
+        with pytest.raises(RecoveryError):
+            from_archive(**adoption, retired_reference_prefix=prefix)
+        return
+    saved = from_archive(**adoption, retired_reference_prefix=prefix)
+    assert proof["inventory"]["sequences"][0]["mapping"] == before
+    assert saved[NAME]["mapping"] == after
+    verify_handoff(adoption["current"], {NAME: 34}, preserved=saved)
+    with pytest.raises(RecoveryError):
+        verify_handoff(proof["inventory"], {NAME: 34}, preserved=saved)
+
+
 def test_noop_advance_keeps_called_position_through_binding(adoption):
     current, floors = adoption["current"], adoption["floors"]
     with pytest.raises(RecoveryError, match="already reserved"):

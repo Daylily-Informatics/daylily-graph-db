@@ -26,9 +26,25 @@ class Reservation(BaseModel):
     next_value: StrictInt
 
 
+def _retired_reference(
+    name: str, prior: dict, current: dict, prefix: str | None,
+) -> bool:
+    """A v1 to v2 upgrade clears just the external-reference profile column."""
+    if not prefix or name != f"{prefix.lower()}_instance_seq":
+        return False
+    rows = {"source": "stored_rows", "table": "generic_instance"}
+    binding = {"source": "external_reference_binding", "table": "tapdb_issuance_profile"}
+    annotation = {"source": "catalog_annotation", "annotation": f"tapdb-prefix-binding/v1:{prefix}"}
+    mapping = {"kind": "prefix", "prefix": prefix}
+    return (
+        current["mapping"] == {**mapping, "evidence": [rows, annotation]}
+        and prior == {**current, "mapping": {**mapping, "evidence": [rows, binding, annotation]}}
+    )
+
+
 def from_archive(
     history: dict, current: dict, floors: dict, definitions: dict,
-    selected: dict[str, Reservation],
+    selected: dict[str, Reservation], *, retired_reference_prefix: str | None = None,
 ) -> dict:
     """Use only the outgoing operator's proven intent and committed outcome."""
     # A no-op advance reserves the native next number even though the
@@ -81,7 +97,8 @@ def from_archive(
         }:
             raise RecoveryError("Reservation has no matching original committed advance")
     return confirm_positions(
-        positions, previous, current, floors, definitions, called_names=set(called)
+        positions, previous, current, floors, definitions, called_names=set(called),
+        retired_reference_prefix=retired_reference_prefix,
     )
 
 
@@ -93,6 +110,7 @@ def confirm_positions(
     definitions: dict,
     *,
     called_names: set[str] | None = None,
+    retired_reference_prefix: str | None = None,
 ) -> dict:
     """Match each exception to both snapshots and the immutable family limits."""
     now = _validated_inventory(current)
@@ -103,9 +121,13 @@ def confirm_positions(
         if previous[name]["is_called"] and (not called_names or name not in called_names):
             raise RecoveryError("Called prefix lacks the exact committed native reservation")
         args = (floors.get(name), wanted.next_value, wanted.advance_floor)
-        position = reserved_position(previous[name], *args)
+        prior = reserved_position(previous[name], *args)
+        position = reserved_position(now[name], *args)
         if (
-            position != reserved_position(now[name], *args)
+            (prior != position and not (
+                called_names and name in called_names
+                and _retired_reference(name, prior, position, retired_reference_prefix)
+            ))
             or position["definition"] != definitions.get(name)
             or any(position[k] != v for k, v in wanted.model_dump().items())
         ):

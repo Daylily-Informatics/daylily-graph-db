@@ -294,17 +294,24 @@ def _prepare(history: dict, selection: BoundMember, cfg: dict, actor: str) -> di
     ):
         raise RecoveryError("Select the new member's exact frozen inventory")
     receipts = {}
+    retired_reference_prefix = None
     if isinstance(selection, RenamedMember):
         _policy(selection, source["issuer"], upgrade, transition, target)
         _identity(selection, previous, binding, upgrade, transition, target, member)
         receipts = _owner_evidence(selection, binding, upgrade, transition)
     else:
         _bound_identity(selection, source, cfg, binding, upgrade, transition, target, member)
+        # Only this path authenticates the original v1 issuer, same role map
+        # and applied v2 upgrade on the unchanged primary. V2 forbids this field.
+        retired_reference_prefix = profile.external_reference_prefix
     floors = inventory_floors(inventory, source="renamed")
     merged = _merge_definitions(definitions, inventory["sequences"])
     if len(merged) != len(inventory["sequences"]):
         raise RecoveryError("Adoption lost a retained generator")
-    preserved = from_archive(source, inventory, retained, definitions, selection.reservations)
+    preserved = from_archive(
+        source, inventory, retained, definitions, selection.reservations,
+        retired_reference_prefix=retired_reference_prefix,
+    )
     scope = _inspect(cfg, member, target, binding)
     evidence = {
         "native_version": __version__,
@@ -321,6 +328,16 @@ def _prepare(history: dict, selection: BoundMember, cfg: dict, actor: str) -> di
             for row in (upgrade, transition)
         ],
     }
+    if retired_reference_prefix and preserved:
+        original = source["positions"]["committed_allocator"]["inventory"]
+        for row in original["sequences"]:
+            position = preserved.get(row["name"])
+            if position and row["mapping"] != position["mapping"]:
+                evidence["retired_reference_binding"] = {
+                    "name": row["name"], "upgrade_sha256": upgrade["sha256"],
+                    "previous_inventory_sha256": original["sha256"],
+                    "previous_mapping": row["mapping"], "current_mapping": position["mapping"],
+                }
     return {
         **source, "member": member, "members": [*source["members"], member],
         "issuer": target["issuance_profile"], "definitions": list(merged.values()),
