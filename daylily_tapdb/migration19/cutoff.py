@@ -76,16 +76,24 @@ def _frozen_position(state: dict) -> int | None:
 def reserved_position(
     state: dict, floor: int | None, next_value: int, advance_floor: int
 ) -> dict:
-    """Describe an already positioned generator without claiming any consumption."""
+    """Retain the exact native position, distinguishing a call from a restart."""
     assigned = state["assigned_floor"]
+    called = state["is_called"]
+    if called is True:
+        if (
+            state["allocated_floor"] != state["last_value"]
+            or state["last_value"] != advance_floor
+            or advance_floor + 1 != next_value
+        ):
+            raise RecoveryError("Called prefix differs from the committed allocation")
+    elif called is not False or state["allocated_floor"] is not None:
+        raise RecoveryError("Expected an unchanged, reserved, uncalled next value")
     if (
         type(next_value) is not int
         or type(floor) is not int
         or state["mapping"]["kind"] != "prefix"
         or state["cache_size"] != 1
         or state["increment_by"] != 1
-        or state["is_called"] is not False
-        or state["allocated_floor"] is not None
         or type(advance_floor) is not int
         or not 0 <= advance_floor < next_value
         or sequence_next_value(state) != next_value
@@ -94,6 +102,7 @@ def reserved_position(
     ):
         raise RecoveryError("Expected an unchanged, reserved, uncalled next value")
     return {
+        **({"called_floor": advance_floor} if called else {}),
         "definition": sequence_definition(state),
         "mapping": state["mapping"],
         "assigned_floor": assigned,

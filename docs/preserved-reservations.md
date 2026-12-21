@@ -13,7 +13,7 @@ which values were consumed.
 | --- | --- |
 | Identity | Same family and physical member. A rename requires its separate owner evidence |
 | Prior allocation | One original intent and its committed result. Match the intent ID, plan, reservation, sequence name and original next value |
-| Current inventory | Same definition, prefix mapping, assigned floor including null and uncalled next value. Cache and increment are both one |
+| Current inventory | Same definition, prefix mapping, assigned floor including null, call state and next value. Cache and increment are both one |
 | Recovery journal | Its retained position equals the unused next value reserved by that exact operation |
 | Normal prefixes | Every other prefix must independently satisfy the frozen-source cutoff rules |
 
@@ -39,6 +39,20 @@ next value stops the operation before allocator changes. The backup
 records `preserved_reservations` separately from consumed `euid_cutoff`
 entries. `euid_next` includes both groups. Binding checks the final
 positions without drawing an identifier.
+
+## What if the prior advance left a sequence called?
+
+Starting with 20.0.3, first adoption can preserve a reservation when the
+original advance already matched the native next value. The historical
+and frozen inventories must both show a called prefix. Its last value and
+allocated floor must match the original advance input. The original intent
+and committed result must own exactly the next number, one above that
+input. The journal retains that number. The adoption plan records the
+called floor and carries it through backup, allocation and binding.
+
+Keep the explicit selection of uncalled positions unchanged. The exporter
+supplies the committed advance for a called position. A higher reservation
+or a changed call state stops adoption.
 
 ## First adoption at the registered path
 

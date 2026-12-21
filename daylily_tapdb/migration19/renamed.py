@@ -213,8 +213,8 @@ def _owner_evidence(
         for name, row in evidence.items()
     ) or not (
         _time(binding["applied_at"]) <= _time(upgrade["applied_at"])
-        <= _time(names["at"]) <= _time(controls["at"]) <= _time(records["at"])
-        <= _time(transition["applied_at"])
+        <= _time(names["at"]) <= _time(controls["at"])
+        <= _time(transition["applied_at"]) <= _time(records["at"])
     ):
         raise RecoveryError("Expected ordered, committed owner rename receipts")
     current = transition["target"]

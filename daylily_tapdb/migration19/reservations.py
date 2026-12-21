@@ -31,7 +31,15 @@ def from_archive(
     selected: dict[str, Reservation],
 ) -> dict:
     """Use only the outgoing operator's proven intent and committed outcome."""
-    if not selected:
+    # A no-op advance reserves the native next number even though the
+    # sequence remains called at the preceding value. This is distinct from
+    # the operator's explicit selection of *uncalled* positions.
+    called = {
+        s["name"]: s for s in current["sequences"]
+        if s["mapping"]["kind"] == "prefix" and s["is_called"] is True
+        and floors.get(s["name"]) == s["last_value"] + 1
+    }
+    if not selected and not called:
         if any(s["mapping"]["kind"] == "prefix" for s in current["sequences"]):
             cutoff_evidence("frozen_source", current, floors)
         return {}
@@ -47,13 +55,33 @@ def from_archive(
     ):
         raise RecoveryError("Select the original allocator journal and receipt pair")
     advances = {row["name"]: row for row in proof["advances"]}
+    if len(advances) != len(proof["advances"]):
+        raise RecoveryError("Duplicate original allocator advance")
+    previous = _validated_inventory(proof["inventory"])
+    positions = dict(selected)
+    for name, state in called.items():
+        value = floors[name]
+        old = previous.get(name)
+        if (
+            name in selected or old is None or old["is_called"] is not True
+            or {"name": name, "value": value, "source": "sequence_advance_intent"}
+            not in history["floors"]
+            or advances.get(name) != {
+                "name": name, "floor": state["last_value"], "next_value": value,
+            }
+        ):
+            raise RecoveryError("Called prefix lacks the exact committed native reservation")
+        positions[name] = Reservation(
+            assigned_floor=state["assigned_floor"], advance_floor=state["last_value"],
+            next_value=value,
+        )
     for name, wanted in selected.items():
         if advances.get(name) != {
             "name": name, "floor": wanted.advance_floor, "next_value": wanted.next_value,
         }:
             raise RecoveryError("Reservation has no matching original committed advance")
     return confirm_positions(
-        selected, _validated_inventory(proof["inventory"]), current, floors, definitions
+        positions, previous, current, floors, definitions, called_names=set(called)
     )
 
 
@@ -63,6 +91,8 @@ def confirm_positions(
     current: dict,
     floors: dict,
     definitions: dict,
+    *,
+    called_names: set[str] | None = None,
 ) -> dict:
     """Match each exception to both snapshots and the immutable family limits."""
     now = _validated_inventory(current)
@@ -70,6 +100,8 @@ def confirm_positions(
     for name, wanted in selected.items():
         if name not in previous or name not in now:
             raise RecoveryError("Missing evidence for a reserved generator")
+        if previous[name]["is_called"] and (not called_names or name not in called_names):
+            raise RecoveryError("Called prefix lacks the exact committed native reservation")
         args = (floors.get(name), wanted.next_value, wanted.advance_floor)
         position = reserved_position(previous[name], *args)
         if (

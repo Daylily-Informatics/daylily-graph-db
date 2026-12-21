@@ -17,9 +17,10 @@ flowchart LR
     A[Original family and terminal journals] --> B[Archived v1 member]
     C[Manifest and full source contract] --> B
     B --> D[Applied binding and v2 upgrade]
-    D --> E[Committed name, control and record changes]
+    D --> E[Committed name and control changes]
     E --> F[Applied registry revision]
-    F --> G[Compare frozen inventory and installed runtime scope]
+    F --> R[Committed record changes]
+    R --> G[Compare frozen inventory and installed runtime scope]
     G --> H[Review adoption plan]
     H --> I[One recovery authority with both identities]
 ```

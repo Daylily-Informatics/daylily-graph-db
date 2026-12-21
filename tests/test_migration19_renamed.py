@@ -136,8 +136,8 @@ def rename_case(recovery, cfg, tmp_path, monkeypatch):
         names=owner("names", 2, databases=[current["database"]], login_count=1),
         controls=owner("controls", 3, login=current["user"], identity_bindings=8,
                        prior_registry="first", routines=1),
-        records=owner("records", 4, operation_id=operation, updated=count),
-        transition=pair("registry", _target(config("new", renamed_v2)), active, 5, False),
+        transition=pair("registry", _target(config("new", renamed_v2)), active, 4, False),
+        records=owner("records", 5, operation_id=operation, updated=count),
         inventory=write("inventory.json", frozen),
     )
     conn = MagicMock()
