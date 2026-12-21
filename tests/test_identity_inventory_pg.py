@@ -69,6 +69,7 @@ def capture(connection, target):
 def test_historical_capture_needs_no_tapdb_runtime_schema(historical):
     engine, target = historical
     with engine.begin() as connection:
+        server_major = connection.dialect.server_version_info[0]
         before = capture(connection, target)
         after = capture(connection, target)
     assert before == after
@@ -76,13 +77,13 @@ def test_historical_capture_needs_no_tapdb_runtime_schema(historical):
     history = before["tables"]["original_history"]
     assert history["row_count"] == 2
     assert {"uid", "parent_uid", "created_at"} <= set(history["immutable_columns"])
-    assert sorted(item["kind"] for item in history["constraints"]) == [
-        "f",
-        "n",
-        "n",
-        "n",
-        "p",
-    ]
+    # PostgreSQL 18 adds native constraints for the column flags older
+    # catalogs record only in pg_attribute. Both must preserve nullability.
+    assert {column["name"] for column in history["columns"] if not column["nullable"]} == {
+        "uid", "created_at", "is_deleted",
+    }
+    expected = ["f", "n", "n", "n", "p"] if server_major >= 18 else ["f", "p"]
+    assert sorted(item["kind"] for item in history["constraints"]) == expected
     assert history["dependencies"]
     reference = next(item for item in history["constraints"] if item["kind"] == "f")
     assert reference["referenced_schema"] == target["schema_name"]
@@ -114,11 +115,16 @@ def test_pg16_restore_preserves_column_nullability_and_real_constraints(historic
         table = before["tables"]["original_history"]
         original = current["tables"]["original_history"]
         assert table["columns"] == original["columns"]
-        assert [c for c in original["constraints"] if c["kind"] != "n"] == table[
-            "constraints"
-        ]
-        assert len(original["dependencies"]) - len(table["dependencies"]) == 3
-        assert not verify_identity_inventory(current, before)["ok"]
+        if connection.dialect.server_version_info == (18, 6):
+            # Only the supported restore destination projects the 16.13 catalog.
+            assert [c for c in original["constraints"] if c["kind"] != "n"] == table[
+                "constraints"
+            ]
+            assert len(original["dependencies"]) - len(table["dependencies"]) == 3
+            assert not verify_identity_inventory(current, before)["ok"]
+        else:
+            assert before == current
+            assert verify_identity_inventory(current, before)["ok"]
         connection.execute(
             text(
                 f'ALTER TABLE "{target["schema_name"]}".original_history ALTER COLUMN created_at DROP NOT NULL'
