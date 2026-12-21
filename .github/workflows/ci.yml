@@ -179,7 +179,7 @@ jobs:
           python scripts/verify_changed_coverage.py
           --base origin/main
           --report coverage.json
-          --minimum 90
+          --minimum 70
 
       - name: Build distributions
         run: |

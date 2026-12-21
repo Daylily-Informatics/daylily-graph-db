@@ -691,8 +691,9 @@ Installing the library does not upgrade an existing database.
 Release checks include Ruff, mypy, Bandit, detect-secrets, package metadata,
 schema and migration assets, and installed core and GUI wheels.
 Every retained test must pass.
-Both aggregate branch coverage and every changed production module must
-reach at least 90%. The scoped mypy targets are listed in `pyproject.toml`.
+Coverage includes branches. CI requires at least 90% overall and at least
+70% for each changed production Python module. The scoped mypy targets
+are listed in `pyproject.toml`.
 
 Database acceptance covers the reviewed
 database ACL, `PUBLIC` and runtime `TEMP` revocations, any explicit operator
