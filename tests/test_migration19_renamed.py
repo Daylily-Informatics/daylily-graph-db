@@ -47,7 +47,8 @@ def _scope(target):
 def rename_case(recovery, cfg, tmp_path, monkeypatch):
     _, family, outgoing = recovery
     operation = str(uuid4())
-    roles = {"generic": "GX", "template": "TX", "lineage": "LX", "instances": {"old": "GX"}}
+    # A retained prefix must be valid under both the historical and current alphabets.
+    roles = {"generic": "GX", "template": "TX", "lineage": "SP", "instances": {"old": "GX"}}
     v1 = {"version": 1, "mode": "canonical", "role_prefixes": roles}
     v2 = {
         "version": 2, "mode": "canonical", "site": "LAB", "spec_version": "2.0.0",
