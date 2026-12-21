@@ -323,10 +323,12 @@ def _mutation_receipt(
 def _reject_service_owned_mutation(obj: Any, record_type: str) -> None:
     from daylily_tapdb.ingestion.templates import protected
 
-    if (getattr(obj, "category", None), getattr(obj, "type", None),
-            getattr(obj, "subtype", None), getattr(obj, "version", None)) == (
-        "governance", "correction_receipt", "generic", "1.0"
-    ):
+    if (
+        getattr(obj, "category", None),
+        getattr(obj, "type", None),
+        getattr(obj, "subtype", None),
+        getattr(obj, "version", None),
+    ) == ("governance", "correction_receipt", "generic", "1.0"):
         raise PermissionError("correction receipts are immutable")
     if protected(obj):
         raise PermissionError("ingestion records require IngestionService")

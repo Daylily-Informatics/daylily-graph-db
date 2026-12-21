@@ -7,13 +7,13 @@ from typing import Any, Callable
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.encoders import jsonable_encoder
 
+from daylily_tapdb.factory import TemplateVersionError
 from daylily_tapdb.revisions import RevisionConflict
 from daylily_tapdb.services.integrity_operations import (
     READ_OPERATIONS,
     WRITE_OPERATIONS,
     execute_integrity_operation,
 )
-from daylily_tapdb.factory import TemplateVersionError
 from daylily_tapdb.web.principal import authenticated_attribution, bind_request_target
 from daylily_tapdb.web.runtime import get_db
 

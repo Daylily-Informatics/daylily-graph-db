@@ -790,7 +790,9 @@ def build_runtime_principal_binding_plan(
     """Read a canonical catalog without changing the caller's search_path."""
     _target(cfg)
     with _catalog_search_path(connection):
-        return _build_runtime_principal_binding_plan(connection, cfg, read_only=read_only)
+        return _build_runtime_principal_binding_plan(
+            connection, cfg, read_only=read_only
+        )
 
 
 def _build_runtime_principal_binding_plan(
@@ -1111,13 +1113,16 @@ def _build_runtime_principal_binding_plan(
         # identity projection, allocator, audit, inbox or outbox grants.
         plan["read_only"] = True
         plan["routine_grants"] = [
-            routine for routine in routine_grants
+            routine
+            for routine in routine_grants
             if routine["name"] != "tapdb_resolve_user_authorization"
         ]
         # Adding a reader to a running database only affects this login.
         # The existing TEMP policy for the database remains in force.
         plan["database_revokes"] = [
-            grant for grant in plan["database_revokes"] if grant["grantee_kind"] == "role"
+            grant
+            for grant in plan["database_revokes"]
+            if grant["grantee_kind"] == "role"
         ]
         plan["operator_database_grants"] = []
     _verify_bound_permissions(
@@ -1321,7 +1326,9 @@ def bind_runtime_principal(
     with operator_connection(
         cfg, isolation_level="SERIALIZABLE", read_only=not apply
     ) as connection:
-        plan = build_runtime_principal_binding_plan(connection, cfg, read_only=read_only)
+        plan = build_runtime_principal_binding_plan(
+            connection, cfg, read_only=read_only
+        )
         if transfer is not None:
             _bind_successor_allocators(plan, transfer)
             plan["successor_transfer"] = transfer

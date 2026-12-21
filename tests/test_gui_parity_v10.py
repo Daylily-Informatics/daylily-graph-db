@@ -24,11 +24,11 @@ from fastapi.testclient import TestClient
 
 import daylily_tapdb.gui.auth_routes as auth_routes
 import daylily_tapdb.gui.router as gui_router
-from daylily_tapdb.web import management
 from daylily_tapdb.audit import AuditEntry
 from daylily_tapdb.gui.auth_routes import create_tapdb_gui_auth_router
 from daylily_tapdb.gui.router import _build_templates, create_tapdb_gui_router
 from daylily_tapdb.schema_inventory import TapdbSchemaInventory
+from daylily_tapdb.web import management
 from daylily_tapdb.web.dag_v2 import DagV2Limits, _build_router, _manifest_for
 
 ROOT = Path(__file__).resolve().parents[1]

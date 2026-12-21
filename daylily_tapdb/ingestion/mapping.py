@@ -22,7 +22,7 @@ from .contracts import (
 )
 
 
-class _Absent(IngestionError):
+class _AbsentError(IngestionError):
     """A missing path is distinct from an incompatible container or explicit null."""
 
 
@@ -30,10 +30,10 @@ def select(value: Any, path: str) -> Any:
     for part in path_parts(path):
         if isinstance(part, int) and isinstance(value, list):
             if part >= len(value):
-                raise _Absent(f"missing path {path}")
+                raise _AbsentError(f"missing path {path}")
         elif isinstance(part, str) and isinstance(value, dict):
             if part not in value:
-                raise _Absent(f"missing path {path}")
+                raise _AbsentError(f"missing path {path}")
         else:
             raise IngestionError(f"incompatible shape at {path}")
         value = value[part]
@@ -140,9 +140,15 @@ def _cast(value: Any, spec: FieldSpec) -> Any:
         if re.fullmatch(r"[+-]?[0-9]+", text):
             return int(text)
     if spec.cast in ("float", "decimal") and kind in (
-        "string", "integer", "decimal", "decimal128", "float"
+        "string",
+        "integer",
+        "decimal",
+        "decimal128",
+        "float",
     ):
-        if re.fullmatch(r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[Ee][+-]?[0-9]+)?", text):
+        if re.fullmatch(
+            r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[Ee][+-]?[0-9]+)?", text
+        ):
             if spec.cast == "decimal":
                 # JSON-native string retains arbitrary precision and trailing zeros.
                 return str(Decimal(text))
@@ -161,7 +167,7 @@ def _cast(value: Any, spec: FieldSpec) -> Any:
 def _property(values: dict[str, Any], spec: FieldSpec) -> Any:
     try:
         value = select(values, spec.path)
-    except _Absent:
+    except _AbsentError:
         if spec.missing == "null":
             return None
         raise
@@ -173,7 +179,9 @@ def _property(values: dict[str, Any], spec: FieldSpec) -> Any:
         raise IngestionError(f"cannot cast to {spec.cast}") from None
 
 
-def map_record(record: SourceRecord, mapping: MappingSpec, *, ordinal: int | None = None) -> MappedRow:
+def map_record(
+    record: SourceRecord, mapping: MappingSpec, *, ordinal: int | None = None
+) -> MappedRow:
     """Map a single row. The caller resolves relationships inside this import."""
     # The service can report an ordinal before a row is approved for display.
     label = record.record_key if ordinal is None else str(ordinal)

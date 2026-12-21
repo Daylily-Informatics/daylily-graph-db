@@ -7,8 +7,8 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from daylily_tapdb.web import integrity
 from daylily_tapdb.revisions import RevisionConflict
+from daylily_tapdb.web import integrity
 
 
 @pytest.fixture

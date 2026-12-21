@@ -109,14 +109,27 @@ def test_generation_changes_only_after_commit_and_failed_rebuild_cannot_serve():
 
 @pytest.mark.parametrize(
     ("arm", "workload"),
-    [("semantic", "ids"), ("projection", "proof"),
-     ("graphdb-on", "proof"), ("graphdb-off", "ids")],
+    [
+        ("semantic", "ids"),
+        ("projection", "proof"),
+        ("graphdb-on", "proof"),
+        ("graphdb-off", "ids"),
+    ],
 )
 def test_unconfigured_arm_has_no_runtime_or_samples(arm, workload):
     args = SimpleNamespace(
-        arm=arm, workload=workload, projection=None, graphdb=None,
-        client_revision="client", schema_revision="schema", kit_revision="kit",
-        size=96, seed=7, rounds=10, warmups=2, scope="restricted",
+        arm=arm,
+        workload=workload,
+        projection=None,
+        graphdb=None,
+        client_revision="client",
+        schema_revision="schema",
+        kit_revision="kit",
+        size=96,
+        seed=7,
+        rounds=10,
+        warmups=2,
+        scope="restricted",
     )
     out = StringIO()
     runner.measure(args, out)
@@ -125,13 +138,18 @@ def test_unconfigured_arm_has_no_runtime_or_samples(arm, workload):
     assert record["summary"] == {} and record["samples"] == []
     assert "environment" not in record["conditions"]
     if arm == "projection":
-        scenario = Scenario(period="day", impact_share=0.5, full_builds=1, corrections=2)
+        scenario = Scenario(
+            period="day", impact_share=0.5, full_builds=1, corrections=2
+        )
         demand = {
-            "arm": "fixed", "format": record["format"],
+            "arm": "fixed",
+            "format": record["format"],
             "conditions": record["conditions"],
         }
         result = decision(demand, record, scenario)
-        assert result["time_ms"]["status"] == result["cost_usd"]["status"] == "unmeasured"
+        assert (
+            result["time_ms"]["status"] == result["cost_usd"]["status"] == "unmeasured"
+        )
 
 
 def test_one_question_per_cycle_and_no_extra_cache_warming():

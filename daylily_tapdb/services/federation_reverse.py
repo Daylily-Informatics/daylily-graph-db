@@ -90,11 +90,15 @@ def reverse_references(
         props["approved_global_link"].as_boolean().is_(True),
     ]
     for model in (source, reference, edge):
-        conditions.extend((
-            model.is_deleted.is_(False),
-            model.domain_code == select(func.tapdb_current_domain_code()).scalar_subquery(),
-            model.issuer_app_code == select(func.tapdb_current_owner_repo_name()).scalar_subquery(),
-        ))
+        conditions.extend(
+            (
+                model.is_deleted.is_(False),
+                model.domain_code
+                == select(func.tapdb_current_domain_code()).scalar_subquery(),
+                model.issuer_app_code
+                == select(func.tapdb_current_owner_repo_name()).scalar_subquery(),
+            )
+        )
     if request.relationship_type is not None:
         conditions.append(edge.relationship_type == request.relationship_type)
     if request.assertion_authority is not None:
@@ -112,44 +116,60 @@ def reverse_references(
             .order_by(edge.uid)
         )
 
-    key = _position_key([
-        "dag:reverse:v1", service_name, principal,
-        None if tenant_scope is None else sorted(t or "" for t in tenant_scope),
-        request.model_dump(exclude={"cursor"}),
-    ])
+    key = _position_key(
+        [
+            "dag:reverse:v1",
+            service_name,
+            principal,
+            None if tenant_scope is None else sorted(t or "" for t in tenant_scope),
+            request.model_dump(exclude={"cursor"}),
+        ]
+    )
     with session.no_autoflush:
         rows = session.execute(
             scoped(
-                edge.uid, edge.record_revision,
-                source.uid, source.record_revision,
-                reference.uid, reference.record_revision,
+                edge.uid,
+                edge.record_revision,
+                source.uid,
+                source.record_revision,
+                reference.uid,
+                reference.record_revision,
             ).limit(request.max_edges + 1)
         ).all()
         truncated = len(rows) > request.max_edges
-        revisions = [tuple(row) for row in rows[:request.max_edges]]
+        revisions = [tuple(row) for row in rows[: request.max_edges]]
         revision = hashlib.sha256(
             json.dumps([revisions, truncated], separators=(",", ":")).encode()
         ).hexdigest()
         after = _after(request.cursor, key, revision)
         page = [row[0] for row in revisions if row[0] > after]
-        ids = page[:request.limit]
+        ids = page[: request.limit]
         items = []
         if ids:
-            details = scoped(
-                edge, reference, source.euid, source.euid_spec_version,
-                source.record_revision,
-            ).where(edge.uid.in_(ids)).options(joinedload(reference.parent_template))
+            details = (
+                scoped(
+                    edge,
+                    reference,
+                    source.euid,
+                    source.euid_spec_version,
+                    source.record_revision,
+                )
+                .where(edge.uid.in_(ids))
+                .options(joinedload(reference.parent_template))
+            )
             for lineage, xrf, euid, spec, record_revision in session.execute(details):
                 _, assertion = _projection(lineage, xrf)
-                items.append({
-                    **assertion,
-                    "source_service_id": service_name,
-                    "source_euid": euid,
-                    "source_euid_spec_version": binding_spec_version(spec),
-                    "source_revision": record_revision,
-                    "lineage_revision": lineage.record_revision,
-                    "external_reference_revision": xrf.record_revision,
-                })
+                items.append(
+                    {
+                        **assertion,
+                        "source_service_id": service_name,
+                        "source_euid": euid,
+                        "source_euid_spec_version": binding_spec_version(spec),
+                        "source_revision": record_revision,
+                        "lineage_revision": lineage.record_revision,
+                        "external_reference_revision": xrf.record_revision,
+                    }
+                )
     more = len(page) > request.limit
     return {
         "meta": {

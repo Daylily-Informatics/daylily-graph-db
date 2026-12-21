@@ -10,6 +10,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.encoders import jsonable_encoder
 from pydantic import Field, JsonValue
 
+from daylily_tapdb.factory import TemplateVersionError
 from daylily_tapdb.revisions import RevisionConflict
 from daylily_tapdb.security_context import canonical_additional_tenant_ids
 from daylily_tapdb.services.saved_queries import (
@@ -22,7 +23,6 @@ from daylily_tapdb.services.saved_queries import (
     ViewDefinition,
     query_executors,
 )
-from daylily_tapdb.factory import TemplateVersionError
 from daylily_tapdb.web.principal import authenticated_attribution, bind_request_target
 from daylily_tapdb.web.runtime import get_db
 
@@ -83,7 +83,9 @@ def saved_query_principal(user: Mapping[str, Any], conn: Any) -> SavedQueryPrinc
         if not isinstance(tenant, str) or str(UUID(tenant)) != tenant:
             raise ValueError
     except ValueError as exc:
-        raise PermissionError("authenticated tenant_id must be a canonical UUID") from exc
+        raise PermissionError(
+            "authenticated tenant_id must be a canonical UUID"
+        ) from exc
     if tenant not in allowed:
         raise PermissionError(
             "authenticated tenant is outside the configured runtime scope"

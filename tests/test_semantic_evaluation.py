@@ -22,7 +22,10 @@ def test_shared_membership_is_not_an_input_or_origin(size):
     assert {src for src, _, rel in f.edges if rel == "produced_by"} == {b.result}
     declarations = registry()
     assert {r.relationship_type for r in declarations.rules} == {
-        "member_of", "used", "derived_from", "output_of",
+        "member_of",
+        "used",
+        "derived_from",
+        "output_of",
     }
     assert declarations.bindings()["has_member"][1] is True
 
@@ -40,7 +43,9 @@ def test_two_witnesses_collapse_then_one_and_final_support_are_withdrawn():
     assert remaining in initial[case.specimen]
     assert answers(f, "provenance", 0, "full", 2) == {}
     assert answers(f, "impact", 0, "full", 0) == answers(f, "impact", 0, "full", 2)
-    assert answers(f, "provenance", 1, "full", 0) == answers(f, "provenance", 1, "full", 2)
+    assert answers(f, "provenance", 1, "full", 0) == answers(
+        f, "provenance", 1, "full", 2
+    )
 
 
 def test_hidden_support_cannot_replace_a_retracted_visible_witness():
@@ -59,7 +64,10 @@ def test_truncated_or_incomplete_empty_answer_never_qualifies():
     assert incomplete.disposition(bound, {}, ids_only=False) == "partial"
     incomplete.truncated = True
     assert incomplete.disposition(bound, {}, ids_only=False) == "truncated"
-    assert Answer(frozenset(), None).disposition(bound, {}, ids_only=False) == "incorrect_evidence"
+    assert (
+        Answer(frozenset(), None).disposition(bound, {}, ids_only=False)
+        == "incorrect_evidence"
+    )
 
 
 @pytest.mark.parametrize("question", ["impact", "provenance"])
@@ -79,7 +87,12 @@ def test_graphdb_inference_does_not_replace_visible_assertion_evidence(question)
 def test_latency_denominators_and_break_even_are_explicit():
     samples = [
         {"workload": "impact", "status": state, "elapsed_ms": value}
-        for state, value in [("partial", 1), ("complete", 7), ("complete", 10), ("stale", 2)]
+        for state, value in [
+            ("partial", 1),
+            ("complete", 7),
+            ("complete", 10),
+            ("stale", 2),
+        ]
     ]
     data = summarize(samples)["impact"]
     assert (data["n"], data["p50_ms"], data["p95_ms"]) == (2, 7, 10)
@@ -92,12 +105,18 @@ def test_decision_uses_both_workloads_and_two_distinct_refreshes():
     # Unit arithmetic only. These inputs are not benchmark observations.
     def model(arm, impact, provenance):
         means = {
-            "impact": impact, "provenance": provenance, "first_current": 1,
-            "final_current": 1, "initial_build": 10, "first_rebuild": 2, "final_rebuild": 4,
+            "impact": impact,
+            "provenance": provenance,
+            "first_current": 1,
+            "final_current": 1,
+            "initial_build": 10,
+            "first_rebuild": 2,
+            "final_rebuild": 4,
         }
         return {
             "format": "tapdb.semantic-evaluation/v2",
-            "arm": arm, "samples": [],
+            "arm": arm,
+            "samples": [],
             "conditions": {
                 "size": 96,
                 "workload": "proof",
@@ -105,6 +124,7 @@ def test_decision_uses_both_workloads_and_two_distinct_refreshes():
             },
             "summary": {key: {"mean_ms": value} for key, value in means.items()},
         }
+
     scenario = Scenario(period="day", impact_share=0.5, full_builds=1, corrections=2)
     a, b = model("semantic", 4, 6), model("projection", 2, 4)
     evidence = decision(a, b, scenario)

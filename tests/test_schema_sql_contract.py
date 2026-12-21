@@ -68,7 +68,10 @@ def test_instance_allocator_scopes_template_and_resolves_policy_once():
     assert "WHERE t.uid = $1 AND t.domain_code = $2" in function_body
     assert "AND t.issuer_app_code = $3" in function_body
     assert "FROM %1$I.generic_template f" in function_body
-    assert "f.domain_code = t.domain_code AND f.issuer_app_code = t.issuer_app_code" in function_body
+    assert (
+        "f.domain_code = t.domain_code AND f.issuer_app_code = t.issuer_app_code"
+        in function_body
+    )
     assert "f.tenant_id IS NOT DISTINCT FROM t.tenant_id" in function_body
     # Rank the entire family before lifecycle rejection to prevent downgrade.
     assert function_body.index("FETCH FIRST 1 ROW WITH TIES") < function_body.index(

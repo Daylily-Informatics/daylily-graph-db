@@ -68,16 +68,20 @@ class ServiceEndpoint(BaseModel):
                 raise PermissionError("owner access restricted")
             if response.status == 404:
                 if path in (
-                    "/api/dag/manifest", "/api/dag/combined/v1/capabilities",
+                    "/api/dag/manifest",
+                    "/api/dag/combined/v1/capabilities",
                     "/api/dag/federation/v1/reverse",
                 ):
                     raise FederationContractError("owner contract not supported")
                 raise FileNotFoundError("owner resource not visible")
             if (
                 response.status == 409
-                or response.status == 422 and payload and payload.get("cursor")
+                or response.status == 422
+                and payload
+                and payload.get("cursor")
             ) and path in (
-                "/api/dag/combined/v1/search", "/api/dag/federation/v1/reverse",
+                "/api/dag/combined/v1/search",
+                "/api/dag/federation/v1/reverse",
             ):
                 raise StaleContinuationError("owner traversal changed between pages")
             if not 200 <= response.status < 300:
@@ -130,9 +134,14 @@ class FleetTransport:
         return await self._call(
             target,
             "/api/dag/v2/data?"
-            + urlencode(dict(
-                start_euid=euid, depth=depth, max_nodes=max_nodes, include_revisions="true"
-            )),
+            + urlencode(
+                dict(
+                    start_euid=euid,
+                    depth=depth,
+                    max_nodes=max_nodes,
+                    include_revisions="true",
+                )
+            ),
         )
 
     async def combined_capabilities(self, target):

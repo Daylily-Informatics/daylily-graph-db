@@ -82,11 +82,18 @@ _OPAQUE_IDENTIFIER_FIELDS = frozenset(
     }
 )
 _BRIDGE_EVIDENCE = _OPAQUE_IDENTIFIER_FIELDS - {
-    "namespace", "kind", "value", "scope", "canonical_uri",
+    "namespace",
+    "kind",
+    "value",
+    "scope",
+    "canonical_uri",
 }
 _TARGET_FIELDS = {
-    "target_service_id", "target_object_euid", "target_euid_spec_version",
-    "target_tenant_id", "target_object_kind",
+    "target_service_id",
+    "target_object_euid",
+    "target_euid_spec_version",
+    "target_tenant_id",
+    "target_object_kind",
 }
 
 
@@ -310,7 +317,12 @@ def _coverage(
             key = row["service_id"], row.get("root_euid", "")
             revisions[key] = {
                 field: row[field]
-                for field in ("service_id", "root_euid", "root_revision", "owner_revision")
+                for field in (
+                    "service_id",
+                    "root_euid",
+                    "root_revision",
+                    "owner_revision",
+                )
                 if field in row
             }
     return {
@@ -482,8 +494,11 @@ class DagV2FederationClient:
                 or len(items) > request.limit
                 or page["returned"] != len(items)
                 or page["limit"] != request.limit
-                or cursor is not None and (
-                    not isinstance(cursor, str) or not cursor or cursor == request.cursor
+                or cursor is not None
+                and (
+                    not isinstance(cursor, str)
+                    or not cursor
+                    or cursor == request.cursor
                     or not items
                 )
                 or meta["truncation_reason"] not in (None, "max_edges")
@@ -496,7 +511,8 @@ class DagV2FederationClient:
             }
             for item in items:
                 binding = (
-                    item["target_service_id"], _declared_euid(item, "target_object_euid"),
+                    item["target_service_id"],
+                    _declared_euid(item, "target_object_euid"),
                     item["target_euid_spec_version"],
                 )
                 if (
@@ -514,12 +530,20 @@ class DagV2FederationClient:
         except (KeyError, TypeError, ValueError) as exc:
             raise FederationContractError("invalid reverse reference evidence") from exc
         reasons = {"max_edges"} if meta["truncated"] else set()
-        receipts = [_success(
-            service_id, "reverse", owner_revision=revision, item_count=len(items),
-            coverage="truncated" if reasons else "complete",
-        )]
+        receipts = [
+            _success(
+                service_id,
+                "reverse",
+                owner_revision=revision,
+                item_count=len(items),
+                coverage="truncated" if reasons else "complete",
+            )
+        ]
         return {
-            "meta": meta, "items": items, "page": page, "receipts": receipts,
+            "meta": meta,
+            "items": items,
+            "page": page,
+            "receipts": receipts,
             "coverage": _coverage(receipts, [], reasons, pending=cursor is not None),
         }
 
@@ -608,8 +632,11 @@ class DagV2FederationClient:
                         payload, service_id=target.service_id
                     )
                     return items, _success(
-                        target.service_id, "search", item_count=len(items),
-                        coverage="truncated" if payload.get("page", {}).get("next_cursor")
+                        target.service_id,
+                        "search",
+                        item_count=len(items),
+                        coverage="truncated"
+                        if payload.get("page", {}).get("next_cursor")
                         else "complete",
                     )
                 except Exception as exc:
@@ -806,7 +833,9 @@ class DagV2FederationClient:
                     )
                 if field == "external_refs":
                     if set(item) - _BRIDGE_EVIDENCE - _TARGET_FIELDS:
-                        raise FederationContractError("unexpected external assertion field")
+                        raise FederationContractError(
+                            "unexpected external assertion field"
+                        )
                     _service_id(item.get("target_service_id"))
                     _declared_euid(item, "target_object_euid")
                 _declared_euid(item, "external_reference_euid")
@@ -874,7 +903,10 @@ class DagV2FederationClient:
                 DagV2FederationClient._validate_boundary(data)
                 if data.get("traversal_boundary") is None:
                     data.pop("traversal_boundary", None)
-                elif data["traversal_boundary"]["code"] == "unsupported_external_reference":
+                elif (
+                    data["traversal_boundary"]["code"]
+                    == "unsupported_external_reference"
+                ):
                     data["traversal_boundary"] = {
                         **data["traversal_boundary"],
                         "message": "External reference version is unsupported.",
@@ -1078,27 +1110,34 @@ class DagV2FederationClient:
                         remote_nodes, remote_edges, revision, reasons, partial = outcome
                         truncated_reasons.update(reasons)
                         root_node = next(
-                            row["data"] for row in remote_nodes
+                            row["data"]
+                            for row in remote_nodes
                             if row["data"]["euid"] == key.euid
                         )
                         if partial and not any(
-                            n["data"].get("traversal_boundary") or n["data"].get("graph_issues")
+                            n["data"].get("traversal_boundary")
+                            or n["data"].get("graph_issues")
                             for n in remote_nodes
                         ):
-                            warnings.append({
-                                "service_id": key.service_id,
-                                "operation": "graph",
-                                "status": "not_traversed",
-                                "coverage": "blocked",
-                            })
+                            warnings.append(
+                                {
+                                    "service_id": key.service_id,
+                                    "operation": "graph",
+                                    "status": "not_traversed",
+                                    "coverage": "blocked",
+                                }
+                            )
                         receipts.append(
                             _success(
                                 key.service_id,
                                 "graph",
                                 root_euid=key.euid,
                                 owner_revision=revision,
-                                **({"root_revision": root_node["record_revision"]}
-                                   if "record_revision" in root_node else {}),
+                                **(
+                                    {"root_revision": root_node["record_revision"]}
+                                    if "record_revision" in root_node
+                                    else {}
+                                ),
                                 coverage="truncated" if reasons else "complete",
                                 truncated_reasons=sorted(reasons),
                                 node_count=len(remote_nodes),
@@ -1178,10 +1217,9 @@ class DagV2FederationClient:
                         for remote in remote_nodes:
                             data = remote["data"]
                             source_global_id = f"{key.service_id}::{data['euid']}"
-                            if (
-                                source_global_id not in nodes
-                                or nodes[source_global_id]["data"].get("traversal_boundary")
-                            ):
+                            if source_global_id not in nodes or nodes[source_global_id][
+                                "data"
+                            ].get("traversal_boundary"):
                                 continue
                             for identifier in data.get("external_identifiers", []):
                                 if not isinstance(identifier, Mapping):
@@ -1237,7 +1275,8 @@ class DagV2FederationClient:
                                             "edge_kind": "external_identifier",
                                             "source_service_id": key.service_id,
                                             **{
-                                                k: v for k, v in projected_identifier.items()
+                                                k: v
+                                                for k, v in projected_identifier.items()
                                                 if k in _BRIDGE_EVIDENCE
                                             },
                                         }
@@ -1252,7 +1291,9 @@ class DagV2FederationClient:
                                     )
                                 target_service = str(ref.get("target_service_id") or "")
                                 target_euid = str(ref.get("target_object_euid") or "")
-                                target_key = FederatedObjectKey(target_service, target_euid)
+                                target_key = FederatedObjectKey(
+                                    target_service, target_euid
+                                )
                                 target_global_id = target_key.global_id
                                 if target_key in failed:
                                     unresolved(
@@ -1279,13 +1320,15 @@ class DagV2FederationClient:
                                     continue
                                 if jumps >= self.limits.max_external_jumps:
                                     truncated_reasons.add("max_external_jumps")
-                                    receipts.append({
-                                        "service_id": target_service,
-                                        "operation": "external_jump",
-                                        "status": "not_traversed",
-                                        "coverage": "truncated",
-                                        "truncated_reasons": ["max_external_jumps"],
-                                    })
+                                    receipts.append(
+                                        {
+                                            "service_id": target_service,
+                                            "operation": "external_jump",
+                                            "status": "not_traversed",
+                                            "coverage": "truncated",
+                                            "truncated_reasons": ["max_external_jumps"],
+                                        }
+                                    )
                                     unresolved(
                                         source_global_id,
                                         ref,

@@ -1,9 +1,9 @@
 """Source-to-receipt and correction contracts using only persisted native identities."""
 
+import json
 from contextlib import contextmanager
 from dataclasses import replace
 from io import BytesIO
-import json
 from uuid import uuid4
 
 import pytest
@@ -15,14 +15,21 @@ from daylily_tapdb.ingestion.contracts import IngestionError
 from daylily_tapdb.ingestion.readers import FileProfile, SourceRegistry
 from daylily_tapdb.ingestion.service import IngestionService
 from daylily_tapdb.ingestion.write import ImportScope
-from daylily_tapdb.models import generic_instance as Instance, generic_instance_lineage as Edge
+from daylily_tapdb.models import generic_instance, generic_instance_lineage
 from daylily_tapdb.revisions import RevisionConflict, apply_guarded_fields
 from daylily_tapdb.runtime_principal import bind_runtime_principal, operator_session
 from daylily_tapdb.semantics import Role
 from daylily_tapdb.services.assertion_corrections import (
-    InputRule, Observed, Replacement, replace_input,
+    InputRule,
+    Observed,
+    Replacement,
+    replace_input,
 )
-from tests.test_integrity_v11 import context, db  # noqa: F401
+from tests import test_integrity_v11 as integrity
+
+Instance = generic_instance
+Edge = generic_instance_lineage
+db = integrity.db
 
 PRODUCT = "set/generic/generic/1.0/"
 OBSERVATION = "message/webhook/event/1.0/"
@@ -30,82 +37,160 @@ OWNER = "daylily-tapdb"
 
 
 def _catalog():
-    return {"properties": {
-        "source_type": "json", "connection_key": "supplier",
-        "read": {"items": "$.products[*]", "record_key": ["sku"], "source_revision": "rev"},
-        "mappings": [
-            {"name": "catalog", "template_code": PRODUCT, "on_change": "update_with_history",
-             "fields": {"sku": {"from": "sku", "cast": "string"},
-                        "price": {"from": "price.amount", "cast": "decimal", "unit": "USD"},
-                        "options": {"from": "options", "cast": "json"}}},
-            {"name": "price", "template_code": OBSERVATION, "on_change": "append_observation",
-             "fields": {"price": {"from": "price.amount", "cast": "decimal", "unit": "USD"}},
-             "relationships": [{"direction": "parent", "relationship_type": "observed_price",
-                                "target_mapping": "catalog", "target_key": ["sku"]}]},
-        ],
-    }}
+    return {
+        "properties": {
+            "source_type": "json",
+            "connection_key": "supplier",
+            "read": {
+                "items": "$.products[*]",
+                "record_key": ["sku"],
+                "source_revision": "rev",
+            },
+            "mappings": [
+                {
+                    "name": "catalog",
+                    "template_code": PRODUCT,
+                    "on_change": "update_with_history",
+                    "fields": {
+                        "sku": {"from": "sku", "cast": "string"},
+                        "price": {
+                            "from": "price.amount",
+                            "cast": "decimal",
+                            "unit": "USD",
+                        },
+                        "options": {"from": "options", "cast": "json"},
+                    },
+                },
+                {
+                    "name": "price",
+                    "template_code": OBSERVATION,
+                    "on_change": "append_observation",
+                    "fields": {
+                        "price": {
+                            "from": "price.amount",
+                            "cast": "decimal",
+                            "unit": "USD",
+                        }
+                    },
+                    "relationships": [
+                        {
+                            "direction": "parent",
+                            "relationship_type": "observed_price",
+                            "target_mapping": "catalog",
+                            "target_key": ["sku"],
+                        }
+                    ],
+                },
+            ],
+        }
+    }
 
 
 @pytest.fixture
 def tenant(db, tmp_path):
     tenant_id = uuid4()
-    cfg = dict(get_db_config(config_path=str(db["config_path"])),
-               user="adapter_" + uuid4().hex[:12], tenant_id=str(tenant_id))
+    cfg = dict(
+        get_db_config(config_path=str(db["config_path"])),
+        user="adapter_" + uuid4().hex[:12],
+        tenant_id=str(tenant_id),
+    )
     with operator_session(cfg) as conn, conn.begin():
         conn.exec_driver_sql(
             f'CREATE ROLE "{cfg["user"]}" LOGIN NOINHERIT NOSUPERUSER NOCREATEDB '
-            'NOCREATEROLE NOBYPASSRLS'
+            "NOCREATEROLE NOBYPASSRLS"
         )
-        conn.exec_driver_sql(f'GRANT CONNECT ON DATABASE "{cfg["database"]}" TO "{cfg["user"]}"')
+        conn.exec_driver_sql(
+            f'GRANT CONNECT ON DATABASE "{cfg["database"]}" TO "{cfg["user"]}"'
+        )
     file = tmp_path / "runtime.json"
     bind_runtime_principal(cfg, receipt_path=file)
     bind_runtime_principal(cfg, receipt_path=file, apply=True)
-    actor = context()
+    actor = integrity.context()
 
     @contextmanager
     def session_for(operation_id, reason=None):
-        attribution = (replace(actor, operation_id=operation_id, correction_reason=reason)
-                       if operation_id is not None else actor)
-        with TAPDBConnection(
-            db_url=f"postgresql://{cfg['user']}:@localhost:{db['port']}/{db['database']}",
-            db_user=cfg["user"], app_username=actor.actor_subject, domain_code="Z",
-            owner_repo_name=OWNER, issuance_profile={"version": 1, "mode": "canonical"},
-            schema_name=db["schema_name"], engine_type="local", allow_global_rows=True,
-            tenant_id=cfg["tenant_id"], config_identity=str(db["config_path"]),
-            attribution=attribution,
-        ) as connection, connection.session_scope(commit=operation_id is not None) as session:
+        attribution = (
+            replace(actor, operation_id=operation_id, correction_reason=reason)
+            if operation_id is not None
+            else actor
+        )
+        with (
+            TAPDBConnection(
+                db_url=f"postgresql://{cfg['user']}:@localhost:{db['port']}/{db['database']}",
+                db_user=cfg["user"],
+                app_username=actor.actor_subject,
+                domain_code="Z",
+                owner_repo_name=OWNER,
+                issuance_profile={"version": 1, "mode": "canonical"},
+                schema_name=db["schema_name"],
+                engine_type="local",
+                allow_global_rows=True,
+                tenant_id=cfg["tenant_id"],
+                config_identity=str(db["config_path"]),
+                attribution=attribution,
+            ) as connection,
+            connection.session_scope(commit=operation_id is not None) as session,
+        ):
             yield session
 
-    scope = ImportScope(tenant_id, "Z", OWNER, actor.actor_issuer, actor.actor_subject,
-                        lambda action, details: True)
+    scope = ImportScope(
+        tenant_id,
+        "Z",
+        OWNER,
+        actor.actor_issuer,
+        actor.actor_subject,
+        lambda action, details: True,
+    )
     return scope, session_for
 
 
 @pytest.fixture
 def store(tenant):
     scope, session_for = tenant
-    products = [{"sku": sku, "price": {"amount": "12"}, "rev": "first",
-                 "options": {"sizes": [1, 2]}} for sku in ("paper", "ink")]
+    products = [
+        {
+            "sku": sku,
+            "price": {"amount": "12"},
+            "rev": "first",
+            "options": {"sizes": [1, 2]},
+        }
+        for sku in ("paper", "ink")
+    ]
     opens = []
 
     def source(target):
         opens.append(target.value)
-        return SourceRegistry({"supplier": FileProfile(
-            "json", lambda: BytesIO(json.dumps({"products": products}).encode())
-        )})
+        return SourceRegistry(
+            {
+                "supplier": FileProfile(
+                    "json", lambda: BytesIO(json.dumps({"products": products}).encode())
+                )
+            }
+        )
 
-    service = IngestionService(scope=scope, session_for=session_for, registry_for=source)
+    service = IngestionService(
+        scope=scope, session_for=session_for, registry_for=source
+    )
     return service, products, opens
 
 
 def _register(service, supplier="north"):
-    return service.configure(name="catalog", namespace="supplier", kind="dataset",
-                             value=supplier, json_addl=_catalog(), operation_id="setup-" + supplier)
+    return service.configure(
+        name="catalog",
+        namespace="supplier",
+        kind="dataset",
+        value=supplier,
+        json_addl=_catalog(),
+        operation_id="setup-" + supplier,
+    )
 
 
 def _apply(service, binding, operation):
-    return service.apply(binding["adapter"], expected_revision=binding["revision"],
-                         operation_id=operation)
+    return service.apply(
+        binding["adapter"],
+        expected_revision=binding["revision"],
+        operation_id=operation,
+    )
 
 
 def test_two_products_reorder_correction_and_idempotency(store):
@@ -113,7 +198,14 @@ def test_two_products_reorder_correction_and_idempotency(store):
     binding = _register(service)
     assert _register(service) == binding
     assert not opens
-    assert len(service.preview(binding["adapter"], expected_revision=binding["revision"])["rows"]) == 4
+    assert (
+        len(
+            service.preview(binding["adapter"], expected_revision=binding["revision"])[
+                "rows"
+            ]
+        )
+        == 4
+    )
     first = _apply(service, binding, "initial")
     assert first["records"] == 2 and first["outcomes"] == {"created": 4}
     products.reverse()
@@ -128,16 +220,31 @@ def test_two_products_reorder_correction_and_idempotency(store):
     with pytest.raises(RevisionConflict):
         _apply(service, first, "adjust")
     with service.session_for(None) as session:
-        product = session.query(Instance).filter_by(name="catalog", category="set").all()
+        product = (
+            session.query(Instance).filter_by(name="catalog", category="set").all()
+        )
         assert len(product) == 2
-        ink = next(row for row in product if row.json_addl["properties"]["sku"] == "ink")
+        ink = next(
+            row for row in product if row.json_addl["properties"]["sku"] == "ink"
+        )
         assert ink.json_addl["properties"]["price"] == "15"
         assert ink.json_addl["properties"]["options"] == {"sizes": [1, 2]}
-        observations = session.query(Instance).join(Edge, Edge.child_instance_uid == Instance.uid).filter(
-            Edge.parent_instance_uid == ink.uid, Edge.relationship_type == "observed_price"
-        ).all()
-        assert sorted(row.json_addl["properties"]["price"] for row in observations) == ["12", "15"]
-    assert _apply(service, _register(service, "south"), "distinct")["outcomes"] == {"created": 4}
+        observations = (
+            session.query(Instance)
+            .join(Edge, Edge.child_instance_uid == Instance.uid)
+            .filter(
+                Edge.parent_instance_uid == ink.uid,
+                Edge.relationship_type == "observed_price",
+            )
+            .all()
+        )
+        assert sorted(row.json_addl["properties"]["price"] for row in observations) == [
+            "12",
+            "15",
+        ]
+    assert _apply(service, _register(service, "south"), "distinct")["outcomes"] == {
+        "created": 4
+    }
 
 
 def test_rejected_unit_leaves_checkpoint_and_local_edits_intact(store):
@@ -153,9 +260,15 @@ def test_rejected_unit_leaves_checkpoint_and_local_edits_intact(store):
         _apply(service, first, "disputed")
     products[0]["rev"] = "second"
     with service.session_for("local") as session:
-        for target in session.query(Instance).filter_by(category="set", name="catalog").all():
-            apply_guarded_fields(session, target, {"name": "locally edited"},
-                                 expected_revision=target.record_revision)
+        for target in (
+            session.query(Instance).filter_by(category="set", name="catalog").all()
+        ):
+            apply_guarded_fields(
+                session,
+                target,
+                {"name": "locally edited"},
+                expected_revision=target.record_revision,
+            )
     with pytest.raises(RevisionConflict):
         _apply(service, first, "changed")
     with pytest.raises(LookupError):
@@ -164,15 +277,22 @@ def test_rejected_unit_leaves_checkpoint_and_local_edits_intact(store):
     incompatible = _catalog()
     incompatible["properties"]["mappings"][0]["on_change"] = "append_observation"
     with pytest.raises(RevisionConflict):
-        service.revise(first["adapter"], json_addl=incompatible, operation_id="edit",
-                       expected_revision=first["revision"])
+        service.revise(
+            first["adapter"],
+            json_addl=incompatible,
+            operation_id="edit",
+            expected_revision=first["revision"],
+        )
 
 
 def test_no_source_access_without_permission_and_no_receipt_after_interruption(store):
     service, _, opens = store
     binding = _register(service)
-    denied = IngestionService(scope=replace(service.scope, authorize=lambda op, ctx: op != "read_source"),
-                              session_for=service.session_for, registry_for=service.registry_for)
+    denied = IngestionService(
+        scope=replace(service.scope, authorize=lambda op, ctx: op != "read_source"),
+        session_for=service.session_for,
+        registry_for=service.registry_for,
+    )
     with pytest.raises(PermissionError):
         _apply(denied, binding, "denied")
     assert opens == []
@@ -180,7 +300,9 @@ def test_no_source_access_without_permission_and_no_receipt_after_interruption(s
     def interrupted():
         raise OSError("private location")
 
-    service.registry_for = lambda _: SourceRegistry({"supplier": FileProfile("json", interrupted)})
+    service.registry_for = lambda _: SourceRegistry(
+        {"supplier": FileProfile("json", interrupted)}
+    )
     with pytest.raises(IngestionError, match="source read failed"):
         _apply(service, binding, "interrupted")
     with pytest.raises(LookupError):
@@ -221,8 +343,12 @@ def test_revising_database_parameters_preserves_the_new_json_type(store):
         "parameters": {"selection": True},
     }
     binding = service.configure(
-        name="catalog", namespace="supplier", kind="dataset", value="north",
-        json_addl=definition, operation_id="configure-selector",
+        name="catalog",
+        namespace="supplier",
+        kind="dataset",
+        value="north",
+        json_addl=definition,
+        operation_id="configure-selector",
     )
     properties["read"]["parameters"]["selection"] = 1
     revised = service.revise(
@@ -248,16 +374,26 @@ def test_changed_append_requires_the_last_observation_and_its_projection(store, 
     products[0].update(price={"amount": "15"}, rev="second")
     second = _apply(service, first, "second-amount")
     with service.session_for("intervening-change") as session:
-        observations = session.query(Instance).filter_by(category="message", name="price")
+        observations = session.query(Instance).filter_by(
+            category="message", name="price"
+        )
         latest = next(
             row for row in observations if row.json_addl["properties"]["price"] == "15"
         )
         subject = latest
         if change == "retired_edge":
-            subject = session.query(Edge).filter_by(
-                child_instance_uid=latest.uid, relationship_type=PROJECTION_RELATION
-            ).one()
-        fields = {"name": "edited locally"} if change == "local_edit" else {"is_deleted": True}
+            subject = (
+                session.query(Edge)
+                .filter_by(
+                    child_instance_uid=latest.uid, relationship_type=PROJECTION_RELATION
+                )
+                .one()
+            )
+        fields = (
+            {"name": "edited locally"}
+            if change == "local_edit"
+            else {"is_deleted": True}
+        )
         apply_guarded_fields(
             session, subject, fields, expected_revision=subject.record_revision
         )
@@ -270,7 +406,9 @@ def test_changed_append_requires_the_last_observation_and_its_projection(store, 
     assert service.definition(second["adapter"])["revision"] == second["revision"]
     with service.session_for(None) as session:
         # The catalog mapping is written first. A later conflict rolls it back.
-        product = session.query(Instance).filter_by(category="set", name="catalog").one()
+        product = (
+            session.query(Instance).filter_by(category="set", name="catalog").one()
+        )
         assert product.json_addl["properties"]["price"] == "15"
 
 
@@ -358,17 +496,22 @@ def test_template_version_conflict_keeps_the_ingestion_http_contract():
 
     app = FastAPI()
     app.include_router(
-        ingestion_router(service_dependency=lambda: SimpleNamespace(configure=configure))
+        ingestion_router(
+            service_dependency=lambda: SimpleNamespace(configure=configure)
+        )
     )
     with TestClient(app) as client:
-        response = client.post("/api/ingestion/v1/adapters", json={
-            "name": "catalog",
-            "namespace": "supplier",
-            "kind": "dataset",
-            "value": "north",
-            "json_addl": _catalog(),
-            "operation_id": "configure-catalog",
-        })
+        response = client.post(
+            "/api/ingestion/v1/adapters",
+            json={
+                "name": "catalog",
+                "namespace": "supplier",
+                "kind": "dataset",
+                "value": "north",
+                "json_addl": _catalog(),
+                "operation_id": "configure-catalog",
+            },
+        )
     assert response.status_code == 409
     assert response.headers["X-TapDB-Error"] == "template_version"
     assert response.json() == {"detail": "Target template version is retired"}
@@ -379,12 +522,19 @@ def test_template_version_conflict_keeps_the_ingestion_http_contract():
     [("consumed_input", None), ("RUN_CONSUMED", "earlier_catalog_writer")],
 )
 def test_input_substitution_replays_and_keeps_historical_endpoints(
-    tenant, relationship, historical_contract,
+    tenant,
+    relationship,
+    historical_contract,
 ):
     from daylily_tapdb.factory import InstanceFactory
     from daylily_tapdb.graph_contracts.v0 import V0_CONTRACT, build_v0_edge_metadata
     from daylily_tapdb.semantics import (
-        NativeRule, Predicate, SemanticQuery, SemanticRegistry, SemanticVisibility, related,
+        NativeRule,
+        Predicate,
+        SemanticQuery,
+        SemanticRegistry,
+        SemanticVisibility,
+        related,
     )
     from daylily_tapdb.templates import TemplateManager
 
@@ -392,13 +542,21 @@ def test_input_substitution_replays_and_keeps_historical_endpoints(
     factory = InstanceFactory(TemplateManager(), domain_code=scope.domain)
     contracts = (historical_contract, V0_CONTRACT) if historical_contract else (None,)
     registry = SemanticRegistry(
-        service_id="catalog", version="1",
-        roles=(Role(name="input", templates=(PRODUCT,)),
-               Role(name="consumer", templates=(OBSERVATION,))),
+        service_id="catalog",
+        version="1",
+        roles=(
+            Role(name="input", templates=(PRODUCT,)),
+            Role(name="consumer", templates=(OBSERVATION,)),
+        ),
         predicates=(Predicate(name="uses", source="consumer", target="input"),),
         rules=tuple(
-            NativeRule(predicate="uses", relationship_type=relationship,
-                       direction="child_to_parent", version="1.0.0", writer_contract=label)
+            NativeRule(
+                predicate="uses",
+                relationship_type=relationship,
+                direction="child_to_parent",
+                version="1.0.0",
+                writer_contract=label,
+            )
             for label in contracts
         ),
     )
@@ -408,8 +566,11 @@ def test_input_substitution_replays_and_keeps_historical_endpoints(
         return Observed(euid=row.euid, revision=row.record_revision)
 
     with session_for("prepare") as s:
+
         def create(code, name):
-            return factory.create_instance(s, code, name, create_children=False, tenant_id=scope.tenant_id)
+            return factory.create_instance(
+                s, code, name, create_children=False, tenant_id=scope.tenant_id
+            )
 
         old, new = create(PRODUCT, "first file"), create(PRODUCT, "replacement file")
         consumer = create(OBSERVATION, "analysis")
@@ -420,10 +581,14 @@ def test_input_substitution_replays_and_keeps_historical_endpoints(
             if historical_contract:
                 # Historical record fixture. The current writer emits TAPDB_V0.
                 metadata = build_v0_edge_metadata(
-                    edge_type=relationship, edge_state=state, asserted_by_system=OWNER,
+                    edge_type=relationship,
+                    edge_state=state,
+                    asserted_by_system=OWNER,
                     semantic_source={"euid": parent.euid, "role": "input"},
                     semantic_target={"euid": consumer.euid, "role": "consumer"},
-                    evidence_refs=[proof.euid], correlation_id="original", causation_id=proof.euid,
+                    evidence_refs=[proof.euid],
+                    correlation_id="original",
+                    causation_id=proof.euid,
                 )
                 metadata["contract"] = historical_contract
                 changes = {"json_addl": {"properties": {"v0_edge": metadata}}}
@@ -431,7 +596,9 @@ def test_input_substitution_replays_and_keeps_historical_endpoints(
                 changes = {"bstatus": state}
             else:
                 return edge
-            apply_guarded_fields(s, edge, changes, expected_revision=edge.record_revision)
+            apply_guarded_fields(
+                s, edge, changes, expected_revision=edge.record_revision
+            )
             return edge
 
         edge = assertion(old)
@@ -439,23 +606,40 @@ def test_input_substitution_replays_and_keeps_historical_endpoints(
         assertion(create(OBSERVATION, "unrelated role"))
         inactive = create(PRODUCT, "retired input")
         retired = assertion(inactive, state="withdrawn")
-        proposal = Replacement(operation_id="correct-input", reason="Owner corrected the selection",
-                               rule_version=rule.version, previous=observed(old),
-                               replacement=observed(new), consumer=observed(consumer),
-                               assertion=observed(edge), evidence=[observed(proof)])
-        rejected = proposal.model_copy(update={
-            "operation_id": "inactive-input", "assertion": observed(retired),
-            "previous": observed(inactive),
-        })
+        proposal = Replacement(
+            operation_id="correct-input",
+            reason="Owner corrected the selection",
+            rule_version=rule.version,
+            previous=observed(old),
+            replacement=observed(new),
+            consumer=observed(consumer),
+            assertion=observed(edge),
+            evidence=[observed(proof)],
+        )
+        rejected = proposal.model_copy(
+            update={
+                "operation_id": "inactive-input",
+                "assertion": observed(retired),
+                "previous": observed(inactive),
+            }
+        )
 
     def read_input():
         query = SemanticQuery(
-            root_euid=proposal.consumer.euid, rule_version=registry.version,
-            predicate="uses", max_nodes=10, max_edges=10, max_depth=1, max_results=1,
+            root_euid=proposal.consumer.euid,
+            rule_version=registry.version,
+            predicate="uses",
+            max_nodes=10,
+            max_edges=10,
+            max_depth=1,
+            max_results=1,
         )
         with session_for(None) as s:
             answer = related(
-                s, query, registry=registry, tenant_scope=frozenset({str(scope.tenant_id)}),
+                s,
+                query,
+                registry=registry,
+                tenant_scope=frozenset({str(scope.tenant_id)}),
                 visibility=SemanticVisibility.rls_only(),
             )
         (item,) = answer["items"]
@@ -463,22 +647,34 @@ def test_input_substitution_replays_and_keeps_historical_endpoints(
         return item["euid"], hop["lineage_euid"], hop["version"], hop["writer_contract"]
 
     assert read_input() == (
-        proposal.previous.euid, proposal.assertion.euid, "1.0.0", historical_contract,
+        proposal.previous.euid,
+        proposal.assertion.euid,
+        "1.0.0",
+        historical_contract,
     )
     with session_for(None) as s:
         before = HistoryService(s).capture_boundary()
 
     def submit(request, allowed=True):
         with session_for(request.operation_id, request.reason) as s:
-            return replace_input(s, request, rule=rule, authorize=lambda *_: allowed,
-                                 owner_validators={OWNER: lambda *_: None})
+            return replace_input(
+                s,
+                request,
+                rule=rule,
+                authorize=lambda *_: allowed,
+                owner_validators={OWNER: lambda *_: None},
+            )
 
     with pytest.raises(RevisionConflict, match="active input rule"):
         submit(rejected)
     with session_for("amend-decision") as s:
         proof = s.query(Instance).filter_by(euid=proposal.evidence[0].euid).one()
-        apply_guarded_fields(s, proof, {"name": "revised decision"},
-                             expected_revision=proposal.evidence[0].revision)
+        apply_guarded_fields(
+            s,
+            proof,
+            {"name": "revised decision"},
+            expected_revision=proposal.evidence[0].revision,
+        )
         amended = observed(proof)
     with pytest.raises(RevisionConflict):
         submit(proposal)
@@ -491,7 +687,9 @@ def test_input_substitution_replays_and_keeps_historical_endpoints(
     assert first["previous_contract"] == historical_contract
     assert first["lineage_version"] == "1.0.0"
     assert read_input() == (
-        proposal.replacement.euid, first["asserted"], "1.0.0",
+        proposal.replacement.euid,
+        first["asserted"],
+        "1.0.0",
         V0_CONTRACT if historical_contract else None,
     )
     assert not first["replayed"]
@@ -501,12 +699,26 @@ def test_input_substitution_replays_and_keeps_historical_endpoints(
     with pytest.raises(RevisionConflict):
         submit(proposal.model_copy(update={"operation_id": "competing-correction"}))
     with session_for(None) as s:
-        prior = HistoryService(s).object_at(first["withdrawn"], record_type="lineage", boundary=before)
+        prior = HistoryService(s).object_at(
+            first["withdrawn"], record_type="lineage", boundary=before
+        )
         assert prior["state"]["is_deleted"] is False
-        assert s.query(Instance).filter(Instance.euid.in_(
-            [proposal.previous.euid, proposal.replacement.euid]
-        ), Instance.is_deleted.is_(False)).count() == 2
+        assert (
+            s.query(Instance)
+            .filter(
+                Instance.euid.in_([proposal.previous.euid, proposal.replacement.euid]),
+                Instance.is_deleted.is_(False),
+            )
+            .count()
+            == 2
+        )
         active = s.query(Edge).filter_by(euid=first["asserted"], is_deleted=False).one()
         assert active.euid == first["asserted"]
-        assert active.parent_instance_uid == s.query(Instance).filter_by(euid=proposal.replacement.euid).one().uid
-        assert active.child_instance_uid == s.query(Instance).filter_by(euid=proposal.consumer.euid).one().uid
+        assert (
+            active.parent_instance_uid
+            == s.query(Instance).filter_by(euid=proposal.replacement.euid).one().uid
+        )
+        assert (
+            active.child_instance_uid
+            == s.query(Instance).filter_by(euid=proposal.consumer.euid).one().uid
+        )

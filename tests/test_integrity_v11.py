@@ -1707,8 +1707,8 @@ def test_host_identity_is_not_inferred_from_foreign_uid(db):
     from types import SimpleNamespace
 
     from daylily_tapdb.cli.db_config import get_db_config
-    from daylily_tapdb.web.principal import authenticated_attribution
     from daylily_tapdb.web.bridge import normalize_host_user
+    from daylily_tapdb.web.principal import authenticated_attribution
 
     conn = SimpleNamespace(
         _bundle=SimpleNamespace(cfg=get_db_config(config_path=str(db["config_path"])))

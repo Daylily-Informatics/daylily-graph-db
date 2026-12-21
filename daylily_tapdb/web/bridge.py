@@ -68,16 +68,28 @@ def normalize_host_user(payload: Mapping[str, Any] | None) -> dict[str, Any] | N
         **{
             key: payload[key]
             for key in (
-                "uid", "username", "email", "role", "actor_kind", "actor_issuer",
-                "actor_subject", "tenant_id", "additional_tenant_ids",
-                "allow_global_claims", "is_active", "require_password_change",
+                "uid",
+                "username",
+                "email",
+                "role",
+                "actor_kind",
+                "actor_issuer",
+                "actor_subject",
+                "tenant_id",
+                "additional_tenant_ids",
+                "allow_global_claims",
+                "is_active",
+                "require_password_change",
             )
             if key in payload
         },
         "display_name": str(
-            payload.get("display_name") or payload.get("name")
-            or payload.get("full_name") or payload.get("email")
-            or payload.get("username") or ""
+            payload.get("display_name")
+            or payload.get("name")
+            or payload.get("full_name")
+            or payload.get("email")
+            or payload.get("username")
+            or ""
         ).strip(),
     }
 
@@ -139,7 +151,11 @@ def resolve_host_context(
 def _requested_path(request: Request) -> str:
     root_path = str(request.scope.get("root_path") or "").rstrip("/")
     path = str(request.scope.get("path") or "")
-    target = path if path == root_path or path.startswith(root_path + "/") else root_path + path
+    target = (
+        path
+        if path == root_path or path.startswith(root_path + "/")
+        else root_path + path
+    )
     query_string = request.scope.get("query_string") or b""
     if query_string:
         target = f"{target}?{query_string.decode('utf-8')}"

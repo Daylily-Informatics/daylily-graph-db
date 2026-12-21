@@ -566,7 +566,9 @@ def test_postgres_schema_seed_action_audit_soft_delete(monkeypatch, pytestconfig
 
             a = (
                 session.query(action_instance)
-                .filter(action_instance.template_uid == action_ds["action_template_uid"])
+                .filter(
+                    action_instance.template_uid == action_ds["action_template_uid"]
+                )
                 .order_by(action_instance.created_dt.desc())
                 .first()
             )
@@ -581,7 +583,10 @@ def test_postgres_schema_seed_action_audit_soft_delete(monkeypatch, pytestconfig
             assert action_tmpl is not None
             assert str(a.template_uid) == str(action_tmpl.uid)
             assert (a.category, a.type, a.subtype, a.version) == (
-                action_tmpl.category, action_tmpl.type, action_tmpl.subtype, action_tmpl.version
+                action_tmpl.category,
+                action_tmpl.type,
+                action_tmpl.subtype,
+                action_tmpl.version,
             )
             assert a.tenant_id == tenant_id
             assert a.json_addl["action_key"] == "create_note"

@@ -286,19 +286,25 @@ def test_change_to_an_intermediate_node_invalidates_page(graph):
         select(generic_instance).where(generic_instance.euid == keys["left"])
     )
     apply_guarded_fields(
-        session, intermediate, {"name": "updated intermediate"},
+        session,
+        intermediate,
+        {"name": "updated intermediate"},
         expected_revision=intermediate.record_revision,
     )
     with pytest.raises(StaleTraversalError):
         _search(session, keys["root"], cursor=cursor, **query)
 
 
-def test_reverse_batch_is_exact_scoped_and_revision_bound(db, current_reference_targets):
+def test_reverse_batch_is_exact_scoped_and_revision_bound(
+    db, current_reference_targets
+):
     with connection(db) as conn, conn.session_scope() as session:
         service = ExternalReferenceService(session)
         local = create(session, "source")
         targets = []
-        for owner, issued in zip(("beta", "gamma"), current_reference_targets, strict=True):
+        for owner, issued in zip(
+            ("beta", "gamma"), current_reference_targets, strict=True
+        ):
             target = dict(
                 target_service_id=owner,
                 target_object_euid=issued,
@@ -309,8 +315,11 @@ def test_reverse_batch_is_exact_scoped_and_revision_bound(db, current_reference_
             service.attach(
                 local,
                 ExternalLinkSpec(
-                    TapDBObjectTarget(**target), "references", "tapdb-test",
-                    datetime.now(UTC), "α" * 2048,
+                    TapDBObjectTarget(**target),
+                    "references",
+                    "tapdb-test",
+                    datetime.now(UTC),
+                    "α" * 2048,
                 ),
                 expected_source_revision=local.record_revision,
             )
@@ -318,8 +327,11 @@ def test_reverse_batch_is_exact_scoped_and_revision_bound(db, current_reference_
         def read(actor="reader", scope=None, **changes):
             request = ReverseReferenceRequest(targets=targets, limit=1, **changes)
             return reverse_references(
-                session, request=request, service_name="alpha",
-                principal=actor, tenant_scope=scope,
+                session,
+                request=request,
+                service_name="alpha",
+                principal=actor,
+                tenant_scope=scope,
             )
 
         first = read()

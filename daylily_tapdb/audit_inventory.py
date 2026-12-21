@@ -285,7 +285,9 @@ def _catalog_schema(schema: str) -> str:
     """Match schema spelling in PostgreSQL policy expressions and dependencies."""
     from daylily_tapdb.identity_inventory import quote_identifier
 
-    return schema if re.fullmatch("[a-z_][a-z0-9_]*", schema) else quote_identifier(schema)
+    return (
+        schema if re.fullmatch("[a-z_][a-z0-9_]*", schema) else quote_identifier(schema)
+    )
 
 
 def _policies(schema: str, owner: str) -> list[dict]:

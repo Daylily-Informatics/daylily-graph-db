@@ -52,11 +52,17 @@ def _frozen_position(state: dict) -> int | None:
     allocated = state["allocated_floor"]
     assigned = state["assigned_floor"]
     if state["is_called"]:
-        if (state["cache_size"] == 1 and allocated == state["last_value"]
-                and (assigned is None or assigned <= allocated)):
+        if (
+            state["cache_size"] == 1
+            and allocated == state["last_value"]
+            and (assigned is None or assigned <= allocated)
+        ):
             return allocated
-    elif (allocated is None and assigned is None
-          and state["last_value"] == state["start_value"]):
+    elif (
+        allocated is None
+        and assigned is None
+        and state["last_value"] == state["start_value"]
+    ):
         return None
     raise RecoveryError(
         f"{state['name']} has ambiguous consumption. Supply an independently reviewed euid_cutoff"
@@ -77,8 +83,11 @@ def verify_handoff(inventory: dict, expected: dict[str, int]) -> None:
         except SequenceProtectionError as exc:
             raise RecoveryError(f"Cannot verify {name}: {exc}") from exc
         assigned = state["assigned_floor"]
-        if (state["increment_by"] != 1 or actual != want
-                or (assigned is not None and assigned >= want)):
+        if (
+            state["increment_by"] != 1
+            or actual != want
+            or (assigned is not None and assigned >= want)
+        ):
             raise RecoveryError(f"{name} no longer has the reviewed next value {want}")
 
 
@@ -100,14 +109,14 @@ def cutoff_evidence(
 ) -> dict:
     """Use the existing source or allocator snapshot without drawing a value."""
     prefixes = {
-        s["name"]: s
-        for s in inventory["sequences"]
-        if s["mapping"]["kind"] == "prefix"
+        s["name"]: s for s in inventory["sequences"] if s["mapping"]["kind"] == "prefix"
     }
     if cutoff == "frozen_source":
         if advances is not None:
             raise RecoveryError("Allocation requires the recorded backup cutoff")
-        cutoff = reviewed_cutoff({name: _frozen_position(s) for name, s in prefixes.items()})
+        cutoff = reviewed_cutoff(
+            {name: _frozen_position(s) for name, s in prefixes.items()}
+        )
     if prefixes.keys() != cutoff.keys():
         missing = sorted(prefixes.keys() - cutoff.keys())
         extra = sorted(cutoff.keys() - prefixes.keys())
@@ -116,16 +125,16 @@ def cutoff_evidence(
             f"missing or non-prefix generators {extra}"
         )
     proposed = (
-        {a["name"]: a["next_value"] for a in advances}
-        if advances is not None
-        else None
+        {a["name"]: a["next_value"] for a in advances} if advances is not None else None
     )
     expected = {}
     evidence = {}
     for name, issued in cutoff.items():
         state = prefixes[name]
         if state["increment_by"] != 1:
-            raise RecoveryError(f"Exact EUID succession requires increment 1 for {name}")
+            raise RecoveryError(
+                f"Exact EUID succession requires increment 1 for {name}"
+            )
         try:
             current = sequence_next_value(state)
         except SequenceProtectionError as exc:

@@ -276,7 +276,9 @@ def test_branch_campaign_request_body_readers_reject_wrong_shapes():
             )
         )
     assert wrong_media.value.status_code == 415
-    assert asyncio.run(management._read_optional_json_object(_request(body=b"  "))) == {}
+    assert (
+        asyncio.run(management._read_optional_json_object(_request(body=b"  "))) == {}
+    )
     with pytest.raises(HTTPException, match="invalid"):
         asyncio.run(management._read_optional_json_object(_request(body=b"{")))
     with pytest.raises(HTTPException, match="must be an object"):
@@ -328,7 +330,9 @@ def test_branch_campaign_template_builder_and_validator_cover_malformed_layouts(
         assert field in message
 
     template = management._example_template_pack(instance_prefix="SMP")["templates"][0]
-    duplicate = management._validate_template_payload({"templates": [template, template]})
+    duplicate = management._validate_template_payload(
+        {"templates": [template, template]}
+    )
     assert "duplicate exact coordinates" in duplicate[0].message
     template["json_addl"] = {"instantiation_layouts": [{}]}
     invalid_layout = management._validate_template_payload({"templates": [template]})
@@ -380,8 +384,20 @@ def test_branch_campaign_repair_errors_translate_to_http(monkeypatch, error, sta
     [
         (management._update_object_name, "name", "", (_instance(), "instance"), 400),
         (management._update_object_name, "name", "updated", (None, None), 404),
-        (management._update_object_name, "name", "updated", (_template(), "template"), 403),
-        (management._update_object_status, "bstatus", "", (_instance(), "instance"), 400),
+        (
+            management._update_object_name,
+            "name",
+            "updated",
+            (_template(), "template"),
+            403,
+        ),
+        (
+            management._update_object_status,
+            "bstatus",
+            "",
+            (_instance(), "instance"),
+            400,
+        ),
         (management._update_object_status, "bstatus", "ready", (None, None), 404),
         (
             management._update_object_status,
@@ -453,7 +469,9 @@ def test_branch_campaign_meridian_payload_reports_prefix_error(monkeypatch):
             "prefix_ownership_registry_path": "/prefixes.json",
         },
     )
-    monkeypatch.setattr(management.GovernanceContext, "load", lambda **_kwargs: governance)
+    monkeypatch.setattr(
+        management.GovernanceContext, "load", lambda **_kwargs: governance
+    )
     payload = management._meridian_validation_payload(
         config_path="/config.yaml",
         euid="persisted-object",

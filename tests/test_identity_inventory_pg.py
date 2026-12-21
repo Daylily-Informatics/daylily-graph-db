@@ -79,8 +79,12 @@ def test_historical_capture_needs_no_tapdb_runtime_schema(historical):
     assert {"uid", "parent_uid", "created_at"} <= set(history["immutable_columns"])
     # PostgreSQL 18 adds native constraints for the column flags older
     # catalogs record only in pg_attribute. Both must preserve nullability.
-    assert {column["name"] for column in history["columns"] if not column["nullable"]} == {
-        "uid", "created_at", "is_deleted",
+    assert {
+        column["name"] for column in history["columns"] if not column["nullable"]
+    } == {
+        "uid",
+        "created_at",
+        "is_deleted",
     }
     expected = ["f", "n", "n", "n", "p"] if server_major >= 18 else ["f", "p"]
     assert sorted(item["kind"] for item in history["constraints"]) == expected

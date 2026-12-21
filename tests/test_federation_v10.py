@@ -730,7 +730,9 @@ async def test_graph_input_start_failure_local_edges_and_hard_bounds():
     malformed_ref_transport.graphs[("atlas", root)] = _graph(
         "atlas", [_node("atlas", root, refs=["malformed"])]
     )
-    result = await malformed_ref_client.graph(FederatedObjectKey("atlas", root), mode="partial")
+    result = await malformed_ref_client.graph(
+        FederatedObjectKey("atlas", root), mode="partial"
+    )
     assert result["meta"]["node_errors"] == 1
     assert result["elements"]["nodes"][0]["data"]["external_refs"] == []
 
@@ -778,7 +780,9 @@ async def test_unsupported_reference_is_reported_while_valid_external_jump_conti
     transport.graphs[("atlas", "valid-remote-label")] = _graph(
         "atlas", [_node("atlas", "valid-remote-label")]
     )
-    result = await client.graph(FederatedObjectKey(service, "root-label"), mode="partial")
+    result = await client.graph(
+        FederatedObjectKey(service, "root-label"), mode="partial"
+    )
     assert result["meta"]["external_jumps"] == 1
     assert result["meta"]["unsupported_external_references"] == 1
     assert result["meta"]["partial"] is True
@@ -791,7 +795,9 @@ async def test_unsupported_reference_is_reported_while_valid_external_jump_conti
     transport.graphs[(service, "root-label")] = _graph(
         service, [root, boundary], [local_edge]
     )
-    result = await client.graph(FederatedObjectKey(service, "root-label"), mode="partial")
+    result = await client.graph(
+        FederatedObjectKey(service, "root-label"), mode="partial"
+    )
     assert result["meta"]["node_errors"] == 1
     assert result["meta"]["external_jumps"] == 1
     assert not any(
@@ -853,7 +859,9 @@ async def test_malformed_node_stops_only_its_branch(malformed):
     transport.graphs[("dewey", "valid-remote-label")] = _graph(
         "dewey", [_node("dewey", "valid-remote-label")]
     )
-    result = await client.graph(FederatedObjectKey("ursa", "root-label"), mode="partial")
+    result = await client.graph(
+        FederatedObjectKey("ursa", "root-label"), mode="partial"
+    )
     nodes = {n["data"]["id"]: n["data"] for n in result["elements"]["nodes"]}
     assert set(nodes) == {
         "ursa::root-label",
@@ -895,7 +903,9 @@ async def test_conflicting_duplicate_node_is_a_boundary_not_an_arbitrary_winner(
     first, second = _node("ursa", "root-label"), _node("ursa", "root-label")
     second["data"]["display_label"] = "conflicting-private-data"
     transport.graphs[("ursa", "root-label")] = _graph("ursa", [first, second])
-    result = await client.graph(FederatedObjectKey("ursa", "root-label"), mode="partial")
+    result = await client.graph(
+        FederatedObjectKey("ursa", "root-label"), mode="partial"
+    )
     assert result["meta"]["node_errors"] == 1
     assert (
         result["elements"]["nodes"][0]["data"]["traversal_boundary"]["code"]
@@ -923,7 +933,9 @@ async def test_deadline_retains_root_and_marks_unavailable_remote_branch():
         return await original(target, **kwargs)
 
     transport.graph = graph
-    result = await client.graph(FederatedObjectKey("ursa", "root-label"), mode="partial")
+    result = await client.graph(
+        FederatedObjectKey("ursa", "root-label"), mode="partial"
+    )
     assert result["meta"]["truncation_reason"] == "deadline"
     assert result["meta"]["partial"] is True
     assert any(

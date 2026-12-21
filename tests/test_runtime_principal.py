@@ -555,11 +555,13 @@ def test_successor_matches_the_entire_native_allocator_set():
     def prefix(app):
         return {"mapping": {"kind": "prefix", "prefix": app}}
 
-    plan = {"sequence_bindings": {
-        "wx_instance_seq": prefix("WX"),
-        "ay_instance_seq": prefix("AY"),
-        "row_uid_seq": {"mapping": {"kind": "owned_column"}},
-    }}
+    plan = {
+        "sequence_bindings": {
+            "wx_instance_seq": prefix("WX"),
+            "ay_instance_seq": prefix("AY"),
+            "row_uid_seq": {"mapping": {"kind": "owned_column"}},
+        }
+    }
     transfer = {
         "apps": ["AY", "WX"],
         "source_sequences": {"AY": "ay_instance_seq", "WX": "wx_instance_seq"},
@@ -568,9 +570,13 @@ def test_successor_matches_the_entire_native_allocator_set():
     with pytest.raises(rp.RuntimePrincipalError, match="exact writable APP set"):
         rp._bind_successor_allocators(plan, {**transfer, "apps": ["WX"]})
     with pytest.raises(rp.RuntimePrincipalError, match="transferred source allocators"):
-        rp._bind_successor_allocators(plan, {
-            **transfer, "source_sequences": {"AY": "old_sequence", "WX": "wx_instance_seq"}
-        })
+        rp._bind_successor_allocators(
+            plan,
+            {
+                **transfer,
+                "source_sequences": {"AY": "old_sequence", "WX": "wx_instance_seq"},
+            },
+        )
     plan["sequence_bindings"]["other_seq"] = prefix("AY")
     with pytest.raises(rp.RuntimePrincipalError, match="More than one"):
         rp._bind_successor_allocators(plan, transfer)
@@ -601,7 +607,9 @@ def test_native_binding_carries_reviewed_transfer_and_rejects_substitution(
         rp.bind_runtime_principal(
             cfg, receipt_path=path, read_only=True, successor_transfer=transfer
         )
-    planned = rp.bind_runtime_principal(cfg, receipt_path=path, successor_transfer=transfer)
+    planned = rp.bind_runtime_principal(
+        cfg, receipt_path=path, successor_transfer=transfer
+    )
     assert planned["successor_transfer"] == payload
     transfer.for_config.return_value = {**payload, "restore_receipt_id": "different"}
     with pytest.raises(rp.RuntimePrincipalError, match="stale"):

@@ -23,7 +23,6 @@ from admin.db_metrics import build_metrics_page_context
 from daylily_tapdb import InstanceFactory, TemplateManager
 from daylily_tapdb.cli.db_config import get_db_config
 from daylily_tapdb.euid import parse_euid
-from daylily_tapdb.factory import TemplateVersionError
 from daylily_tapdb.external_references import (
     _BASE23_TEMPLATE_CODE,
     OPAQUE_IDENTIFIER_TEMPLATE_CODE,
@@ -31,6 +30,7 @@ from daylily_tapdb.external_references import (
     _canonical_xrf_filter,
     _is_xrf_coordinates,
 )
+from daylily_tapdb.factory import TemplateVersionError
 from daylily_tapdb.governance import GovernanceContext
 from daylily_tapdb.issuance import profile_from_config
 from daylily_tapdb.models.template import generic_template
@@ -86,7 +86,6 @@ from daylily_tapdb.web.principal import (
 from daylily_tapdb.web.runtime import get_db
 from daylily_tapdb.web.saved_queries import saved_queries_router
 
-
 SEARCH_RECORD_TYPES = {"all", "template", "instance", "lineage"}
 IMMUTABLE_OBJECT_FIELDS = {
     "kind",
@@ -129,15 +128,17 @@ def _object_detail_context(
     from daylily_tapdb.ingestion.templates import managed
 
     def dedicated(record):
-        return _is_xrf_coordinates(record) or is_saved_definition(record) or managed(record) or (
-            record.category == "governance" and record.type == "correction_receipt"
+        return (
+            _is_xrf_coordinates(record)
+            or is_saved_definition(record)
+            or managed(record)
+            or (record.category == "governance" and record.type == "correction_receipt")
         )
 
     dedicated_definition = dedicated(obj)
     if record_type == "lineage":
         dedicated_definition = any(
-            dedicated(item)
-            for item in (obj.parent_instance, obj.child_instance)
+            dedicated(item) for item in (obj.parent_instance, obj.child_instance)
         )
     return {
         "obj": payload,

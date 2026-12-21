@@ -167,11 +167,12 @@ def _require_generic_template_write_allowed(
 
     if managed(template) and writer_token is not WRITER_TOKEN:
         raise PermissionError("ingestion templates require IngestionService")
-    if (
-        (template.category, template.type, template.subtype, template.version)
-        == ("governance", "correction_receipt", "generic", "1.0")
-        and writer_token is not _CORRECTION_WRITER_TOKEN
-    ):
+    if (template.category, template.type, template.subtype, template.version) == (
+        "governance",
+        "correction_receipt",
+        "generic",
+        "1.0",
+    ) and writer_token is not _CORRECTION_WRITER_TOKEN:
         raise PermissionError("correction receipts require HistoryService")
     coordinates = (
         template.category,
@@ -567,13 +568,14 @@ class InstanceFactory:
 
         normalized_template_code = normalize_template_code_str(template_code)
         template = self.template_manager.get_template(
-            session, normalized_template_code, include_deleted=True, **self._scope_kwargs
+            session,
+            normalized_template_code,
+            include_deleted=True,
+            **self._scope_kwargs,
         )
         if template is None:
             raise ValueError(f"Template not found: {normalized_template_code}")
-        _require_generic_template_write_allowed(
-            template, writer_token=_writer_token
-        )
+        _require_generic_template_write_allowed(template, writer_token=_writer_token)
 
         # A committed replay must not invoke the allocation trigger. The
         # partial unique index still arbitrates concurrent first claims.

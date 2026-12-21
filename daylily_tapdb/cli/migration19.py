@@ -49,7 +49,9 @@ class Request(BaseModel):
     target: Controls
     source: Source | None
     sequence_mappings: dict[str, Any]
-    euid_cutoff: Annotated[CutoffRequest | None, BeforeValidator(reviewed_request)] = None
+    euid_cutoff: Annotated[CutoffRequest | None, BeforeValidator(reviewed_request)] = (
+        None
+    )
 
 
 def _actor():

@@ -56,7 +56,10 @@ class MongoQuery:
     projection: Mapping[str, int] | None = None
 
     def bind(self, values: dict[str, Any]) -> dict[str, Any]:
-        if values.keys() != self.equality.keys() or not self.object_ids <= values.keys():
+        if (
+            values.keys() != self.equality.keys()
+            or not self.object_ids <= values.keys()
+        ):
             raise IngestionError("parameters do not match approved MongoDB filter")
         clauses = [dict(self.base_filter)]
         for name, path in self.equality.items():
@@ -111,7 +114,9 @@ class RcloneFile:
             or any(part in {"", ".", ".."} for part in self.key.split("/"))
             or any(char in self.key for char in "\r\n\x00\\")
         ):
-            raise IngestionError("rclone requires a named remote and one relative file key")
+            raise IngestionError(
+                "rclone requires a named remote and one relative file key"
+            )
         try:
             result = subprocess.run(
                 [

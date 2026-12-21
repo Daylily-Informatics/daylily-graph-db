@@ -42,9 +42,16 @@ class Role(_Declaration):
             raise ValueError("duplicate role template")
         for code in self.templates:
             parts = code.split("/")
-            if len(parts) != 5 or parts[-1] or any(
-                not part or part.strip() != part or "*" in part or not part.isprintable()
-                for part in parts[:4]
+            if (
+                len(parts) != 5
+                or parts[-1]
+                or any(
+                    not part
+                    or part.strip() != part
+                    or "*" in part
+                    or not part.isprintable()
+                    for part in parts[:4]
+                )
             ):
                 raise ValueError("expected category/type/subtype/version/")
             if (
@@ -114,7 +121,9 @@ class SemanticRegistry(_Declaration):
                 p.inverse and roles[p.target] & _XRF_COORDS
             ):
                 raise ValueError("a typed external reference is terminal")
-            if len(set(p.paths)) != len(p.paths) or len(set(p.broader)) != len(p.broader):
+            if len(set(p.paths)) != len(p.paths) or len(set(p.broader)) != len(
+                p.broader
+            ):
                 raise ValueError("duplicate path or broader predicate")
 
         for p in self.predicates:

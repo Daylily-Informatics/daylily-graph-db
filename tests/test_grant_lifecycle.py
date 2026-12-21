@@ -35,8 +35,13 @@ def writer(versioned_issuance_config, tmp_path):
     target = {
         key: cfg[key]
         for key in (
-            "host", "database", "schema_name", "engine_type", "port",
-            "domain_code", "owner_repo_name",
+            "host",
+            "database",
+            "schema_name",
+            "engine_type",
+            "port",
+            "domain_code",
+            "owner_repo_name",
         )
     }
     policy = cfg["issuance_profile"]
@@ -133,9 +138,12 @@ def test_disconnection_and_suspension_do_not_rewrite_last_receipt(writer):
     reported = grant_status(request, reachability="reachable", last_applied=stopped)
     assert reported["delivery"] == "applied"
     assert reported["enforcement"] == "stopped"
-    assert grant_status(
-        request, reachability="unreachable", last_applied=stopped
-    )["enforcement"] == "unknown"
+    assert (
+        grant_status(request, reachability="unreachable", last_applied=stopped)[
+            "enforcement"
+        ]
+        == "unknown"
+    )
 
 
 @pytest.mark.parametrize("action", ["reserve", "dispute"])
@@ -160,7 +168,9 @@ def test_exact_private_grant_and_receipt_scope(writer):
     with pytest.raises(ValueError, match="provisioned profile"):
         _record(cfg, {**decision, "registry_revision": "other"}, result=bind)
     with pytest.raises(ValueError, match="deployment"):
-        _record(cfg, decision, result={**bind, "target": {**bind["target"], "port": 5111}})
+        _record(
+            cfg, decision, result={**bind, "target": {**bind["target"], "port": 5111}}
+        )
     path = Path(cfg["prefix_ownership_registry_path"])
     path.write_text(json.dumps({"version": "1", "ownership": {decision["site"]: {}}}))
     with pytest.raises(EUIDGovernanceError):
@@ -184,10 +194,14 @@ def replacement(writer):
     request = GrantDecision.model_validate(change)
     apps = sorted(profile_from_config(cfg).role_prefixes.prefixes())
     decisions = [
-        GrantDecision.model_validate({
-            **change, "app": app, "decision_id": f"transfer.{app}",
-            "allocator_id": f"allocator.{app}",
-        })
+        GrantDecision.model_validate(
+            {
+                **change,
+                "app": app,
+                "decision_id": f"transfer.{app}",
+                "allocator_id": f"allocator.{app}",
+            }
+        )
         for app in apps
     ]
     source = request.predecessor.target()
@@ -248,15 +262,19 @@ def test_successor_requires_native_recovery_and_writable_binding(
 ):
     cfg, decisions, bind, restore = replacement
     request = decisions[0]
-    assert grant_status(
-        request, reachability="reachable", restore_result=restore
-    )["last_local_state"] == "restored_non_issuing"
+    assert (
+        grant_status(request, reachability="reachable", restore_result=restore)[
+            "last_local_state"
+        ]
+        == "restored_non_issuing"
+    )
     calls = []
 
     def native_bind(config, *, successor_transfer, **kwargs):
         calls.append((config, kwargs))
         return {
-            **bind, "plan_sha256": "reviewed-transfer",
+            **bind,
+            "plan_sha256": "reviewed-transfer",
             "successor_transfer": successor_transfer.for_config(config),
         }
 
@@ -270,31 +288,45 @@ def test_successor_requires_native_recovery_and_writable_binding(
         _record(cfg, request, result=bind, restore={**restore, "historical_copy": True})
     with pytest.raises(ValueError, match="full restore result"):
         bind_successor(
-            cfg, decisions=decisions, restore_result={**restore, "plan": None},
-            receipt_path=receipt, apply=True,
+            cfg,
+            decisions=decisions,
+            restore_result={**restore, "plan": None},
+            receipt_path=receipt,
+            apply=True,
         )
     for missing in ("quarantine_receipt", "source_state_sha256", "family_state_sha256"):
         incomplete = deepcopy(restore)
         incomplete["plan"]["recovery"][missing] = None
         with pytest.raises(ValueError, match="predecessor"):
             bind_successor(
-                cfg, decisions=decisions, restore_result=incomplete,
-                receipt_path=receipt, apply=True,
+                cfg,
+                decisions=decisions,
+                restore_result=incomplete,
+                receipt_path=receipt,
+                apply=True,
             )
     unassigned = deepcopy(restore)
     contract = unassigned["plan"]["recovery"]["recovery_source"]["source_contract"]
     contract["sequence_inventory"]["sequences"].pop()
     with pytest.raises(ValueError, match="original allocator"):
         bind_successor(
-            cfg, decisions=decisions, restore_result=unassigned,
-            receipt_path=receipt, apply=True,
+            cfg,
+            decisions=decisions,
+            restore_result=unassigned,
+            receipt_path=receipt,
+            apply=True,
         )
     assert not calls
     result = bind_successor(
-        cfg, decisions=decisions[::-1], restore_result=restore,
-        receipt_path=receipt, apply=True,
+        cfg,
+        decisions=decisions[::-1],
+        restore_result=restore,
+        receipt_path=receipt,
+        apply=True,
     )
-    assert calls == [(cfg, {"receipt_path": receipt, "apply": True, "preview_only": False})]
+    assert calls == [
+        (cfg, {"receipt_path": receipt, "apply": True, "preview_only": False})
+    ]
     payload = result["successor_transfer"]
     assert payload["apps"] == sorted(item.app for item in decisions)
     assert payload["source_sequences"] == {
@@ -310,13 +342,18 @@ def test_successor_requires_native_recovery_and_writable_binding(
         assert evidence["native_plan_sha256"] == result["plan_sha256"]
         assert evidence["applied_decision_id"] == item.decision_id
         status = grant_status(
-            item, reachability="reachable", restore_result=restore, last_applied=transferred
+            item,
+            reachability="reachable",
+            restore_result=restore,
+            last_applied=transferred,
         )
         assert status["enforcement"] == "permitted"
         assert cfg["config_path"] not in json.dumps(status)
 
 
-def test_successor_cli_submits_one_complete_transfer(replacement, monkeypatch, tmp_path):
+def test_successor_cli_submits_one_complete_transfer(
+    replacement, monkeypatch, tmp_path
+):
     from typer.testing import CliRunner
 
     from daylily_tapdb.cli import issuance
@@ -325,7 +362,13 @@ def test_successor_cli_submits_one_complete_transfer(replacement, monkeypatch, t
     source = tmp_path / "restore.json"
     source.write_text(json.dumps(restore))
     receipt = tmp_path / "bind-plan.json"
-    args = ["bind-successor", "--restore-result", str(source), "--receipt", str(receipt)]
+    args = [
+        "bind-successor",
+        "--restore-result",
+        str(source),
+        "--receipt",
+        str(receipt),
+    ]
     for decision in decisions:
         path = tmp_path / f"{decision.app}.json"
         path.write_text(decision.model_dump_json())
@@ -343,13 +386,16 @@ def test_successor_cli_submits_one_complete_transfer(replacement, monkeypatch, t
     result = CliRunner().invoke(issuance.issuance_app, args)
     assert result.exit_code == 0, result.output
     assert calls == [
-        (cfg, {
-            "decisions": decisions,
-            "restore_result": restore,
-            "receipt_path": receipt,
-            "apply": False,
-            "preview_only": False,
-        })
+        (
+            cfg,
+            {
+                "decisions": decisions,
+                "restore_result": restore,
+                "receipt_path": receipt,
+                "apply": False,
+                "preview_only": False,
+            },
+        )
     ]
 
 
@@ -360,25 +406,40 @@ def test_successor_cannot_open_extra_apps_or_combine_sources(replacement):
         SuccessorTransfer(cfg, decisions=[first], restore_result=restore)
     with pytest.raises(ValueError, match="every writable APP"):
         duplicate = second.model_copy(update={"app": first.app})
-        SuccessorTransfer(cfg, decisions=[first, duplicate, *others], restore_result=restore)
+        SuccessorTransfer(
+            cfg, decisions=[first, duplicate, *others], restore_result=restore
+        )
     with pytest.raises(ValueError, match="decision ID"):
         duplicate = second.model_copy(update={"decision_id": first.decision_id})
-        SuccessorTransfer(cfg, decisions=[first, duplicate, *others], restore_result=restore)
+        SuccessorTransfer(
+            cfg, decisions=[first, duplicate, *others], restore_result=restore
+        )
     with pytest.raises(ValueError, match="predecessor and successor"):
-        other = second.model_copy(update={
-            "predecessor": second.predecessor.model_copy(update={"database": "another"})
-        })
-        SuccessorTransfer(cfg, decisions=[first, other, *others], restore_result=restore)
+        other = second.model_copy(
+            update={
+                "predecessor": second.predecessor.model_copy(
+                    update={"database": "another"}
+                )
+            }
+        )
+        SuccessorTransfer(
+            cfg, decisions=[first, other, *others], restore_result=restore
+        )
     with pytest.raises(ValueError, match="provisioned profile"):
         other = second.model_copy(update={"registry_revision": "another"})
-        SuccessorTransfer(cfg, decisions=[first, other, *others], restore_result=restore)
+        SuccessorTransfer(
+            cfg, decisions=[first, other, *others], restore_result=restore
+        )
     with pytest.raises(ValueError, match="writable transfers"):
         other = second.model_copy(update={"action": "suspend", "predecessor": None})
-        SuccessorTransfer(cfg, decisions=[first, other, *others], restore_result=restore)
+        SuccessorTransfer(
+            cfg, decisions=[first, other, *others], restore_result=restore
+        )
     with pytest.raises(ValueError, match="version 2"):
         SuccessorTransfer(
             {**cfg, "issuance_profile": {"version": 1, "mode": "canonical"}},
-            decisions=decisions, restore_result=restore,
+            decisions=decisions,
+            restore_result=restore,
         )
 
 

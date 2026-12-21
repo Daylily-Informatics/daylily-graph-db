@@ -54,8 +54,11 @@ def _shared(**changes):
 def _graph(*nodes, edges=(), owner="catalog"):
     return {
         "meta": {
-            "contract": "dag:v2", "service_id": owner, "graph_revision": "a" * 64,
-            "truncated": False, "truncation_reason": None,
+            "contract": "dag:v2",
+            "service_id": owner,
+            "graph_revision": "a" * 64,
+            "truncated": False,
+            "truncation_reason": None,
         },
         "elements": {"nodes": list(nodes), "edges": list(edges)},
     }

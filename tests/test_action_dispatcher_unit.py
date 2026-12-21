@@ -241,7 +241,10 @@ def test_create_action_record_adds_action_instance(monkeypatch: pytest.MonkeyPat
     assert record.name == f"ok@{instance.euid}"
     assert record.template_uid == 77
     assert (record.category, record.type, record.subtype, record.version) == (
-        "action", "core", "record-success", "2.1"
+        "action",
+        "core",
+        "record-success",
+        "2.1",
     )
     assert record.tenant_id == instance.tenant_id
     assert record.json_addl["action_key"] == "ok"
@@ -257,8 +260,14 @@ def test_action_record_rejects_a_template_outside_the_current_scope():
     session = _FakeSession()
     with pytest.raises(ValueError, match="Action template unavailable"):
         _TestDispatcher()._create_action_record(
-            session, _instance_with_action(), "core_actions", "ok",
-            {"action_template_uid": 77}, {}, {"status": "success"}, "admin"
+            session,
+            _instance_with_action(),
+            "core_actions",
+            "ok",
+            {"action_template_uid": 77},
+            {},
+            {"status": "success"},
+            "admin",
         )
     assert not session.added
     assert not session.flushed

@@ -287,7 +287,9 @@ def _postgres_cluster(tmp_path_factory, port):
     database = "tapdb_test_integ"
 
     # Historical relocation sources supply their own version explicitly.
-    expected_version = os.environ.get("TAPDB_TEST_EXPECTED_PG_VERSION") or POSTGRES_VERSION
+    expected_version = (
+        os.environ.get("TAPDB_TEST_EXPECTED_PG_VERSION") or POSTGRES_VERSION
+    )
     version = subprocess.run(
         [
             psql_bin,

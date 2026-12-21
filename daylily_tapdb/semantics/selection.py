@@ -14,8 +14,15 @@ def _matches(model, role: Role):
 
 
 def active_binding(
-    edge, source, target, *, binding: NativeRule, source_role: Role,
-    target_role: Role, root, tenants,
+    edge,
+    source,
+    target,
+    *,
+    binding: NativeRule,
+    source_role: Role,
+    target_role: Role,
+    root,
+    tenants,
 ):
     """The caller joins endpoints in the declared direction and supplies scope."""
     annotation = edge.json_addl["properties"]["v0_edge"]
