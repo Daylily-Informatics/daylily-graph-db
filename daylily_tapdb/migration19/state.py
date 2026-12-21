@@ -367,9 +367,18 @@ class Journal:
         ).fetchone()
         return json.loads(row["detail"])["recovery"] if row else None
 
+    def binding_recovery(self, op: str) -> dict | None:
+        row = self.db.execute(
+            "SELECT detail FROM events WHERE operation=? AND phase='binding_recovery'",
+            (_id(op),),
+        ).fetchone()
+        return json.loads(row["detail"])["recovery"] if row else None
+
     def _ready_status(self, op: str) -> str:
         # Older executables only understand 'ready'. They must not launch a
         # stage after a successor has accepted responsibility for the operation.
+        if self.binding_recovery(op) is not None:
+            return "binding_recovery_ready"
         if self.sql_recovery(op) is not None:
             return "sql_recovery_ready"
         return "recovery_ready" if self.recovery(op) is not None else "ready"
@@ -541,6 +550,7 @@ class Journal:
         self, op: str, stage: str, attempt: int, *, resolution: str,
         recovery: dict | None = None,
         sql_recovery: dict | None = None,
+        binding_recovery: dict | None = None,
     ) -> None:
         """An explicit owning-system resolution is mandatory after an ambiguous stop."""
         with _transaction(self.db):
@@ -552,7 +562,21 @@ class Journal:
                     "Reconciliation requires the matching attempt and resolution"
                 )
             detail = {"attempt": attempt, "resolution": resolution}
-            if sql_recovery is not None:
+            if binding_recovery is not None:
+                choice = binding_recovery["selection"]
+                if (
+                    stage != "binding" or recovery is not None or sql_recovery is not None
+                    or self.binding_recovery(op) is not None
+                    or choice["generation"] != self.current().generation
+                    or choice["operation"] != op or choice["family"] != self.family
+                    or choice["attempt"] != attempt
+                    or binding_recovery["committed"] != self.results(op)
+                ):
+                    raise RecoveryError("Stale or foreign binding recovery decision")
+                self._event(
+                    op, stage, "binding_recovery", {**detail, "recovery": binding_recovery}
+                )
+            elif sql_recovery is not None:
                 proposal = sql_recovery["proposal"]
                 if (
                     stage != "sql" or recovery is not None or self.sql_recovery(op) is not None

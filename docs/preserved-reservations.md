@@ -114,7 +114,7 @@ quarantine, reset a sequence or activate another recovery authority.
 
 ## How can the owner resume after a successor SQL plan mismatch?
 
-TapDB 20.0.4 covers a 20.0.1 in-place request already recovered with
+TapDB 20.0.5 covers a 20.0.1 in-place request already recovered with
 20.0.2. The original quarantine, backup and allocator release must have
 committed. Only the pending SQL attempt interrupted by the native
 pre-execution plan mismatch qualifies. Keep the original plan, frozen
@@ -139,6 +139,31 @@ source, member, attribution, work directory and recovery authority.
    The journal records approval and makes the SQL stage eligible for
    the named successor. This action executes no SQL migration.
 5. After authorization resume the original request with `--apply --resume`
-   on 20.0.4. The installer still requires an exact match before executing
+   on 20.0.5. The installer still requires an exact match before executing
    any statements. Completed stages stay committed. Binding retains the
    allocator evidence from the accepted backup recovery.
+
+If an earlier operator produced a proposal that has never been accepted,
+retain it. Use a new output path and a separate decision naming 20.0.5.
+An already accepted SQL selection remains bound to its original release.
+
+## How can an owner recover an interrupted first binding?
+
+For a 20.0.2 frozen primary adoption, version 20.0.5 can accept a handoff
+only after quarantine, backup, allocator release and SQL committed. The first
+binding attempt must have stopped with `InternalError` before either binding
+receipt appeared. Preserve the original operation, work directory and SQL.
+
+1. Record the owner's `tapdb-no-commit/19` decision for that binding
+   attempt with `outcome` set to `not_started` and its native evidence.
+2. Record a separate JSON selection with `format` set to
+   `tapdb-binding-successor/v1`, the exact `family`, `operation`,
+   `generation` and `attempt`, `original_release` set to `20.0.2`,
+   `successor_release` set to `20.0.5` and the owner's `authorization`
+   reference.
+3. Use the original internal migration inputs with
+   `--apply --reconcile-stage binding --attempt "$ATTEMPT" --no-commit "$DECISION" --binding-successor "$SELECTION"`.
+   Reconciliation records the approved successor. It makes no access change.
+4. Once authorized, use the same operator and original inputs with
+   `--apply --resume`. Only binding remains eligible. Keep the deployed
+   service stopped until activation is authorized.

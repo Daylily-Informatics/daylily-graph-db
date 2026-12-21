@@ -1,4 +1,4 @@
-# TapDB 20.0.4 · Semantic lineage on PostgreSQL
+# TapDB 20.0.5 · Semantic lineage on PostgreSQL
 
 **Which results need review when an input changes?** A graph can show that
 two records are connected. The answer to a review question depends on what
@@ -10,6 +10,16 @@ rule. Callers get distinct visible results, a supporting path with revisions
 for each result, and the scope of the evidence. An operator can explain an
 inclusion, revisit it after a correction and see when the evidence is too
 limited to draw a conclusion.
+
+## What changed for operators in 20.0.5?
+
+Binding recognizes the exact SELECT-only owner policy on the retired
+reference enrollment table. Forced row security and the historical rows
+stay in place. No policy or grant changes are needed for this repair.
+
+An owner may [select a successor for an interrupted first binding](preserved-reservations.md#how-can-an-owner-recover-an-interrupted-first-binding)
+after the earlier stages committed. A pending SQL proposal from 20.0.4
+that has never been accepted requires a new review and decision on 20.0.5.
 
 ## What changed for operators in 20.0.4?
 
@@ -127,7 +137,7 @@ Use Python 3.12 or newer. Installing the package leaves existing databases
 and writer assignments unchanged.
 
 ```bash
-python -m pip install "daylily-tapdb==20.0.4"
+python -m pip install "daylily-tapdb==20.0.5"
 ```
 
 Use the [API host](api-host.md) for a service without a GUI. The

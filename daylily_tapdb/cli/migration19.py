@@ -33,6 +33,7 @@ from daylily_tapdb.migration19 import (
     journal,
     scope,
 )
+from daylily_tapdb.migration19.binding_recovery import BindingSuccessor
 from daylily_tapdb.migration19.cutoff import CutoffRequest, reviewed_request
 from daylily_tapdb.migration19.renamed import BOUND_HISTORY, HISTORY
 from daylily_tapdb.migration19.reservations import BackupRecovery
@@ -135,6 +136,7 @@ def migrate(
     preserved_backup: Annotated[Path | None, typer.Option("--preserved-backup")] = None,
     replan_sql: Annotated[Path | None, typer.Option("--replan-sql")] = None,
     approved_sql: Annotated[Path | None, typer.Option("--approved-sql")] = None,
+    binding_successor: Annotated[Path | None, typer.Option("--binding-successor")] = None,
 ) -> dict[str, Any] | None:
     """Plan or apply transfer and release updates. Resume with the same plan and selection."""
     try:
@@ -148,6 +150,11 @@ def migrate(
             reconcile_stage != "backup" or no_commit is None or not internal_update_only
         ):
             raise RecoveryError("Preserved backup requires in-place no-commit reconciliation")
+        if binding_successor is not None and (
+            reconcile_stage != "binding" or no_commit is None or not internal_update_only
+            or preserved_backup is not None or approved_sql is not None or replan_sql is not None
+        ):
+            raise RecoveryError("Binding recovery requires a separate no-start decision")
         if replan_sql is not None or approved_sql is not None:
             if (
                 reconcile_stage != "sql" or attempt is None or not internal_update_only
@@ -201,6 +208,17 @@ def migrate(
                 euid_cutoff=spec.euid_cutoff,
                 applied_issuer_transition=spec.applied_issuer_transition,
             )
+            if binding_successor is not None:
+                selection = BindingSuccessor.model_validate(_read(binding_successor))
+                runner.reconcile(
+                    _read(plan), attempt=attempt, stage="binding", rollback=no_commit,
+                    binding_successor=selection, dry_run=dry,
+                )
+                return preview_or_emit({
+                    "status": "planned" if dry else "reconciled",
+                    "stage": "binding", "operation": runner.op, "attempt": attempt,
+                    "successor_release": selection.successor_release,
+                })
             if replan_sql is not None:
                 proposal = runner.replan_sql(_read(plan), attempt=attempt)
                 if not dry:

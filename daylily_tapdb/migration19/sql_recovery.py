@@ -13,7 +13,7 @@ def pending_sql(log: Journal, plan: dict, attempt: int, release: str) -> dict:
     state = log.current()
     row = log.operation(op)
     if (
-        release != "20.0.4" or plan["release"] != "20.0.1"
+        release != "20.0.5" or plan["release"] != "20.0.1"
         or plan["sql"]["release"] != plan["release"]
         or plan["mode"] != "internal" or plan["euid_cutoff"] != "frozen_source"
         or state.active != op or state.family != plan["family"]

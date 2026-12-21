@@ -226,8 +226,8 @@ def test_preserved_successor_sql_is_separately_reviewed(interrupted, monkeypatch
         runner.run(plan, resume=True)
     original = log.current()
     attempt = log.operation(op)["attempt"]
-    monkeypatch.setattr(engine, "__version__", "20.0.4")
-    sql = {"release": "20.0.4", "status": "apply", "migrations": ["managed"], "indexes": []}
+    monkeypatch.setattr(engine, "__version__", "20.0.5")
+    sql = {"release": "20.0.5", "status": "apply", "migrations": ["managed"], "indexes": []}
     target.exclusive.return_value = nullcontext()
     target.inspect.return_value = {"member": member, "sql": sql}
     proposal = runner.replan_sql(plan, attempt=attempt)
@@ -263,7 +263,7 @@ def test_preserved_successor_sql_is_separately_reviewed(interrupted, monkeypatch
     monkeypatch.setattr(engine, "__version__", "20.0.2")
     with pytest.raises(RecoveryError):
         runner.run(plan, resume=True)
-    monkeypatch.setattr(engine, "__version__", "20.0.4")
+    monkeypatch.setattr(engine, "__version__", "20.0.5")
     target.update.side_effect = RecoveryError("stop at SQL")
     with pytest.raises(RecoveryError, match="stop at SQL"):
         runner.run(plan, resume=True)

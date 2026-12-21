@@ -14,6 +14,7 @@ from daylily_tapdb.issuance_lifecycle import _profiles, transition_issuance_prof
 from daylily_tapdb.runtime_principal import bind_runtime_principal
 from daylily_tapdb.security_context import Attribution
 
+from .binding_recovery import BindingSuccessor
 from .cutoff import (
     CutoffRequest,
     require_profile_allocators,
@@ -221,6 +222,7 @@ class Migration:
 
     def _match(
         self, plan: dict, *, recovery: dict | None = None, sql_context: dict | None = None,
+        binding_recovery: dict | None = None,
     ) -> ReviewedTransition | None:
         reviewed = (
             reviewed_request(plan["euid_cutoff"]) if "euid_cutoff" in plan else None
@@ -235,7 +237,26 @@ class Migration:
         self._approved_sql = None
         if plan["release"] != __version__:
             approved = recovery if recovery is not None else self.log.recovery(self.op)
-            if approved is not None:
+            binding = (
+                self.log.binding_recovery(self.op) if binding_recovery is None else binding_recovery
+            )
+            if binding is not None:
+                choice = binding["selection"]
+                results = self.log.results(self.op)
+                if (
+                    approved is not None or sql_context is not None or not initial
+                    or choice["successor_release"] != __version__
+                    or choice["original_release"] != plan["release"]
+                    or choice["operation"] != self.op or choice["family"] != self.log.family
+                    or self.log.current().active != self.op
+                    or self.log.operation(self.op)["request"] != plan
+                    or binding["member"] != plan["destination"]
+                    or binding["committed"] != results
+                    or set(plan["stages"]) - results.keys() != {"binding"}
+                ):
+                    raise RecoveryError("Use the exact approved binding successor")
+                request["release"] = choice["original_release"]
+            elif approved is not None:
                 selected = approved["selection"]
                 accepted = self.log.sql_recovery(self.op)
                 successor = selected["successor_release"]
@@ -525,11 +546,21 @@ class Migration:
         self, plan: dict, *, attempt: int, stage: str, rollback: Path | None = None,
         preserved_backup: BackupRecovery | None = None, dry_run: bool = False,
         approved_sql: Path | None = None,
+        binding_successor: BindingSuccessor | None = None,
     ) -> None:
         """Consume a committed native result, or the owner's exact no-commit decision."""
         recovery = None
         sql_recovery = None
-        if approved_sql is not None:
+        binding_recovery = None
+        if binding_successor is not None:
+            if (
+                stage != "binding" or rollback is None
+                or preserved_backup is not None or approved_sql is not None
+            ):
+                raise RecoveryError("Binding recovery requires a separate no-start decision")
+            binding_recovery = binding_successor.review(self.log, plan, __version__, attempt)
+            self._match(plan, binding_recovery=binding_recovery)
+        elif approved_sql is not None:
             if stage != "sql" or rollback is None or preserved_backup is not None:
                 raise RecoveryError("SQL approval requires a separate no-commit decision")
             context = pending_sql(self.log, plan, attempt, __version__)
@@ -541,7 +572,7 @@ class Migration:
             recovery = preserved_backup.review(self.log, plan, __version__, attempt)
         elif dry_run:
             raise RecoveryError("Recovery preview requires a preserved backup selection")
-        if sql_recovery is None:
+        if sql_recovery is None and binding_recovery is None:
             if recovery is None:
                 self._match(plan)
             else:
@@ -591,7 +622,13 @@ class Migration:
                     raise RecoveryError(
                         "Resolve the existing native result instead of retrying it"
                     )
-            if sql_recovery is not None:
+            if binding_recovery is not None:
+                if resolution["outcome"] != "not_started":
+                    raise RecoveryError("Binding recovery requires a separate no-start decision")
+                binding_recovery["no_commit"] = resolution
+                if dry_run:
+                    return
+            elif sql_recovery is not None:
                 if resolution["outcome"] != "not_started":
                     raise RecoveryError("Require the SQL owner's no-start decision")
                 sql_recovery["no_commit"] = resolution
@@ -606,6 +643,7 @@ class Migration:
                 op, stage, attempt, resolution=str(rollback),
                 **({"recovery": recovery} if recovery is not None else {}),
                 **({"sql_recovery": sql_recovery} if sql_recovery is not None else {}),
+                **({"binding_recovery": binding_recovery} if binding_recovery is not None else {}),
             )
             return
         if stage == "binding":

@@ -308,9 +308,9 @@ def operator_role_assertion_sql(
 
     Database ownership is sufficient only for a lifecycle operation that has
     explicitly selected ``allow_database_owner``. It does not establish complete
-    visibility through existing FORCE-RLS tables. Data operations require the
-    exact schema owner and the canonical unrestricted owner policy on every RLS
-    table. Membership in ``rds_superuser`` is deliberately not special-cased.
+    visibility through existing FORCE-RLS tables. The exact schema owner
+    needs the canonical owner policy on each table. Only the retired reference
+    enrollment table uses the SELECT-only policy installed by the upgrade.
     """
 
     def literal(value: str) -> str:
@@ -348,9 +348,20 @@ def operator_role_assertion_sql(
             AND (NOT EXISTS (
               SELECT 1 FROM pg_catalog.pg_policy p
               WHERE p.polrelid = c.oid AND p.polname = 'tapdb_operator_access'
-              AND p.polcmd = '*' AND p.polpermissive AND p.polroles = ARRAY[r.oid]
+              AND p.polpermissive AND p.polroles = ARRAY[r.oid]
               AND pg_catalog.pg_get_expr(p.polqual, p.polrelid) = 'true'
-              AND pg_catalog.pg_get_expr(p.polwithcheck, p.polrelid) = 'true'
+              AND (
+                (p.polcmd = '*' AND pg_catalog.pg_get_expr(p.polwithcheck, p.polrelid) = 'true')
+                OR (
+                  c.relname = 'tapdb_object_reference_access' AND c.relkind = 'r'
+                  AND c.relowner = r.oid AND c.relforcerowsecurity
+                  AND p.polcmd = 'r' AND p.polwithcheck IS NULL
+                  AND NOT EXISTS (
+                    SELECT 1 FROM pg_catalog.pg_policy other_policy
+                    WHERE other_policy.polrelid = c.oid AND other_policy.oid <> p.oid
+                  )
+                )
+              )
             ) OR EXISTS (
               SELECT 1 FROM pg_catalog.pg_policy restriction
               CROSS JOIN LATERAL unnest(restriction.polroles) policy_role(oid)
