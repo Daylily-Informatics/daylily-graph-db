@@ -193,6 +193,46 @@ immutable scope, including the configuration identity. A different scope
 requires a separate authorized login. Each control database must be on the
 same server as its endpoint and separate from that endpoint.
 
+### Exact first EUID after shutdown
+
+For a cutover that requires the first draw from every existing prefix
+sequence to be exactly the last consumed value plus one, quiesce the source
+first. Select one of two explicit values for `euid_cutoff` on the request.
+
+For an in-place update, an owner who has kept the original member frozen
+since shutdown can select `"frozen_source"`. The backup stage records the
+positions from its existing inventory. The allocator stage uses that
+record on every attempt, including resume. A current snapshot alone cannot
+establish that a writer stayed stopped. Do not select this mode for a copy.
+
+For a recorded cutoff or transfer, provide an object with each exact
+source sequence name as a key and its
+final positive integer as the value. Use JSON `null` for an unused sequence
+to retain its native starting value. Include every prefix generator, including
+shared and inactive prefixes. Exclude table-owned BIGINT UID sequences.
+Omitting the field preserves the usual safe forward-only migration.
+
+Keep the same cutoff for plan, apply, recovery and resume. TapDB uses the
+existing backup or export inventory and the allocator stage's inventory.
+Automatic capture accepts only a called, uncached sequence at or above
+the assigned floor, or a never-called sequence at its configured start with
+no assignments. For ambiguous evidence, obtain an independent recorded
+cutoff before proceeding. A row maximum alone cannot prove consumption.
+Before completing binding, including reconciliation, the operator verifies
+each recorded next position again without drawing an identifier. A missing
+or unexpected prefix generator, nonunit increment, conflicting evidence,
+or a position or reservation requiring a larger next value stops the
+operation. Do not lower a sequence or discard a recovery reservation.
+An issuer change cannot introduce an unlisted allocator in this mode.
+
+The backup or export and allocator results include `euid_cutoff`, `euid_next`
+and `euid_evidence` for each prefix. These describe the next available numeric
+draw without issuing an identifier. Keep other writers stopped until handoff.
+A failed or rolled-back first write can consume that draw. Existing pending
+attempts still require the recovery procedure below.
+
+### Run the selected migration
+
 ```bash
 tapdb --config "$TARGET" --attribution "$ACTOR" db migrate \
   --request "$REQUEST" --state "$STATE" --plan "$PLAN"

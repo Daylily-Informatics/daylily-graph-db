@@ -33,6 +33,7 @@ from daylily_tapdb.security_context import (
 )
 
 from . import schema
+from .cutoff import CutoffRequest, EuidCutoff, cutoff_evidence
 from .state import FORMAT, Journal, RecoveryError, _initialize
 
 
@@ -219,6 +220,7 @@ class Endpoint:
         log: Journal,
         op: str,
         stage: str,
+        euid_cutoff: CutoffRequest | None = None,
     ) -> dict:
         cfg = self.cfg
         artifact = folder / "database.dump"
@@ -243,7 +245,12 @@ class Endpoint:
                     operator_user=cfg["operator_user"],
                 )
                 inventory = self.inventory(connection)
-                retain(log, op, stage, attempt, inventory)
+                retained = retain(log, op, stage, attempt, inventory)
+                evidence = (
+                    cutoff_evidence(euid_cutoff, inventory, retained)
+                    if euid_cutoff is not None
+                    else {}
+                )
                 snapshot = connection.execute(
                     text("SELECT pg_export_snapshot()")
                 ).scalar_one()
@@ -269,6 +276,7 @@ class Endpoint:
                 "operator": operator["user"],
                 "pg_dump": result.returncode,
                 "historical_roles": log.current().historical_roles,
+                **evidence,
             }
             if move:
                 acquired = fence.acquire_database_writer_fence(
@@ -318,15 +326,24 @@ class Endpoint:
         op: str,
         stage: str,
         restored: bool,
+        euid_cutoff: EuidCutoff | None = None,
     ) -> dict:
         directory = folder / "fence"
         with self.exclusive(member) as control, self.session(member) as connection:
             with connection.begin():
                 current = self.inventory(connection)
                 retain(log, op, stage, attempt, current)
+                state = log.current()
                 plan = sequences.build_sequence_advance_plan(
                     current,
-                    floors=log.current().allocator_floors(),
+                    floors=state.allocator_floors(),
+                )
+                evidence = (
+                    cutoff_evidence(
+                        euid_cutoff, current, state.floors, advances=plan["advances"]
+                    )
+                    if euid_cutoff is not None
+                    else {}
                 )
             acquired = fence.acquire_database_writer_fence(
                 connection,
@@ -373,6 +390,7 @@ class Endpoint:
             "fence": str(directory),
             "release": released["phase"],
             "advances": plan["advances"],
+            **evidence,
         }
 
     def update(self, member: dict, decision: dict) -> dict:
@@ -448,10 +466,15 @@ def initialize_origin(
 
 def retain(
     log: Journal, op: str, stage: str, attempt: int, inventory: dict[str, Any]
-) -> None:
+) -> dict[str, int]:
     names = {s["name"] for s in inventory["sequences"]}
-    if inventory["missing_generators"] or log.current().definitions.keys() - names:
-        raise RecoveryError("Resolve missing retained generators before writer handoff")
+    state = log.current()
+    missing = inventory["missing_generators"] or state.definitions.keys() - names
+    if missing:
+        raise RecoveryError(
+            "Resolve missing retained generators before writer handoff: "
+            + ", ".join(sorted(missing))
+        )
     log.reserve(
         op,
         stage,
@@ -464,3 +487,4 @@ def retain(
             if s[key] is not None
         ],
     )
+    return state.floors

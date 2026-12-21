@@ -227,6 +227,8 @@ def _postgres_cluster(tmp_path_factory, port):
 
     Cleanup: pg_ctl stop + rm data dir.
     """
+    from daylily_tapdb.postgres_versions import POSTGRES_VERSION
+
     pg_ctl = shutil.which("pg_ctl")
     initdb_bin = shutil.which("initdb")
     createdb_bin = shutil.which("createdb")
@@ -284,41 +286,41 @@ def _postgres_cluster(tmp_path_factory, port):
     user = "tapdb_runtime"
     database = "tapdb_test_integ"
 
-    expected_version = os.environ.get("TAPDB_TEST_EXPECTED_PG_VERSION")
-    if expected_version:
-        version = subprocess.run(
-            [
-                psql_bin,
-                "-h",
-                "localhost",
-                "-p",
-                str(port),
-                "-U",
-                operator_user,
-                "-d",
-                "postgres",
-                "-At",
-                "-c",
-                "SHOW server_version",
-            ],
+    # Historical relocation sources supply their own version explicitly.
+    expected_version = os.environ.get("TAPDB_TEST_EXPECTED_PG_VERSION") or POSTGRES_VERSION
+    version = subprocess.run(
+        [
+            psql_bin,
+            "-h",
+            "localhost",
+            "-p",
+            str(port),
+            "-U",
+            operator_user,
+            "-d",
+            "postgres",
+            "-At",
+            "-c",
+            "SHOW server_version",
+        ],
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.strip()
+    version_matches = (
+        version.split()[0] == expected_version
+        if "." in expected_version
+        else version.split()[0].split(".")[0] == expected_version
+    )
+    if not version_matches:
+        subprocess.run(
+            [pg_ctl, "stop", "-D", str(data_dir), "-m", "fast"],
             check=True,
             capture_output=True,
-            text=True,
-        ).stdout.strip()
-        version_matches = (
-            version.split()[0] == expected_version
-            if "." in expected_version
-            else version.split()[0].split(".")[0] == expected_version
         )
-        if not version_matches:
-            subprocess.run(
-                [pg_ctl, "stop", "-D", str(data_dir), "-m", "fast"],
-                check=True,
-                capture_output=True,
-            )
-            raise RuntimeError(
-                f"Required PostgreSQL {expected_version}, fixture started {version}"
-            )
+        raise RuntimeError(
+            f"Required PostgreSQL {expected_version}, fixture started {version}"
+        )
 
     # --- create database ---
     subprocess.run(

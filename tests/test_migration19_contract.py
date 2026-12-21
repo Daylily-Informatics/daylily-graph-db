@@ -260,6 +260,36 @@ def test_cli_plan_explicit_apply_resume_and_reconcile(operator, monkeypatch):
     assert cli.emit_document.call_args.args[0]["status"] == "reconciled"
 
 
+def test_cli_binds_only_explicit_strict_euid_cutoffs(operator, monkeypatch):
+    path = operator["request"]
+    request = json.loads(path.read_text())
+    assert cli.Request.model_validate(request).euid_cutoff is None
+    frozen = cli.Request.model_validate({**request, "euid_cutoff": "frozen_source"})
+    assert frozen.euid_cutoff == "frozen_source"
+    for value in (
+        None,
+        "latest",
+        {},
+        [],
+        {"counter": True},
+        {"counter": 0},
+        {"counter": "3"},
+        {"counter": 3.0},
+        {"counter": -1},
+    ):
+        with pytest.raises(cli.ValidationError):
+            cli.Request.model_validate({**request, "euid_cutoff": value})
+    cutoff = {"abc_instance_seq": 8, "def_instance_seq": None}
+    path.write_text(json.dumps({**request, "euid_cutoff": cutoff}))
+    service = Mock()
+    service.prepare.return_value = {"euid_cutoff": cutoff}
+    factory = Mock(return_value=service)
+    monkeypatch.setattr(cli, "Migration", factory)
+    monkeypatch.setattr(cli, "Endpoint", Mock())
+    cli.migrate(**operator)
+    assert factory.call_args.kwargs["euid_cutoff"] == cutoff
+
+
 def test_cli_rejects_incompatible_modes_and_unattributed_requests(
     operator, monkeypatch
 ):

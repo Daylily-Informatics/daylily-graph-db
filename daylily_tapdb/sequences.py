@@ -122,7 +122,7 @@ def sequence_definition(state: Mapping[str, Any]) -> dict[str, Any]:
         _integer(state[field], field)
     if state["increment_by"] <= 0 or state["cycle"] is not False:
         raise SequenceProtectionError(
-            "Only positive noncycling sequences are supported"
+            f"Only positive noncycling sequences are supported: {state['name']}"
         )
     if state["cache_size"] < 1:
         raise SequenceProtectionError("Sequence cache_size must be positive")
@@ -205,9 +205,19 @@ def _capture_sequence_inventory(
                 "Explicit managed sequence-binding tables are missing"
             )
         tables = [table for table in tables if table["name"] in managed_tables]
-    table_columns = {
-        table["name"]: catalog_columns(connection, table["oid"]) for table in tables
-    }
+    # Binding discovery only needs names. Avoid rendering defaults, types and
+    # collations and making a round trip for every table in each snapshot.
+    table_columns: dict[int, set[str]] = {table["oid"]: set() for table in tables}
+    if table_columns:
+        for table_oid, column_name in connection.execute(
+            text(
+                "SELECT attrelid::bigint, attname FROM pg_catalog.pg_attribute "
+                "WHERE attrelid = ANY(CAST(:oids AS oid[])) "
+                "AND attnum > 0 AND NOT attisdropped"
+            ),
+            {"oids": list(table_columns)},
+        ):
+            table_columns[table_oid].add(column_name)
     bindings: dict[str, list[dict[str, Any]]] = {}
     assigned: dict[str, int] = {}
     for table in tables:
@@ -216,7 +226,7 @@ def _capture_sequence_inventory(
                 "Foreign-table allocator mappings are unsupported"
             )
         name = table["name"]
-        columns = {column["name"] for column in table_columns[name]}
+        columns = table_columns[table["oid"]]
         qualified = f"{quote_identifier(schema_name)}.{quote_identifier(name)}"
         scope: dict[str, Any] = {}
         predicate = ""
@@ -324,13 +334,34 @@ def _capture_sequence_inventory(
     names = {row["name"] for row in rows}
     if set(declarations) - names:
         raise SequenceProtectionError(
-            "Declared sequence mappings reference missing generators"
+            "Declared sequence mappings reference missing generators: "
+            + ", ".join(sorted(set(declarations) - names))
         )
     missing = sorted(
         f"{prefix.lower()}_instance_seq"
         for prefix in bindings
         if f"{prefix.lower()}_instance_seq" not in names
     )
+    # Preserve the complete ordered ownership evidence for each sequence
+    # while reading the catalog once per inventory.
+    owners: dict[int, list[dict[str, Any]]] = {row["oid"]: [] for row in rows}
+    if owners:
+        for item in connection.execute(
+            text(
+                "SELECT d.objid::bigint AS sequence_oid, n.nspname AS schema_name, "
+                "c.relname AS table_name, a.attname AS column_name, "
+                "d.deptype AS dependency_type FROM pg_depend d "
+                "JOIN pg_class c ON c.oid=d.refobjid JOIN pg_namespace n ON n.oid=c.relnamespace "
+                "JOIN pg_attribute a ON a.attrelid=c.oid AND a.attnum=d.refobjsubid "
+                "WHERE d.classid='pg_class'::regclass AND d.objid = ANY(CAST(:oids AS oid[])) "
+                "AND d.refclassid='pg_class'::regclass AND d.deptype IN ('a','i') "
+                "ORDER BY d.objid,n.nspname,c.relname,a.attname"
+            ),
+            {"oids": list(owners)},
+        ).mappings():
+            owner = dict(item)
+            sequence_oid = owner.pop("sequence_oid")
+            owners[sequence_oid].append(owner)
     sequences = []
     for row in rows:
         state = dict(row)
@@ -340,21 +371,7 @@ def _capture_sequence_inventory(
         catalog_prefix = _catalog_prefix_binding(annotation, sequence_name=name)
         qualified = f"{quote_identifier(schema_name)}.{quote_identifier(name)}"
         state["dependencies"] = catalog_dependencies(connection, oid)
-        ownership = [
-            dict(item)
-            for item in connection.execute(
-                text(
-                    "SELECT n.nspname AS schema_name,c.relname AS table_name,a.attname AS column_name, "
-                    "d.deptype AS dependency_type FROM pg_depend d "
-                    "JOIN pg_class c ON c.oid=d.refobjid JOIN pg_namespace n ON n.oid=c.relnamespace "
-                    "JOIN pg_attribute a ON a.attrelid=c.oid AND a.attnum=d.refobjsubid "
-                    "WHERE d.classid='pg_class'::regclass AND d.objid=:oid "
-                    "AND d.refclassid='pg_class'::regclass AND d.deptype IN ('a','i') "
-                    "ORDER BY n.nspname,c.relname,a.attname"
-                ),
-                {"oid": oid},
-            ).mappings()
-        ]
+        ownership = owners[oid]
         matched_prefixes = [
             prefix for prefix in bindings if name == f"{prefix.lower()}_instance_seq"
         ]
