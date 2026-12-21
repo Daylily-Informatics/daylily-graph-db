@@ -1172,39 +1172,6 @@ def _apply_operator_bundle(env: Environment, bundle: str) -> tuple[bool, str]:
         return _run_psql(env, file=Path(script.name), connection_role="operator")
 
 
-@schema_app.command("install-object-reference-access")
-def install_object_reference_access() -> None:
-    """Install the optional object-reference policy on a provisioned TapDB schema."""
-    from daylily_tapdb.audit_storage import audit_writer_role
-    from daylily_tapdb.runtime_catalog_contract import security_assets
-
-    env = Environment.target
-    cfg = _get_db_config(env)
-    schema = str(cfg["schema_name"])
-    runtime = _quoted_sql_ident(str(cfg["user"]))
-    audit_writer = audit_writer_role(str(cfg["database"]), schema)
-    function = f"{_quoted_sql_ident(schema)}.tapdb_can_register_object_reference(jsonb)"
-    asset = security_assets()["object_reference_access.sql"]
-    # The owner-authenticated connection establishes its exact search path.
-    # Install the packaged capability and its audit-writer permission atomically.
-    bundle = "\n".join(
-        [
-            "BEGIN;",
-            asset,
-            f"REVOKE ALL ON TABLE {_quoted_sql_ident(schema)}.tapdb_object_reference_access FROM {runtime};",
-            f"GRANT EXECUTE ON FUNCTION {function} TO {_quoted_sql_ident(audit_writer)}, {runtime};",
-            "COMMIT;",
-        ]
-    )
-    ok, output = _apply_operator_bundle(env, bundle)
-    if not ok:
-        ccyo_out.error(f"Object-reference policy installation failed:\n{output}")
-        raise SystemExit(1)
-    ccyo_out.success(
-        "Installed the object-reference policy; enrollment is a separate runtime-principal operation"
-    )
-
-
 @schema_app.command("apply")
 def db_schema_apply(
     reinitialize: bool = typer.Option(

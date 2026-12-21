@@ -183,7 +183,7 @@ def test_same_xrf_coordinates_select_owner_for_operator_and_runtime(
         AND NOT is_deleted
     """)
     # Installing global templates is an operator operation. The bound runtime
-    # below retains its tenant-only grants and the explicit XRF entitlement.
+    # below can register only the canonical reference for its own issuer.
     with rp.operator_connection(principal_database) as db, Session(db) as session:
         apply_transaction_context(
             session,
@@ -208,14 +208,6 @@ def test_same_xrf_coordinates_select_owner_for_operator_and_runtime(
     binding = tmp_path / "binding.json"
     rp.bind_runtime_principal(cfg, receipt_path=binding)
     rp.bind_runtime_principal(cfg, receipt_path=binding, apply=True)
-    grant = {
-        "enabled": True,
-        "template_version": "3.0",
-        "reason": "Register current target references for this issuer",
-        "receipt_path": tmp_path / "references.json",
-    }
-    rp.set_object_reference_access(cfg, **grant)
-    rp.set_object_reference_access(cfg, **grant, apply=True)
     engine = _runtime_engine(cfg)
     install_engine_profile(
         engine, profile_from_config(cfg), owner_repo_name=cfg["owner_repo_name"]
@@ -226,6 +218,72 @@ def test_same_xrf_coordinates_select_owner_for_operator_and_runtime(
             assert session.scalars(visible).all() == [second]
             assert _allocation_failure(session, first, reference=True) == UNAVAILABLE
             _attach(session, cfg, targets[1], second)
+    finally:
+        engine.dispose()
+
+
+def test_tenant_writer_registers_one_audited_reference_without_global_writes(
+    governed_tenant, current_reference_targets
+):
+    cfg, _, templates = governed_tenant
+    target = TapDBObjectTarget(
+        "lab-owner", current_reference_targets[1],
+        target_euid_spec_version="2.0.0", target_object_kind="template",
+    )
+    engine = _runtime_engine(cfg)
+    install_engine_profile(
+        engine, profile_from_config(cfg), owner_repo_name=cfg["owner_repo_name"]
+    )
+    try:
+        with Session(engine) as session, session.begin():
+            apply_transaction_context(session, _context(cfg))
+            service = ExternalReferenceService(session)
+            reference = service.register(target)
+            assert reference.template_uid == templates["3.0"].uid
+            assert _target_from_reference(reference) == target
+            assert service.register(target).uid == reference.uid
+            assert session.scalar(text("SELECT NOT tapdb_allow_global_rows()"))
+            assert session.scalar(
+                text("""
+                    SELECT count(*) FROM audit_log
+                    WHERE rel_table_name = 'generic_instance' AND operation_type = 'INSERT'
+                      AND rel_table_uid_fk = :uid AND tenant_id IS NULL
+                """),
+                {"uid": reference.uid},
+            ) == 1
+            # A real reference is the only starting point for the negative cases.
+            row = session.execute(
+                text("""
+                    SELECT tapdb_can_register_object_reference(r),
+                           tapdb_can_register_object_reference(r || jsonb_build_object(
+                               'template_uid', CAST(:historical AS bigint))),
+                           tapdb_can_register_object_reference(r - 'identity_key'),
+                           tapdb_can_register_object_reference(r || jsonb_build_object(
+                               'issuer_app_code', 'different-owner')),
+                           tapdb_can_register_object_reference(jsonb_set(
+                               r, '{json_addl,properties,extra}', 'true'::jsonb))
+                    FROM (SELECT to_jsonb(i) r FROM generic_instance i WHERE uid = :uid) actual
+                """),
+                {"uid": reference.uid, "historical": templates["2.0"].uid},
+            ).one()
+            assert row[0] is True and not any(row[1:])
+            uid = reference.uid
+
+        # The service template and binding remain in place when write authority ends.
+        with rp.operator_connection(cfg) as db:
+            db.exec_driver_sql(
+                f'REVOKE INSERT ON TABLE "{cfg["schema_name"]}".generic_instance '
+                f'FROM "{cfg["user"]}"'
+            )
+        with Session(engine) as session, session.begin():
+            apply_transaction_context(session, _context(cfg))
+            assert session.scalar(
+                text("""
+                    SELECT tapdb_can_register_object_reference(to_jsonb(i))
+                    FROM generic_instance i WHERE uid = :uid
+                """),
+                {"uid": uid},
+            ) is False
     finally:
         engine.dispose()
 

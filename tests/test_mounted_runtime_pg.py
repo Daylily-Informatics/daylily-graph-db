@@ -259,7 +259,7 @@ def test_template_api_rejects_other_scopes_and_immutable_replacement(mounted):
 
 
 @pytest.fixture
-def graph_host(governed_tenant, tmp_path):
+def graph_host(governed_tenant):
     # The reference writer is tenant-only. Its operator provisions the global
     # definition before the host starts, using the same coordinates as the UI.
     cfg, actor, _ = governed_tenant
@@ -276,14 +276,6 @@ def graph_host(governed_tenant, tmp_path):
                 is_singleton=False,
             )
         )
-    grant = {
-        "enabled": True,
-        "template_version": "3.0",
-        "reason": "Reference a persisted template of the other issuer",
-        "receipt_path": tmp_path / "reference.json",
-    }
-    rp.set_object_reference_access(cfg, **grant)
-    rp.set_object_reference_access(cfg, **grant, apply=True)
     yield from _host(cfg, actor)
 
 

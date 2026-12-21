@@ -28,16 +28,15 @@ flowchart TD
 | --- | --- |
 | 19.0.3 | Consumers may still impose the earlier short export limit. Carry the 19.0.4 optional read-only principal and the 19.0.5 assertion-provenance behavior through readers, maintenance tools and restore clients. Update consumers before allowing longer writes. |
 | 19.0.5 | Keep supported assertion provenance through 2,048 characters end to end. Preserve source, reference and assertion identities independently. A change to assertion proof leaves the target key intact. |
-| 19.1.0 | Keep the current-template and reference-grant migrations. This source integrates them with the 19.0.4 read-only login and 19.0.5 assertion-provenance changes. Reuse a prior identity at its original coordinates. Only the active highest numeric family version can create an identity. |
+| 19.1.0 | Keep the current-template rule. The service writer policy supersedes per-version grants. This source integrates them with the 19.0.4 read-only login and 19.0.5 assertion-provenance changes. Reuse a prior identity at its original coordinates. Only the active highest numeric family version can create an identity. |
 
 ### Which changes require an operator?
 
 For an earlier database follow the [19.1.0 upgrade](tapdb-19-release-notes.md#adopting-1910).
-Review the selected writer's `object_reference_access` entry in the migration
-plan. Only an existing enabled grant for that login can advance. An ordinary
-read-only binding does not advance a writer grant. Apply the selected SQL
-and binding through the existing operator procedure. A package install
-alone cannot change the allocator or the enrollment.
+Apply the [writer policy](tapdb-19-release-notes.md#service-writer-references)
+through the database operator. Review tenant writer scope before applying
+the SQL. Read-only bindings retain SELECT only. Keep successor transfers
+and allocator ownership independent of object registration.
 
 Carry an existing reference to a historical 1.0.1 target using its stored
 2.0 definition. New TapDB object references require the 3.0 template and

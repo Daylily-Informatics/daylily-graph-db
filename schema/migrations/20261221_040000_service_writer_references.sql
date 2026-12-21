@@ -1,0 +1,6 @@
+-- Use the service's ordinary writer binding for new canonical references.
+-- Preserve existing reference objects, lineage, approval evidence and counters.
+-- tapdb-allow-schema: tapdb_object_reference_access
+-- tapdb-allow-schema: generic_instance
+-- tapdb-allow-schema: audit_log
+-- tapdb-include: ../object_reference_access.sql

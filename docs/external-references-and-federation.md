@@ -121,26 +121,20 @@ target owner's declared EUID specification `2.0.0`. For a historical
 registration raises `TemplateVersionError`. Keep the target's original EUID
 and declaration. Existing local reference identities and lineage stay intact.
 
-A tenant login that records federated evidence can register the local canonical
-TapDB-object reference with a template-specific grant. On an existing bound
-schema, the operator can install the packaged policy in one transaction with
-`tapdb --config CONFIG db schema install-object-reference-access`. This
-operation installs the reference policies. Each runtime bound to the schema
-and the audit writer can evaluate the predicate during ordinary inserts.
-Only enrolled logins may create a reference. The target tenant is either
-null or a canonical UUID. An optional object kind must contain 1 to 128
-characters without surrounding whitespace or control characters.
-The schema operator then runs
-`tapdb --config CONFIG db runtime-principal object-reference-access --grant
---template-version 3.0 --reason REASON --receipt ABSOLUTE_PATH`, then applies that receipt with
-`--apply`. The receipt records the prior enrollment. An operator can switch
-an enabled `2.0` grant directly to `3.0` in that transaction. Use `--revoke`
-with the exact enrolled version for a withdrawal. During an upgrade, the
-[binding stage](tapdb-19-release-notes.md#adopting-1910) advances only the
-configured login's existing enabled grant. Source lineages stay in
-the source tenant. This enrollment permits insertion of an object reference and
-its native audit record. The runtime's general global-claim setting remains
-false. Existing references are reused under their canonical identities.
+The service authorizes each caller and chooses its bound tenant writer.
+That login can record the canonical reference for its own domain and issuer
+when it can insert instances and the operator has installed the current
+global reference definition for that issuer. TapDB matches the exact template
+UID and object coordinates to the candidate. The allocator enforces the
+highest recorded version and requires it to be active. A read-only login
+cannot create a reference.
+
+The reference and its native audit entry share one transaction. The source
+lineage remains tenant-scoped. No general global write permission is needed.
+The target tenant must be null or a canonical UUID. An optional object kind
+must contain 1 to 128 characters without surrounding whitespace or control
+characters. See the [upgrade procedure](tapdb-19-release-notes.md#service-writer-references)
+for installations that previously managed registration by template version.
 
 Import the five public lifecycle types only from
 `daylily_tapdb.external_references`:

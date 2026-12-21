@@ -23,11 +23,7 @@ from daylily_tapdb.identity_inventory import (
     validate_target,
 )
 from daylily_tapdb.issuance import IssuanceProfile, profile_from_config
-from daylily_tapdb.runtime_principal import (
-    _target,
-    operator_session,
-    plan_reference_upgrade,
-)
+from daylily_tapdb.runtime_principal import _target, operator_session
 from daylily_tapdb.security_context import (
     Attribution,
     TapdbTransactionContext,
@@ -157,9 +153,7 @@ class Endpoint:
                     )
             yield connection
 
-    def inspect(
-        self, *, empty: bool, issuer: dict, update: bool, binding_target: dict
-    ) -> dict:
+    def inspect(self, *, empty: bool, issuer: dict, update: bool) -> dict:
         cfg = self.cfg
         with operator_session(
             cfg, isolation_level="REPEATABLE READ", read_only=True
@@ -193,11 +187,6 @@ class Endpoint:
                     result["sql"] = schema.release_plan(conn, member["target"])[0]
                 else:
                     schema.require_base(conn, member["target"])
-                # On transfer the grant is still on the source. Review only the
-                # destination login, even if the source used a different one.
-                result["object_reference_access"] = plan_reference_upgrade(
-                    conn, binding_target
-                )
                 return result
 
     def quarantine(self, member: dict, save_acl) -> dict:
