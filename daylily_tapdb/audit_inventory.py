@@ -281,12 +281,17 @@ def validate_summary(
         fail("Inconsistent compact audit evidence")
 
 
-def _policies(schema: str, owner: str) -> list[dict]:
+def _catalog_schema(schema: str) -> str:
+    """Match schema spelling in PostgreSQL policy expressions and dependencies."""
     from daylily_tapdb.identity_inventory import quote_identifier
 
-    # pg_get_expr under catalog_capture_context qualifies these schema functions.
-    # Ordinary lower-case identifiers are deparsed without quotes by PostgreSQL.
-    s = schema if re.fullmatch("[a-z_][a-z0-9_]*", schema) else quote_identifier(schema)
+    return (
+        schema if re.fullmatch("[a-z_][a-z0-9_]*", schema) else quote_identifier(schema)
+    )
+
+
+def _policies(schema: str, owner: str) -> list[dict]:
+    s = _catalog_schema(schema)
     domain = f"(domain_code = {s}.tapdb_current_domain_code())"
     app = f"(issuer_app_code = {s}.tapdb_current_owner_repo_name())"
     tenants = f"(tenant_id = ANY ({s}.tapdb_allowed_tenant_ids()))"
@@ -336,7 +341,7 @@ def verify_catalog(
     )
     # Only dependencies of the two canonical policies may be added. Policy
     # definitions and roles are separately exact; all other dependencies stay exact.
-    relation = f"{schema}.audit_log"
+    relation = f"{_catalog_schema(schema)}.audit_log"
     allowed = {
         ("a", f"policy {p} on table {relation}", f"table {relation}")
         for p in ("audit_log_scope_isolation", "tapdb_operator_access")

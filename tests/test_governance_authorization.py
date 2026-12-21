@@ -25,17 +25,20 @@ from daylily_tapdb.governance import (
 from daylily_tapdb.issuance import IssuanceProfile
 from daylily_tapdb.templates import loader, repository
 
+# The offline ACME reservation exercises the configurable holder policy.
+# Site M has a separate protected reservation enforced by Meridian.
+RESERVED_SITE = "Q"
 DOMAIN_METADATA = {
-    "M": {
-        "name": "LSMC",
+    RESERVED_SITE: {
+        "name": "ACME",
         "status": "reserved",
-        "reserved_for": "LSMC",
+        "reserved_for": "ACME",
         "non_production_policy": "triple_approval_required",
     },
     "Z": {"name": "test"},
 }
 PRODUCTION_AUTHORIZATION = {
-    "reserved_for": "LSMC",
+    "reserved_for": "ACME",
     "deployment_environment": "production",
     "approval_tokens": [],
 }
@@ -83,7 +86,7 @@ def _registries(tmp_path: Path) -> tuple[Path, Path]:
             {
                 "version": "0.4.8",
                 "ownership": {
-                    "M": {
+                    RESERVED_SITE: {
                         "ASY": {"issuer_app_code": "example-owner"},
                         "TPX": {"issuer_app_code": "daylily-tapdb"},
                     },
@@ -113,7 +116,7 @@ def _config(tmp_path: Path, authorization=None) -> Path:
             "host": "localhost",
             "port": "5533",
             "ui_port": "8911",
-            "domain_code": "M",
+            "domain_code": RESERVED_SITE,
             "user": "runtime",
             "password": "",
             "database": "qualification",
@@ -135,14 +138,14 @@ def _config(tmp_path: Path, authorization=None) -> Path:
             {"reserved_for": "other", "deployment_environment": "production"},
             "not 'other'",
         ),
-        ({"reserved_for": "LSMC"}, "deployment_environment is required"),
+        ({"reserved_for": "ACME"}, "deployment_environment is required"),
         (
-            {"reserved_for": "LSMC", "deployment_environment": "development"},
+            {"reserved_for": "ACME", "deployment_environment": "development"},
             "three explicit approval tokens",
         ),
         (
             {
-                "reserved_for": "LSMC",
+                "reserved_for": "ACME",
                 "deployment_environment": "development",
                 "approval_tokens": ["fixture-approval-one", "fixture-approval-two"],
             },
@@ -150,7 +153,7 @@ def _config(tmp_path: Path, authorization=None) -> Path:
         ),
         (
             {
-                "reserved_for": "LSMC",
+                "reserved_for": "ACME",
                 "deployment_environment": "development",
                 "approval_tokens": [
                     "fixture-approval-one",
@@ -162,7 +165,7 @@ def _config(tmp_path: Path, authorization=None) -> Path:
         ),
         (
             {
-                "reserved_for": "LSMC",
+                "reserved_for": "ACME",
                 "deployment_environment": "development",
                 "approval_tokens": ["one", "two", "three", "four"],
             },
@@ -173,9 +176,18 @@ def _config(tmp_path: Path, authorization=None) -> Path:
 def test_meridian_policy_rejections_are_preserved(authorization, message):
     with pytest.raises(EUIDGovernanceError, match=message):
         assert_registered_domain(
-            "M",
+            RESERVED_SITE,
             registry_metadata=DOMAIN_METADATA,
             governance_authorization=authorization,
+        )
+
+
+def test_custom_holder_cannot_replace_the_protected_meridian_reservation():
+    with pytest.raises(EUIDGovernanceError, match="reservation policy"):
+        assert_registered_domain(
+            "M",
+            registry_metadata={"M": DOMAIN_METADATA[RESERVED_SITE]},
+            governance_authorization=PRODUCTION_AUTHORIZATION,
         )
 
 
@@ -184,7 +196,7 @@ def test_meridian_policy_rejections_are_preserved(authorization, message):
     [
         PRODUCTION_AUTHORIZATION,
         {
-            "reserved_for": "LSMC",
+            "reserved_for": "ACME",
             "deployment_environment": "development",
             "approval_tokens": [
                 "fixture-approval-one",
@@ -286,7 +298,7 @@ def test_no_authorization_is_inferred_from_safety_registry_or_environment(
     tmp_path, monkeypatch
 ):
     config = _config(tmp_path)
-    monkeypatch.setenv("QEO_TAPDB_RESERVED_FOR", "LSMC")
+    monkeypatch.setenv("QEO_TAPDB_RESERVED_FOR", "ACME")
     monkeypatch.setenv("QEO_TAPDB_GOVERNANCE_ENVIRONMENT", "production")
     with pytest.raises(EUIDGovernanceError, match="reserved_for is required"):
         get_db_config(config_path=config)
@@ -305,9 +317,9 @@ def test_unrestricted_domain_remains_usable_without_authorization(tmp_path):
 @pytest.mark.parametrize(
     "malformed",
     [
-        "LSMC",
+        "ACME",
         [],
-        {"owner": "LSMC"},
+        {"owner": "ACME"},
         {"reserved_for": 1},
         {"deployment_environment": " "},
         {"approval_tokens": "abc"},
@@ -350,7 +362,7 @@ def test_public_config_controls_can_authorize_an_existing_rejected_config(
         "--owner-repo-name",
         "example-owner",
         "--domain-code",
-        "M",
+        RESERVED_SITE,
         "--domain-registry-path",
         str(domains),
         "--prefix-ownership-registry-path",
@@ -436,7 +448,7 @@ def test_public_config_controls_can_authorize_an_existing_rejected_config(
             "db-config",
             "update",
             "--governance-authorization-json",
-            '"LSMC"',
+            '"ACME"',
         ],
     )
     assert result.exit_code != 0
@@ -503,15 +515,15 @@ def test_dedicated_public_update_preserves_operator_config_without_admin(
 def test_dedicated_update_replaces_existing_block_and_validates_before_write(tmp_path):
     from daylily_tapdb.cli.governance_config import set_governance_authorization
 
-    config = _config(tmp_path, {"reserved_for": "LSMC"})
+    config = _config(tmp_path, {"reserved_for": "ACME"})
     config.write_text(
         config.read_text().replace(
-            "    reserved_for: LSMC\n",
-            "    reserved_for: LSMC\n  # Keep this metadata comment verbatim.\n",
+            "    reserved_for: ACME\n",
+            "    reserved_for: ACME\n  # Keep this metadata comment verbatim.\n",
         )
     )
     before = config.read_bytes()
-    invalid = {"reserved_for": "LSMC", "deployment_environment": "development"}
+    invalid = {"reserved_for": "ACME", "deployment_environment": "development"}
     with pytest.raises(EUIDGovernanceError, match="three explicit approval tokens"):
         set_governance_authorization(config, invalid)
     assert config.read_bytes() == before
@@ -547,13 +559,13 @@ def test_dedicated_update_rejects_ambiguous_metadata_without_rewriting(tmp_path)
 
 
 def test_gui_meridian_validation_reuses_explicit_config_authorization(tmp_path):
-    from daylily_tapdb.gui.router import _meridian_validation_payload
+    from daylily_tapdb.web.management import _meridian_validation_payload
 
     config = _config(tmp_path, PRODUCTION_AUTHORIZATION)
     result = _meridian_validation_payload(
         config_path=str(config), euid="", prefix="ASY", spec_version="1.0.1"
     )
-    assert result["domain_code"] == "M"
+    assert result["domain_code"] == RESERVED_SITE
     assert result["prefix_owner"] == "example-owner"
     assert (
         result["governance"].governance_authorization.to_dict()
@@ -572,7 +584,7 @@ def test_direct_template_seed_rejects_missing_authorization_before_session_use(
             overwrite=False,
             core_config_dir=tmp_path / "core",
             issuance_profile=IssuanceProfile(1, "canonical"),
-            domain_code="M",
+            domain_code=RESERVED_SITE,
             owner_repo_name="example-owner",
             domain_registry_path=domains,
             prefix_registry_path=prefixes,
@@ -582,7 +594,7 @@ def test_direct_template_seed_rejects_missing_authorization_before_session_use(
 def test_seed_authorization_does_not_relax_prefix_ownership(tmp_path):
     domains, prefixes = _registries(tmp_path)
     kwargs = dict(
-        domain_code="M",
+        domain_code=RESERVED_SITE,
         issuance_profile=IssuanceProfile(1, "canonical"),
         core_config_dir=tmp_path / "core",
         domain_registry_path=domains,
@@ -620,7 +632,7 @@ def test_repository_import_requires_authorization_and_carries_it_to_seed(
     )
     monkeypatch.setattr(repository, "_verified_receipt", lambda *args, **kwargs: None)
     kwargs = dict(
-        domain_code="M",
+        domain_code=RESERVED_SITE,
         owner_repo_name="example-owner",
         domain_registry_path=domains,
         prefix_registry_path=prefixes,
@@ -793,25 +805,27 @@ def test_versioned_private_holder_and_approval_requirements(
     from daylily_tapdb.issuance import profile_from_config
 
     cfg = versioned_issuance_config
-    cfg["issuance_profile"]["site"] = "M"
+    cfg["issuance_profile"]["site"] = RESERVED_SITE
     domains = Path(cfg["domain_registry_path"])
     owners = Path(cfg["prefix_ownership_registry_path"])
-    domains.write_text(json.dumps({"domains": {"M": DOMAIN_METADATA["M"]}}))
+    domains.write_text(
+        json.dumps({"domains": {RESERVED_SITE: DOMAIN_METADATA[RESERVED_SITE]}})
+    )
     assigned = json.loads(owners.read_text())
-    assigned["ownership"]["M"] = assigned["ownership"].pop("LAB")
+    assigned["ownership"][RESERVED_SITE] = assigned["ownership"].pop("LAB")
     owners.write_text(json.dumps(assigned))
     profile = profile_from_config(cfg)
     with pytest.raises(EUIDGovernanceError, match="authorized holder"):
         GovernanceContext.for_config(cfg, profile)
     authorization = cfg["governance_authorization"]
-    authorization["reserved_for"] = "LSMC"
+    authorization["reserved_for"] = "ACME"
     with pytest.raises(EUIDGovernanceError, match="three explicit"):
         GovernanceContext.for_config(cfg, profile)
     authorization["approval_tokens"] = ["one", "two", "three"]
     authority = GovernanceContext.for_config(cfg, profile)
     authority.require_profile(profile)
     with pytest.raises(TypeError):
-        authority.domain_registry_metadata["M"]["status"] = "assigned"
+        authority.domain_registry_metadata[RESERVED_SITE]["status"] = "assigned"
     with pytest.raises(EUIDGovernanceError, match="cannot delegate"):
         authority.require_prefix("LX", owner="unrelated")
     assert "approval_tokens" not in json.dumps(authority.effective_policy())

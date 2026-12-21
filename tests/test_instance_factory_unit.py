@@ -782,6 +782,7 @@ def test_unresolved_discriminator_is_rejected_before_any_instance_is_added():
         category="generic",
         type="container",
         subtype="rack",
+        version="1.0",
         instance_polymorphic_identity="unmapped_instance",
         json_addl={},
     )

@@ -9,6 +9,11 @@ import re
 import stat
 import uuid
 import warnings
+from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
+from copy import deepcopy
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Optional
 
@@ -16,6 +21,7 @@ from daylily_tapdb.cli.context import (
     CONFIG_FILENAME,
     TapdbContext,
     active_config_path,
+    request_config_path,
     resolve_context,
 )
 from daylily_tapdb.governance import (
@@ -58,8 +64,47 @@ DEFAULT_BACKUP_EXPECTED_REHEARSAL_INTERVAL_DAYS = 0.0
 #: 50 GB dump polled every five minutes.
 DEFAULT_BACKUP_HEALTH_VERIFY_MAX_BYTES = 1024 * 1024 * 1024
 _POSTGRES_IDENTIFIER_RE = re.compile(r"[^a-z0-9_]+")
-_SAFE_POSTGRES_IDENTIFIER_COMPONENT_RE = re.compile(r"[a-z_][a-z0-9_]{0,62}")
+_SAFE_POSTGRES_IDENTIFIER_COMPONENT_RE = re.compile(r"[a-z_][a-z0-9_]*(?:-[a-z0-9_]+)*")
 _SUPPORTED_ENGINE_TYPES = {"aurora", "compose", "local"}
+
+
+@dataclass(slots=True, repr=False)
+class _RequestConfig:
+    """Private originals. Callers receive copies, including nested settings."""
+
+    path: Path
+    root: dict[str, Any] | None = None
+    target: dict[str, Any] | None = None
+
+
+_request_config: ContextVar[_RequestConfig | None] = ContextVar(
+    "tapdb_request_config", default=None
+)
+
+
+@contextmanager
+def request_config_snapshot(path: Path) -> Iterator[None]:
+    """Keep a single target document and resolved binding for one request.
+
+    Resolution is lazy so anonymous requests and static assets need no config
+    read. An explicit, unrelated control config never inherits the bound target.
+    """
+    snapshot = _RequestConfig(path)
+    token = _request_config.set(snapshot)
+    try:
+        with request_config_path(path):
+            yield
+    finally:
+        _request_config.reset(token)
+
+
+def _snapshot_for(config_path: str | Path | None) -> _RequestConfig | None:
+    snapshot = _request_config.get()
+    if snapshot is None or (
+        config_path is not None and Path(config_path) != snapshot.path
+    ):
+        return None
+    return snapshot
 
 
 def normalize_postgres_identifier_component(value: str) -> str:
@@ -94,13 +139,16 @@ def default_schema_name_for_database(database_name: str, env_name: str = "") -> 
 def validate_postgres_identifier_component(value: str, *, field_name: str) -> str:
     """Validate an explicitly configured PostgreSQL identifier component."""
 
-    raw = str(value or "").strip()
+    # Keep explicit physical names intact. An interior hyphen is part of
+    # the quoted identifier, never a request to derive an underscore alias.
+    raw = str(value or "")
     if not raw:
         raise RuntimeError(f"{field_name} is required")
-    if not _SAFE_POSTGRES_IDENTIFIER_COMPONENT_RE.fullmatch(raw):
+    if len(raw) > 63 or not _SAFE_POSTGRES_IDENTIFIER_COMPONENT_RE.fullmatch(raw):
         raise RuntimeError(
             f"{field_name} must be a safe PostgreSQL identifier component "
-            "([a-z_][a-z0-9_]{0,62})"
+            "(up to 63 lowercase ASCII letters, digits or underscores, "
+            "with optional interior single hyphens and no leading digit)"
         )
     return raw
 
@@ -180,6 +228,11 @@ def _load_config_with_path(
     client_id: Optional[str] = None,
     database_name: Optional[str] = None,
 ) -> tuple[dict[str, Any], Path, bool]:
+    snapshot = _snapshot_for(config_path)
+    if snapshot is not None:
+        if snapshot.root is None:
+            snapshot.root = _load_yaml_or_json(snapshot.path)
+        return deepcopy(snapshot.root), snapshot.path, True
     paths = get_config_paths(
         config_path=config_path,
         client_id=client_id,
@@ -629,12 +682,18 @@ def get_db_config(
     database_name: Optional[str] = None,
 ) -> dict[str, Any]:
     """Resolve the single explicit TapDB target from the active config."""
-    return _resolve_target(
+    snapshot = _snapshot_for(config_path)
+    if snapshot is not None and snapshot.target is not None:
+        return deepcopy(snapshot.target)
+    target = _resolve_target(
         config_path=config_path,
         client_id=client_id,
         database_name=database_name,
         historical_copy=False,
     )
+    if snapshot is not None:
+        snapshot.target = deepcopy(target)
+    return target
 
 
 def _resolve_target(

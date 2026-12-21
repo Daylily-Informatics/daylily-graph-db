@@ -19,6 +19,25 @@ def _preset_domain_env(monkeypatch):
     monkeypatch.setenv("TAPDB_OWNER_REPO", "daylily-tapdb")
 
 
+def test_hyphenated_schema_is_one_search_path_entry():
+    from daylily_tapdb.security_context import (
+        TapdbTransactionContext,
+        transaction_context_pgoptions,
+    )
+
+    context = TapdbTransactionContext(
+        config_identity="reader-semantic",
+        schema_name="catalog-reader-semantic",
+        domain_code="Z",
+        owner_repo_name="daylily-tapdb",
+        tenant_id=None,
+        actor="reader",
+    )
+    options = transaction_context_pgoptions(context).split()
+    assert '-csearch_path="catalog-reader-semantic"' in options
+    assert "-csession.current_schema_name=catalog-reader-semantic" in options
+
+
 def _conn_kwargs(**overrides):
     values = {
         "db_user": "tapdb",

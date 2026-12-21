@@ -9,16 +9,25 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from daylily_tapdb.federation import (
+    _BRIDGE_EVIDENCE,
+    _TARGET_FIELDS,
     CombinedTransport,
     DagV2FederationClient,
     FederatedObjectKey,
     FederationContractError,
     FederationOperationError,
+    StaleContinuationError,
+    _coverage,
     _declared_euid,
+    _failure,
+    _revision,
     _service_id,
     _success,
 )
-from daylily_tapdb.services.combined_search import CombinedSearchRequest
+from daylily_tapdb.services.combined_search import (
+    CombinedSearchRequest,
+    StaleTraversalError,
+)
 
 
 def _count(value: Any, maximum: int, *, minimum: int = 0) -> int:
@@ -32,11 +41,15 @@ class _Branch:
     root: FederatedObjectKey
     depth: int
     query: CombinedSearchRequest
+    edge_limited: bool
     buffered: deque[FederatedObjectKey] = field(default_factory=deque)
     cursor: str | None = None
     received: int = 0
     visited: int = 0
     last_uid: int = 0
+    owner_revision: str | None = None
+    root_revision: int | None = None
+    traversal_shape: tuple[int, int, str | None] | None = None
 
 
 class CombinedWalk:
@@ -123,14 +136,8 @@ class CombinedWalk:
         if self.mode == "strict" or root == self.start:
             raise FederationOperationError(
                 f"required combined search failed on {root.service_id}"
-            ) from exc
-        failure = dict(
-            service_id=root.service_id,
-            root_euid=root.euid,
-            operation="combined_search",
-            status="failed",
-            error_type=type(exc).__name__,
-        )
+            ) from None
+        failure = _failure(root.service_id, "combined_search", exc)
         self.failures.append(failure)
         self.receipts.append(failure)
 
@@ -155,6 +162,23 @@ class CombinedWalk:
 
     def _follow(self, branch: _Branch, assertion: dict[str, Any]) -> None:
         service = branch.root.service_id
+        if (
+            set(assertion)
+            - _BRIDGE_EVIDENCE
+            - _TARGET_FIELDS
+            - {
+                "source_euid",
+                "source_euid_spec_version",
+                "depth",
+            }
+        ):
+            raise FederationContractError("unknown assertion fields")
+        for name in (
+            "source_revision",
+            "lineage_revision",
+            "external_reference_revision",
+        ):
+            _count(assertion.get(name), 2**63 - 1)
         target = FederatedObjectKey(
             _service_id(assertion["target_service_id"]),
             _declared_euid(assertion, "target_object_euid"),
@@ -205,6 +229,13 @@ class CombinedWalk:
             or _declared_euid(meta, "root_euid") != root.euid
         ):
             raise FederationContractError("combined owner identity mismatch")
+        revision = _revision(meta.get("owner_revision"))
+        root_revision = _count(meta.get("root_revision"), 2**63 - 1)
+        if branch.cursor and (
+            revision != branch.owner_revision or root_revision != branch.root_revision
+        ):
+            raise StaleContinuationError("owner traversal changed between pages")
+        branch.owner_revision, branch.root_revision = revision, root_revision
         self._bind(
             root,
             meta["root_euid_spec_version"],
@@ -227,7 +258,25 @@ class CombinedWalk:
         ):
             raise FederationContractError("invalid combined owner page")
         count = _count(traversal["visited"], query.max_nodes, minimum=1)
-        edges = _count(traversal["edges"], query.max_edges)
+        edges = _count(
+            traversal["edges"], 0 if branch.edge_limited else query.max_edges
+        )
+        reason = traversal["reason"]
+        if traversal["truncated"] is not (reason is not None) or reason not in (
+            None,
+            "max_nodes",
+            "max_depth",
+            "max_edges",
+        ):
+            raise FederationContractError("invalid traversal limit")
+        shape = count, edges, reason
+        if branch.cursor and branch.traversal_shape != shape:
+            raise StaleContinuationError("owner traversal changed between pages")
+        branch.traversal_shape = shape
+        # The owner sees the forced depth-zero limit. Only its lookahead
+        # can establish whether the global edge budget omitted anything.
+        if branch.edge_limited and reason == "max_depth":
+            reason = "max_edges"
         if not branch.cursor:
             refs, blocked = traversal["assertions"], traversal["blocked_references"]
             if (
@@ -246,14 +295,12 @@ class CombinedWalk:
                     operation="combined_search",
                     lineage_euid=_declared_euid(stopped, "lineage_euid"),
                     status="failed",
-                    error_type=stopped["code"],
+                    coverage="blocked",
+                    reason=stopped["code"],
                 )
                 self.failures.append(failure)
                 self.receipts.append(failure)
-            if traversal["truncated"]:
-                reason = traversal["reason"]
-                if reason not in ("max_nodes", "max_depth", "max_edges"):
-                    raise FederationContractError("invalid traversal limit")
+            if reason:
                 self.truncated.add(reason)
             branch.visited = count
             self.visited += count
@@ -267,12 +314,15 @@ class CombinedWalk:
             raise FederationContractError("owner exceeded traversal result bound")
         for row in items:
             uid = _count(row["uid"], 2**63 - 1, minimum=branch.last_uid + 1)
+            _count(row.get("record_revision"), 2**63 - 1)
             key = FederatedObjectKey(root.service_id, _declared_euid(row))
             depth = _count(row["depth"], query.max_depth)
             if (
                 row["service"] != root.service_id
                 or row["record_type"] != "instance"
                 or (depth == 0) != (key == root)
+                or key == root
+                and row["record_revision"] != root_revision
                 or depth == 0
                 and not query.include_root
             ):
@@ -300,28 +350,47 @@ class CombinedWalk:
                 root.service_id,
                 "combined_search",
                 root_euid=root.euid,
+                root_revision=root_revision,
+                owner_revision=revision,
+                coverage="truncated" if reason else "complete",
+                truncated_reasons=[reason] if reason else [],
                 item_count=len(items),
             )
         )
+
+    def _stop_discovery(self, root: FederatedObjectKey, reason: str) -> None:
+        self.truncated.add(reason)
+        owners = {root.service_id, *(key.service_id for key in self.pending)}
+        for owner in sorted(owners):
+            self.receipts.append(
+                {
+                    "service_id": owner,
+                    "operation": "combined_search",
+                    "status": "not_traversed",
+                    "coverage": "truncated",
+                    "truncated_reasons": [reason],
+                }
+            )
+        self.pending.clear()
 
     async def _discover(self) -> None:
         while self.pending:
             root = min(self.pending, key=lambda key: (self.pending[key], key))
             depth = self.pending.pop(root)
             if self.visited >= self.query.max_nodes:
-                self.truncated.add("max_nodes")
+                self._stop_discovery(root, "max_nodes")
                 break
             if root != self.start:
                 if self.jumps >= self.client.limits.max_external_jumps:
-                    self.truncated.add("max_external_jumps")
+                    self._stop_discovery(root, "max_external_jumps")
                     break
                 self.jumps += 1
             try:
                 caps = await self._limits(root.service_id)
                 remaining = self.query.max_depth - depth
-                if self.edges == self.query.max_edges and remaining:
+                edge_limited = self.edges == self.query.max_edges and remaining > 0
+                if edge_limited:
                     remaining = 0
-                    self.truncated.add("max_edges")
                 query = self.query.model_copy(
                     update={
                         "root_euid": root.euid,
@@ -337,7 +406,7 @@ class CombinedWalk:
                         "project_references": True,
                     }
                 )
-                branch = _Branch(root, depth, query)
+                branch = _Branch(root, depth, query, edge_limited=edge_limited)
                 await self._fetch(branch)
             except FederationOperationError:
                 raise
@@ -356,6 +425,12 @@ class CombinedWalk:
     async def _advance(self, branch: _Branch) -> None:
         try:
             await self._fetch(branch)
+        except StaleTraversalError:
+            raise StaleContinuationError(
+                "owner traversal changed between pages"
+            ) from None
+        except (PermissionError, FileNotFoundError):
+            raise StaleContinuationError("owner scope changed between pages") from None
         except FederationContractError:
             raise
         except (KeyError, ValueError, TypeError, AttributeError) as exc:
@@ -398,8 +473,16 @@ class CombinedWalk:
             if any(b.buffered or b.cursor for b in self.branches)
             else None
         )
+        if self._bindings() != self.scope:
+            raise StaleContinuationError("caller scope changed during combined search")
         return deepcopy(
             {
+                "coverage": _coverage(
+                    self.receipts,
+                    self.failures,
+                    self.truncated,
+                    pending=self.token is not None,
+                ),
                 "items": items,
                 "receipts": self.receipts,
                 "warnings": self.failures,
@@ -411,6 +494,7 @@ class CombinedWalk:
                 },
                 "meta": {
                     "contract": "tapdb.federation:combined:v1",
+                    "mode": self.mode,
                     "partial": bool(self.failures),
                     "truncated": bool(self.truncated),
                     "truncated_reasons": sorted(self.truncated),

@@ -8,7 +8,7 @@ from typing import Annotated, Any
 
 import typer
 from cli_core_yo import ccyo_out
-from pydantic import BaseModel, ConfigDict, ValidationError
+from pydantic import BaseModel, BeforeValidator, ConfigDict, ValidationError
 
 from daylily_tapdb.cli.db_config import get_db_config
 from daylily_tapdb.cli.identity import _read
@@ -22,6 +22,7 @@ from daylily_tapdb.migration19 import (
     journal,
     scope,
 )
+from daylily_tapdb.migration19.cutoff import CutoffRequest, reviewed_request
 from daylily_tapdb.migration19.state import runtime_member
 from daylily_tapdb.migration_identity import write_json_receipt
 from daylily_tapdb.runtime_principal import RuntimePrincipalError
@@ -48,6 +49,9 @@ class Request(BaseModel):
     target: Controls
     source: Source | None
     sequence_mappings: dict[str, Any]
+    euid_cutoff: Annotated[CutoffRequest | None, BeforeValidator(reviewed_request)] = (
+        None
+    )
 
 
 def _actor():
@@ -155,6 +159,7 @@ def migrate(
                 attribution=actor,
                 work=spec.work,
                 mode=mode,
+                euid_cutoff=spec.euid_cutoff,
             )
             if not apply:
                 outcome = runner.prepare()

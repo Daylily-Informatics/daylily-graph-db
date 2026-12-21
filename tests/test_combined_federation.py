@@ -4,7 +4,6 @@ from datetime import UTC, datetime
 
 import pytest
 
-from daylily_tapdb.euid import binding_spec_version
 from daylily_tapdb.external_references import (
     ExternalLinkSpec,
     ExternalReferenceService,
@@ -33,6 +32,9 @@ def _bridge(target, euid, name, *, depth=1, source="source"):
         _ref(target, euid, name),
         source_euid=source,
         source_euid_spec_version="1.0.1",
+        source_revision=1,
+        external_reference_revision=1,
+        lineage_revision=1,
         depth=depth,
         external_reference_euid="shared",
     )
@@ -103,6 +105,7 @@ class _Owners(FakeTransport):
                 euid=row,
                 euid_spec_version="1.0.1",
                 record_type="instance",
+                record_revision=1,
                 depth=0 if row == root else 1,
             )
             for i, row in enumerate(rows)
@@ -115,6 +118,8 @@ class _Owners(FakeTransport):
                 root_euid=root,
                 root_euid_spec_version="1.0.1",
                 root_tenant_id=None,
+                owner_revision="b" * 64,
+                root_revision=1,
             ),
             "items": items,
             "page": dict(
@@ -158,9 +163,14 @@ async def test_federated_unconsumed_buffer_remote_page_and_scope():
         await client.combined_search(**params, continuation=cursor)
     transport.scope = "fixture-reader"
     with pytest.raises(FederationContractError):
+        await client.combined_search(**params, continuation=cursor)
+    cursor = (await client.combined_search(**params))["page"]["next_cursor"]
+    with pytest.raises(FederationContractError):
         await client.combined_search(
             service_id="alpha", request=_query(category="other"), continuation=cursor
         )
+    transport.calls.clear()
+    cursor = (await client.combined_search(**params))["page"]["next_cursor"]
     second = await client.combined_search(**params, continuation=cursor)
     assert [item["global_id"] for item in second["items"]] == [
         "beta::two",
@@ -233,19 +243,19 @@ async def test_owner_page_limits_budgets_and_conflicting_assertions():
         )
 
 
-def test_owner_shared_reference_projection_and_boundary_root(db):
+def test_owner_shared_reference_projection_and_boundary_root(
+    db, current_reference_targets
+):
     factory = InstanceFactory(TemplateManager(), domain_code="Z")
     with connection(db) as conn, conn.session_scope() as session:
-        root, other, remote = [
-            create(session, name) for name in ("root", "peer", "remote")
-        ]
+        root, other = [create(session, name) for name in ("root", "peer")]
         factory.link_instances(session, root, other, "derived_from")
         session.flush()
         service = ExternalReferenceService(session)
         target = TapDBObjectTarget(
             "beta",
-            remote.euid,
-            target_euid_spec_version=binding_spec_version(remote.euid_spec_version),
+            current_reference_targets[0],
+            target_euid_spec_version="2.0.0",
         )
         for source in (root, other):
             session.refresh(source)

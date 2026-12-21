@@ -114,7 +114,7 @@ def _mock_stack_manager():
             "outputs": {
                 "ClusterEndpoint": "tapdb-dev.cluster-xyz.us-east-1.rds.amazonaws.com",
             },
-            "tags": {"lsmc-cost-center": "global", "lsmc-project": "tapdb-us-east-1"},
+            "tags": {"tapdb-cost-center": "global", "tapdb-project": "tapdb-us-east-1"},
         },
     }
     return mgr

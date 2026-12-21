@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import uuid
+from contextlib import contextmanager
 from pathlib import Path
 
 import psycopg2
@@ -449,6 +450,12 @@ def test_real_temp_dependent_grant_refuses_cascade_and_rolls_back(
 
 @pytest.fixture
 def principal_database(pg_instance, tmp_path, request, attributed_write):
+    with isolated_principal_database(pg_instance, tmp_path, request) as cfg:
+        yield cfg
+
+
+@contextmanager
+def isolated_principal_database(pg_instance, tmp_path, request):
     suffix = uuid.uuid4().hex[:12]
     operator = f"principal_operator_{suffix}"
     runtime = f"{getattr(request, 'param', 'principal_runtime')}_{suffix}"
@@ -1665,67 +1672,60 @@ def test_governed_issuer_can_grant_and_revoke_only_the_canonical_user_projection
         engine.dispose()
 
 
-def test_governed_reference_writer_upgrade_requires_explicit_revocation(
-    governed_tenant, tmp_path
+@pytest.mark.parametrize("enabled", [True, False])
+def test_upgrade_preserves_prior_approval_and_stops_on_revocation(
+    governed_tenant, enabled
 ):
-    cfg, _, references = governed_tenant
-    old = {
-        "template_version": "2.0",
-        "enabled": True,
-        "reason": "Allow historical object targets",
-        "receipt_path": tmp_path / "old.json",
-    }
-    new = {
-        "template_version": "3.0",
-        "enabled": True,
-        "reason": "Allow registered object targets",
-        "receipt_path": tmp_path / "new.json",
-    }
-    with pytest.raises(rp.RuntimePrincipalError, match="template version"):
-        rp.set_object_reference_access(cfg, **{**old, "template_version": "auto"})
-    with pytest.raises(rp.RuntimePrincipalError, match="tenant login"):
-        rp.set_object_reference_access({**cfg, "allow_global_claims": True}, **old)
-    occupied = {**old, "receipt_path": tmp_path / "unrelated.json"}
-    rp.set_object_reference_access(cfg, **occupied)
-    (tmp_path / "unrelated.result.json").write_text("{}")
-    with pytest.raises(rp.RuntimePrincipalError, match="unapplied plan"):
-        rp.set_object_reference_access(cfg, **occupied, apply=True)
-    original = rp.set_object_reference_access(cfg, **old)
-    assert original["previous"] is None
-    assert original["template"]["euid"] == references["2.0"].euid
-    with pytest.raises(rp.RuntimePrincipalError, match="stale"):
-        rp.set_object_reference_access(cfg, **{**old, "reason": "changed"}, apply=True)
-    applied = rp.set_object_reference_access(cfg, **old, apply=True)
-    assert rp.set_object_reference_access(cfg, **old, apply=True) == applied
-    with pytest.raises(
-        rp.RuntimePrincipalError, match="applied object-reference receipt"
-    ):
-        rp.set_object_reference_access(cfg, **{**old, "reason": "changed"}, apply=True)
-    with pytest.raises(rp.RuntimePrincipalError, match="Revoke"):
-        rp.set_object_reference_access(cfg, **new)
-    revoke = {
-        **old,
-        "enabled": False,
-        "reason": "End historical enrollment",
-        "receipt_path": tmp_path / "revoke.json",
-    }
-    rp.set_object_reference_access(cfg, **revoke)
-    rp.set_object_reference_access(cfg, **revoke, apply=True)
-    plan = rp.set_object_reference_access(cfg, **new)
-    assert plan["previous"]["enabled"] is False
-    assert plan["previous"]["template_uid"] == references["2.0"].uid
-    result = rp.set_object_reference_access(cfg, **new, apply=True)
-    assert result["template"] == {
-        "uid": references["3.0"].uid,
-        "euid": references["3.0"].euid,
-        "version": "3.0",
-    }
-    assert result["enabled"] is True
-    (tmp_path / "new.result.json").write_text("{}")
-    with pytest.raises(
-        rp.RuntimePrincipalError, match="existing object-reference result"
-    ):
-        rp.set_object_reference_access(cfg, **new, apply=True)
+    from sqlalchemy.exc import DBAPIError
+
+    cfg, _, definitions = governed_tenant
+    with rp.operator_connection(cfg) as db:
+        apply_transaction_context(db, _context(cfg), assert_runtime_role=False)
+        assert (
+            db.scalar(text("SELECT to_regclass('tapdb_object_reference_access')"))
+            is None
+        )
+        db.exec_driver_sql("""
+            CREATE TABLE tapdb_object_reference_access (
+                role_name name PRIMARY KEY, template_uid bigint NOT NULL, enabled boolean NOT NULL
+            );
+            ALTER TABLE tapdb_object_reference_access ENABLE ROW LEVEL SECURITY;
+            ALTER TABLE tapdb_object_reference_access FORCE ROW LEVEL SECURITY;
+            CREATE POLICY tapdb_operator_access ON tapdb_object_reference_access
+                TO CURRENT_USER USING (true) WITH CHECK (true);
+        """)
+        db.execute(
+            text(
+                "INSERT INTO tapdb_object_reference_access VALUES (:role, :uid, :enabled)"
+            ),
+            {"role": cfg["user"], "uid": definitions["2.0"].uid, "enabled": enabled},
+        )
+        policy = (
+            (ROOT / "schema/object_reference_access.sql").read_text().replace("%", "%%")
+        )
+        if enabled:
+            db.exec_driver_sql(policy)
+            assert (
+                db.scalar(
+                    text("""
+                SELECT polcmd FROM pg_policy
+                 WHERE polrelid = 'tapdb_object_reference_access'::regclass
+                   AND polname = 'tapdb_operator_access'
+            """)
+                )
+                == "r"
+            )
+        else:
+            with (
+                pytest.raises(DBAPIError, match="explicitly revoked"),
+                db.begin_nested(),
+            ):
+                db.exec_driver_sql(policy)
+        assert db.execute(
+            text(
+                "SELECT role_name, template_uid, enabled FROM tapdb_object_reference_access"
+            )
+        ).one() == (cfg["user"], definitions["2.0"].uid, enabled)
 
 
 def test_singleton_race_has_one_lifetime_winner_per_tenant_and_global_scope(

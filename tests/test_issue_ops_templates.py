@@ -1503,7 +1503,10 @@ def test_cli_groups_and_canonical_read_routes_are_hard_wired_to_authentication()
     group_names = {group.name for group in app.registered_groups}
     assert {"templates", "objects"}.issubset(group_names)
 
-    tree = ast.parse(Path("daylily_tapdb/gui/router.py").read_text(encoding="utf-8"))
+    modules = (
+        Path("daylily_tapdb/gui/router.py"),
+        Path("daylily_tapdb/web/management.py"),
+    )
     expected = {
         "graph_api",
         "templates_page",
@@ -1511,8 +1514,9 @@ def test_cli_groups_and_canonical_read_routes_are_hard_wired_to_authentication()
         "object_api",
     }
     found = {}
-    for node in tree.body:
-        for child in ast.walk(node):
+    for module in modules:
+        tree = ast.parse(module.read_text(encoding="utf-8"))
+        for child in ast.walk(tree):
             if (
                 isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef))
                 and child.name in expected
@@ -1528,9 +1532,9 @@ def test_cli_groups_and_canonical_read_routes_are_hard_wired_to_authentication()
                 }
                 found[child.name] = dependencies
     assert found.keys() == expected
-    assert all(
-        "require_tapdb_gui_user" in dependencies for dependencies in found.values()
-    )
+    assert "require_tapdb_gui_user" in found["templates_page"]
+    for name in ("graph_api", "search_api", "object_api"):
+        assert "require_user" in found[name]
 
 
 def test_template_cli_commands_share_repository_services(

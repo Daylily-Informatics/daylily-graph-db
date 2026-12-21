@@ -10,7 +10,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.encoders import jsonable_encoder
 from pydantic import Field, JsonValue
 
-from daylily_tapdb.gui.integrity import authenticated_attribution
+from daylily_tapdb.factory import TemplateVersionError
 from daylily_tapdb.revisions import RevisionConflict
 from daylily_tapdb.security_context import canonical_additional_tenant_ids
 from daylily_tapdb.services.saved_queries import (
@@ -23,6 +23,7 @@ from daylily_tapdb.services.saved_queries import (
     ViewDefinition,
     query_executors,
 )
+from daylily_tapdb.web.principal import authenticated_attribution, bind_request_target
 from daylily_tapdb.web.runtime import get_db
 
 
@@ -59,21 +60,32 @@ class RunView(RunQuery):
     expected_query_revision: int = Field(ge=0)
 
 
-def _principal(user: Mapping[str, Any], conn: Any) -> SavedQueryPrincipal:
+def saved_query_principal(user: Mapping[str, Any], conn: Any) -> SavedQueryPrincipal:
+    """Bind a verified actor and the selected tenant to one request connection."""
     cfg = conn._bundle.cfg
     primary = cfg.get("tenant_id") or None
     additional = canonical_additional_tenant_ids(cfg.get("additional_tenant_ids", ()))
     allowed = ({str(primary)} if primary is not None else set()) | set(additional)
     tenant = user.get("tenant_id")
     if tenant is None:
-        if primary is None or allowed != {str(primary)}:
+        # A native account belongs to the explicitly selected single-tenant
+        # runtime. A host always supplies the tenant with its own credential.
+        if (
+            user.get("authentication_source") != "tapdb"
+            or primary is None
+            or allowed != {str(primary)}
+        ):
             raise PermissionError(
-                "saved definitions require an authenticated tenant_id when the "
-                "runtime does not select exactly one explicit primary tenant"
+                "saved definitions require an authenticated tenant_id"
             )
         tenant = str(primary)
-    if not isinstance(tenant, str) or str(UUID(tenant)) != tenant:
-        raise PermissionError("authenticated tenant_id must be a canonical UUID")
+    try:
+        if not isinstance(tenant, str) or str(UUID(tenant)) != tenant:
+            raise ValueError
+    except ValueError as exc:
+        raise PermissionError(
+            "authenticated tenant_id must be a canonical UUID"
+        ) from exc
     if tenant not in allowed:
         raise PermissionError(
             "authenticated tenant is outside the configured runtime scope"
@@ -99,7 +111,10 @@ def saved_queries_router(
     Executors are host-owned implementations registered at application startup.
     A request can select a registered executor, never install one or provide SQL.
     """
-    router = APIRouter(tags=["saved queries and DAG views"])
+    router = APIRouter(
+        tags=["saved queries and DAG views"],
+        dependencies=[Depends(bind_request_target(config_path))],
+    )
     extensions = dict(executors or {})
     registered = query_executors(extensions)
 
@@ -107,7 +122,7 @@ def saved_queries_router(
         try:
             with get_db(config_path) as conn:
                 conn.app_username = user["username"]
-                principal = _principal(user, conn)
+                principal = saved_query_principal(user, conn)
                 with conn.session_scope(
                     commit=writing,
                     read_only=not writing,
@@ -124,6 +139,10 @@ def saved_queries_router(
                     # Materialize a response before the request transaction closes.
                     payload = jsonable_encoder(result)
                 return payload
+        except TemplateVersionError as exc:
+            raise HTTPException(
+                409, str(exc), headers={"X-TapDB-Error": "template_version"}
+            ) from exc
         except RevisionConflict as exc:
             raise HTTPException(409, str(exc)) from exc
         except LookupError as exc:

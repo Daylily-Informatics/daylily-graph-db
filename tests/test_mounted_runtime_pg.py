@@ -46,6 +46,8 @@ def _host_user(request: Request):
         "username": identity,
         "email": f"{identity}@example.com",
         "role": "admin" if identity == "editor" else "user",
+        "actor_kind": "human",
+        "is_active": True,
         "actor_issuer": "test-host",
         "actor_subject": identity,
     }
@@ -105,7 +107,13 @@ def _host(cfg, actor):
     path.chmod(0o600)
     app = FastAPI()
     bridge = TapdbHostBridge(
-        auth_mode="host_session", service_name=cfg["client_id"], resolve_user=_host_user
+        auth_mode="host_session",
+        service_name=cfg["client_id"],
+        resolve_user=lambda request: {
+            **_host_user(request),
+            "tenant_id": str(cfg["tenant_id"]),
+            "allow_global_claims": cfg["allow_global_claims"],
+        },
     )
     app.mount("/tapdb", create_tapdb_gui_app(config_path=str(path), host_bridge=bridge))
     result = mount_tapdb_dag_surfaces(
@@ -190,6 +198,24 @@ def test_mounted_template_api_keeps_native_scope_and_actor(mounted):
             assert entry.attribution["actor_subject"] == "editor"
 
 
+def test_create_requires_highest_numeric_version_and_preserves_old_objects(mounted):
+    client = mounted.client
+    prior = _publish(client, version="1.9")
+    first = _instantiate(client, prior)
+    latest = _publish(client, version="1.10")
+    refused = client.post(
+        f"/tapdb/api/create/{prior}",
+        json={"name": "Old version", "properties": {}, "create_children": False},
+    )
+    assert refused.status_code == 409
+    assert refused.headers["X-TapDB-Error"] == "template_version"
+    assert "1.9 is superseded. Highest version is 1.10" in refused.json()["detail"]
+    _instantiate(client, latest)
+    with mounted.db.session_scope() as session:
+        row = session.scalar(select(generic_instance).filter_by(euid=first))
+        assert row.parent_template.euid == prior
+
+
 def test_mounted_editor_saves_real_template_and_can_instantiate(mounted, browser):
     with serve_gui(mounted.app) as url, browser.new_page() as page:
         page.context.add_cookies(
@@ -233,7 +259,7 @@ def test_template_api_rejects_other_scopes_and_immutable_replacement(mounted):
 
 
 @pytest.fixture
-def graph_host(governed_tenant, tmp_path):
+def graph_host(governed_tenant):
     # The reference writer is tenant-only. Its operator provisions the global
     # definition before the host starts, using the same coordinates as the UI.
     cfg, actor, _ = governed_tenant
@@ -250,14 +276,6 @@ def graph_host(governed_tenant, tmp_path):
                 is_singleton=False,
             )
         )
-    grant = {
-        "enabled": True,
-        "template_version": "2.0",
-        "reason": "Reference the persisted account of the other issuer",
-        "receipt_path": tmp_path / "reference.json",
-    }
-    rp.set_object_reference_access(cfg, **grant)
-    rp.set_object_reference_access(cfg, **grant, apply=True)
     yield from _host(cfg, actor)
 
 
@@ -303,7 +321,9 @@ def _project(client, key):
     return detail, graph
 
 
-def test_flat_template_and_instance_keep_only_persisted_references(graph_host):
+def test_flat_template_and_instance_keep_only_persisted_references(
+    graph_host, current_reference_targets
+):
     host = graph_host
     client = host.client
     client.cookies.clear()
@@ -329,9 +349,9 @@ def test_flat_template_and_instance_keep_only_persisted_references(graph_host):
             ExternalLinkSpec(
                 target=TapDBObjectTarget(
                     "daylily-tapdb",
-                    host.actor.euid,
-                    target_euid_spec_version="1.0.1",
-                    target_object_kind="instance",
+                    current_reference_targets[0],
+                    target_euid_spec_version="2.0.0",
+                    target_object_kind="template",
                 ),
                 relationship_type="references",
                 assertion_authority="test-host",
@@ -344,7 +364,7 @@ def test_flat_template_and_instance_keep_only_persisted_references(graph_host):
     node, graph = _project(client, instance)
     (link,) = node["external_refs"]
     assert link["target_service_id"] == "daylily-tapdb"
-    assert link["target_object_euid"] == host.actor.euid
+    assert link["target_object_euid"] == current_reference_targets[0]
     assert link["assertion_authority"] == "test-host"
     assert link["assertion_provenance"] == "Account association"
     assert link["external_reference_euid"] == reference

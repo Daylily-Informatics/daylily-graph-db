@@ -1,4 +1,4 @@
-"""LSMC v0 graph contract helpers.
+"""TapDB v0 graph contract helpers.
 
 The v0 graph contract rides on existing TapDB lineage rows. It does not add
 tables or columns; canonical edge metadata is stored in the least-invasive
@@ -12,7 +12,8 @@ from typing import Any
 
 from sqlalchemy.orm.attributes import flag_modified
 
-LSMC_V0_NODE_TYPES = frozenset(
+V0_CONTRACT = "TAPDB_V0"
+V0_NODE_TYPES = frozenset(
     {
         "Order",
         "OrderTest",
@@ -30,7 +31,7 @@ LSMC_V0_NODE_TYPES = frozenset(
     }
 )
 
-LSMC_V0_EDGE_TYPES = frozenset(
+V0_EDGE_TYPES = frozenset(
     {
         "ORDER_HAS_TEST",
         "TEST_HAS_SUBJECT",
@@ -92,14 +93,14 @@ def canonical_edge_type(value: Any) -> str | None:
     text = str(value or "").strip()
     if not text:
         return None
-    return text if text in LSMC_V0_EDGE_TYPES else None
+    return text if text in V0_EDGE_TYPES else None
 
 
 def is_strict_canonical_edge_type(value: Any) -> bool:
     """Return true only for explicit uppercase canonical v0 edge names."""
 
     text = str(value or "").strip()
-    return text in LSMC_V0_EDGE_TYPES
+    return text in V0_EDGE_TYPES
 
 
 def _normalize_evidence_refs(value: Any) -> list[dict[str, Any]]:
@@ -165,8 +166,8 @@ def build_v0_edge_metadata(
 
     del contract
     canonical = canonical_edge_type(edge_type)
-    if canonical is None or canonical not in LSMC_V0_EDGE_TYPES:
-        raise ValueError(f"Unsupported LSMC v0 edge type: {edge_type!r}")
+    if canonical is None or canonical not in V0_EDGE_TYPES:
+        raise ValueError(f"Unsupported TapDB v0 edge type: {edge_type!r}")
     asserted = (
         asserted_at.isoformat()
         if isinstance(asserted_at, datetime)
@@ -175,7 +176,7 @@ def build_v0_edge_metadata(
     if not asserted:
         raise ValueError("asserted_at is required")
     payload: dict[str, Any] = {
-        "contract": "LSMC_V0",
+        "contract": V0_CONTRACT,
         "edge_type": canonical,
         "semantic_source": _normalize_semantic_endpoint(
             semantic_source,
@@ -245,17 +246,18 @@ def describe_lineage_contract(lineage: Any) -> dict[str, Any]:
             normalized = build_v0_edge_metadata(**raw)
         except (TypeError, ValueError) as exc:
             return {
-                "contract": "LSMC_V0",
+                "contract": raw.get("contract"),
                 "compliance_status": "invalid",
                 "metadata_location": metadata_location_label(),
                 "error": str(exc),
                 "raw": raw,
             }
+        # Validation covers the v0 fields. The stored label belongs to the writer.
         return {
-            "contract": "LSMC_V0",
+            **normalized,
+            "contract": raw.get("contract"),
             "compliance_status": "canonical",
             "metadata_location": metadata_location_label(),
-            **normalized,
         }
     return {
         "contract": None,

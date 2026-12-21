@@ -1,48 +1,46 @@
--- A tenant login may be enrolled for INSERT of the canonical object-reference
--- template. The schema operator owns enrollment. Ordinary global DML and the
--- immutable principal scope are independent of this grant.
-CREATE TABLE IF NOT EXISTS tapdb_object_reference_access (
-    role_name NAME PRIMARY KEY REFERENCES tapdb_runtime_principal_scope(role_name),
-    template_uid BIGINT NOT NULL REFERENCES generic_template(uid),
-    enabled BOOLEAN NOT NULL,
-    approved_by NAME NOT NULL,
-    approved_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
-    reason TEXT NOT NULL,
-    plan_sha256 TEXT NOT NULL
-);
-ALTER TABLE tapdb_object_reference_access ENABLE ROW LEVEL SECURITY;
-ALTER TABLE tapdb_object_reference_access FORCE ROW LEVEL SECURITY;
-REVOKE ALL ON tapdb_object_reference_access FROM PUBLIC;
-
-DO $tapdb_reference_operator_policy$
+-- The authenticated service writer owns the reference through its ordinary
+-- tenant binding and its issuer's canonical template. No version is bound to
+-- the login. Historical enrollments are operator evidence only.
+DO $tapdb_retire_reference_enrollment$
 DECLARE
-    scope_schema TEXT := current_schema();
+    scope_schema NAME := current_schema();
     operator_role NAME;
+    prior REGCLASS := pg_catalog.to_regclass(
+        pg_catalog.format('%I.tapdb_object_reference_access', current_schema())
+    );
+    denied NAME;
 BEGIN
     SELECT pg_catalog.pg_get_userbyid(nspowner) INTO STRICT operator_role
       FROM pg_catalog.pg_namespace WHERE nspname = scope_schema;
     IF session_user <> operator_role OR current_user <> session_user THEN
         RAISE EXCEPTION 'Object reference policy installation requires the exact schema operator';
     END IF;
-    IF NOT EXISTS (
-        SELECT 1 FROM pg_catalog.pg_class relation
-        JOIN pg_catalog.pg_namespace namespace ON namespace.oid = relation.relnamespace
-        WHERE namespace.nspname = scope_schema
-          AND relation.relname = 'tapdb_object_reference_access'
-          AND pg_catalog.pg_get_userbyid(relation.relowner) = operator_role
-    ) THEN
-        RAISE EXCEPTION 'Object reference access table must belong to the exact schema operator';
+    IF prior IS NULL THEN
+        RETURN;
     END IF;
+    -- The identity inventory preserves historical tables and approval rows.
+    -- Freeze the old relation in place, including on a schema reapplication.
+    EXECUTE pg_catalog.format('LOCK TABLE %s IN ACCESS EXCLUSIVE MODE', prior);
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_catalog.pg_class
+        WHERE oid = prior AND relkind = 'r' AND relrowsecurity AND relforcerowsecurity
+          AND pg_catalog.pg_get_userbyid(relowner) = operator_role
+    ) THEN
+        RAISE EXCEPTION 'Historical reference approvals require the schema owner and forced RLS';
+    END IF;
+    EXECUTE pg_catalog.format('DROP POLICY IF EXISTS tapdb_operator_access ON %s', prior);
     EXECUTE pg_catalog.format(
-        'DROP POLICY IF EXISTS tapdb_operator_access ON %I.tapdb_object_reference_access',
-        scope_schema
+        'CREATE POLICY tapdb_operator_access ON %s FOR SELECT TO %I USING (true)',
+        prior, operator_role
     );
     EXECUTE pg_catalog.format(
-        'CREATE POLICY tapdb_operator_access ON %I.tapdb_object_reference_access TO %I USING (true) WITH CHECK (true)',
-        scope_schema, operator_role
-    );
+        'SELECT role_name FROM %s WHERE NOT enabled ORDER BY role_name LIMIT 1', prior
+    ) INTO denied;
+    IF denied IS NOT NULL THEN
+        RAISE EXCEPTION 'Reference registration was explicitly revoked for %. Resolve the restriction before migrating.', denied;
+    END IF;
 END;
-$tapdb_reference_operator_policy$;
+$tapdb_retire_reference_enrollment$;
 
 CREATE OR REPLACE FUNCTION tapdb_can_register_object_reference(candidate JSONB)
 RETURNS BOOLEAN LANGUAGE sql STABLE SECURITY DEFINER
@@ -52,13 +50,9 @@ SET search_path FROM CURRENT AS $$
     SELECT candidate @> '{"tenant_id":null,"is_deleted":false,"category":"reference","type":"external_identifier","subtype":"tapdb_object","polymorphic_discriminator":"generic_instance"}'
        AND payload - 'properties' = '{"action_groups":{},"audit_log":[],"identity_claim":{"scope":"global","tenant_id":null,"create_children":false,"command_evidence":{"contract":"tapdb.external-references/v2"}}}'::jsonb
        AND properties ?& ARRAY['target_service_id','target_object_euid','target_object_kind','target_tenant_id']
-       AND (
-           (candidate ->> 'version' = '2.0'
-             AND properties - ARRAY['target_service_id','target_object_euid','target_object_kind','target_tenant_id'] = '{}'::jsonb)
-           OR (candidate ->> 'version' = '3.0'
-             AND properties - ARRAY['target_service_id','target_object_euid','target_object_kind','target_tenant_id'] =
-                 '{"target_euid_spec_version":"2.0.0"}'::jsonb)
-       )
+       AND candidate ->> 'version' = '3.0'
+       AND properties - ARRAY['target_service_id','target_object_euid','target_object_kind','target_tenant_id'] =
+           '{"target_euid_spec_version":"2.0.0"}'::jsonb
        AND jsonb_typeof(properties -> 'target_service_id') = 'string'
        AND (
            properties -> 'target_tenant_id' = 'null'::jsonb
@@ -78,15 +72,26 @@ SET search_path FROM CURRENT AS $$
        AND candidate ->> 'identity_key' = 'tapdb.external-reference/v1:' ||
            (properties ->> 'target_service_id') || ':' || (properties ->> 'target_object_euid')
        AND EXISTS (
-           SELECT 1 FROM tapdb_object_reference_access access
-           JOIN tapdb_runtime_principal_scope scope USING (role_name)
-           JOIN generic_template enrolled ON enrolled.uid = access.template_uid
-           WHERE access.role_name = session_user AND access.enabled
-             AND enrolled.version = candidate ->> 'version' AND NOT enrolled.is_deleted
-             AND scope.tenant_id IS NOT NULL
-             AND scope.domain_code = candidate ->> 'domain_code'
-             AND scope.issuer_app_code = candidate ->> 'issuer_app_code'
-             AND to_jsonb(access.template_uid) = candidate -> 'template_uid'
+           SELECT 1
+             FROM tapdb_runtime_principal_scope scope
+             JOIN generic_template definition
+               ON definition.domain_code = scope.domain_code
+              AND definition.issuer_app_code = scope.issuer_app_code
+              AND definition.tenant_id IS NULL
+              AND definition.polymorphic_discriminator = 'generic_template'
+              AND (definition.category, definition.type, definition.subtype) =
+                  ('reference', 'external_identifier', 'tapdb_object')
+              AND definition.version = candidate ->> 'version'
+              AND definition.bstatus = 'active' AND NOT definition.is_deleted
+              AND to_jsonb(definition.uid) = candidate -> 'template_uid'
+            WHERE scope.role_name = session_user
+              AND scope.schema_name = current_schema()
+              AND scope.tenant_id IS NOT NULL AND NOT scope.allow_global_rows
+              AND scope.domain_code = candidate ->> 'domain_code'
+              AND scope.issuer_app_code = candidate ->> 'issuer_app_code'
+              AND pg_catalog.has_table_privilege(
+                  session_user, pg_catalog.format('%I.generic_instance', current_schema()), 'INSERT'
+              )
        )
     FROM claim;
 $$;
@@ -103,7 +108,7 @@ END;
 $tapdb_pin_reference_search_path$;
 
 -- RLS evaluates the predicate for every bound writer, even on ordinary inserts.
--- EXECUTE alone cannot enroll a login for reference creation.
+-- The audit trigger evaluates the same predicate under the original session login.
 REVOKE EXECUTE ON FUNCTION tapdb_can_register_object_reference(jsonb) FROM PUBLIC;
 DO $tapdb_reference_bound_roles$
 DECLARE

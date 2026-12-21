@@ -54,6 +54,24 @@ def table(rows, *, final=False):
     )
 
 
+def test_catalog_matches_quoted_schema_in_policy_dependencies():
+    schema = "catalog-reader-semantic"
+    before = table(rows(), final=False)
+    after = table(transformed(rows()), final=True)
+    after["policies"] = audit._policies(schema, "operator")
+    after["dependencies"] = [
+        dict(
+            kind="a",
+            dependent='policy audit_log_scope_isolation on table "catalog-reader-semantic".audit_log',
+            referenced='table "catalog-reader-semantic".audit_log',
+        )
+    ]
+    audit.verify_catalog(before, after, schema=schema, transform=True)
+    after["dependencies"][0]["referenced"] = "table catalog_reader_semantic.audit_log"
+    with pytest.raises(IdentityInventoryError, match="Compact audit catalog"):
+        audit.verify_catalog(before, after, schema=schema, transform=True)
+
+
 def rows():
     return [
         dict(

@@ -25,35 +25,35 @@ def _signed_cookie(secret: str, payload: dict) -> str:
 
 def test_domain_access_helpers_cover_allowed_hosts_and_origins():
     assert (
-        domain_mod._normalize_host("https://user@example.lsmc.bio:8443/path")
-        == "example.lsmc.bio"
+        domain_mod._normalize_host("https://user@example.dyly.bio:8443/path")
+        == "example.dyly.bio"
     )
     assert domain_mod._normalize_host(" [::1]:8911 ") == "::1"
     assert domain_mod._normalize_host("") == ""
 
-    assert domain_mod.is_approved_domain("portal.lsmc.bio") is True
+    assert domain_mod.is_approved_domain("portal.dyly.bio") is True
     assert domain_mod.is_approved_domain("evil.example.com") is False
     assert domain_mod.is_local_host("http://localhost:8911") is True
     assert domain_mod.is_allowed_host("127.0.0.1", allow_local=True) is True
     assert domain_mod.is_allowed_host("127.0.0.1", allow_local=False) is False
 
     assert (
-        domain_mod.is_allowed_origin("https://portal.lsmc.bio", allow_local=False)
+        domain_mod.is_allowed_origin("https://portal.dyly.bio", allow_local=False)
         is True
     )
     assert (
         domain_mod.is_allowed_origin("http://localhost:8911", allow_local=True) is True
     )
     assert (
-        domain_mod.is_allowed_origin("http://portal.lsmc.bio", allow_local=False)
+        domain_mod.is_allowed_origin("http://portal.dyly.bio", allow_local=False)
         is False
     )
     assert domain_mod.is_allowed_origin("notaurl", allow_local=True) is False
 
     assert domain_mod.validate_allowed_origins(
-        ["https://portal.lsmc.bio/", "", "http://localhost:8911"],
+        ["https://portal.dyly.bio/", "", "http://localhost:8911"],
         allow_local=True,
-    ) == ["https://portal.lsmc.bio", "http://localhost:8911"]
+    ) == ["https://portal.dyly.bio", "http://localhost:8911"]
     with pytest.raises(ValueError, match="outside the approved allowlist"):
         domain_mod.validate_allowed_origins(
             ["https://evil.example.com"], allow_local=False
@@ -61,10 +61,10 @@ def test_domain_access_helpers_cover_allowed_hosts_and_origins():
 
     trusted_hosts = domain_mod.build_trusted_hosts(allow_local=True)
     assert "localhost" in trusted_hosts
-    assert "*.lsmc.bio" in trusted_hosts
+    assert "*.dyly.bio" in trusted_hosts
 
     regex = re.compile(domain_mod.build_allowed_origin_regex(allow_local=True))
-    assert regex.match("https://portal.lsmc.bio")
+    assert regex.match("https://portal.dyly.bio")
     assert regex.match("http://localhost:8911")
     assert not regex.match("https://evil.example.com")
 
@@ -263,19 +263,16 @@ def test_auth_helpers_cover_disabled_and_shared_auth(monkeypatch):
         {"user_data": {"email": "user@example.com", "role": "super-admin"}},
     )
     request = SimpleNamespace(cookies={"session": cookie})
-    assert auth_mod._extract_bloom_user(request) == {
-        "email": "user@example.com",
-        "role": "user",
-        "actor_issuer": None,
-        "actor_subject": None,
-        "tenant_id": None,
-        "require_password_change": False,
-    }
+    assert auth_mod._extract_bloom_user(request) is None
 
     monkeypatch.setattr(
         auth_mod,
         "_extract_bloom_user",
         lambda _request: {
+            "username": "shared@example.com",
+            "tenant_id": None,
+            "actor_kind": "human",
+            "is_active": True,
             "email": "shared@example.com",
             "role": "admin",
             "actor_issuer": "fixture",

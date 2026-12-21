@@ -9,6 +9,7 @@ from types import SimpleNamespace
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from meridian_euid import MERIDIAN_REGISTRY_REPOSITORY
 
 from daylily_tapdb.external_references import TAPDB_OBJECT_TEMPLATE_CODE
 from daylily_tapdb.gui import create_tapdb_gui_app
@@ -258,7 +259,7 @@ def _patch_gui_app_startup(monkeypatch):
         },
     )
     monkeypatch.setattr(
-        "daylily_tapdb.gui.router.get_db_config",
+        "daylily_tapdb.web.management.get_db_config",
         lambda **_kwargs: {
             "client_id": "testclient",
             "domain_code": "Z",
@@ -316,11 +317,11 @@ def _client(monkeypatch, *, role="admin", session=None, nav_links=()):
             f"daylily_tapdb.services.{module}.parse_euid", read_fixture_label
         )
     monkeypatch.setattr(
-        "daylily_tapdb.gui.router.get_db",
+        "daylily_tapdb.web.management.get_db",
         lambda _config_path: _Conn(session),
     )
     monkeypatch.setattr(
-        "daylily_tapdb.gui.router.get_db_config",
+        "daylily_tapdb.web.management.get_db_config",
         lambda config_path: {
             "client_id": "testclient",
             "domain_code": "Z",
@@ -337,6 +338,9 @@ def _client(monkeypatch, *, role="admin", session=None, nav_links=()):
         nav_links=tuple(nav_links),
         resolve_user=lambda _request: {
             "username": f"{role}@example.com",
+            "actor_kind": "human",
+            "tenant_id": None,
+            "is_active": True,
             "actor_issuer": "host_fixture",
             "actor_subject": role,
             "email": f"{role}@example.com",
@@ -435,7 +439,7 @@ def test_gui_shell_deduplicates_host_and_builtin_nav_links(monkeypatch):
 def test_gui_graph_page_includes_visual_viewer(monkeypatch):
     client = _client(monkeypatch)
     monkeypatch.setattr(
-        "daylily_tapdb.gui.router.get_db",
+        "daylily_tapdb.web.management.get_db",
         lambda *_args: pytest.fail("Graph page must not read the database"),
     )
 
@@ -673,7 +677,7 @@ def test_gui_template_editor_can_seed_builder_from_template_euid(monkeypatch):
 
 
 def test_gui_starter_requires_an_explicit_allocation_prefix():
-    from daylily_tapdb.gui.router import (
+    from daylily_tapdb.web.management import (
         _example_template_pack,
         _validate_template_payload,
     )
@@ -756,7 +760,7 @@ def test_gui_template_authoring_validation_and_success(monkeypatch):
     def fail_author(*args, **kwargs):
         raise ValueError("prefix is not assigned")
 
-    monkeypatch.setattr("daylily_tapdb.gui.router.author_templates", fail_author)
+    monkeypatch.setattr("daylily_tapdb.web.management.author_templates", fail_author)
     denied = client.post("/api/templates", json=payload)
     assert denied.status_code == 422
     assert "prefix is not assigned" in denied.text
@@ -766,7 +770,7 @@ def test_gui_template_authoring_validation_and_success(monkeypatch):
         assert pack["templates"][0]["name"] == "Good"
         return {"templates": [], "inserted": 1}
 
-    monkeypatch.setattr("daylily_tapdb.gui.router.author_templates", author)
+    monkeypatch.setattr("daylily_tapdb.web.management.author_templates", author)
     created = client.post("/api/templates", json=payload)
     assert created.status_code == 201
     assert created.json()["inserted"] == 1
@@ -774,7 +778,7 @@ def test_gui_template_authoring_validation_and_success(monkeypatch):
     def invalid_registry(**kwargs):
         raise ValueError("prefix_ownership_registry.json is invalid JSON")
 
-    monkeypatch.setattr("daylily_tapdb.gui.router.get_db_config", invalid_registry)
+    monkeypatch.setattr("daylily_tapdb.web.management.get_db_config", invalid_registry)
     invalid = client.post("/api/templates", json=payload)
     assert invalid.status_code == 422
     assert "invalid JSON" in invalid.text
@@ -785,7 +789,7 @@ def test_gui_create_api_reports_factory_error(monkeypatch):
         raise ValueError("Missing login_identifier")
 
     monkeypatch.setattr(
-        "daylily_tapdb.gui.router._create_instance_from_template", fail_factory
+        "daylily_tapdb.web.management._create_instance_from_template", fail_factory
     )
     response = _client(monkeypatch).post(
         "/api/create/template-row",
@@ -858,7 +862,7 @@ def test_gui_create_api_passes_child_instantiation_flag(monkeypatch):
             assert create_children is True
             return created
 
-    monkeypatch.setattr("daylily_tapdb.gui.router.InstanceFactory", _Factory)
+    monkeypatch.setattr("daylily_tapdb.web.management.InstanceFactory", _Factory)
     client = _client(monkeypatch, session=session)
 
     response = client.post(
@@ -905,7 +909,7 @@ def test_gui_metrics_page_reuses_metrics_context(monkeypatch):
         )
 
     monkeypatch.setattr(
-        "daylily_tapdb.gui.router.build_metrics_page_context",
+        "daylily_tapdb.web.management.build_metrics_page_context",
         fake_metrics_context,
     )
     client = _client(monkeypatch)
@@ -946,7 +950,7 @@ def test_gui_metrics_api_reuses_metrics_context(monkeypatch):
         }
 
     monkeypatch.setattr(
-        "daylily_tapdb.gui.router.build_metrics_page_context",
+        "daylily_tapdb.web.management.build_metrics_page_context",
         fake_metrics_context,
     )
     client = _client(monkeypatch)
@@ -985,8 +989,8 @@ def test_gui_readiness_page_and_api_report_seeded_external_template(monkeypatch)
     payload = api.json()
     assert payload["ready"] is True
     assert payload["domain_code"] == "Z"
-    assert payload["public_domain_registry"]["repository"].endswith(
-        "lsmc-bio/meridian-registry"
+    assert (
+        payload["public_domain_registry"]["repository"] == MERIDIAN_REGISTRY_REPOSITORY
     )
     assert payload["public_domain_registry"]["version"] == "0.1.1"
     checks = {check["name"]: check for check in payload["checks"]}
@@ -1306,7 +1310,7 @@ def test_gui_lineage_api_requires_v0_metadata_for_canonical_edges(monkeypatch):
     )
 
     assert response.status_code == 400
-    assert "Canonical LSMC v0 edge writes require v0_edge metadata" in response.text
+    assert "Canonical TapDB v0 edge writes require v0_edge metadata" in response.text
 
 
 def test_gui_lineage_api_creates_v0_edge_with_evidence(monkeypatch):
@@ -1434,11 +1438,11 @@ def test_gui_template_repository_api_and_visible_status(monkeypatch, tmp_path):
         "counts": {"pending": 0, "backed-up": 1, "failed": 0},
     }
     monkeypatch.setattr(
-        "daylily_tapdb.gui.router.repository_inventory",
+        "daylily_tapdb.web.management.repository_inventory",
         lambda *_args, **_kwargs: inventory,
     )
     monkeypatch.setattr(
-        "daylily_tapdb.gui.router.export_repository_pack",
+        "daylily_tapdb.web.management.export_repository_pack",
         lambda *_args, **kwargs: {
             "format": "tapdb.repository-template-receipt/v1",
             "repository_pack": str(kwargs.get("pack_path") or pack),
@@ -1471,7 +1475,7 @@ def test_repository_import_reports_a_scoped_template_write_denial(
     def denied(*args, **kwargs):
         raise TemplatePermissionError("Global template creation denied")
 
-    monkeypatch.setattr("daylily_tapdb.gui.router.import_repository_pack", denied)
+    monkeypatch.setattr("daylily_tapdb.web.management.import_repository_pack", denied)
     response = _client(monkeypatch).post(
         "/api/templates/repository/import",
         json={"repository_pack": str(tmp_path / "templates.json"), "apply": True},
@@ -1514,20 +1518,27 @@ def test_host_bridge_rejects_foreign_or_inactive_actor_before_opening_a_session(
     _patch_gui_app_startup(monkeypatch)
     tenant = "00000000-0000-0000-0000-000000000001"
     additional = "00000000-0000-0000-0000-000000000002"
-    identity = {"username": "host-account", "role": "admin"}
+    identity = {
+        "username": "host-account",
+        "role": "admin",
+        "tenant_id": tenant,
+        "actor_kind": "human",
+        "actor_issuer": "host",
+        "actor_subject": "operator",
+    }
     cfg = {
         "tenant_id": tenant,
         "additional_tenant_ids": [additional],
         "client_id": "fixture",
     }
-    monkeypatch.setattr("daylily_tapdb.gui.router.get_db_config", lambda **kw: cfg)
+    monkeypatch.setattr("daylily_tapdb.web.management.get_db_config", lambda **kw: cfg)
     opened = []
 
     def open_session(path):
         opened.append(path)
         raise AssertionError("A rejected request must not open a session")
 
-    monkeypatch.setattr("daylily_tapdb.gui.router.get_db", open_session)
+    monkeypatch.setattr("daylily_tapdb.web.management.get_db", open_session)
     bridge = TapdbHostBridge(
         auth_mode="host_session", resolve_user=lambda request: identity
     )

@@ -8,8 +8,15 @@ tenant scope.
 
 ## Choose a read
 
+When an investigation asks which inputs contributed to a result, a broad
+graph walk can include co-located or co-processed objects. Use the rule
+declared by the owner and inspect its supporting path. For exploration,
+use graph traversal to see which connections were recorded.
+
 | Goal | Supported API | Behavior |
 | --- | --- | --- |
+| Find records satisfying an owner's versioned rule | [`POST /api/semantics/v1/related`](semantic-queries.md) | Returns distinct visible results and one supporting path per result |
+| Explain one proposed relationship | [`POST /api/semantics/v1/explain`](semantic-queries.md#what-should-the-reviewer-see) | Evaluates the same question for a particular target, with local coverage |
 | Find a known local instance | `GET /api/dag/v2/search?record_type=instance&euid=…` | Exact, case-sensitive EUID and active rows only |
 | Find text across visible objects | `GET /api/dag/v2/search?q=…` | PostgreSQL case-insensitive matching in each searchable field |
 | Get a detailed local record | `GET /api/dag/v2/object/{euid}` | Exact ownership lookup and typed public properties |

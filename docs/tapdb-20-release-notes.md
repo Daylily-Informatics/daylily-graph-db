@@ -1,0 +1,86 @@
+# TapDB 20.0.0 · Semantic lineage on PostgreSQL
+
+**Which results need review when an input changes?** A graph can show that
+two records are connected. The answer to a review question depends on what
+each connection means. A material input, a shared storage location and a
+document attached to a shipment have different consequences.
+
+TapDB 20 lets the owning service publish that distinction as a versioned
+rule. Callers get distinct visible results, a supporting path with revisions
+for each result, and the scope of the evidence. An operator can explain an
+inclusion, revisit it after a correction and see when the evidence is too
+limited to draw a conclusion.
+
+## Why might a result stay in the answer after a correction?
+
+```mermaid
+flowchart LR
+    S[Source] -->|contributed to| A[Portion A]
+    S -->|contributed to| B[Portion B]
+    A -->|input| P[Pool]
+    B -->|input| P
+    R[Rack] -. stored .-> B
+```
+
+Suppose the service defines origin through contribution and input edges.
+Assume the caller can see all the evidence in this example.
+
+| Recorded evidence at the time of the read | Answer to “Which sources contributed to the pool?” |
+| --- | --- |
+| Both portions link the source to the pool | One source, with one supporting path. Counting paths would double-count it. |
+| The owner withdraws the input from portion A | The source still qualifies through portion B. The rack never qualifies. |
+| The owner withdraws the last input | A fresh, complete read omits the source. The earlier assertions remain in history. |
+| The caller cannot cover the requested scope | Strict mode withholds the answer. A partial result cannot establish absence. |
+
+The service decides whether to issue a correction, repeat work or notify an
+operator. A query only explains the recorded evidence.
+
+## What can clients use?
+
+| Question | Interface and evidence |
+| --- | --- |
+| Which rules does this owner support? | [Describe the registry](semantic-queries.md#expose-the-same-reads-to-http-callers) with `GET /api/semantics/v1/describe`. |
+| What qualifies, and why? | [Python and HTTP reads](semantic-queries.md) use `related` for the set and `explain` for one endpoint. Inspect the rule version, witness and `meta.complete` together. |
+| What if the recorded input was wrong? | [Correct an input](input-corrections.md) with authorization, revision evidence and a receipt. A new read evaluates the remaining active assertions. |
+| What if evidence belongs to another service? | Local reasoning ends at a typed reference. An authorized [federated read](federated-coverage.md) reports each owner's revision and any gaps. |
+| How did outside data enter the graph? | [Ingestion](ingestion.md) links source identity, typed mappings, observations and import receipts. |
+
+Adapt the [worked example](semantic-queries.md#register-a-vocabulary-in-the-service)
+with the service's own roles, visibility policy and recorded relationships.
+The [PostgreSQL study](studies/semantic-postgres/README.md) compares the cost
+of producing evidence with a purpose-built query.
+
+## Who can create an object reference?
+
+**Breaking change from 19.1.1.** The separate
+`db runtime-principal object-reference-access` command and per-login
+enrollment are gone. After the operator installs the new policy, a bound
+tenant writer with instance `INSERT` and the active canonical reference
+template for its domain and issuer can register a reference. This can
+include a writer that was never enrolled. Read-only callers remain read-only.
+Recording a reference gives no permission to read its target.
+
+1. Inventory affected tenant writers and review the change with their owners
+   before upgrading the database. Preserve approval and recovery records.
+2. Stop on a previous explicit revocation. The migration raises an error
+   naming the login. Resolve the restriction with the owner under the
+   previous release before retrying. The operator retains historical approvals
+   as read-only evidence.
+3. Keep existing 2.0 references and their original target specifications.
+   New references require template 3.0 and target EUID specification 2.0.0.
+   Preserve assertion provenance up to 2,048 characters throughout the client.
+4. Follow the [consumer migration guide](semantic-adaptor-migration.md)
+   and the [operator procedure](operator-migrations.md). Treat writer handoff,
+   database migration and service activation as separate decisions.
+
+## Install the Python package
+
+Use Python 3.12 or newer. Installing the package leaves existing databases
+and writer assignments unchanged.
+
+```bash
+python -m pip install "daylily-tapdb==20.0.0"
+```
+
+Use the [API host](api-host.md) for a service without a GUI. The
+[documentation index](README.md) covers the CLI, optional GUI and recovery.

@@ -37,6 +37,10 @@ from daylily_tapdb.services.object_search import _result_columns, _to_search_res
 from daylily_tapdb.timing import timed
 
 
+class StaleTraversalError(ValueError):
+    """The visible traversal changed between pages. Restart at the root."""
+
+
 def _exact(value: str) -> str:
     if not value.isprintable() or value.strip() != value:
         raise ValueError("expected exact, unpadded text")
@@ -225,6 +229,7 @@ def _cursor_key(
     service_name: str,
     root: Any,
     tenants: frozenset[str | None],
+    principal: str | None,
 ) -> str:
     # A cursor identifies a query and position. It grants no read authority.
     material = [
@@ -232,20 +237,29 @@ def _cursor_key(
         root.domain_code,
         root.issuer_app_code,
         root.uid,
+        principal,
         sorted(t or "" for t in tenants),
         request.model_dump(exclude={"cursor", "limit"}),
     ]
+    return _position_key(material)
+
+
+def _position_key(material: list[Any]) -> str:
     digest = hashlib.sha256(json.dumps(material, sort_keys=True).encode()).digest()
     return base64.urlsafe_b64encode(digest).decode().rstrip("=")
 
 
-def _after(cursor: str | None, key: str) -> int:
+def _after(cursor: str | None, key: str, revision: str) -> int:
     if cursor is None:
         return 0
-    match = re.fullmatch(r"v1\.([a-zA-Z0-9_-]{43})\.([1-9][0-9]{0,18})", cursor)
-    if not match or match[1] != key or int(match[2]) >= 2**63:
+    match = re.fullmatch(
+        r"v2\.([a-zA-Z0-9_-]{43})\.([a-f0-9]{64})\.([1-9][0-9]{0,18})", cursor
+    )
+    if not match or match[1] != key or int(match[3]) >= 2**63:
         raise ValueError("cursor is malformed or belongs to a different search")
-    return int(match[2])
+    if match[2] != revision:
+        raise StaleTraversalError("stale traversal cursor")
+    return int(match[3])
 
 
 def _expand(
@@ -273,7 +287,9 @@ def _expand(
         query = (
             select(
                 edge.uid.label("edge_uid"),
+                edge.record_revision.label("edge_revision"),
                 target.uid,
+                target.record_revision.label("node_revision"),
                 target.category,
                 target.type,
                 edge.child_instance_uid.label("child_uid"),
@@ -345,6 +361,9 @@ def _project_bridges(session: Session, depths: dict[int, int]) -> dict[str, Any]
                 {
                     "depth": depths[lineage.uid],
                     "source_euid": parent.euid,
+                    "source_revision": parent.record_revision,
+                    "lineage_revision": lineage.record_revision,
+                    "external_reference_revision": lineage.child_instance.record_revision,
                     "source_euid_spec_version": binding_spec_version(
                         parent.euid_spec_version
                     ),
@@ -359,9 +378,12 @@ def _traverse(
     request: CombinedSearchRequest,
     root: Any,
     tenants: frozenset[str | None],
-) -> tuple[dict[int, int], dict[str, Any]]:
+) -> tuple[dict[int, int], dict[str, Any], str]:
     """BFS gives minimum hop distances even with cycles and convergent paths."""
     visited = {root.uid: 0}
+    # Fingerprint the same ordered, scoped rows already needed by BFS. The
+    # token describes this bounded view, never an entire database snapshot.
+    revision = hashlib.sha256(f"{root.uid}:{root.record_revision}".encode())
     frontier = [root.uid]
     edges = 0
     reason = None
@@ -396,6 +418,9 @@ def _traverse(
             if row.uid not in visited and len(visited) == request.max_nodes:
                 reason = "max_nodes"
                 break
+            revision.update(
+                f"|{row.edge_uid}:{row.edge_revision}:{row.uid}:{row.node_revision}".encode()
+            )
             if (
                 request.project_references
                 and row.uid == row.child_uid
@@ -411,7 +436,7 @@ def _traverse(
                 boundaries += 1
             else:
                 frontier.append(row.uid)
-    return visited, {
+    traversal = {
         "truncated": reason is not None,
         "reason": reason,
         "visited": len(visited),
@@ -426,6 +451,8 @@ def _traverse(
         "max_nodes": request.max_nodes,
         "max_edges": request.max_edges,
     }
+    revision.update(f"|{reason}".encode())
+    return visited, traversal, revision.hexdigest()
 
 
 @timed("search.combined")
@@ -435,6 +462,7 @@ def search_combined(
     request: CombinedSearchRequest,
     service_name: str,
     tenant_scope: frozenset[str | None] | None = None,
+    principal: str | None = None,
 ) -> dict[str, Any]:
     """Search live descendants/ancestors in the caller's existing RLS session.
 
@@ -448,6 +476,7 @@ def search_combined(
         root = session.execute(
             select(
                 node.uid,
+                node.record_revision,
                 node.euid_spec_version,
                 node.domain_code,
                 node.issuer_app_code,
@@ -467,15 +496,15 @@ def search_combined(
             or not root.issuer_app_code
         ):
             raise LookupError("search root not found")
-        key = _cursor_key(request, service_name, root, tenant_scope)
-        after = _after(request.cursor, key)
-        visited, traversal = _traverse(session, request, root, tenant_scope)
+        key = _cursor_key(request, service_name, root, tenant_scope, principal)
+        visited, traversal, revision = _traverse(session, request, root, tenant_scope)
+        after = _after(request.cursor, key, revision)
         if not request.include_root:
             del visited[root.uid]
         rows = []
         if visited:
             rows = session.execute(
-                select(*_result_columns(node))
+                select(*_result_columns(node), node.record_revision)
                 .where(
                     _live(node, root, tenant_scope),
                     node.uid.in_(visited.keys()),
@@ -488,6 +517,7 @@ def search_combined(
     items = [
         {
             **_to_search_result(row, record_type="instance", service_name=service_name),
+            "record_revision": row.record_revision,
             "depth": visited[row.uid],
         }
         for row in rows[: request.limit]
@@ -499,13 +529,17 @@ def search_combined(
             "root_euid": request.root_euid,
             "root_euid_spec_version": binding_spec_version(root.euid_spec_version),
             "root_tenant_id": tenant,
+            "root_revision": root.record_revision,
+            "owner_revision": revision,
         },
         "items": items,
         "page": {
             "limit": request.limit,
             "returned": len(items),
             "next_cursor": (
-                f"v1.{key}.{items[-1]['uid']}" if len(rows) > request.limit else None
+                f"v2.{key}.{revision}.{items[-1]['uid']}"
+                if len(rows) > request.limit
+                else None
             ),
         },
         "traversal": traversal,

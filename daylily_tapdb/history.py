@@ -24,7 +24,11 @@ from daylily_tapdb.factory import IdentityScope, InstanceFactory
 from daylily_tapdb.models.instance import generic_instance
 from daylily_tapdb.models.lineage import generic_instance_lineage
 from daylily_tapdb.revisions import apply_guarded_fields, lock_records, require_revision
-from daylily_tapdb.services.object_operations import ObjectSelector, resolve_object
+from daylily_tapdb.services.object_operations import (
+    ObjectSelector,
+    _reject_service_owned_mutation,
+    resolve_object,
+)
 from daylily_tapdb.templates.manager import TemplateManager
 
 _TABLES = {
@@ -462,6 +466,7 @@ class HistoryService:
                 raise HistoryError(
                     "canonical references require native reference operations"
                 )
+            _reject_service_owned_mutation(obj, kind)
             diff = {
                 k: {"before": getattr(obj, k), "after": v}
                 for k, v in fields.items()
@@ -490,21 +495,7 @@ class HistoryService:
         plan["sha256"] = hashlib.sha256(_canonical(plan).encode()).hexdigest()
         return plan
 
-    def apply_correction(self, plan: dict[str, Any]) -> dict[str, Any]:
-        supplied = dict(plan)
-        digest = supplied.pop("sha256", None)
-        if (
-            digest != hashlib.sha256(_canonical(supplied).encode()).hexdigest()
-            or supplied.get("format") != "tapdb.correction-plan/v1"
-        ):
-            raise HistoryError("invalid correction plan")
-        if (
-            not isinstance(supplied.get("changes"), list)
-            or not 1 <= len(supplied["changes"]) <= 500
-        ):
-            raise HistoryError("correction requires 1..500 explicit changes")
-        if supplied["scope"] != self._scope():
-            raise HistoryError("correction scope or history epoch changed")
+    def _correction_attribution(self, plan):
         ctx = self.session.execute(
             text("SELECT tapdb_current_attribution()")
         ).scalar_one()
@@ -515,7 +506,10 @@ class HistoryService:
             raise HistoryError(
                 "correction attribution must carry the planned operation and reason"
             )
-        scope = supplied["scope"]
+        return ctx
+
+    def _begin_correction(self, scope, plan, digest):
+        """Serialize both withdrawal and substitution in one operation namespace."""
         acquire_transaction_advisory_lock(
             self.session,
             "tapdb.correction",
@@ -544,11 +538,33 @@ class HistoryService:
         )
         if existing is not None:
             payload = existing.json_addl["properties"]
-            if payload["plan_sha256"] != digest:
+            if existing.is_deleted or payload["plan_sha256"] != digest:
                 raise HistoryError(
                     "operation identity already used for a different correction"
                 )
-            return {"euid": existing.euid, **payload, "replayed": True}
+            return key, {"euid": existing.euid, **payload, "replayed": True}
+        return key, None
+
+    def apply_correction(self, plan: dict[str, Any]) -> dict[str, Any]:
+        supplied = dict(plan)
+        digest = supplied.pop("sha256", None)
+        if (
+            digest != hashlib.sha256(_canonical(supplied).encode()).hexdigest()
+            or supplied.get("format") != "tapdb.correction-plan/v1"
+        ):
+            raise HistoryError("invalid correction plan")
+        if (
+            not isinstance(supplied.get("changes"), list)
+            or not 1 <= len(supplied["changes"]) <= 500
+        ):
+            raise HistoryError("correction requires 1..500 explicit changes")
+        scope = supplied["scope"]
+        if scope != self._scope():
+            raise HistoryError("correction scope or history epoch changed")
+        self._correction_attribution(plan)
+        key, replay = self._begin_correction(scope, plan, digest)
+        if replay is not None:
+            return replay
         objects = [
             resolve_object(
                 self.session,
@@ -585,6 +601,7 @@ class HistoryService:
                 )
             if _is_xrf_coordinates(obj) or set(change["fields"]) - _MUTABLE:
                 raise HistoryError("immutable correction target")
+            _reject_service_owned_mutation(obj, change["record_type"])
             for field, value in change["fields"].items():
                 if field in {"name", "bstatus"} and (
                     not isinstance(value, str) or not value.strip()
@@ -620,11 +637,17 @@ class HistoryService:
             "reason": plan["reason"],
             "revisions": {obj.euid: obj.record_revision for obj in objects},
         }
+        return self._save_receipt(scope, key, payload)
+
+    def _save_receipt(self, scope, key, payload):
+        from daylily_tapdb.factory.instance import _CORRECTION_WRITER_TOKEN
+
         receipt = (
             InstanceFactory(TemplateManager(), domain_code=scope["domain"])
             .claim_instance_by_identity(
                 self.session,
                 template_code="governance/correction_receipt/generic/1.0/",
+                _writer_token=_CORRECTION_WRITER_TOKEN,
                 identity_key=key,
                 name="Forward correction receipt",
                 scope=IdentityScope.TENANT if scope["tenant"] else IdentityScope.GLOBAL,

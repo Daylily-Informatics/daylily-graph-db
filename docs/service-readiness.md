@@ -3,9 +3,11 @@
 This is the operator contract for preparing an existing TapDB-backed service
 for inventory, recovery, schema migration, and service acceptance.
 
+For TapDB 20, start with the [consumer migration guide](semantic-adaptor-migration.md).
+Review existing tenant writers **before** installing the database policy.
 Read the [18.0.0 changes](tapdb-18-release-notes.md) or
-[17 upgrade guide](tapdb-17-release-notes.md) for your target before changing a service
-pin. A historical copy is for operator inspection only. Skip principal binding
+[17 upgrade guide](tapdb-17-release-notes.md) for those earlier versions.
+A historical copy is for operator inspection only. Skip principal binding
 and application startup for that copy. TapDB 17 and 18 target community PostgreSQL 18.6 and Aurora PostgreSQL
 18.6.2. Keep the ordinary suite, empty Aurora installation and isolated
 restore from PostgreSQL 16.13 as separate results. A successful restore
@@ -15,6 +17,20 @@ its upgrade method, database and runtime configuration.
 TapDB supplies substrate evidence and guarded lifecycle operations. The service
 still owns its data conversion, dependency pin, deployment, policy, runtime
 configuration, maintenance window, acceptance tests, and cleanup.
+
+## What changes for a service adopting semantic queries?
+
+| Service responsibility | Decision to record |
+| --- | --- |
+| Meaning | Identify the owner, registry version, templates and relationship versions that establish the predicate. For example, distinguish participation in a run from contribution to a result. |
+| Visibility | Scope the root, intermediate records, links and targets to the authenticated caller. Document what a complete answer covers. |
+| Evidence | Retain the explanation used for a decision, including the rule, revisions and coverage. A later query reflects the then-current state. |
+| External ownership | Decide which questions require another service's evidence. Expose gaps if the caller explicitly requests partial results. |
+| Reference registration | Identify writers newly eligible under the [20.0.0 policy](tapdb-20-release-notes.md#who-can-create-an-object-reference). An explicit historical revocation stops migration for owner resolution. |
+
+These decisions serve different purposes. A read client can adopt the
+[semantic API](semantic-queries.md) without becoming a reference writer or
+taking over identifier issuance.
 
 ## Recovery set: database plus external artifacts
 

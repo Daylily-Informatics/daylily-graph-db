@@ -65,7 +65,7 @@ def test_upsert_template_inserts_when_missing(monkeypatch):
             "instance_prefix": "agx",
         },
         domain_code="Z",
-        owner_repo_name="lsmc-atlas",
+        owner_repo_name="example-atlas",
         overwrite=True,
     )
 
@@ -97,7 +97,7 @@ def test_upsert_template_lookup_is_owner_scoped(monkeypatch):
         session,
         template=_template_payload(),
         domain_code="Z",
-        owner_repo_name="lsmc-atlas",
+        owner_repo_name="example-atlas",
         overwrite=True,
     )
 
@@ -143,7 +143,7 @@ def test_upsert_template_overwrite_false_skips_existing():
         session,
         template=_template_payload(),
         domain_code="Z",
-        owner_repo_name="lsmc-atlas",
+        owner_repo_name="example-atlas",
         overwrite=False,
     )
 
@@ -184,7 +184,7 @@ def test_upsert_template_overwrite_cannot_mutate_published_definition():
                 "bstatus": "active",
             },
             domain_code="Z",
-            owner_repo_name="lsmc-atlas",
+            owner_repo_name="example-atlas",
             overwrite=True,
         )
 

@@ -4,13 +4,13 @@
 <section class="band">
   <h1>Meridian</h1>
   <table>
-    <tr><th>Domain</th><td>{{ governance.domain_code }}</td></tr>
-    <tr><th>Owner Repo</th><td>{{ governance.owner_repo_name }}</td></tr>
-    <tr><th>Domain Registry</th><td>{{ governance.domain_registry_path }}</td></tr>
-    <tr><th>Prefix Registry</th><td>{{ governance.prefix_ownership_registry_path }}</td></tr>
-    <tr><th>Public Registry</th><td>{{ governance.public_domain_registry_repository }}</td></tr>
-    <tr><th>Public Registry Version</th><td>{{ governance.public_domain_registry_version }}</td></tr>
-    {% if governance.registry_revision %}<tr><th>Issuance registry revision</th><td>{{ governance.registry_revision }}</td></tr>{% endif %}
+    <tr><th>Domain</th><td>{{ domain_code }}</td></tr>
+    <tr><th>Owner Repo</th><td>{{ owner_repo_name }}</td></tr>
+    <tr><th>Domain Registry</th><td>{{ domain_registry_path }}</td></tr>
+    <tr><th>Prefix Registry</th><td>{{ prefix_ownership_registry_path }}</td></tr>
+    <tr><th>Public Registry</th><td>{{ public_domain_registry.repository }}</td></tr>
+    <tr><th>Public Registry Version</th><td>{{ public_domain_registry.version }}</td></tr>
+    {% if public_domain_registry.revision %}<tr><th>Issuance registry revision</th><td>{{ public_domain_registry.revision }}</td></tr>{% endif %}
   </table>
   <form method="get" action="{{ tapdb_gui_url(request, '/admin/meridian') }}" class="toolbar">
     <label>Declared EUID specification

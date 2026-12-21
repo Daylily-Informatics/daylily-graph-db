@@ -8,7 +8,7 @@ import pytest
 from typer.testing import CliRunner
 
 from daylily_tapdb.cli import framework_app, remote
-from daylily_tapdb.federation import DagServiceTarget
+from daylily_tapdb.federation import DagServiceTarget, StaleContinuationError
 from tests.test_combined_federation import _Owners, _query
 from tests.test_federation_v10 import _persisted_euids as _persisted_euids
 
@@ -57,6 +57,14 @@ def test_authenticated_requests_reject_redirects_and_close(monkeypatch):
         service.request("GET", "/api/dag/manifest")
     assert calls[2][1]["body"] is None
     assert calls.count("closed") == 2
+    for status, error in (
+        (403, PermissionError),
+        (404, FileNotFoundError),
+        (409, StaleContinuationError),
+    ):
+        response.status = status
+        with pytest.raises(error):
+            service.request("POST", "/api/dag/combined/v1/search", {"limit": 2})
 
 
 @pytest.mark.anyio
@@ -73,8 +81,12 @@ async def test_exact_routes_and_origins(monkeypatch):
     )
     assert await transport.object(target, euid="root") == "/api/dag/v2/object/root"
     assert (
+        await transport.reverse_references(target, request={})
+        == "/api/dag/federation/v1/reverse"
+    )
+    assert (
         await transport.graph(target, euid="root", depth=1, max_nodes=5)
-        == "/api/dag/v2/data?start_euid=root&depth=1&max_nodes=5"
+        == "/api/dag/v2/data?start_euid=root&depth=1&max_nodes=5&include_revisions=true"
     )
     with pytest.raises(ValueError, match="origin"):
         await transport.manifest(DagServiceTarget("alpha", "https://other.test"))
@@ -114,4 +126,6 @@ def test_federated_cli_consumes_owner_pages(monkeypatch, tmp_path):
     assert result.exit_code == 0, (result.stdout, result.exception)
     receipt = json.loads(result.stdout)
     assert receipt["returned"] == 4 and not receipt["meta"]["partial"]
+    assert receipt["coverage"]["complete"]
+    assert len(receipt["coverage"]["owner_revisions"]) == 2
     assert receipt["items"][-1]["global_id"] == "beta::three"

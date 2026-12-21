@@ -5,6 +5,11 @@ this transfer have a recorded QC score of at least 90?” A container traversed
 on the way to a specimen need not have a QC score. Use [ordinary search](search-and-graph.md)
 when the question has no lineage root.
 
+For “Which specimens **contributed material** to this transfer?”, use a
+[semantic query](semantic-queries.md) with a rule that defines contribution.
+Filtering a reachable endpoint by specimen type or QC score cannot explain
+why the intervening links establish that relationship.
+
 ```mermaid
 flowchart LR
     A[Authorized local root] --> B[Follow matching lineage]

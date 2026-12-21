@@ -1,7 +1,13 @@
 # Native operator migrations for TapDB
 
-For release 19 transfers and in-place SQL and issuer updates, start with
-[db migrate](tapdb-19-release-notes.md). The procedures below cover separate,
+For **TapDB 20** review [which service writers gain reference registration](tapdb-20-release-notes.md#who-can-create-an-object-reference)
+before preparing a transfer or SQL update. The operator preserves historical
+approvals. A previous explicit revocation stops migration for owner review.
+The [consumer guide](semantic-adaptor-migration.md) covers the change from
+19.1.1 and the separate steps for semantic readers.
+
+For transfers and in-place SQL and issuer updates, use the
+[native migration and recovery procedure](tapdb-19-release-notes.md). The procedures below cover separate,
 lower-level operations. For individual typed changes, start with
 [typed migration eligibility](typed-migrations.md).
 A compatible service can stop at M-1. M-2 handles one eligible metadata change.

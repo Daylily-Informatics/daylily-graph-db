@@ -483,7 +483,7 @@ def test_api_cli_python_read_parity(db):
         ExternalIdentifierTarget,
         ExternalReferenceService,
     )
-    from daylily_tapdb.gui.integrity import integrity_router
+    from daylily_tapdb.web.integrity import integrity_router
     from daylily_tapdb.web.runtime import dispose_all_runtime_engines
 
     value = str(uuid4())
@@ -1422,7 +1422,7 @@ def test_tenant_references_history_and_scope_cannot_leak(db, tmp_path):
                 create(s, "scope escalation rejected")
 
 
-def test_competing_owner_bindings_are_serialized(db):
+def test_competing_owner_bindings_are_serialized(db, current_reference_targets):
     from concurrent.futures import ThreadPoolExecutor
     from datetime import UTC, datetime
 
@@ -1445,8 +1445,7 @@ def test_competing_owner_bindings_are_serialized(db):
         source = ExternalReferenceService(s).register(source_target)
         identity = source.euid
         revision = source.record_revision
-        # These are actual persisted identities from the isolated owning store.
-        targets = [create(s, "owner assertion target").euid for _ in range(2)]
+        targets = current_reference_targets
 
     def bind(target_id):
         try:
@@ -1470,7 +1469,7 @@ def test_competing_owner_bindings_are_serialized(db):
                     TapDBObjectTarget(
                         "qualification-owner",
                         target_id,
-                        target_euid_spec_version="1.0.1",
+                        target_euid_spec_version="2.0.0",
                     ),
                     "verified_same_object",
                     "tapdb-test",
@@ -1501,7 +1500,7 @@ def test_cli_api_writes_and_read_only_counts(db, tmp_path):
     from fastapi import FastAPI, HTTPException
     from fastapi.testclient import TestClient
 
-    from daylily_tapdb.gui.integrity import integrity_router
+    from daylily_tapdb.web.integrity import integrity_router
     from daylily_tapdb.web.runtime import dispose_all_runtime_engines
 
     target = {
@@ -1708,8 +1707,8 @@ def test_host_identity_is_not_inferred_from_foreign_uid(db):
     from types import SimpleNamespace
 
     from daylily_tapdb.cli.db_config import get_db_config
-    from daylily_tapdb.gui.integrity import authenticated_attribution
     from daylily_tapdb.web.bridge import normalize_host_user
+    from daylily_tapdb.web.principal import authenticated_attribution
 
     conn = SimpleNamespace(
         _bundle=SimpleNamespace(cfg=get_db_config(config_path=str(db["config_path"])))
@@ -1863,7 +1862,7 @@ def test_authenticated_api_correction_and_conflict_parity(db):
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
 
-    from daylily_tapdb.gui.integrity import integrity_router
+    from daylily_tapdb.web.integrity import integrity_router
     from daylily_tapdb.web.runtime import dispose_all_runtime_engines
 
     async def actor():

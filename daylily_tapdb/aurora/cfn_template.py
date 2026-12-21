@@ -82,8 +82,8 @@ def _secret(
 
 def _resources() -> dict[str, Any]:
     tags: list[dict[str, Any]] = [
-        {"Key": "lsmc-cost-center", "Value": {"Ref": "CostCenter"}},
-        {"Key": "lsmc-project", "Value": {"Ref": "Project"}},
+        {"Key": "tapdb-cost-center", "Value": {"Ref": "CostCenter"}},
+        {"Key": "tapdb-project", "Value": {"Ref": "Project"}},
     ]
     return {
         "DBSubnetGroup": {

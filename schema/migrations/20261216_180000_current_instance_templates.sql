@@ -1,0 +1,5 @@
+-- Install the creation rule on existing schemas. Runtime binding owns grant
+-- changes, never a blanket update of the private enrollment table.
+-- tapdb-allow-schema: tapdb_object_reference_access
+-- tapdb-include: ../allocator_functions.sql
+-- tapdb-include: ../object_reference_access.sql

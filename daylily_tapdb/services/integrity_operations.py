@@ -108,6 +108,10 @@ def execute_integrity_operation(
     obj, _ = resolve_object(
         session, ObjectSelector(euid=payload["source_euid"], record_type="instance")
     )
+    from daylily_tapdb.ingestion.templates import managed
+
+    if managed(obj):
+        raise PermissionError("ingestion sources require IngestionService")
     if operation == "annotate":
         return {
             "annotation": identity(

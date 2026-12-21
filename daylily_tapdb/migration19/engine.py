@@ -14,6 +14,13 @@ from daylily_tapdb.issuance_lifecycle import _profiles, transition_issuance_prof
 from daylily_tapdb.runtime_principal import bind_runtime_principal
 from daylily_tapdb.security_context import Attribution
 
+from .cutoff import (
+    CutoffRequest,
+    require_profile_allocators,
+    reviewed_cutoff,
+    reviewed_request,
+    verify_handoff,
+)
 from .postgres import Endpoint
 from .state import Journal, RecoveryError, _id
 
@@ -56,10 +63,16 @@ class Migration:
         attribution: Attribution,
         work: Path,
         mode: str,
+        euid_cutoff: CutoffRequest | None = None,
     ):
         self.log, self.target, self.source = log, target, source
         self.actor, self.op = attribution, _id(attribution.operation_id)
         self.mode, self.work = mode, work
+        self.euid_cutoff = (
+            reviewed_request(euid_cutoff) if euid_cutoff is not None else None
+        )
+        if self.euid_cutoff == "frozen_source" and mode != "internal":
+            raise RecoveryError("A frozen source cutoff requires an in-place update")
         if not work.is_absolute() or not work.is_dir() or work.is_symlink():
             raise RecoveryError("Use an existing absolute, private work directory")
         if (source is None) != (mode == "internal"):
@@ -93,6 +106,11 @@ class Migration:
             "mode": self.mode,
             "target": self.target.identity(),
             "source": self.source.identity() if self.source else None,
+            **(
+                {"euid_cutoff": reviewed_request(self.euid_cutoff)}
+                if self.euid_cutoff is not None
+                else {}
+            ),
         }
 
     def prepare(self) -> dict:
@@ -110,16 +128,22 @@ class Migration:
                 state.issuer,
                 after.to_dict(),
             )
+            if isinstance(self.euid_cutoff, dict):
+                require_profile_allocators(after, self.euid_cutoff)
         active = self.source if self.source else self.target
         installed = active.inspect(
-            empty=False, issuer=state.issuer, update=self.mode != "transfer"
+            empty=False,
+            issuer=state.issuer,
+            update=self.mode != "transfer",
         )
         if installed["member"] != state.member:
             raise RecoveryError("Only the active physical member can migrate")
         destination = state.member
         if self.source:
             destination = self.target.inspect(
-                empty=True, issuer=state.issuer, update=False
+                empty=True,
+                issuer=state.issuer,
+                update=False,
             )["member"]
             if (
                 destination["physical_target"] == state.member["physical_target"]
@@ -143,11 +167,18 @@ class Migration:
         }
 
     def _match(self, plan: dict) -> None:
+        reviewed = (
+            reviewed_request(plan["euid_cutoff"]) if "euid_cutoff" in plan else None
+        )
+        if reviewed != self.euid_cutoff:
+            raise RecoveryError("euid_cutoff differs from the reviewed plan")
         if any(plan[key] != value for key, value in self._request().items()):
             raise RecoveryError(
                 "Release, request, mode, attribution or endpoint differs from plan"
             )
         change = plan["previous_issuer"] != plan["target_issuer"]
+        if change and isinstance(reviewed, dict):
+            require_profile_allocators(profile_from_config(self.target.cfg), reviewed)
         if (
             plan["stages"] != stages(self.mode, change)
             or plan["target_issuer"] != profile_from_config(self.target.cfg).to_dict()
@@ -266,6 +297,14 @@ class Migration:
             else ("skipped" if self.mode == "transfer" else "current"),
         }
 
+    def _binding_evidence(self, member: dict) -> dict:
+        if self.euid_cutoff is None:
+            return {}
+        expected = self.log.results(self.op)["allocators"]["euid_next"]
+        with self.target.session(member) as conn, conn.begin():
+            verify_handoff(self.target.inventory(conn), expected)
+        return {"euid_next": expected}
+
     def _finish(self, plan: dict, stage: str, attempt: int, detail: dict) -> None:
         self.log.finish(
             self.op,
@@ -296,6 +335,7 @@ class Migration:
                 attempt=attempt,
                 move=stage == "export",
                 attribution=self.actor,
+                euid_cutoff=self.euid_cutoff,
                 log=self.log,
                 op=self.op,
                 stage=stage,
@@ -303,6 +343,13 @@ class Migration:
         if stage == "import":
             return target.restore(destination, Path(results["export"]["archive"]))
         if stage == "allocators":
+            cutoff = self.euid_cutoff
+            if cutoff == "frozen_source":
+                # Reuse the durable backup result on resume. Never rebase an
+                # in-progress operation on a subsequently observed position.
+                cutoff = reviewed_cutoff(results["backup"].get("euid_cutoff"))
+                if plan["previous_issuer"] != plan["target_issuer"]:
+                    require_profile_allocators(profile_from_config(target.cfg), cutoff)
             return target.allocate(
                 destination,
                 folder,
@@ -311,6 +358,7 @@ class Migration:
                 op=self.op,
                 stage=stage,
                 restored=source is not None,
+                euid_cutoff=cutoff,
             )
         if stage == "sql":
             return target.update(destination, plan["sql"])
@@ -355,6 +403,7 @@ class Migration:
                 return {
                     "receipt": str(receipt.with_suffix(".result.json")),
                     "scope": outcome["scope"],
+                    **self._binding_evidence(destination),
                     "status": outcome["status"],
                 }
         raise RecoveryError("Unknown migration stage")
@@ -436,11 +485,16 @@ class Migration:
             or result["physical_target"] != plan["destination"]["physical_target"]
         ):
             raise RecoveryError("Foreign issuer result")
+        evidence = {}
+        if stage == "binding" and self.euid_cutoff is not None:
+            with self.target.exclusive(plan["destination"]):
+                evidence = self._binding_evidence(plan["destination"])
         self._finish(
             plan,
             stage,
             attempt,
             {
+                **evidence,
                 "attempt": attempt,
                 "status": "applied",
                 "receipt": str(result_path),

@@ -16,6 +16,7 @@ from daylily_tapdb.graph_contracts import (
     describe_lineage_contract,
     is_strict_canonical_edge_type,
 )
+from daylily_tapdb.ingestion.templates import managed
 from daylily_tapdb.models.instance import generic_instance
 from daylily_tapdb.models.lineage import generic_instance_lineage
 from daylily_tapdb.revisions import lock_records, require_revision
@@ -110,16 +111,33 @@ def _new_lineage(
     parent: generic_instance,
     child: generic_instance,
     relationship_type: str,
+    coordinates: tuple[str, str, str, str],
     v0_edge: dict[str, Any] | None = None,
 ) -> generic_instance_lineage:
+    """Construct the owner's selected lineage shape for two locked endpoints."""
+    if v0_edge is None and is_strict_canonical_edge_type(relationship_type):
+        raise ValueError(
+            "Canonical TapDB v0 edge writes require v0_edge metadata with "
+            "evidence_refs, correlation_id, and causation_id"
+        )
+    if v0_edge is not None:
+        v0_edge = {
+            **v0_edge,
+            "edge_type": v0_edge.get("edge_type") or relationship_type,
+            "semantic_source": v0_edge.get("semantic_source")
+            or {"euid": parent.euid, "role": "source"},
+            "semantic_target": v0_edge.get("semantic_target")
+            or {"euid": child.euid, "role": "target"},
+        }
     rel = relationship_type
+    category, kind, subtype, version = coordinates
     lineage = generic_instance_lineage(
         name=f"{parent.euid}->{child.euid}:{rel}",
         polymorphic_discriminator="generic_instance_lineage",
-        category="lineage",
-        type="lineage",
-        subtype="generic",
-        version="1.0",
+        category=category,
+        type=kind,
+        subtype=subtype,
+        version=version,
         bstatus="active",
         parent_instance_uid=parent.uid,
         child_instance_uid=child.uid,
@@ -174,7 +192,7 @@ def add_object_lineage(
     if current.is_deleted or related.is_deleted:
         raise LookupError("Lineage endpoint no longer exists")
     if any(
-        _is_xrf_coordinates(obj) or is_saved_definition(obj)
+        _is_xrf_coordinates(obj) or is_saved_definition(obj) or managed(obj)
         for obj in (current, related)
     ):
         raise PermissionError("This relationship requires its dedicated native API")
@@ -182,27 +200,12 @@ def add_object_lineage(
         parent, child = current, related
     else:
         parent, child = related, current
-    canonical = is_strict_canonical_edge_type(relationship_type)
-    metadata = v0_edge
-    if metadata is None and canonical:
-        raise ValueError(
-            "Canonical LSMC v0 edge writes require v0_edge metadata with "
-            "evidence_refs, correlation_id, and causation_id"
-        )
-    if metadata is not None:
-        metadata = {
-            **metadata,
-            "edge_type": metadata.get("edge_type") or relationship_type,
-            "semantic_source": metadata.get("semantic_source")
-            or {"euid": parent.euid, "role": "source"},
-            "semantic_target": metadata.get("semantic_target")
-            or {"euid": child.euid, "role": "target"},
-        }
     lineage = _new_lineage(
         parent=parent,
         child=child,
         relationship_type=relationship_type,
-        v0_edge=metadata,
+        coordinates=("lineage", "lineage", "generic", "1.0"),
+        v0_edge=v0_edge,
     )
     session.add(lineage)
     session.flush()

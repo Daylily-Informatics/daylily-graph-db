@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import uuid
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 
@@ -154,14 +155,15 @@ def test_tapdb_target_rejects_nonpersisted_identifier():
 
 
 def test_attach_detach_reactivate_reverse_lookup_and_guards(
-    pg_instance, attributed_write
+    pg_instance, attributed_write, current_reference_targets
 ):
     with _connection(pg_instance, "pytest:external-lifecycle") as connection:
         with connection.session_scope(commit=True) as session:
             source = _create_instance(session, "External lifecycle source")
-            remote_receipt = _create_instance(session, "Persisted target receipt")
             target = TapDBObjectTarget(
-                "remote-catalog", remote_receipt.euid, target_euid_spec_version="1.0.1"
+                "lifecycle-remote",
+                current_reference_targets[0],
+                target_euid_spec_version="2.0.0",
             )
             service = ExternalReferenceService(session)
 
@@ -186,7 +188,7 @@ def test_attach_detach_reactivate_reverse_lookup_and_guards(
 
             listed = service.list_for_source(source)
             assert listed["page"]["returned"] == 1
-            assert listed["items"][0]["target_service_id"] == "remote-catalog"
+            assert listed["items"][0]["target_service_id"] == "lifecycle-remote"
             reverse = service.find_sources(target)
             assert reverse["page"]["returned"] == 1
             assert reverse["items"][0]["source"]["euid"] == source.euid
@@ -256,19 +258,18 @@ def test_attach_detach_reactivate_reverse_lookup_and_guards(
 
 
 def test_shared_target_authority_conflict_and_reconcile_isolation(
-    pg_instance, attributed_write
+    pg_instance, attributed_write, current_reference_targets
 ):
     with _connection(pg_instance, "pytest:external-reconcile") as connection:
         with connection.session_scope(commit=True) as session:
             first_source = _create_instance(session, "First shared source")
             second_source = _create_instance(session, "Second shared source")
-            first_remote = _create_instance(session, "First persisted target")
-            second_remote = _create_instance(session, "Second persisted target")
+            first_remote, second_remote = current_reference_targets
             first_target = TapDBObjectTarget(
-                "remote-catalog", first_remote.euid, target_euid_spec_version="1.0.1"
+                "remote-catalog", first_remote, target_euid_spec_version="2.0.0"
             )
             second_target = TapDBObjectTarget(
-                "remote-catalog", second_remote.euid, target_euid_spec_version="1.0.1"
+                "remote-catalog", second_remote, target_euid_spec_version="2.0.0"
             )
             service = ExternalReferenceService(session)
 
@@ -414,6 +415,49 @@ def test_batch_preserves_one_claim_per_target_and_atomically_rejects_conflicts(
             )
 
 
+@pytest.mark.parametrize("length", [512, 513, 667, 709, 715, 739, 745, 2048])
+def test_external_assertion_survives_dag_export(
+    pg_instance, attributed_write, length, current_reference_targets
+):
+    from daylily_tapdb.services.graph_payloads import (
+        GraphLineageReader,
+        build_graph_v2_payload,
+    )
+
+    provenance = "α" * (length - 1) + "Ω"
+    with _connection(pg_instance, "pytest:external-provenance") as connection:
+        with connection.session_scope(commit=False) as session:
+            source = _create_instance(session, "Evidence source")
+            target = TapDBObjectTarget(
+                "remote-catalog",
+                current_reference_targets[0],
+                target_euid_spec_version="2.0.0",
+            )
+            spec = replace(_spec(target), assertion_provenance=provenance)
+            created = ExternalReferenceService(session).attach(
+                source, spec, expected_source_revision=source.record_revision
+            )
+            graph = build_graph_v2_payload(
+                source,
+                record_type="instance",
+                depth=1,
+                max_nodes=2,
+                service_id="catalog",
+                lineage_reader=GraphLineageReader(session),
+            )
+            nodes = {n["data"]["euid"]: n["data"] for n in graph["elements"]["nodes"]}
+            (ref,) = nodes[source.euid]["external_refs"]
+            (edge,) = graph["elements"]["edges"]
+            data = edge["data"]
+            assert data["euid"] == ref["lineage_euid"] == created.lineage.euid
+            assert data["source"] == source.euid
+            assert data["target"] == created.reference.euid
+            assert ref["assertion_provenance"] == provenance
+            assert data["presentation"]["assertion_provenance"] == provenance
+            assert data["presentation"]["asserted_at"] == ref["asserted_at"]
+            assert graph["meta"]["blocked_relationships"] == 0
+
+
 def test_public_opaque_projection_is_visible_and_non_federated(
     pg_instance, attributed_write
 ):
@@ -461,13 +505,16 @@ def test_public_opaque_projection_is_visible_and_non_federated(
             )
 
 
-def test_outer_transaction_rollback_removes_link_and_xrf(pg_instance, attributed_write):
+def test_outer_transaction_rollback_removes_link_and_xrf(
+    pg_instance, attributed_write, current_reference_targets
+):
     with _connection(pg_instance, "pytest:external-rollback") as connection:
         with connection.session_scope(commit=False) as session:
             source = _create_instance(session, "Rollback source")
-            remote_receipt = _create_instance(session, "Rollback target receipt")
             target = TapDBObjectTarget(
-                "rollback-remote", remote_receipt.euid, target_euid_spec_version="1.0.1"
+                "rollback-remote",
+                current_reference_targets[0],
+                target_euid_spec_version="2.0.0",
             )
             result = ExternalReferenceService(session).attach(
                 source, _spec(target), expected_source_revision=source.record_revision
@@ -490,15 +537,15 @@ def test_outer_transaction_rollback_removes_link_and_xrf(pg_instance, attributed
 
 
 def test_exact_reverse_search_paginates_active_sources_without_gaps(
-    pg_instance, attributed_write
+    pg_instance, attributed_write, current_reference_targets
 ):
     with _connection(pg_instance, "pytest:external-search-page") as connection:
         with connection.session_scope(commit=True) as session:
-            remote_receipt = _create_instance(session, "Search page target receipt")
+            remote_euid = current_reference_targets[0]
             target = TapDBObjectTarget(
                 "search-page-remote",
-                remote_receipt.euid,
-                target_euid_spec_version="1.0.1",
+                remote_euid,
+                target_euid_spec_version="2.0.0",
             )
             sources = [
                 _create_instance(session, f"Search page source {index}")
@@ -516,8 +563,8 @@ def test_exact_reverse_search_paginates_active_sources_without_gaps(
                 session,
                 service_name="tapdb",
                 external_service_id="search-page-remote",
-                external_object_euid=remote_receipt.euid,
-                external_euid_spec_version="1.0.1",
+                external_object_euid=remote_euid,
+                external_euid_spec_version="2.0.0",
                 limit=2,
             )
             assert [item["euid"] for item in first["items"]] == [
@@ -530,8 +577,8 @@ def test_exact_reverse_search_paginates_active_sources_without_gaps(
                 session,
                 service_name="tapdb",
                 external_service_id="search-page-remote",
-                external_object_euid=remote_receipt.euid,
-                external_euid_spec_version="1.0.1",
+                external_object_euid=remote_euid,
+                external_euid_spec_version="2.0.0",
                 limit=2,
                 cursor=first["page"]["next_cursor"],
             )
@@ -895,6 +942,14 @@ def test_lineage_and_metadata_projection_fail_closed(monkeypatch):
     malformed = _lineage_row(reference)
     malformed.json_addl["properties"]["legacy"] = True
     with pytest.raises(ExternalReferenceContractError, match="canonical fields"):
+        external_references._lineage_assertion(malformed)
+
+    oversized = "x" * 2049
+    with pytest.raises(ValueError, match="assertion_provenance"):
+        replace(_spec(target), assertion_provenance=oversized)
+    malformed = _lineage_row(reference)
+    malformed.json_addl["properties"]["assertion_provenance"] = oversized
+    with pytest.raises(ExternalReferenceContractError, match="assertion_provenance"):
         external_references._lineage_assertion(malformed)
 
     clean = SimpleNamespace(json_addl={"properties": {}})

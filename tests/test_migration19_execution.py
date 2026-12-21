@@ -20,8 +20,11 @@ from daylily_tapdb.migration19 import (
     schema,
 )
 from daylily_tapdb.security_context import Attribution
+from daylily_tapdb.sequences import build_sequence_advance_plan
 from tests.test_migration_run import recovery as recovery
 from tests.test_runtime_principal import cfg as cfg
+from tests.test_sequence_protection import inventory as sealed_inventory
+from tests.test_sequence_protection import state as generator
 
 
 @pytest.fixture
@@ -45,6 +48,7 @@ def rig(cfg, recovery, tmp_path, monkeypatch):
 
     def execute(statement, *args, **kwargs):
         value = MagicMock()
+        value.mappings.return_value.one_or_none.return_value = None
         value.scalar_one_or_none.return_value = None
         value.scalar_one.return_value = (
             "snapshot"
@@ -149,7 +153,12 @@ def rig(cfg, recovery, tmp_path, monkeypatch):
         ),
     )
     monkeypatch.setattr(schema, "restore_grants", Mock())
-    bind = Mock(return_value={"scope": {"role": "runtime"}, "status": "applied"})
+    bind = Mock(
+        return_value={
+            "scope": {"role": "runtime"},
+            "status": "applied",
+        }
+    )
     monkeypatch.setattr(engine, "bind_runtime_principal", bind)
     return SimpleNamespace(
         source=source,
@@ -193,12 +202,227 @@ def start(rig, mode, *, change=False):
     )
 
 
+@pytest.fixture
+def exact(rig):
+    # An uncached draw can be consumed even when its transaction rolled back.
+    used = generator(
+        name="abc_instance_seq",
+        mapping={"kind": "prefix", "prefix": "ABC"},
+        increment_by=1,
+        assigned_floor=7,
+    )
+    unused = generator(
+        name="def_instance_seq",
+        mapping={"kind": "prefix", "prefix": "DEF"},
+        increment_by=1,
+        start_value=15,
+        last_value=15,
+        allocated_floor=None,
+        is_called=False,
+    )
+    rig.inventory["sequences"] = [generator(), used, unused]
+
+    def plan(current, *, floors):
+        return build_sequence_advance_plan(
+            sealed_inventory(*current["sequences"]), floors=floors
+        )
+
+    postgres.sequences.build_sequence_advance_plan.side_effect = plan
+    return {"abc_instance_seq": 8, "def_instance_seq": None}
+
+
+def test_frozen_source_consumes_the_existing_backup_inventory(rig, exact):
+    path, family, kwargs = start(rig, "internal")
+    with journal(path, family, "owner", write=True) as log:
+        service = Migration(log=log, euid_cutoff="frozen_source", **kwargs)
+        plan = service.prepare()
+        assert plan["euid_cutoff"] == "frozen_source"
+        results = service.run(plan, resume=False)["results"]
+        assert results["backup"]["euid_cutoff"] == exact
+        assert results["allocators"]["euid_cutoff"] == exact
+        assert results["allocators"]["euid_next"] == {
+            "abc_instance_seq": 9,
+            "def_instance_seq": 15,
+        }
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"assigned_floor": 12},
+        {"cache_size": 5, "assigned_floor": 8},
+        {"is_called": False, "allocated_floor": None, "last_value": 2},
+        {"is_called": False, "allocated_floor": None, "assigned_floor": None},
+    ],
+)
+def test_frozen_source_never_infers_consumption_from_rows(rig, exact, change):
+    rig.inventory["sequences"][1].update(change)
+    path, family, kwargs = start(rig, "internal")
+    with journal(path, family, "owner", write=True) as log:
+        service = Migration(log=log, euid_cutoff="frozen_source", **kwargs)
+        with pytest.raises(RecoveryError, match="ambiguous consumption"):
+            service.run(service.prepare(), resume=False)
+        assert not rig.launch.called
+
+
+def test_binding_cannot_complete_after_unexpected_draw(rig, exact):
+    def drift(*args, **kwargs):
+        if kwargs.get("apply"):
+            rig.inventory["sequences"][1].update(last_value=9, allocated_floor=9)
+        return rig.bind.return_value
+
+    rig.bind.side_effect = drift
+    path, family, kwargs = start(rig, "internal")
+    with journal(path, family, "owner", write=True) as log:
+        service = Migration(log=log, euid_cutoff=exact, **kwargs)
+        with pytest.raises(RecoveryError, match="reviewed next value"):
+            service.run(service.prepare(), resume=False)
+        assert log.current().active is not None
+
+
+def test_frozen_source_cannot_select_a_copy(rig, exact):
+    path, family, kwargs = start(rig, "both")
+    with journal(path, family, "owner", write=True) as log:
+        with pytest.raises(RecoveryError, match="in-place"):
+            Migration(log=log, euid_cutoff="frozen_source", **kwargs)
+
+
+@pytest.mark.parametrize("mode", ["internal", "both", "transfer"])
+def test_exact_cutoff_binds_source_inventory_and_preserves_unused_start(
+    rig, exact, mode
+):
+    path, family, kwargs = start(rig, mode)
+    with journal(path, family, "owner", write=True) as log:
+        service = Migration(log=log, euid_cutoff=exact, **kwargs)
+        plan = service.prepare()
+        assert plan["euid_cutoff"] == exact
+        assert "euid_cutoff" not in Migration(log=log, **kwargs).prepare()
+        with pytest.raises(RecoveryError, match="euid_cutoff"):
+            Migration(log=log, **kwargs).run(plan, resume=False)
+        with pytest.raises(RecoveryError, match="euid_cutoff"):
+            service.run({**plan, "euid_cutoff": {}}, resume=False)
+        assert log.current().active is None
+        outcome = service.run(plan, resume=False)
+        for stage in ("backup" if mode == "internal" else "export", "allocators"):
+            result = outcome["results"][stage]
+            assert result["euid_cutoff"] == exact
+            assert result["euid_next"] == {
+                "abc_instance_seq": 9,
+                "def_instance_seq": 15,
+            }
+            assert result["euid_evidence"]["abc_instance_seq"]["assigned_floor"] == 7
+        assert log.current().floors["object_uid_seq"] == 11
+        changed = {**exact, "abc_instance_seq": 9}
+        with pytest.raises(RecoveryError, match="euid_cutoff"):
+            Migration(log=log, euid_cutoff=changed, **kwargs).run(plan, resume=True)
+
+
+@pytest.mark.parametrize(
+    ("change", "cutoff", "name"),
+    [
+        ({}, {"def_instance_seq": None}, "abc_instance_seq"),
+        ({}, {"abc_instance_seq": 8, "object_uid_seq": 8}, "object_uid_seq"),
+        ({"cache_size": 5}, None, "abc_instance_seq"),
+        ({"increment_by": 2}, None, "abc_instance_seq"),
+        ({"assigned_floor": 9}, None, "abc_instance_seq"),
+        (
+            {
+                "is_called": False,
+                "last_value": 10,
+                "allocated_floor": None,
+                "assigned_floor": 8,
+            },
+            None,
+            "abc_instance_seq",
+        ),
+    ],
+)
+def test_exact_source_mismatch_stops_before_dump(rig, exact, change, cutoff, name):
+    rig.inventory["sequences"][1].update(change)
+    path, family, kwargs = start(rig, "internal")
+    with journal(path, family, "owner", write=True) as log:
+        service = Migration(
+            log=log, euid_cutoff=exact if cutoff is None else cutoff, **kwargs
+        )
+        with pytest.raises(RecoveryError, match=name):
+            service.run(service.prepare(), resume=False)
+        assert not rig.launch.called
+        postgres.sequences.apply_sequence_advance_plan.assert_not_called()
+
+
+def test_exact_cutoff_accepts_forward_repair_to_assigned_high_water(rig, exact):
+    rig.inventory["sequences"][1].update(assigned_floor=12, cache_size=5)
+    exact["abc_instance_seq"] = 12
+
+    def repaired(*args, **kwargs):
+        rig.inventory["sequences"][1].update(
+            last_value=13, is_called=False, allocated_floor=None
+        )
+        return {"status": "applied"}
+
+    postgres.sequences.apply_sequence_advance_plan.side_effect = repaired
+    path, family, kwargs = start(rig, "internal")
+    with journal(path, family, "owner", write=True) as log:
+        service = Migration(log=log, euid_cutoff=exact, **kwargs)
+        result = service.run(service.prepare(), resume=False)
+        assert result["results"]["allocators"]["euid_next"]["abc_instance_seq"] == 13
+        assert log.current().floors["abc_instance_seq"] == 13
+
+
+def test_exact_cutoff_rejects_unlisted_target_issuer_allocator(rig, exact):
+    path, family, kwargs = start(rig, "both", change=True)
+    with journal(path, family, "owner", write=True) as log:
+        service = Migration(log=log, euid_cutoff=exact, **kwargs)
+        with pytest.raises(RecoveryError, match="_instance_seq outside euid_cutoff"):
+            service.prepare()
+        assert log.current().active is None
+
+
+def test_exact_cutoff_blocks_prior_reservation(rig, exact):
+    path, family, kwargs = start(rig, "internal")
+    with journal(path, family, "owner", write=True) as log:
+        previous = str(uuid4())
+        log.start(previous, {}, generation=log.current().generation)
+        attempt = log.intent(
+            previous, "allocators", generation=log.current().generation
+        )
+        log.reserve(
+            previous,
+            "allocators",
+            attempt=attempt,
+            sequences=rig.inventory["sequences"],
+            floors=[{"name": "abc_instance_seq", "value": 9}],
+        )
+        log.finish(previous, "allocators", {}, attempt=attempt, terminal=True)
+        service = Migration(log=log, euid_cutoff=exact, **kwargs)
+        with pytest.raises(RecoveryError, match="abc_instance_seq"):
+            service.run(service.prepare(), resume=False)
+        assert log.current().floors["abc_instance_seq"] == 9
+        postgres.sequences.apply_sequence_advance_plan.assert_not_called()
+
+
+def test_exact_cutoff_stops_before_reserving_an_inexact_advance(rig, exact):
+    path, family, kwargs = start(rig, "internal")
+    postgres.sequences.build_sequence_advance_plan.side_effect = None
+    postgres.sequences.build_sequence_advance_plan.return_value = {
+        "advances": [{"name": "abc_instance_seq", "next_value": 10}]
+    }
+    with journal(path, family, "owner", write=True) as log:
+        service = Migration(log=log, euid_cutoff=exact, **kwargs)
+        with pytest.raises(RecoveryError, match="abc_instance_seq"):
+            service.run(service.prepare(), resume=False)
+        assert log.current().floors["abc_instance_seq"] == 8
+        postgres.fence.acquire_database_writer_fence.assert_not_called()
+        postgres.sequences.apply_sequence_advance_plan.assert_not_called()
+
+
 @pytest.mark.parametrize("mode", ["internal", "transfer", "both"])
 def test_selected_stages_retain_history_and_restore_under_fence(rig, mode):
     path, family, kwargs = start(rig, mode)
     with journal(path, family, "owner", write=True) as log:
         service = Migration(log=log, **kwargs)
         plan = service.prepare()
+        assert "object_reference_access" not in plan
         assert log.current().active is None and not rig.launch.called
         assert log.current().allocator_floors() == [
             {"name": "counter", "value": 31, "source": "recovery:" + family}

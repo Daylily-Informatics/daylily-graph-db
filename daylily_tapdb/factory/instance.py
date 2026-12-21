@@ -6,7 +6,7 @@ import re
 import unicodedata
 import uuid
 from collections.abc import Sequence
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
 from enum import Enum
 from typing import Any, Dict, Optional
@@ -14,6 +14,7 @@ from typing import Any, Dict, Optional
 from pydantic import ValidationError
 from sqlalchemy import and_, func, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from daylily_tapdb.issuance import owner_for_session
@@ -35,6 +36,7 @@ _RESERVED_EXTERNAL_REFERENCE_TYPES = {
     ("reference", "external_identifier", "opaque"),
 }
 _EXTERNAL_REFERENCE_WRITER_TOKEN = object()
+_CORRECTION_WRITER_TOKEN = object()
 _IDENTITY_NAMESPACE_RE = re.compile(r"^[a-z][a-z0-9._/-]*$")
 
 
@@ -56,6 +58,22 @@ def _instance_model_for_template(template: generic_template) -> type[generic_ins
             f"Unknown native instance polymorphic identity: {discriminator!r}"
         )
     return mapper.class_
+
+
+class TemplateVersionError(ValueError):
+    """The requested definition cannot be used for a new instance."""
+
+
+@contextmanager
+def _creation_errors():
+    """Translate only the allocator's named error. Never expose SQL or row data."""
+    try:
+        yield
+    except IntegrityError as exc:
+        diag = getattr(exc.orig, "diag", None)
+        if getattr(diag, "constraint_name", None) != "tapdb_template_version":
+            raise
+        raise TemplateVersionError(diag.message_primary) from exc
 
 
 class SingletonRetiredError(RuntimeError):
@@ -145,6 +163,17 @@ def _external_reference_writer_token() -> object:
 def _require_generic_template_write_allowed(
     template: generic_template, *, writer_token: object | None = None
 ) -> None:
+    from daylily_tapdb.ingestion.templates import WRITER_TOKEN, managed
+
+    if managed(template) and writer_token is not WRITER_TOKEN:
+        raise PermissionError("ingestion templates require IngestionService")
+    if (template.category, template.type, template.subtype, template.version) == (
+        "governance",
+        "correction_receipt",
+        "generic",
+        "1.0",
+    ) and writer_token is not _CORRECTION_WRITER_TOKEN:
+        raise PermissionError("correction receipts require HistoryService")
     coordinates = (
         template.category,
         template.type,
@@ -318,6 +347,7 @@ class InstanceFactory:
             kw["domain_code"] = self.domain_code
         return kw
 
+    @_creation_errors()
     def create_instance(
         self,
         session: Session,
@@ -361,6 +391,7 @@ class InstanceFactory:
         )
 
     @timed("factory.create_batch")
+    @_creation_errors()
     def create_batch(
         self,
         session: Session,
@@ -498,6 +529,7 @@ class InstanceFactory:
 
         return instance
 
+    @_creation_errors()
     def claim_instance_by_identity(
         self,
         session: Session,
@@ -510,7 +542,7 @@ class InstanceFactory:
         properties: Optional[Dict[str, Any]] = None,
         command_evidence: Optional[Dict[str, Any]] = None,
         create_children: bool = False,
-        _external_reference_token: object | None = None,
+        _writer_token: object | None = None,
     ) -> InstanceIdentityClaim:
         """Atomically create or replay an explicitly scoped natural identity claim.
 
@@ -536,13 +568,14 @@ class InstanceFactory:
 
         normalized_template_code = normalize_template_code_str(template_code)
         template = self.template_manager.get_template(
-            session, normalized_template_code, **self._scope_kwargs
+            session,
+            normalized_template_code,
+            include_deleted=True,
+            **self._scope_kwargs,
         )
         if template is None:
             raise ValueError(f"Template not found: {normalized_template_code}")
-        _require_generic_template_write_allowed(
-            template, writer_token=_external_reference_token
-        )
+        _require_generic_template_write_allowed(template, writer_token=_writer_token)
 
         # A committed replay must not invoke the allocation trigger. The
         # partial unique index still arbitrates concurrent first claims.
@@ -925,6 +958,8 @@ class InstanceFactory:
         parent: generic_instance,
         child: generic_instance,
         relationship_type: str = "generic",
+        *,
+        _writer_token: object | None = None,
     ) -> generic_instance_lineage:
         """
         Create a lineage link between two existing instances.
@@ -937,8 +972,13 @@ class InstanceFactory:
         Returns:
             The created lineage record.
         """
+        from daylily_tapdb.ingestion.templates import WRITER_TOKEN, managed
+
+        if (managed(parent) or managed(child)) and _writer_token is not WRITER_TOKEN:
+            raise PermissionError("ingestion lineage requires IngestionService")
         return self._create_lineage(session, parent, child, relationship_type)
 
+    @_creation_errors()
     def get_or_create_singleton_instance(
         self,
         session: Session,
@@ -957,7 +997,7 @@ class InstanceFactory:
         """
         code = normalize_template_code_str(template_code)
         template = self.template_manager.get_template(
-            session, code, **self._scope_kwargs
+            session, code, include_deleted=True, **self._scope_kwargs
         )
         if template is None:
             raise ValueError(f"Template not found: {code}")

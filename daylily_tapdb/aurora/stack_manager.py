@@ -103,8 +103,8 @@ class AuroraStackManager:
             "VpcId": config.vpc_id,
             "SubnetIds": ",".join(config.subnet_ids),
             "RunnerSecurityGroupId": config.runner_security_group_id,
-            "CostCenter": config.tags["lsmc-cost-center"],
-            "Project": config.tags["lsmc-project"],
+            "CostCenter": config.tags["tapdb-cost-center"],
+            "Project": config.tags["tapdb-project"],
             "DeletionProtection": str(config.deletion_protection).lower(),
         }
         # CloudFormation uses template defaults for omitted parameters.
@@ -349,10 +349,10 @@ class AuroraStackManager:
     # ------------------------------------------------------------------
 
     def detect_existing_resources(self, region: str | None = None) -> dict[str, Any]:
-        """Find existing tapdb resources by ``lsmc-project`` tag.
+        """Find existing tapdb resources by ``tapdb-project`` tag.
 
         Scans CloudFormation stacks in the given region for stacks tagged
-        with ``lsmc-project`` starting with ``tapdb-``.
+        with ``tapdb-project`` starting with ``tapdb-``.
 
         Args:
             region: AWS region to scan.  Defaults to ``self.region``.
@@ -379,7 +379,7 @@ class AuroraStackManager:
                     resp = self._cfn.describe_stacks(StackName=name)
                     stack = resp["Stacks"][0]
                     tags = {t["Key"]: t["Value"] for t in stack.get("Tags", [])}
-                    if tags.get("lsmc-project", "").startswith("tapdb-"):
+                    if tags.get("tapdb-project", "").startswith("tapdb-"):
                         found[name] = {
                             "status": info["status"],
                             "outputs": info["outputs"],

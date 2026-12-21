@@ -7,9 +7,9 @@ TapDB 16 changes the server requirement from PostgreSQL 16.13 to **PostgreSQL
 existing databases untouched. Keep the old service on its compatible library
 until the destination has been accepted.
 
-[Meridian EUID 2.1.0](https://github.com/lsmc-bio/meridian-euid/releases/tag/2.1.0)
+`meridian-euid==2.1.0`
 uses wire specification `2.0.0` and references
-[Meridian Registry 0.3.2](https://github.com/lsmc-bio/meridian-registry/releases/tag/0.3.2).
+[Meridian Registry 0.3.2](governance-authorization.md).
 Retain the selected registry snapshots, original identifiers, existing
 assignments and explicit issuance profile. Installing the package grants no rights.
 

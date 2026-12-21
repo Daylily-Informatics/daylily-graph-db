@@ -152,7 +152,8 @@ class TestTemplateCacheIsolation:
         code = "actor/user/system/1.0"
 
         scoped = mock_session.query.return_value.filter.return_value.populate_existing.return_value
-        scoped.filter.return_value.one_or_none.return_value = None
+        scoped.filter.return_value = scoped
+        scoped.one_or_none.return_value = None
 
         result_a = tm.get_template(mock_session, code, domain_code="A")
         result_b = tm.get_template(mock_session, code, domain_code="B")

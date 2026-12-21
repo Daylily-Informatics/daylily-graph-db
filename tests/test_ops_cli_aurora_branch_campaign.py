@@ -268,7 +268,7 @@ def test_connect_human_and_list_variants(
         "ok": {
             "status": "CREATE_COMPLETE",
             "outputs": {"ClusterEndpoint": "db"},
-            "tags": {"lsmc-cost-center": "c"},
+            "tags": {"tapdb-cost-center": "c"},
         },
         "roll": {"status": "UPDATE_ROLLBACK_COMPLETE"},
         "bad": {"status": "CREATE_FAILED"},

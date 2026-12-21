@@ -152,6 +152,25 @@ def versioned_issuance_config(tmp_path):
 
 
 @pytest.fixture
+def current_reference_targets(
+    pg_instance, versioned_issuance_config, tmp_path, request, attributed_write
+):
+    """Use real target EUIDs from a second issuer, independent of the source profile."""
+    from tests.test_runtime_principal_pg import (
+        isolated_principal_database,
+        provision_governed_tenant,
+    )
+
+    root = tmp_path / "target-service"
+    root.mkdir()
+    with isolated_principal_database(pg_instance, root, request) as remote:
+        _, _, templates = provision_governed_tenant(
+            remote, versioned_issuance_config, root
+        )
+        yield templates["2.0"].euid, templates["3.0"].euid
+
+
+@pytest.fixture
 def attributed_write(request):
     """Explicit service identity for cases that write audited fixture rows."""
     from daylily_tapdb.security_context import (
@@ -208,6 +227,8 @@ def _postgres_cluster(tmp_path_factory, port):
 
     Cleanup: pg_ctl stop + rm data dir.
     """
+    from daylily_tapdb.postgres_versions import POSTGRES_VERSION
+
     pg_ctl = shutil.which("pg_ctl")
     initdb_bin = shutil.which("initdb")
     createdb_bin = shutil.which("createdb")
@@ -265,41 +286,43 @@ def _postgres_cluster(tmp_path_factory, port):
     user = "tapdb_runtime"
     database = "tapdb_test_integ"
 
-    expected_version = os.environ.get("TAPDB_TEST_EXPECTED_PG_VERSION")
-    if expected_version:
-        version = subprocess.run(
-            [
-                psql_bin,
-                "-h",
-                "localhost",
-                "-p",
-                str(port),
-                "-U",
-                operator_user,
-                "-d",
-                "postgres",
-                "-At",
-                "-c",
-                "SHOW server_version",
-            ],
+    # Historical relocation sources supply their own version explicitly.
+    expected_version = (
+        os.environ.get("TAPDB_TEST_EXPECTED_PG_VERSION") or POSTGRES_VERSION
+    )
+    version = subprocess.run(
+        [
+            psql_bin,
+            "-h",
+            "localhost",
+            "-p",
+            str(port),
+            "-U",
+            operator_user,
+            "-d",
+            "postgres",
+            "-At",
+            "-c",
+            "SHOW server_version",
+        ],
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.strip()
+    version_matches = (
+        version.split()[0] == expected_version
+        if "." in expected_version
+        else version.split()[0].split(".")[0] == expected_version
+    )
+    if not version_matches:
+        subprocess.run(
+            [pg_ctl, "stop", "-D", str(data_dir), "-m", "fast"],
             check=True,
             capture_output=True,
-            text=True,
-        ).stdout.strip()
-        version_matches = (
-            version.split()[0] == expected_version
-            if "." in expected_version
-            else version.split()[0].split(".")[0] == expected_version
         )
-        if not version_matches:
-            subprocess.run(
-                [pg_ctl, "stop", "-D", str(data_dir), "-m", "fast"],
-                check=True,
-                capture_output=True,
-            )
-            raise RuntimeError(
-                f"Required PostgreSQL {expected_version}, fixture started {version}"
-            )
+        raise RuntimeError(
+            f"Required PostgreSQL {expected_version}, fixture started {version}"
+        )
 
     # --- create database ---
     subprocess.run(

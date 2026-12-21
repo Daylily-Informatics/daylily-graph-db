@@ -1,4 +1,53 @@
-# TapDB 19.0.3 migration and recovery guide
+# TapDB 19.1.0 migration and recovery guide
+
+For the behavior of the released 19.1.1 operator, use the
+[tagged 19.1.1 guide](https://github.com/Daylily-Informatics/daylily-tapdb/blob/19.1.1/docs/tapdb-19-release-notes.md).
+The service writer section below describes the transition to
+[TapDB 20.0.0](tapdb-20-release-notes.md). The recovery format retains
+its version 19 identity.
+
+## Adopting 19.1.0
+
+Update callers that instantiate superseded templates, including nested
+layouts. [Creation requires the highest version](template-authoring.md#creating-instances)
+and that version must be active. Pinning an older code or EUID fails.
+Read and replay paths preserve prior records. The recovery format stays at 19.
+
+For an existing database, plan `db migrate --internal-update-only` with the
+target configuration and recovery state as described below. A full move
+also installs the new SQL. A transfer that skips the internal update needs
+the source to have the current SQL already.
+
+### Service writer references
+
+TapDB 20.0.0 supersedes the separate reference enrollment used by
+19.1.1. Upgrade the operator and installed SQL together. Review
+which tenant logins already have instance INSERT for an issuer with the
+canonical global reference template. Those writers can register references,
+including writers with no previous enrollment. Readers remain read-only.
+
+On an existing installation the forward migration preserves old approvals
+in place with operator-only read access. An explicit revocation stops the
+transaction and identifies the affected login. Resolve that restriction
+with the owner under the previous release before retrying. A fresh schema
+has no reference enrollment table. Template changes never update a role.
+
+Use the normal binding receipt when provisioning or restoring a writer.
+The separate `db schema migrate` path still needs the reviewed runtime
+binding. A failed binding leaves prior committed stages in place. Use the
+recovery procedure below. Keep historical migration and grant receipts.
+A package installation alone does not change a running database.
+
+New object references require template `3.0` and an explicitly declared target
+EUID specification of `2.0.0`. Existing `2.0` references remain available.
+See [the reference contract](external-references-and-federation.md#public-lifecycle-api).
+
+## Earlier changes in the 19 series
+
+Version 19.0.5 accepts up to 2,048 characters of assertion provenance in
+the external reference writer, persisted reader and DAG v2 export. Existing
+assertions keep their original values and timestamps. This patch needs no
+schema migration or new database grants on 19.0.4.
 
 Version 19.0.3 restores the [read-only graph browser](graph-browser.md)
 and the four packaged assets that embedded hosts load from the wheel.
@@ -149,6 +198,46 @@ selected runtime login. A previously bound login requires its original
 immutable scope, including the configuration identity. A different scope
 requires a separate authorized login. Each control database must be on the
 same server as its endpoint and separate from that endpoint.
+
+### Exact first EUID after shutdown
+
+For a cutover that requires the first draw from every existing prefix
+sequence to be exactly the last consumed value plus one, quiesce the source
+first. Select one of two explicit values for `euid_cutoff` on the request.
+
+For an in-place update, an owner who has kept the original member frozen
+since shutdown can select `"frozen_source"`. The backup stage records the
+positions from its existing inventory. The allocator stage uses that
+record on every attempt, including resume. A current snapshot alone cannot
+establish that a writer stayed stopped. Do not select this mode for a copy.
+
+For a recorded cutoff or transfer, provide an object with each exact
+source sequence name as a key and its
+final positive integer as the value. Use JSON `null` for an unused sequence
+to retain its native starting value. Include every prefix generator, including
+shared and inactive prefixes. Exclude table-owned BIGINT UID sequences.
+Omitting the field preserves the usual safe forward-only migration.
+
+Keep the same cutoff for plan, apply, recovery and resume. TapDB uses the
+existing backup or export inventory and the allocator stage's inventory.
+Automatic capture accepts only a called, uncached sequence at or above
+the assigned floor, or a never-called sequence at its configured start with
+no assignments. For ambiguous evidence, obtain an independent recorded
+cutoff before proceeding. A row maximum alone cannot prove consumption.
+Before completing binding, including reconciliation, the operator verifies
+each recorded next position again without drawing an identifier. A missing
+or unexpected prefix generator, nonunit increment, conflicting evidence,
+or a position or reservation requiring a larger next value stops the
+operation. Do not lower a sequence or discard a recovery reservation.
+An issuer change cannot introduce an unlisted allocator in this mode.
+
+The backup or export and allocator results include `euid_cutoff`, `euid_next`
+and `euid_evidence` for each prefix. These describe the next available numeric
+draw without issuing an identifier. Keep other writers stopped until handoff.
+A failed or rolled-back first write can consume that draw. Existing pending
+attempts still require the recovery procedure below.
+
+### Run the selected migration
 
 ```bash
 tapdb --config "$TARGET" --attribution "$ACTOR" db migrate \

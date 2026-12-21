@@ -206,7 +206,7 @@ def test_mapping_rejects_other_scopes_and_changed_evidence(simulation, change):
         field, value = {
             "issuer": ("owner_repo_name", "other"),
             "logical": ("database_name", "zebra-day-day"),
-            "schema": ("schema_name", "tapdb_zebra_day_lsmcok1_local"),
+            "schema": ("schema_name", "tapdb_zebra_day_example_local"),
             "domain": ("domain_code", "M"),
             "client": ("client_id", "other"),
             "runtime": ("user", "zebra_day_runtime_11"),

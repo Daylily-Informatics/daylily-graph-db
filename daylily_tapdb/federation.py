@@ -28,6 +28,7 @@ from urllib.parse import urlsplit
 from daylily_tapdb.dag_contract import validate_dag_v2_manifest
 from daylily_tapdb.euid import exact_euid_key, parse_euid
 from daylily_tapdb.services.combined_search import CombinedSearchRequest
+from daylily_tapdb.services.federation_reverse import ReverseReferenceRequest
 from daylily_tapdb.services.graph_errors import (
     NODE_ERROR_MESSAGES,
     RELATIONSHIP_ERROR_MESSAGES,
@@ -75,8 +76,25 @@ _OPAQUE_IDENTIFIER_FIELDS = frozenset(
         "external_reference_euid_spec_version",
         "lineage_euid",
         "lineage_euid_spec_version",
+        "source_revision",
+        "lineage_revision",
+        "external_reference_revision",
     }
 )
+_BRIDGE_EVIDENCE = _OPAQUE_IDENTIFIER_FIELDS - {
+    "namespace",
+    "kind",
+    "value",
+    "scope",
+    "canonical_uri",
+}
+_TARGET_FIELDS = {
+    "target_service_id",
+    "target_object_euid",
+    "target_euid_spec_version",
+    "target_tenant_id",
+    "target_object_kind",
+}
 
 
 class FederationContractError(ValueError):
@@ -85,6 +103,21 @@ class FederationContractError(ValueError):
 
 class FederationOperationError(RuntimeError):
     """A federated operation could not produce a trustworthy result."""
+
+
+class StaleContinuationError(FederationContractError):
+    """A previously admitted query, revision or authorization scope changed."""
+
+
+def _mode(mode: str) -> None:
+    if mode not in ("strict", "partial"):
+        raise ValueError("mode must be strict or partial")
+
+
+def _revision(value: Any) -> str:
+    if not isinstance(value, str) or not re.fullmatch("[0-9a-f]{64}", value):
+        raise FederationContractError("owner revision is required")
+    return value
 
 
 def _service_id(value: Any) -> str:
@@ -209,6 +242,15 @@ class DagV2Transport(Protocol):
 
 
 @runtime_checkable
+class ReverseTransport(DagV2Transport, Protocol):
+    """An admitted owner that can search its own incoming references."""
+
+    async def reverse_references(
+        self, target: DagServiceTarget, *, request: Mapping[str, Any]
+    ) -> Mapping[str, Any]: ...
+
+
+@runtime_checkable
 class CombinedTransport(DagV2Transport, Protocol):
     """Caller-owned authenticated access to the separate dag:combined:v1 contract."""
 
@@ -230,12 +272,20 @@ class CombinedTransport(DagV2Transport, Protocol):
 
 
 def _failure(service_id: str, operation: str, exc: BaseException) -> dict[str, Any]:
+    # No remote exception text, class names, URLs or hidden endpoint identities.
+    if isinstance(exc, PermissionError):
+        outcome = "restricted"
+    elif isinstance(exc, FileNotFoundError):
+        outcome = "missing"
+    elif isinstance(exc, FederationContractError):
+        outcome = "unsupported"
+    else:
+        outcome = "unavailable"
     return {
         "service_id": service_id,
         "operation": operation,
         "status": "failed",
-        "error_type": type(exc).__name__,
-        "message": (str(exc) or type(exc).__name__)[:512],
+        "coverage": outcome,
     }
 
 
@@ -244,7 +294,45 @@ def _success(service_id: str, operation: str, **detail: Any) -> dict[str, Any]:
         "service_id": service_id,
         "operation": operation,
         "status": "success",
+        "coverage": "complete",
         **detail,
+    }
+
+
+def _coverage(
+    receipts: list[dict[str, Any]],
+    warnings: list[dict[str, Any]],
+    truncated: set[str],
+    *,
+    pending: bool = False,
+) -> dict[str, Any]:
+    """Keep failure classes, traversal bounds and unconsumed pages independent."""
+    by_outcome: dict[str, set[str]] = {}
+    revisions: dict[tuple[str, str], dict[str, Any]] = {}
+    for row in receipts + warnings:
+        state = row.get("coverage", "blocked")
+        if state != "complete":
+            by_outcome.setdefault(state, set()).add(row["service_id"])
+        if "owner_revision" in row:
+            key = row["service_id"], row.get("root_euid", "")
+            revisions[key] = {
+                field: row[field]
+                for field in (
+                    "service_id",
+                    "root_euid",
+                    "root_revision",
+                    "owner_revision",
+                )
+                if field in row
+            }
+    return {
+        "complete": not (warnings or truncated or pending or by_outcome),
+        "pending_pages": pending,
+        "owners_by_outcome": {
+            key: sorted(owners) for key, owners in sorted(by_outcome.items())
+        },
+        "truncated_reasons": sorted(truncated),
+        "owner_revisions": [revisions[key] for key in sorted(revisions)],
     }
 
 
@@ -310,11 +398,15 @@ class DagV2FederationClient:
         """Start or continue one explicit federated walk on this caller-scoped client.
 
         Retain this client for page.next_cursor. Starting another search retires the
-        old cursor. Each page consumes its token. Never share clients between users.
+        old cursor. Even a rejected page request consumes its token.
+        Never share clients between users.
         """
         from daylily_tapdb.combined_federation import CombinedWalk
 
         async with self._combined_lock:
+            # Every attempt retires the previous continuation, including
+            # rejected services, limits or modes. Only a new page can renew it.
+            walk, self._combined = self._combined, None
             self._target(service_id)
             if not isinstance(self.transport, CombinedTransport):
                 raise FederationContractError("combined transport is required")
@@ -325,18 +417,15 @@ class DagV2FederationClient:
                 or request.max_nodes > self.limits.max_nodes
             ):
                 raise ValueError("request exceeds federation limits")
-            if mode not in ("strict", "partial"):
-                raise ValueError("mode must be strict or partial")
-            walk = self._combined
+            _mode(mode)
             if continuation is None:
                 walk = CombinedWalk(self, self.transport, service_id, request, mode)
             elif walk is None or not walk.matches(
                 continuation, service_id, request, mode
             ):
-                raise FederationContractError(
+                raise StaleContinuationError(
                     "expired or mismatched combined continuation"
                 )
-            self._combined = None
             try:
                 async with asyncio.timeout(self.limits.deadline_seconds):
                     result: dict[str, Any] = await walk.page()
@@ -347,6 +436,116 @@ class DagV2FederationClient:
             if result["page"]["next_cursor"]:
                 self._combined = walk
             return result
+
+    async def combined_export(
+        self,
+        *,
+        service_id: str,
+        request: CombinedSearchRequest,
+        mode: Literal["strict", "partial"] = "strict",
+    ) -> dict[str, Any]:
+        """Drain one walk. Its final receipts, coverage and assertions are cumulative."""
+        cursor = None
+        items: list[dict[str, Any]] = []
+        while True:
+            page = await self.combined_search(
+                service_id=service_id, request=request, mode=mode, continuation=cursor
+            )
+            items.extend(page["items"])
+            cursor = page.pop("page")["next_cursor"]
+            if cursor is None:
+                return {**page, "items": items, "returned": len(items)}
+
+    async def reverse_references(
+        self,
+        *,
+        service_id: str,
+        request: ReverseReferenceRequest,
+    ) -> dict[str, Any]:
+        """One page from one explicit assertion owner. No remote target is opened."""
+        target = self._target(service_id)
+        if not isinstance(self.transport, ReverseTransport):
+            raise FederationContractError("reverse reference transport is required")
+        if not isinstance(request, ReverseReferenceRequest):
+            raise ValueError("a ReverseReferenceRequest is required")
+        if request.limit > self.limits.search_limit:
+            raise ValueError("request exceeds federation limits")
+        try:
+            async with asyncio.timeout(self.limits.deadline_seconds):
+                manifest = await self._validated_manifest(target)
+                if request.limit > manifest["limits"]["max_search_page_size"]:
+                    raise FederationContractError("owner page limit exceeded")
+                result = await self.transport.reverse_references(
+                    target, request=request.model_dump(mode="json")
+                )
+        except FederationContractError:
+            raise
+        except Exception as exc:
+            status = _failure(service_id, "reverse", exc)["coverage"]
+            raise FederationOperationError(f"reverse lookup failed: {status}") from None
+
+        try:
+            meta, page, items = result["meta"], result["page"], result["items"]
+            cursor = page["next_cursor"]
+            if (
+                meta["service_id"] != service_id
+                or meta["contract"] != "dag:reverse:v1"
+                or not isinstance(items, list)
+                or len(items) > request.limit
+                or page["returned"] != len(items)
+                or page["limit"] != request.limit
+                or cursor is not None
+                and (
+                    not isinstance(cursor, str)
+                    or not cursor
+                    or cursor == request.cursor
+                    or not items
+                )
+                or meta["truncation_reason"] not in (None, "max_edges")
+                or meta["truncated"] is not (meta["truncation_reason"] is not None)
+            ):
+                raise FederationContractError("invalid reverse reference page")
+            requested = {
+                (t.target_service_id, t.target_object_euid, t.target_euid_spec_version)
+                for t in request.targets
+            }
+            for item in items:
+                binding = (
+                    item["target_service_id"],
+                    _declared_euid(item, "target_object_euid"),
+                    item["target_euid_spec_version"],
+                )
+                if (
+                    binding not in requested
+                    or item["source_service_id"] != service_id
+                    or request.relationship_type is not None
+                    and item["relationship_type"] != request.relationship_type
+                    or request.assertion_authority is not None
+                    and item["assertion_authority"] != request.assertion_authority
+                ):
+                    raise FederationContractError("unexpected reverse assertion")
+                for name in ("source_euid", "lineage_euid", "external_reference_euid"):
+                    _declared_euid(item, name)
+            revision = _revision(meta["owner_revision"])
+        except (KeyError, TypeError, ValueError) as exc:
+            raise FederationContractError("invalid reverse reference evidence") from exc
+        reasons = {"max_edges"} if meta["truncated"] else set()
+        receipts = [
+            _success(
+                service_id,
+                "reverse",
+                owner_revision=revision,
+                item_count=len(items),
+                coverage="truncated" if reasons else "complete",
+            )
+        ]
+        return {
+            "meta": meta,
+            "items": items,
+            "page": page,
+            "receipts": receipts,
+            "coverage": _coverage(receipts, [], reasons, pending=cursor is not None),
+        }
 
     def _target(self, service_id: str) -> DagServiceTarget:
         try:
@@ -397,9 +596,11 @@ class DagV2FederationClient:
         *,
         filters: Mapping[str, str] | None = None,
         limit: int | None = None,
+        mode: Literal["strict", "partial"] = "strict",
     ) -> dict[str, Any]:
         """Search every admitted service in parallel with explicit receipts."""
 
+        _mode(mode)
         effective_limit = self.limits.search_limit if limit is None else limit
         if (
             not isinstance(effective_limit, int)
@@ -431,7 +632,12 @@ class DagV2FederationClient:
                         payload, service_id=target.service_id
                     )
                     return items, _success(
-                        target.service_id, "search", item_count=len(items)
+                        target.service_id,
+                        "search",
+                        item_count=len(items),
+                        coverage="truncated"
+                        if payload.get("page", {}).get("next_cursor")
+                        else "complete",
                     )
                 except Exception as exc:
                     return [], _failure(target.service_id, "search", exc)
@@ -451,6 +657,8 @@ class DagV2FederationClient:
         ]
         if not successful:
             raise FederationOperationError("every admitted service failed search")
+        if mode == "strict" and len(successful) != len(outcomes):
+            raise FederationOperationError("required owner search failed")
         deduplicated: dict[str, dict[str, Any]] = {}
         for items, _receipt in outcomes:
             for item in items:
@@ -465,13 +673,22 @@ class DagV2FederationClient:
         ordered = [deduplicated[key] for key in sorted(deduplicated)][:effective_limit]
         receipts = [receipt for _items, receipt in outcomes]
         failures = [item for item in receipts if item["status"] == "failed"]
+        truncated = set()
+        if any(item["coverage"] == "truncated" for item in successful):
+            truncated.add("owner_page")
+        if len(deduplicated) > effective_limit:
+            truncated.add("search_limit")
         return {
             "items": ordered,
             "receipts": receipts,
             "warnings": failures,
+            "coverage": _coverage(receipts, failures, truncated),
             "meta": {
                 "contract": "tapdb.federation:v1",
                 "partial": bool(failures),
+                "mode": mode,
+                "truncated": bool(truncated),
+                "truncated_reasons": sorted(truncated),
                 "service_count": len(self.targets),
                 "result_count": len(ordered),
                 "limits": asdict(self.limits),
@@ -615,6 +832,10 @@ class DagV2FederationClient:
                         "opaque identifier projection has unsupported fields"
                     )
                 if field == "external_refs":
+                    if set(item) - _BRIDGE_EVIDENCE - _TARGET_FIELDS:
+                        raise FederationContractError(
+                            "unexpected external assertion field"
+                        )
                     _service_id(item.get("target_service_id"))
                     _declared_euid(item, "target_object_euid")
                 _declared_euid(item, "external_reference_euid")
@@ -680,6 +901,16 @@ class DagV2FederationClient:
             try:
                 DagV2FederationClient._validate_node_projection(data)
                 DagV2FederationClient._validate_boundary(data)
+                if data.get("traversal_boundary") is None:
+                    data.pop("traversal_boundary", None)
+                elif (
+                    data["traversal_boundary"]["code"]
+                    == "unsupported_external_reference"
+                ):
+                    data["traversal_boundary"] = {
+                        **data["traversal_boundary"],
+                        "message": "External reference version is unsupported.",
+                    }
             except (FederationContractError, ValueError):
                 data = stop_node(data, "invalid_external_projection")
             prior = by_id.get(euid)
@@ -730,9 +961,11 @@ class DagV2FederationClient:
         start: FederatedObjectKey,
         *,
         local_depth: int = 8,
+        mode: Literal["strict", "partial"] = "strict",
     ) -> dict[str, Any]:
         """Compose a bounded global graph from exact canonical references."""
 
+        _mode(mode)
         if not isinstance(start, FederatedObjectKey):
             raise ValueError("start must be a FederatedObjectKey")
         if (
@@ -743,7 +976,7 @@ class DagV2FederationClient:
             raise ValueError("local_depth must be a non-negative integer")
         self._target(start.service_id)
         semaphore = asyncio.Semaphore(self.limits.concurrency)
-        manifest_cache: dict[str, dict[str, Any]] = {}
+        manifest_cache: dict[str, asyncio.Task[dict[str, Any]]] = {}
         nodes: dict[str, dict[str, Any]] = {}
         edges: dict[str, dict[str, Any]] = {}
         conflicted_edges: set[str] = set()
@@ -761,27 +994,19 @@ class DagV2FederationClient:
         async def manifest(target: DagServiceTarget) -> dict[str, Any]:
             cached = manifest_cache.get(target.service_id)
             if cached is None:
-                cached = await self._validated_manifest(target)
+                cached = asyncio.create_task(self._validated_manifest(target))
                 manifest_cache[target.service_id] = cached
-            # Revalidate the exact cached contract before every external jump.
-            reason = validate_dag_v2_manifest(
-                cached, expected_service_id=target.service_id
-            )
-            if reason is not None:
-                raise FederationContractError(
-                    f"{target.service_id} manifest rejected: {reason.value}"
-                )
-            return cached
+            return await cached
 
         async def fetch(key: FederatedObjectKey):
             target = self._target(key.service_id)
             async with semaphore:
-                await manifest(target)
+                limits = (await manifest(target))["limits"]
                 payload = await self.transport.graph(
                     target,
                     euid=key.euid,
-                    depth=local_depth,
-                    max_nodes=self.limits.max_nodes,
+                    depth=min(local_depth, limits["max_depth"]),
+                    max_nodes=min(self.limits.max_nodes, limits["max_nodes"]),
                 )
                 local_nodes, local_edges = self._validate_graph(
                     payload, service_id=key.service_id
@@ -790,7 +1015,18 @@ class DagV2FederationClient:
                     raise FederationContractError(
                         "graph response does not contain its requested root"
                     )
-                return prune_stopped_branches(local_nodes, local_edges, key.euid)
+                meta = payload["meta"]
+                revision = _revision(meta.get("graph_revision"))
+                reason = meta.get("truncation_reason")
+                reasons = set(reason.split("+")) if isinstance(reason, str) else set()
+                if (
+                    meta.get("truncated") is not bool(reasons)
+                    or reasons - {"max_depth", "max_nodes", "max_edges"}
+                    or (not reasons and reason is not None)
+                ):
+                    raise FederationContractError("invalid owner traversal limits")
+                retained = prune_stopped_branches(local_nodes, local_edges, key.euid)
+                return (*retained, revision, reasons, meta.get("partial") is True)
 
         def unresolved(
             source_global_id: str,
@@ -819,7 +1055,6 @@ class DagV2FederationClient:
                         "global_id": boundary_id,
                         "record_type": "unresolved_external_boundary",
                         "target_service_id": target_service,
-                        "target_object_euid": target_euid,
                         "reason": reason,
                     }
                 },
@@ -832,12 +1067,8 @@ class DagV2FederationClient:
                     "source": source_global_id,
                     "target": boundary_id,
                     "edge_kind": "external_reference_unresolved",
-                    "relationship_type": ref.get("relationship_type"),
-                    "external_reference_euid": ref.get("external_reference_euid"),
-                    "lineage_euid": lineage_euid,
-                    "assertion_authority": ref.get("assertion_authority"),
-                    "asserted_at": ref.get("asserted_at"),
-                    "assertion_provenance": ref.get("assertion_provenance"),
+                    "source_service_id": source_global_id.partition("::")[0],
+                    **{k: v for k, v in ref.items() if k in _BRIDGE_EVIDENCE},
                 }
             }
 
@@ -854,28 +1085,61 @@ class DagV2FederationClient:
                     )
                     for key, outcome in zip(batch, outcomes, strict=True):
                         if isinstance(outcome, BaseException):
+                            if not isinstance(outcome, Exception):
+                                raise outcome
                             receipt = _failure(key.service_id, "graph", outcome)
                             receipts.append(receipt)
                             if key == start:
                                 raise FederationOperationError(
-                                    f"starting service failed: {receipt['message']}"
-                                ) from outcome
+                                    f"starting service failed: {receipt['coverage']}"
+                                ) from None
+                            if mode == "strict":
+                                raise FederationOperationError(
+                                    f"required owner graph failed on {key.service_id}"
+                                ) from None
                             warnings.append(receipt)
-                            failed[key] = receipt["message"]
+                            failed[key] = receipt["coverage"]
                             for source_global_id, ref in pending_context.get(key, []):
                                 unresolved(
                                     source_global_id,
                                     ref,
-                                    reason=f"remote branch failed: {receipt['message']}",
+                                    reason=receipt["coverage"],
                                 )
                             continue
                         visited.add(key)
-                        remote_nodes, remote_edges = outcome
+                        remote_nodes, remote_edges, revision, reasons, partial = outcome
+                        truncated_reasons.update(reasons)
+                        root_node = next(
+                            row["data"]
+                            for row in remote_nodes
+                            if row["data"]["euid"] == key.euid
+                        )
+                        if partial and not any(
+                            n["data"].get("traversal_boundary")
+                            or n["data"].get("graph_issues")
+                            for n in remote_nodes
+                        ):
+                            warnings.append(
+                                {
+                                    "service_id": key.service_id,
+                                    "operation": "graph",
+                                    "status": "not_traversed",
+                                    "coverage": "blocked",
+                                }
+                            )
                         receipts.append(
                             _success(
                                 key.service_id,
                                 "graph",
                                 root_euid=key.euid,
+                                owner_revision=revision,
+                                **(
+                                    {"root_revision": root_node["record_revision"]}
+                                    if "record_revision" in root_node
+                                    else {}
+                                ),
+                                coverage="truncated" if reasons else "complete",
+                                truncated_reasons=sorted(reasons),
                                 node_count=len(remote_nodes),
                                 edge_count=len(remote_edges),
                             )
@@ -913,7 +1177,7 @@ class DagV2FederationClient:
                                         "status": "not_traversed",
                                         "euid": data["euid"],
                                         "reason": boundary["code"],
-                                        "message": f"{data['euid']}: {boundary['message']}",
+                                        "coverage": "blocked",
                                     }
                                 )
                             visited.add(
@@ -953,11 +1217,9 @@ class DagV2FederationClient:
                         for remote in remote_nodes:
                             data = remote["data"]
                             source_global_id = f"{key.service_id}::{data['euid']}"
-                            if (
-                                nodes.get(source_global_id, {})
-                                .get("data", {})
-                                .get("traversal_boundary")
-                            ):
+                            if source_global_id not in nodes or nodes[source_global_id][
+                                "data"
+                            ].get("traversal_boundary"):
                                 continue
                             for identifier in data.get("external_identifiers", []):
                                 if not isinstance(identifier, Mapping):
@@ -1011,15 +1273,12 @@ class DagV2FederationClient:
                                             "source": source_global_id,
                                             "target": opaque_id,
                                             "edge_kind": "external_identifier",
-                                            "relationship_type": projected_identifier.get(
-                                                "relationship_type"
-                                            ),
-                                            "lineage_euid": projected_identifier.get(
-                                                "lineage_euid"
-                                            ),
-                                            "assertion_provenance": projected_identifier.get(
-                                                "assertion_provenance"
-                                            ),
+                                            "source_service_id": key.service_id,
+                                            **{
+                                                k: v
+                                                for k, v in projected_identifier.items()
+                                                if k in _BRIDGE_EVIDENCE
+                                            },
                                         }
                                     }
                                 else:
@@ -1032,32 +1291,15 @@ class DagV2FederationClient:
                                     )
                                 target_service = str(ref.get("target_service_id") or "")
                                 target_euid = str(ref.get("target_object_euid") or "")
-                                try:
-                                    target_key = FederatedObjectKey(
-                                        target_service, target_euid
-                                    )
-                                    target = self._target(target_service)
-                                    await manifest(target)
-                                except Exception as exc:
-                                    unresolved(
-                                        source_global_id,
-                                        ref,
-                                        reason=str(exc)[:256],
-                                    )
-                                    warnings.append(
-                                        _failure(
-                                            target_service or "unknown",
-                                            "external_jump",
-                                            exc,
-                                        )
-                                    )
-                                    continue
+                                target_key = FederatedObjectKey(
+                                    target_service, target_euid
+                                )
                                 target_global_id = target_key.global_id
                                 if target_key in failed:
                                     unresolved(
                                         source_global_id,
                                         ref,
-                                        reason=f"remote branch failed: {failed[target_key]}",
+                                        reason=failed[target_key],
                                     )
                                     continue
                                 edge_id = f"bridge::{source_global_id}::{ref.get('lineage_euid')}"
@@ -1067,23 +1309,8 @@ class DagV2FederationClient:
                                         "source": source_global_id,
                                         "target": target_global_id,
                                         "edge_kind": "external_reference",
+                                        **dict(ref),
                                         "source_service_id": key.service_id,
-                                        "target_service_id": target_service,
-                                        "target_object_euid": target_euid,
-                                        "relationship_type": ref.get(
-                                            "relationship_type"
-                                        ),
-                                        "external_reference_euid": ref.get(
-                                            "external_reference_euid"
-                                        ),
-                                        "lineage_euid": ref.get("lineage_euid"),
-                                        "assertion_authority": ref.get(
-                                            "assertion_authority"
-                                        ),
-                                        "asserted_at": ref.get("asserted_at"),
-                                        "assertion_provenance": ref.get(
-                                            "assertion_provenance"
-                                        ),
                                     }
                                 }
                                 if target_key in visited or target_key in pending:
@@ -1093,6 +1320,15 @@ class DagV2FederationClient:
                                     continue
                                 if jumps >= self.limits.max_external_jumps:
                                     truncated_reasons.add("max_external_jumps")
+                                    receipts.append(
+                                        {
+                                            "service_id": target_service,
+                                            "operation": "external_jump",
+                                            "status": "not_traversed",
+                                            "coverage": "truncated",
+                                            "truncated_reasons": ["max_external_jumps"],
+                                        }
+                                    )
                                     unresolved(
                                         source_global_id,
                                         ref,
@@ -1105,25 +1341,32 @@ class DagV2FederationClient:
                                     (source_global_id, ref)
                                 )
         except TimeoutError as exc:
-            if start.global_id not in nodes:
+            if start.global_id not in nodes or mode == "strict":
                 raise FederationOperationError(
-                    "federated graph deadline exceeded before root was available"
+                    "federated graph deadline exceeded"
                 ) from exc
             truncated_reasons.add("deadline")
-            warnings.append(
-                {
-                    "service_id": start.service_id,
-                    "operation": "graph",
-                    "status": "timeout",
-                    "message": "Graph deadline reached; completed branches retained",
-                }
-            )
             for key, contexts in pending_context.items():
-                if key.global_id not in nodes:
+                if key.global_id not in nodes and key not in failed:
+                    receipt = _failure(key.service_id, "graph", exc)
+                    receipts.append(receipt)
+                    warnings.append(receipt)
                     for source_global_id, ref in contexts:
                         unresolved(
                             source_global_id, ref, reason="graph_deadline_exceeded"
                         )
+
+        for key, contexts in pending_context.items():
+            if key.global_id not in nodes:
+                continue
+            endpoint = nodes[key.global_id]["data"]
+            for _, ref in contexts:
+                if (
+                    endpoint["euid_spec_version"] != ref["target_euid_spec_version"]
+                    or ref.get("target_tenant_id") is not None
+                    and ref["target_tenant_id"] != endpoint.get("tenant_id")
+                ):
+                    raise FederationContractError("conflicting external target binding")
 
         # Each owner must still publish acyclic lineage. Cross-service reference
         # assertions can legitimately be reciprocal, so retain their evidence as
@@ -1211,7 +1454,10 @@ class DagV2FederationClient:
                         **issue,
                     }
                 )
+        if warnings and mode == "strict":
+            raise FederationOperationError("incomplete owner graph in strict mode")
         return {
+            "coverage": _coverage(receipts, warnings, truncated_reasons),
             "elements": {
                 "nodes": [nodes[key] for key in sorted(nodes)],
                 "edges": [complete_edges[key] for key in sorted(complete_edges)],
@@ -1221,6 +1467,7 @@ class DagV2FederationClient:
             "meta": {
                 "contract": "tapdb.federation:v1",
                 "start": start.global_id,
+                "mode": mode,
                 "external_jumps": jumps,
                 "cycle_blocks": cycle_blocks,
                 "unsupported_external_references": sum(
@@ -1252,4 +1499,7 @@ __all__ = [
     "FederationContractError",
     "FederationLimits",
     "FederationOperationError",
+    "ReverseReferenceRequest",
+    "ReverseTransport",
+    "StaleContinuationError",
 ]

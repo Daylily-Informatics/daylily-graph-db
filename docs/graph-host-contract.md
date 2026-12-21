@@ -1,6 +1,6 @@
 # Integrating the read-only graph browser
 
-TapDB 19.0.3 renders a graph the host has already obtained for the current
+TapDB 20 renders a graph the host has already obtained for the current
 caller. Selecting a node, reversing arrows, tracing parents or children,
 expanding a visual group and playing time steps all operate on that snapshot.
 They issue no database queries or service requests. Installing the assets
@@ -20,6 +20,7 @@ flowchart LR
 
 | Host responsibility | Existing interface |
 | --- | --- |
+| Explain why one record qualifies as an input | Use the owner's [semantic API](semantic-queries.md#expose-the-same-reads-to-http-callers) with the selected predicate and rule version. Preserve the returned path and coverage separately from the browser layout. |
 | Identify an admitted DAG provider | Read `GET /api/dag/manifest` at its configured origin and match the expected service identity. |
 | Find a root or inspect its details | Use `GET /api/dag/v2/search` or exact `GET /api/dag/v2/object/{euid}` under caller authorization. |
 | Load a rooted graph | Use `GET /api/dag/v2/data` with `start_euid` and the owner's existing limits. The management host has its own `GET /api/graph` contract. |

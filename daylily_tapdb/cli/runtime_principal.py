@@ -13,7 +13,6 @@ from daylily_tapdb.cli.output import emit_document, preview_or_emit
 from daylily_tapdb.runtime_principal import (
     bind_runtime_principal,
     bootstrap_runtime_principal,
-    set_object_reference_access,
     set_runtime_identity_access,
 )
 
@@ -84,42 +83,17 @@ def identity_access(
     emit_document(result)
 
 
-@runtime_principal_app.command("object-reference-access")
-def object_reference_access(
-    template_version: str = typer.Option(
-        ..., "--template-version", help="Exact canonical template version, 2.0 or 3.0"
-    ),
-    enabled: bool = typer.Option(..., "--grant/--revoke"),
-    reason: str = typer.Option(..., "--reason"),
-    receipt: Path = typer.Option(..., "--receipt"),
-    apply: bool = typer.Option(False, "--apply"),
-) -> None:
-    """Plan or apply registration of canonical object references by the bound runtime."""
-    from daylily_tapdb.runtime_principal import RuntimePrincipalError
-
-    try:
-        result = set_object_reference_access(
-            get_db_config(),
-            template_version=template_version,
-            enabled=enabled,
-            reason=reason,
-            receipt_path=receipt,
-            apply=_apply(apply),
-        )
-    except Exception as exc:
-        message = (
-            str(exc) if isinstance(exc, RuntimePrincipalError) else type(exc).__name__
-        )
-        raise typer.BadParameter(f"Object-reference access failed: {message}") from None
-    emit_document(result)
-
-
 @runtime_principal_app.command("bind")
 def bind(
     receipt: Path = typer.Option(
         ...,
         "--receipt",
         help="Absolute plan receipt path: create in plan mode, validate and consume with --apply",
+    ),
+    read_only: bool = typer.Option(
+        False,
+        "--read-only",
+        help="Grant the reader SELECT on templates, instances and lineage only",
     ),
     apply: bool = typer.Option(
         False,
@@ -129,12 +103,14 @@ def bind(
 ) -> dict[str, Any] | None:
     """Bind existing schema access and deny runtime temporary-object creation.
 
-    The plan discloses database-wide PUBLIC TEMP revocation. Apply does not
-    terminate existing sessions or apply/reset/seed the schema.
+    Ordinary runtime binding includes database-wide PUBLIC TEMP revocation.
+    Read-only binding leaves PUBLIC unchanged. Neither mode terminates
+    existing sessions or applies, resets or seeds the schema.
     """
     try:
         result = bind_runtime_principal(
             get_db_config(),
+            read_only=read_only,
             apply=_apply(apply),
             receipt_path=receipt,
             preview_only=_preview_requested(),

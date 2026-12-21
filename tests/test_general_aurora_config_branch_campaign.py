@@ -181,7 +181,7 @@ def test_general_campaign_stack_detection_and_wait_paths(
     ]
     manager._cfn.get_paginator.return_value = paginator
     manager._cfn.describe_stacks.return_value = {
-        "Stacks": [{"Tags": [{"Key": "lsmc-project", "Value": "tapdb-good"}]}]
+        "Stacks": [{"Tags": [{"Key": "tapdb-project", "Value": "tapdb-good"}]}]
     }
 
     def status(name):

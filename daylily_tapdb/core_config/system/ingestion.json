@@ -1,0 +1,180 @@
+{
+  "templates": [
+    {
+      "name": "POSTGRESQL import adapter",
+      "polymorphic_discriminator": "generic_template",
+      "category": "integration",
+      "type": "source",
+      "subtype": "postgresql",
+      "version": "1.0",
+      "instance_prefix": "GSE",
+      "instance_polymorphic_identity": "generic_instance",
+      "validator_ref": "UNIVERSAL_PASS@1",
+      "is_singleton": false,
+      "bstatus": "active",
+      "json_addl": {
+        "description": "Structured source selectors and field mappings for the registered postgresql reader.",
+        "properties": {
+          "source_type": "postgresql"
+        },
+        "instantiation_layouts": []
+      }
+    },
+    {
+      "name": "SQLITE import adapter",
+      "polymorphic_discriminator": "generic_template",
+      "category": "integration",
+      "type": "source",
+      "subtype": "sqlite",
+      "version": "1.0",
+      "instance_prefix": "GSE",
+      "instance_polymorphic_identity": "generic_instance",
+      "validator_ref": "UNIVERSAL_PASS@1",
+      "is_singleton": false,
+      "bstatus": "active",
+      "json_addl": {
+        "description": "Structured source selectors and field mappings for the registered sqlite reader.",
+        "properties": {
+          "source_type": "sqlite"
+        },
+        "instantiation_layouts": []
+      }
+    },
+    {
+      "name": "MONGODB import adapter",
+      "polymorphic_discriminator": "generic_template",
+      "category": "integration",
+      "type": "source",
+      "subtype": "mongodb",
+      "version": "1.0",
+      "instance_prefix": "GSE",
+      "instance_polymorphic_identity": "generic_instance",
+      "validator_ref": "UNIVERSAL_PASS@1",
+      "is_singleton": false,
+      "bstatus": "active",
+      "json_addl": {
+        "description": "Structured source selectors and field mappings for the registered mongodb reader.",
+        "properties": {
+          "source_type": "mongodb"
+        },
+        "instantiation_layouts": []
+      }
+    },
+    {
+      "name": "CSV import adapter",
+      "polymorphic_discriminator": "generic_template",
+      "category": "integration",
+      "type": "source",
+      "subtype": "csv",
+      "version": "1.0",
+      "instance_prefix": "GSE",
+      "instance_polymorphic_identity": "generic_instance",
+      "validator_ref": "UNIVERSAL_PASS@1",
+      "is_singleton": false,
+      "bstatus": "active",
+      "json_addl": {
+        "description": "Structured source selectors and field mappings for the registered csv reader.",
+        "properties": {
+          "source_type": "csv"
+        },
+        "instantiation_layouts": []
+      }
+    },
+    {
+      "name": "TSV import adapter",
+      "polymorphic_discriminator": "generic_template",
+      "category": "integration",
+      "type": "source",
+      "subtype": "tsv",
+      "version": "1.0",
+      "instance_prefix": "GSE",
+      "instance_polymorphic_identity": "generic_instance",
+      "validator_ref": "UNIVERSAL_PASS@1",
+      "is_singleton": false,
+      "bstatus": "active",
+      "json_addl": {
+        "description": "Structured source selectors and field mappings for the registered tsv reader.",
+        "properties": {
+          "source_type": "tsv"
+        },
+        "instantiation_layouts": []
+      }
+    },
+    {
+      "name": "JSON import adapter",
+      "polymorphic_discriminator": "generic_template",
+      "category": "integration",
+      "type": "source",
+      "subtype": "json",
+      "version": "1.0",
+      "instance_prefix": "GSE",
+      "instance_polymorphic_identity": "generic_instance",
+      "validator_ref": "UNIVERSAL_PASS@1",
+      "is_singleton": false,
+      "bstatus": "active",
+      "json_addl": {
+        "description": "Structured source selectors and field mappings for the registered json reader.",
+        "properties": {
+          "source_type": "json"
+        },
+        "instantiation_layouts": []
+      }
+    },
+    {
+      "name": "HTML import adapter",
+      "polymorphic_discriminator": "generic_template",
+      "category": "integration",
+      "type": "source",
+      "subtype": "html",
+      "version": "1.0",
+      "instance_prefix": "GSE",
+      "instance_polymorphic_identity": "generic_instance",
+      "validator_ref": "UNIVERSAL_PASS@1",
+      "is_singleton": false,
+      "bstatus": "active",
+      "json_addl": {
+        "description": "Structured source selectors and field mappings for the registered html reader.",
+        "properties": {
+          "source_type": "html"
+        },
+        "instantiation_layouts": []
+      }
+    },
+    {
+      "name": "Import record",
+      "polymorphic_discriminator": "generic_template",
+      "category": "integration",
+      "type": "import",
+      "subtype": "record",
+      "version": "1.0",
+      "instance_prefix": "GSE",
+      "instance_polymorphic_identity": "generic_instance",
+      "validator_ref": "UNIVERSAL_PASS@1",
+      "is_singleton": false,
+      "bstatus": "active",
+      "json_addl": {
+        "description": "Versioned mapping state for one scoped source record.",
+        "properties": {},
+        "instantiation_layouts": []
+      }
+    },
+    {
+      "name": "Import receipt",
+      "polymorphic_discriminator": "generic_template",
+      "category": "integration",
+      "type": "import",
+      "subtype": "receipt",
+      "version": "1.0",
+      "instance_prefix": "GSE",
+      "instance_polymorphic_identity": "generic_instance",
+      "validator_ref": "UNIVERSAL_PASS@1",
+      "is_singleton": false,
+      "bstatus": "active",
+      "json_addl": {
+        "description": "Atomic result of a source import and its continuation.",
+        "properties": {},
+        "instantiation_layouts": []
+      }
+    }
+  ]
+}

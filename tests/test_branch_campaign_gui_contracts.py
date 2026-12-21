@@ -14,6 +14,7 @@ from daylily_tapdb.gui import router
 from daylily_tapdb.models.instance import generic_instance
 from daylily_tapdb.models.template import generic_template
 from daylily_tapdb.services import gui_lineage
+from daylily_tapdb.web import management
 from daylily_tapdb.web.bridge import TapdbHostBridge
 
 
@@ -248,9 +249,9 @@ def test_branch_campaign_relationship_projection_and_legacy_writer_removal(monke
 
 
 def test_branch_campaign_object_and_json_input_guards(monkeypatch):
-    monkeypatch.setattr(router, "find_object_by_euid", lambda *_args: (None, None))
+    monkeypatch.setattr(management, "find_object_by_euid", lambda *_args: (None, None))
     with pytest.raises(HTTPException) as missing:
-        router._object_detail_context(
+        management._object_detail_context(
             object(),
             "missing-object",
             relationship_limit=5,
@@ -275,11 +276,13 @@ def test_branch_campaign_request_body_readers_reject_wrong_shapes():
             )
         )
     assert wrong_media.value.status_code == 415
-    assert asyncio.run(router._read_optional_json_object(_request(body=b"  "))) == {}
+    assert (
+        asyncio.run(management._read_optional_json_object(_request(body=b"  "))) == {}
+    )
     with pytest.raises(HTTPException, match="invalid"):
-        asyncio.run(router._read_optional_json_object(_request(body=b"{")))
+        asyncio.run(management._read_optional_json_object(_request(body=b"{")))
     with pytest.raises(HTTPException, match="must be an object"):
-        asyncio.run(router._read_optional_json_object(_request(body=b"[]")))
+        asyncio.run(management._read_optional_json_object(_request(body=b"[]")))
 
 
 def test_branch_campaign_template_builder_and_validator_cover_malformed_layouts(
@@ -320,17 +323,19 @@ def test_branch_campaign_template_builder_and_validator_cover_malformed_layouts(
         router._template_editor_context({})
 
     invalid = {"templates": ["bad", {}, {"json_addl": []}]}
-    issues = router._validate_template_payload(invalid)
+    issues = management._validate_template_payload(invalid)
     assert issues and all(item.level == "error" for item in issues)
     message = issues[0].message
     for field in ("templates.0", "templates.1.name", "templates.2.json_addl"):
         assert field in message
 
-    template = router._example_template_pack(instance_prefix="SMP")["templates"][0]
-    duplicate = router._validate_template_payload({"templates": [template, template]})
+    template = management._example_template_pack(instance_prefix="SMP")["templates"][0]
+    duplicate = management._validate_template_payload(
+        {"templates": [template, template]}
+    )
     assert "duplicate exact coordinates" in duplicate[0].message
     template["json_addl"] = {"instantiation_layouts": [{}]}
-    invalid_layout = router._validate_template_payload({"templates": [template]})
+    invalid_layout = management._validate_template_payload({"templates": [template]})
     assert "child_templates" in invalid_layout[0].message
 
 
@@ -340,7 +345,7 @@ def test_branch_campaign_create_helpers_reject_missing_objects(monkeypatch):
         gui_lineage._resolve_instance(session, "missing", label="Object")
     assert not hasattr(router, "_create_external_link")
     with pytest.raises(HTTPException, match="Template not found"):
-        router._create_instance_from_template(
+        management._create_instance_from_template(
             session,
             cfg={"domain_code": "A"},
             template_euid="missing-template",
@@ -360,10 +365,10 @@ def test_branch_campaign_create_helpers_reject_missing_objects(monkeypatch):
 )
 def test_branch_campaign_repair_errors_translate_to_http(monkeypatch, error, status):
     monkeypatch.setattr(
-        router, "repair_object", lambda *_a, **_k: (_ for _ in ()).throw(error)
+        management, "repair_object", lambda *_a, **_k: (_ for _ in ()).throw(error)
     )
     with pytest.raises(HTTPException) as exc_info:
-        router._create_object_repair(
+        management._create_object_repair(
             object(),
             cfg={},
             euid="persisted-object",
@@ -377,13 +382,25 @@ def test_branch_campaign_repair_errors_translate_to_http(monkeypatch, error, sta
 @pytest.mark.parametrize(
     ("helper", "field", "value", "record", "status"),
     [
-        (router._update_object_name, "name", "", (_instance(), "instance"), 400),
-        (router._update_object_name, "name", "updated", (None, None), 404),
-        (router._update_object_name, "name", "updated", (_template(), "template"), 403),
-        (router._update_object_status, "bstatus", "", (_instance(), "instance"), 400),
-        (router._update_object_status, "bstatus", "ready", (None, None), 404),
+        (management._update_object_name, "name", "", (_instance(), "instance"), 400),
+        (management._update_object_name, "name", "updated", (None, None), 404),
         (
-            router._update_object_status,
+            management._update_object_name,
+            "name",
+            "updated",
+            (_template(), "template"),
+            403,
+        ),
+        (
+            management._update_object_status,
+            "bstatus",
+            "",
+            (_instance(), "instance"),
+            400,
+        ),
+        (management._update_object_status, "bstatus", "ready", (None, None), 404),
+        (
+            management._update_object_status,
             "bstatus",
             "ready",
             (_template(), "template"),
@@ -394,7 +411,7 @@ def test_branch_campaign_repair_errors_translate_to_http(monkeypatch, error, sta
 def test_branch_campaign_simple_object_updates_fail_closed(
     monkeypatch, helper, field, value, record, status
 ):
-    monkeypatch.setattr(router, "find_object_by_euid", lambda *_args: record)
+    monkeypatch.setattr(management, "find_object_by_euid", lambda *_args: record)
     with pytest.raises(HTTPException) as exc_info:
         helper(object(), euid="persisted-object", **{field: value})
     assert exc_info.value.status_code == status
@@ -442,7 +459,7 @@ def test_branch_campaign_meridian_payload_reports_prefix_error(monkeypatch):
         ),
     )
     monkeypatch.setattr(
-        router,
+        management,
         "get_db_config",
         lambda **_kwargs: {
             "domain_code": "A",
@@ -452,8 +469,10 @@ def test_branch_campaign_meridian_payload_reports_prefix_error(monkeypatch):
             "prefix_ownership_registry_path": "/prefixes.json",
         },
     )
-    monkeypatch.setattr(router.GovernanceContext, "load", lambda **_kwargs: governance)
-    payload = router._meridian_validation_payload(
+    monkeypatch.setattr(
+        management.GovernanceContext, "load", lambda **_kwargs: governance
+    )
+    payload = management._meridian_validation_payload(
         config_path="/config.yaml",
         euid="persisted-object",
         prefix="ABC",
@@ -472,9 +491,9 @@ class _ImportResult:
 
 def _client(monkeypatch, session):
     conn = _Conn(session)
-    monkeypatch.setattr(router, "get_db", lambda _path: conn)
+    monkeypatch.setattr(management, "get_db", lambda _path: conn)
     monkeypatch.setattr(
-        router,
+        management,
         "get_db_config",
         lambda **_kwargs: {
             "client_id": "client",
@@ -502,7 +521,7 @@ def _client(monkeypatch, session):
         lambda *_args, **_kwargs: SimpleNamespace(mounted=True, diagnostic=""),
     )
     monkeypatch.setattr(
-        router,
+        management,
         "search_objects",
         lambda *_a, **kwargs: {"items": [], "page": {"limit": kwargs["limit"]}},
     )
@@ -511,6 +530,9 @@ def _client(monkeypatch, session):
         login_url="/login",
         resolve_user=lambda _request: {
             "username": "operator",
+            "actor_kind": "human",
+            "tenant_id": None,
+            "is_active": True,
             "actor_issuer": "host",
             "actor_subject": "operator",
             "email": "operator@example.test",
@@ -531,7 +553,7 @@ def test_branch_campaign_gui_repository_routes_translate_results_and_errors(
     assert client.get("/api/search", params={"limit": 2}).status_code == 200
 
     monkeypatch.setattr(
-        router,
+        management,
         "repository_inventory",
         lambda *_a, **_k: (_ for _ in ()).throw(RuntimeError("inventory failed")),
     )
@@ -545,7 +567,7 @@ def test_branch_campaign_gui_repository_routes_translate_results_and_errors(
     assert status.status_code == 400
 
     monkeypatch.setattr(
-        router, "export_repository_pack", lambda *_a, **_k: {"exported": 1}
+        management, "export_repository_pack", lambda *_a, **_k: {"exported": 1}
     )
     exported = client.post(
         "/api/templates/repository/export", json={"repository_pack": "pack.json"}
@@ -554,7 +576,7 @@ def test_branch_campaign_gui_repository_routes_translate_results_and_errors(
     assert exported.json() == {"exported": 1}
 
     monkeypatch.setattr(
-        router,
+        management,
         "export_repository_pack",
         lambda *_a, **_k: (_ for _ in ()).throw(FileExistsError("exists")),
     )
@@ -565,7 +587,7 @@ def test_branch_campaign_gui_repository_routes_translate_results_and_errors(
         == 409
     )
     monkeypatch.setattr(
-        router,
+        management,
         "export_repository_pack",
         lambda *_a, **_k: (_ for _ in ()).throw(RuntimeError("bad export")),
     )
@@ -577,7 +599,7 @@ def test_branch_campaign_gui_repository_routes_translate_results_and_errors(
     )
 
     monkeypatch.setattr(
-        router, "import_repository_pack", lambda *_a, **_k: _ImportResult()
+        management, "import_repository_pack", lambda *_a, **_k: _ImportResult()
     )
     imported = client.post(
         "/api/templates/repository/import",
@@ -585,7 +607,7 @@ def test_branch_campaign_gui_repository_routes_translate_results_and_errors(
     )
     assert imported.json() == {"imported": 1}
     monkeypatch.setattr(
-        router,
+        management,
         "import_repository_pack",
         lambda *_a, **_k: (_ for _ in ()).throw(RuntimeError("bad import")),
     )
@@ -627,7 +649,7 @@ def test_branch_campaign_gui_app_requires_config_and_wraps_host_session(monkeypa
         },
     )
     monkeypatch.setattr(
-        router,
+        management,
         "get_db_config",
         lambda **_kwargs: {
             "client_id": "client",

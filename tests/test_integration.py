@@ -234,7 +234,6 @@ def _runtime_connection(
 
 def _set_runtime_prefix_env(monkeypatch, prefix=_UNSET) -> None:
     monkeypatch.delenv("MERIDIAN_ENVIRONMENT", raising=False)
-    monkeypatch.delenv("LSMC_ENV", raising=False)
     if prefix is _UNSET:
         monkeypatch.setenv("MERIDIAN_DOMAIN_CODE", "T")
     else:
@@ -567,7 +566,9 @@ def test_postgres_schema_seed_action_audit_soft_delete(monkeypatch, pytestconfig
 
             a = (
                 session.query(action_instance)
-                .filter(action_instance.subtype == "create_note")
+                .filter(
+                    action_instance.template_uid == action_ds["action_template_uid"]
+                )
                 .order_by(action_instance.created_dt.desc())
                 .first()
             )
@@ -581,6 +582,14 @@ def test_postgres_schema_seed_action_audit_soft_delete(monkeypatch, pytestconfig
             )
             assert action_tmpl is not None
             assert str(a.template_uid) == str(action_tmpl.uid)
+            assert (a.category, a.type, a.subtype, a.version) == (
+                action_tmpl.category,
+                action_tmpl.type,
+                action_tmpl.subtype,
+                action_tmpl.version,
+            )
+            assert a.tenant_id == tenant_id
+            assert a.json_addl["action_key"] == "create_note"
 
             assert session.query(audit_log).count() > 0
             latest_audit_euid = session.execute(

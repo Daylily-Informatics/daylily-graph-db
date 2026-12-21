@@ -1,8 +1,13 @@
 # External References, Discoverability, and Federation
 
-TapDB 18 adds [combined lineage and property search](combined-search.md)
-as a separately authenticated capability. The DAG v2 manifest stays unchanged.
-A v2 advertisement alone does not establish support for combined search.
+A typed reference records what the local owner linked. A [semantic
+query](semantic-queries.md) can explain the link up to that local reference.
+To learn what a remote owner can establish, request its evidence with the
+caller's credentials and preserve [coverage for each owner](federated-coverage.md).
+
+[Combined lineage and property search](combined-search.md) is a separately
+authenticated capability. A DAG v2 advertisement alone does not establish
+support for combined search or semantic queries.
 
 TapDB retains the [attribution, revision and adoption requirements](tapdb-11-integrity.md).
 The [upgrade guide](upgrading-to-15.md) covers exact historical and current
@@ -84,7 +89,7 @@ natural-identity winner is selected.
 
 Both target types use the reserved `XRF` prefix and exact core templates:
 
-- `reference/external_identifier/tapdb_object/2.0/` for historical 1.0.1 targets
+- `reference/external_identifier/tapdb_object/2.0/` for existing references to historical 1.0.1 targets
 - `reference/external_identifier/tapdb_object/3.0/` for declared 2.0.0 targets
 - `reference/external_identifier/opaque/1.0/`
 
@@ -103,28 +108,40 @@ The source-to-XRF lineage stores exactly:
 - `deactivated_at`
 - `deactivation_provenance`
 
+`assertion_provenance` is exact text of 1 to 2,048 Unicode characters.
+Leading or trailing whitespace and control characters are invalid. The writer,
+persisted assertion reader and [DAG v2 exporter](dag_spec.md) use the same limit.
+Both `external_refs` and `external_identifiers` carry the full text. Consumers
+must preserve it alongside the assertion time and lineage identity.
+
 Do not create or mutate an XRF template through `InstanceFactory`, generic
 object HTTP endpoints, or raw SQL. `ExternalReferenceService` is the only
 supported lifecycle writer.
 
 ## Public lifecycle API
 
-A tenant login that records federated evidence can register the local canonical
-TapDB-object reference with a template-specific grant. On an existing bound
-schema, the operator can install the packaged policy in one transaction with
-`tapdb --config CONFIG db schema install-object-reference-access`. This
-operation installs the reference policies. Each runtime bound to the schema
-and the audit writer can evaluate the predicate during ordinary inserts.
-Only enrolled logins may create a reference. The target tenant is either
-null or a canonical UUID. An optional object kind must contain 1 to 128
-characters without surrounding whitespace or control characters.
-The schema operator then runs
-`tapdb --config CONFIG db runtime-principal object-reference-access --grant
---template-version VERSION --reason REASON --receipt ABSOLUTE_PATH`, then applies that receipt with
-`--apply`. Use `--revoke` for a subsequent withdrawal. Source lineages stay in
-the source tenant. This enrollment permits insertion of an object reference and
-its native audit record. The runtime's general global-claim setting remains
-false. Existing references are reused under their canonical identities.
+Starting with 19.1.0, a new object reference uses template `3.0` and the
+target owner's declared EUID specification `2.0.0`. For a historical
+`1.0.1` target, TapDB can reuse an existing `2.0` reference. If none exists,
+registration raises `TemplateVersionError`. Keep the target's original EUID
+and declaration. Existing local reference identities and lineage stay intact.
+
+The service authorizes each caller and chooses its bound tenant writer.
+That login can record the canonical reference for its own domain and issuer
+when it can insert instances and the operator has installed the current
+global reference definition for that issuer. TapDB matches the exact template
+UID and object coordinates to the candidate. The allocator enforces the
+highest recorded version and requires it to be active. A read-only login
+cannot create a reference.
+
+The reference and its native audit entry share one transaction. The source
+lineage remains tenant-scoped. No general global write permission is needed.
+The target tenant must be null or a canonical UUID. An optional object kind
+must contain 1 to 128 characters without surrounding whitespace or control
+characters. For installations that previously managed registration by
+template version, review the [20.0.0 policy change](tapdb-20-release-notes.md#who-can-create-an-object-reference).
+Eligible writers can include previously unenrolled logins. An explicit
+prior revocation blocks migration pending review.
 
 Import the five public lifecycle types only from
 `daylily_tapdb.external_references`:
@@ -351,10 +368,10 @@ from daylily_tapdb.federation import (
 )
 
 targets = [
-    DagServiceTarget("atlas", "https://atlas.day.lsmc.bio"),
-    DagServiceTarget("bloom", "https://bloom.day.lsmc.bio"),
-    DagServiceTarget("ursa", "https://ursa.day.lsmc.bio"),
-    DagServiceTarget("dewey", "https://dewey.day.lsmc.bio"),
+    DagServiceTarget("atlas", "https://atlas.example.org"),
+    DagServiceTarget("bloom", "https://bloom.example.org"),
+    DagServiceTarget("ursa", "https://ursa.example.org"),
+    DagServiceTarget("dewey", "https://dewey.example.org"),
 ]
 client = DagV2FederationClient(
     targets,

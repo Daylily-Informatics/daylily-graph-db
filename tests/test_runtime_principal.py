@@ -9,7 +9,6 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from click import unstyle
 from typer.testing import CliRunner
 
 from daylily_tapdb import runtime_principal as rp
@@ -321,7 +320,7 @@ def test_binding_stale_receipt_has_no_writes(cfg, monkeypatch, tmp_path):
     monkeypatch.setattr(
         rp,
         "build_runtime_principal_binding_plan",
-        lambda *_: {**plan, "schema": "changed"},
+        lambda *_, **__: {**plan, "schema": "changed"},
     )
     with pytest.raises(rp.RuntimePrincipalError, match="stale"):
         rp.bind_runtime_principal(cfg, apply=True, receipt_path=receipt)
@@ -550,6 +549,91 @@ def catalog(cfg, monkeypatch):
         },
     )
     return CatalogConnection(cfg)
+
+
+def test_successor_matches_the_entire_native_allocator_set():
+    def prefix(app):
+        return {"mapping": {"kind": "prefix", "prefix": app}}
+
+    plan = {
+        "sequence_bindings": {
+            "wx_instance_seq": prefix("WX"),
+            "ay_instance_seq": prefix("AY"),
+            "row_uid_seq": {"mapping": {"kind": "owned_column"}},
+        }
+    }
+    transfer = {
+        "apps": ["AY", "WX"],
+        "source_sequences": {"AY": "ay_instance_seq", "WX": "wx_instance_seq"},
+    }
+    rp._bind_successor_allocators(plan, transfer)
+    with pytest.raises(rp.RuntimePrincipalError, match="exact writable APP set"):
+        rp._bind_successor_allocators(plan, {**transfer, "apps": ["WX"]})
+    with pytest.raises(rp.RuntimePrincipalError, match="transferred source allocators"):
+        rp._bind_successor_allocators(
+            plan,
+            {
+                **transfer,
+                "source_sequences": {"AY": "old_sequence", "WX": "wx_instance_seq"},
+            },
+        )
+    plan["sequence_bindings"]["other_seq"] = prefix("AY")
+    with pytest.raises(rp.RuntimePrincipalError, match="More than one"):
+        rp._bind_successor_allocators(plan, transfer)
+
+
+def test_native_binding_carries_reviewed_transfer_and_rejects_substitution(
+    cfg, catalog, monkeypatch, tmp_path
+):
+    from unittest.mock import Mock
+
+    from daylily_tapdb.grants import SuccessorTransfer
+
+    # The holder and recovery admission cases live with the grants service.
+    # This catalog double has one writable allocator.
+    install_connection(monkeypatch, catalog)
+    payload = {
+        "apps": ["WX"],
+        "source_sequences": {"WX": "wx_instance_seq"},
+        "restore_receipt_id": "original",
+        "decisions": {"WX": {"decision_id": "approved-transfer"}},
+    }
+    transfer = Mock(spec=SuccessorTransfer)
+    transfer.for_config.return_value = payload
+    path = tmp_path / "successor.json"
+    with pytest.raises(rp.RuntimePrincipalError, match="writable binding"):
+        rp.bind_runtime_principal(cfg, receipt_path=path, successor_transfer=payload)
+    with pytest.raises(rp.RuntimePrincipalError, match="writable binding"):
+        rp.bind_runtime_principal(
+            cfg, receipt_path=path, read_only=True, successor_transfer=transfer
+        )
+    planned = rp.bind_runtime_principal(
+        cfg, receipt_path=path, successor_transfer=transfer
+    )
+    assert planned["successor_transfer"] == payload
+    transfer.for_config.return_value = {**payload, "restore_receipt_id": "different"}
+    with pytest.raises(rp.RuntimePrincipalError, match="stale"):
+        rp.bind_runtime_principal(
+            cfg, receipt_path=path, apply=True, successor_transfer=transfer
+        )
+    with pytest.raises(rp.RuntimePrincipalError, match="stale"):
+        rp.bind_runtime_principal(cfg, receipt_path=path, apply=True)
+    transfer.for_config.return_value = payload
+    applied = rp.bind_runtime_principal(
+        cfg, receipt_path=path, apply=True, successor_transfer=transfer
+    )
+    assert applied["successor_transfer"] == planned["successor_transfer"]
+    assert applied["plan_sha256"] == planned["sha256"]
+
+
+def test_read_only_plan_grants_only_select(cfg, catalog, monkeypatch, tmp_path):
+    install_connection(monkeypatch, catalog)
+    preview = rp.bind_runtime_principal(
+        cfg, receipt_path=tmp_path / "reader.json", read_only=True, preview_only=True
+    )
+    assert preview["read_only"]
+    assert "successor_transfer" not in preview
+    assert all(row["privileges"] == ["SELECT"] for row in preview["grants"])
 
 
 def test_binding_plan_and_apply_exact_grants(cfg, catalog, monkeypatch, tmp_path):
@@ -1062,25 +1146,8 @@ def test_aurora_still_requires_explicit_iam_mode(cfg):
         rp.build_runtime_principal_bootstrap_plan(cfg)
 
 
-@pytest.mark.parametrize(
-    "command,operation,selector,expected",
-    [
-        (
-            "identity-access",
-            "set_runtime_identity_access",
-            ["--user-uid", "12", "--user-euid", "stored-actor-label"],
-            {"user_uid": 12, "user_euid": "stored-actor-label"},
-        ),
-        (
-            "object-reference-access",
-            "set_object_reference_access",
-            ["--template-version", "3.0"],
-            {"template_version": "3.0"},
-        ),
-    ],
-)
-def test_cli_access_passes_explicit_selectors_and_redacts_driver_errors(
-    cfg, command, operation, selector, expected, monkeypatch, tmp_path
+def test_identity_access_passes_explicit_selectors_and_redacts_driver_errors(
+    cfg, monkeypatch, tmp_path
 ):
     import cli_core_yo.runtime
 
@@ -1090,8 +1157,11 @@ def test_cli_access_passes_explicit_selectors_and_redacts_driver_errors(
     )
     receipt = tmp_path / "access.json"
     args = [
-        command,
-        *selector,
+        "identity-access",
+        "--user-uid",
+        "12",
+        "--user-euid",
+        "stored-actor-label",
         "--revoke",
         "--reason",
         "End enrollment",
@@ -1103,7 +1173,8 @@ def test_cli_access_passes_explicit_selectors_and_redacts_driver_errors(
     def deny_write(target, **kwargs):
         assert target is cfg
         assert kwargs == {
-            **expected,
+            "user_uid": 12,
+            "user_euid": "stored-actor-label",
             "enabled": False,
             "reason": "End enrollment",
             "receipt_path": receipt,
@@ -1111,7 +1182,7 @@ def test_cli_access_passes_explicit_selectors_and_redacts_driver_errors(
         }
         return {"status": "planned"}
 
-    monkeypatch.setattr(cli, operation, deny_write)
+    monkeypatch.setattr(cli, "set_runtime_identity_access", deny_write)
     result = CliRunner().invoke(cli.runtime_principal_app, args)
     assert result.exit_code == 0, result.output
     assert json.loads(result.output) == {"status": "planned"}
@@ -1119,28 +1190,17 @@ def test_cli_access_passes_explicit_selectors_and_redacts_driver_errors(
     def broken(*args, **kwargs):
         raise ValueError("driver secret")
 
-    monkeypatch.setattr(cli, operation, broken)
+    monkeypatch.setattr(cli, "set_runtime_identity_access", broken)
     result = CliRunner().invoke(cli.runtime_principal_app, args)
     assert result.exit_code != 0
     assert "driver secret" not in result.output
     assert "ValueError" in result.output
 
 
-def test_object_reference_cli_never_selects_a_writer_implicitly(tmp_path, monkeypatch):
-    monkeypatch.setattr(cli, "get_db_config", lambda: pytest.fail("missing contract"))
-    result = CliRunner().invoke(
-        cli.runtime_principal_app,
-        [
-            "object-reference-access",
-            "--grant",
-            "--reason",
-            "Grant enrollment",
-            "--receipt",
-            str(tmp_path / "access.json"),
-        ],
-    )
-    assert result.exit_code != 0
-    assert "--template-version" in unstyle(result.output)
+def test_runtime_principal_has_no_reference_enrollment_command():
+    names = {command.name for command in cli.runtime_principal_app.registered_commands}
+    assert "object-reference-access" not in names
+    assert "identity-access" in names
 
 
 @pytest.mark.parametrize(
@@ -1185,32 +1245,3 @@ def test_runtime_principal_preserves_explicit_finite_tenant_scope(
 ):
     with pytest.raises(rp.RuntimePrincipalError, match=message):
         rp.build_runtime_principal_bootstrap_plan({**cfg, **override})
-
-
-def test_object_writer_grants_require_specific_tenant_and_explicit_enrollment(
-    cfg, tmp_path, monkeypatch
-):
-    def unexpected(*args, **kwargs):
-        pytest.fail("Invalid grant cannot acquire an operator connection")
-
-    monkeypatch.setattr(rp, "operator_connection", unexpected)
-    request = {
-        "enabled": True,
-        "template_version": "3.0",
-        "reason": "Enroll selected role",
-        "receipt_path": tmp_path / "enroll.json",
-    }
-    scoped = {**cfg, "allow_global_claims": False}
-    with pytest.raises(rp.RuntimePrincipalError, match="tenant login"):
-        rp.set_object_reference_access(scoped, **request)
-    scoped["tenant_id"] = "00000000-0000-0000-0000-000000000001"
-    for change, message in (
-        ({"enabled": 1}, "explicit boolean"),
-        ({"reason": " "}, "reason"),
-        ({"receipt_path": Path("relative.json")}, "absolute"),
-    ):
-        with pytest.raises(rp.RuntimePrincipalError, match=message):
-            rp.set_object_reference_access(scoped, **{**request, **change})
-    request["receipt_path"].write_text("{}")
-    with pytest.raises(rp.RuntimePrincipalError, match="unused object-reference"):
-        rp.set_object_reference_access(scoped, **request)

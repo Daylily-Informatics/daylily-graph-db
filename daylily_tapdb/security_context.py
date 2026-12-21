@@ -193,13 +193,20 @@ def is_postgresql_session(session: Any) -> bool:
     return str(getattr(dialect, "name", "") or "").strip().lower() == "postgresql"
 
 
+def schema_search_path(schema_name: str) -> str:
+    """Render one identifier for the PostgreSQL search_path list setting."""
+    if re.fullmatch(r"[a-z_][a-z0-9_]*", schema_name):
+        return schema_name
+    return '"' + schema_name.replace('"', '""') + '"'
+
+
 def _transaction_settings(
     context: TapdbTransactionContext,
 ) -> tuple[tuple[str, str], ...]:
     return (
         ("TimeZone", "UTC"),
         ("DateStyle", "ISO, YMD"),
-        ("search_path", context.schema_name),
+        ("search_path", schema_search_path(context.schema_name)),
         ("session.current_config_identity", context.config_identity),
         ("session.current_schema_name", context.schema_name),
         ("session.current_domain_code", context.domain_code),

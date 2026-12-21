@@ -36,7 +36,7 @@ runner = CliRunner()
 
 
 def test_client_runtime_uses_operator_seeded_core_for_xrf_and_user(
-    pg_instance, tmp_path, request, attributed_write
+    pg_instance, tmp_path, request, attributed_write, current_reference_targets
 ):
     clear_cli_context()
     request.addfinalizer(clear_cli_context)
@@ -67,12 +67,7 @@ def test_client_runtime_uses_operator_seeded_core_for_xrf_and_user(
             f'CREATE ROLE "{client_role}" LOGIN NOSUPERUSER NOBYPASSRLS '
             "NOCREATEDB NOCREATEROLE NOREPLICATION"
         )
-        target_euid = connection.execute(
-            text(
-                "SELECT euid FROM generic_template "
-                "WHERE issuer_app_code='daylily-tapdb' ORDER BY uid LIMIT 1"
-            )
-        ).scalar_one()
+    target_euid = current_reference_targets[0]
 
     domain_registry = tmp_path / "domains.json"
     prefix_registry = tmp_path / "prefixes.json"
@@ -359,7 +354,7 @@ def test_client_runtime_uses_operator_seeded_core_for_xrf_and_user(
                     target=TapDBObjectTarget(
                         target_service_id="owning-service",
                         target_object_euid=str(target_euid),
-                        target_euid_spec_version="1.0.1",
+                        target_euid_spec_version="2.0.0",
                     ),
                     relationship_type="references",
                     assertion_authority="client-service",

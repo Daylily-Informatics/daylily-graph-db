@@ -14,6 +14,18 @@ The host owns domain semantics, business policy, its session or service
 credentials, external-system validation, fleet admission, and its surrounding
 UI.
 
+## Showing the basis for a decision
+
+If a page displays which inputs supplied a result, the host can expose
+the [semantic router](api-host.md#how-does-a-client-ask-why-two-records-are-related)
+to both the page and automation. Display the returned rule version,
+supporting path and coverage. The graph on the screen may include
+unrelated neighbors or omit an unloaded page. Computing a conclusion
+from just the loaded nodes would make the answer depend on pagination.
+
+Use the original response when explaining a recorded decision. A fresh
+`explain` request can reflect later corrections or a change of permissions.
+
 ## Install
 
 ~~~bash
@@ -48,14 +60,18 @@ def resolve_operator(request: Request) -> dict | None:
     if not operator or operator["is_active"] is not True:
         return None
     return {
-        "username": operator["email"],
+        "username": operator["username"],
         "email": operator["email"],
         "display_name": operator.get("name") or operator["email"],
         "role": operator["role"],
+        "actor_kind": operator["actor_kind"],
         "actor_issuer": operator["actor_issuer"],
         "actor_subject": operator["actor_subject"],
         "tenant_id": operator["tenant_id"],
+        "additional_tenant_ids": operator["additional_tenant_ids"],
+        "allow_global_claims": operator["allow_global_claims"],
         "is_active": operator["is_active"],
+        "require_password_change": operator["require_password_change"],
     }
 
 
@@ -98,10 +114,12 @@ Mount DAG v2 at the service root so a fleet client can use the exact paths in
 the manifest.
 
 A host may include `create_tapdb_gui_router(...)` directly only when it already
-owns the surrounding FastAPI application and middleware. For the 18 search
+owns the surrounding FastAPI application and middleware. For the search
 panel the host must also mount `mount_tapdb_dag_surfaces` under the same base
 path, with an authenticated principal. The full app factory does this
 automatically. The management router by itself does not mount DAG routes.
+FastAPI router prefixes combine with the application's ASGI root path.
+Use the direct router's complete prefix for the host's DAG surface too.
 
 ## GUI and JSON capability map
 
@@ -169,12 +187,13 @@ already owns browser auth. The bridge resolves and normalizes the current user,
 gates every mounted route, redirects anonymous HTML, returns JSON `401` for
 anonymous API requests, and injects only the normalized identity into TapDB.
 
-For governed operations the host must supply the stable `actor_issuer` and
-`actor_subject` from its authenticated principal. Display names and email
-addresses cannot supply a missing subject. Use the tenant assigned by the
-host identity within the configured database scope. A nonempty tenant
-outside that scope is denied before opening the session. An inactive host
-account cannot sign in with a retained native cookie.
+Supply the [verified principal](api-host.md#verified-principal) for every
+host-authenticated read and write. The bridge preserves exact usernames,
+actor kinds, issuer and subject. Specify the primary tenant even for an
+explicit null root binding. The host must authorize the entire configured
+tenant set and any global scope. An inactive host account cannot sign in
+with a retained native cookie. Signed shared-host sessions require those
+same claims and the local account email in `user_data`.
 
 After the [TapDB 15 upgrade](upgrading-to-15.md#embedded-applications),
 native users sign in again. The Meridian validation API accepts a declared
@@ -193,6 +212,20 @@ production-like configurations that disable auth.
 
 The old shared-cookie decoder is not an embedding fallback. Prefer a host
 resolver that validates its own session and supplies a normalized user.
+
+## Graph and GUI names
+
+Import `V0_NODE_TYPES` and `V0_EDGE_TYPES` from `daylily_tapdb.graph_contracts`.
+The underlying module is `daylily_tapdb.graph_contracts.v0`.
+New TapDB writes to `json_addl.properties.v0_edge` use the contract label
+`TAPDB_V0`. The lineage description returns the writer's recorded label,
+or null when absent. Use `compliance_status` for field validation. Reading
+an existing assertion leaves the stored metadata untouched.
+
+The GUI loads `tapdb-ui.js` and uses `data-tapdb-service` to identify the
+host. Custom skins should use the `tapdb-` class prefix and `--tapdb-` CSS
+variables. Browser theme choices now use `tapdb.ui.theme` and its per-service
+keys. Users with preferences in a different namespace must select them again.
 
 ## DAG v2 auth
 

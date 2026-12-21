@@ -23,6 +23,7 @@ from daylily_tapdb.external_references import (
     TapDBObjectTarget,
     _target_from_reference,
 )
+from daylily_tapdb.factory import TemplateVersionError
 from daylily_tapdb.runtime_principal import operator_connection
 from daylily_tapdb.security_context import apply_transaction_context
 from daylily_tapdb.services.graph_payloads import build_graph_v2_payload
@@ -39,7 +40,7 @@ from tests.test_runtime_principal_pg import principal_database as principal_data
 
 @pytest.mark.parametrize("deleted", [False, True])
 def test_additive_xrf_version_preserves_history_and_public_paths(
-    principal_database, pg_instance, deleted
+    principal_database, pg_instance, deleted, current_reference_targets
 ):
     cfg = principal_database
     _install_schema(cfg)
@@ -148,8 +149,16 @@ def test_additive_xrf_version_preserves_history_and_public_paths(
                 "persisted target",
                 create_children=False,
             )
-            target = TapDBObjectTarget(
+            historical_target = TapDBObjectTarget(
                 "remote-catalog", remote.euid, target_euid_spec_version="1.0.1"
+            )
+            service = ExternalReferenceService(session)
+            with pytest.raises(TemplateVersionError, match="superseded"):
+                service.register(historical_target)
+            target = TapDBObjectTarget(
+                "remote-catalog",
+                current_reference_targets[0],
+                target_euid_spec_version="2.0.0",
             )
             spec = ExternalLinkSpec(
                 target,
@@ -158,12 +167,10 @@ def test_additive_xrf_version_preserves_history_and_public_paths(
                 datetime.now(UTC),
                 "test:versioned-xrf",
             )
-            service = ExternalReferenceService(session)
             created = service.attach(
                 source, spec, expected_source_revision=source.record_revision
             )
-            # The remote target is explicitly bound to the historical reader.
-            declared_version = "2.0"
+            declared_version = "3.0"
             assert (
                 created.status == "created"
                 and created.reference.version == declared_version
@@ -189,7 +196,7 @@ def test_additive_xrf_version_preserves_history_and_public_paths(
                     session,
                     service_name="test",
                     external_service_id="remote-catalog",
-                    external_object_euid=remote.euid,
+                    external_object_euid=target.target_object_euid,
                     external_euid_spec_version=target.target_euid_spec_version,
                 )["page"]["returned"]
                 == 1

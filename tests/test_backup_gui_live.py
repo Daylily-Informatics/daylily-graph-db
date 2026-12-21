@@ -104,7 +104,7 @@ def live(pg_instance, _schema_applied, tmp_path, monkeypatch):
     # The router resolves these per request; pin them at the real values so the
     # routes exercise the genuine service rather than a fake.
     monkeypatch.setattr(
-        "daylily_tapdb.gui.router.get_db_config",
+        "daylily_tapdb.web.management.get_db_config",
         lambda config_path=None: dict(cfg),
     )
     monkeypatch.setattr(
@@ -121,8 +121,14 @@ def live(pg_instance, _schema_applied, tmp_path, monkeypatch):
             "username": "admin@example.com",
             "email": "admin@example.com",
             "role": "admin",
+            "actor_kind": "human",
+            "is_active": True,
             "actor_issuer": "pytest-host",
             "actor_subject": "admin",
+            # The authenticated host contract represents a global role with
+            # explicit null. pg_instance has no tenant UUID.
+            "tenant_id": None,
+            "allow_global_claims": cfg.get("allow_global_claims") is True,
         },
     )
     client = TestClient(
@@ -457,7 +463,7 @@ def test_creating_a_backup_records_the_verification_it_already_ran(live):
 def test_the_gui_advertises_a_cli_equivalent_for_every_backup_page():
     """The info icon must not claim the backup pages are GUI-only.
 
-    `commandForPage()` in lsmc-ui.js maps each page to its CLI equivalent and
+    `commandForPage()` in tapdb-ui.js maps each page to its CLI equivalent and
     otherwise renders "No CLI equivalent for tapdb <path>". The backup pages
     were never registered, so the GUI told operators there was no CLI for them
     -- while a seven-command CLI is the primary surface, and plan section 4
@@ -472,7 +478,7 @@ def test_the_gui_advertises_a_cli_equivalent_for_every_backup_page():
         / "gui"
         / "static"
         / "js"
-        / "lsmc-ui.js"
+        / "tapdb-ui.js"
     ).read_text()
 
     body = js[js.index("function commandForPage()") :]

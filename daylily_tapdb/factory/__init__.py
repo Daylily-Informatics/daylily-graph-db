@@ -8,6 +8,7 @@ from daylily_tapdb.factory.instance import (
     InstanceFactory,
     InstanceIdentityClaim,
     SingletonRetiredError,
+    TemplateVersionError,
     materialize_actions,
     validate_identity_key,
 )
@@ -20,6 +21,7 @@ __all__ = [
     "InstanceFactory",
     "InstanceIdentityClaim",
     "SingletonRetiredError",
+    "TemplateVersionError",
     "materialize_actions",
     "validate_identity_key",
 ]

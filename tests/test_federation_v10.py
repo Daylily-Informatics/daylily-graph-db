@@ -42,7 +42,13 @@ def _node(service_id: str, euid: str, *, refs=(), identifiers=()):
 def _graph(service_id: str, nodes, edges=()):
     return {
         "elements": {"nodes": list(nodes), "edges": list(edges)},
-        "meta": {"contract": "dag:v2", "service_id": service_id},
+        "meta": {
+            "contract": "dag:v2",
+            "service_id": service_id,
+            "graph_revision": "a" * 64,
+            "truncated": False,
+            "truncation_reason": None,
+        },
     }
 
 
@@ -190,7 +196,9 @@ async def test_search_returns_honest_partial_receipts_and_all_failure_is_fatal()
         "meta": {"contract": "dag:v2", "service_id": "atlas"},
     }
     transport.fail.add(("search", "bloom"))
-    result = await client.search()
+    with pytest.raises(FederationOperationError, match="required owner"):
+        await client.search()
+    result = await client.search(mode="partial")
     assert result["meta"]["partial"] is True
     assert result["warnings"][0]["service_id"] == "bloom"
 
@@ -234,13 +242,15 @@ async def test_graph_namespaces_nodes_bridges_services_and_never_expands_opaque_
     client, transport = _client("atlas", "bloom")
     atlas_euid = "persisted-atlas-source"
     bloom_euid = "persisted-bloom-target"
+    ref = _ref("bloom", bloom_euid, "persisted-external-lineage")
+    ref["assertion_provenance"] = "α" * 2047 + "Ω"
     transport.graphs[("atlas", atlas_euid)] = _graph(
         "atlas",
         [
             _node(
                 "atlas",
                 atlas_euid,
-                refs=[_ref("bloom", bloom_euid, "persisted-external-lineage")],
+                refs=[ref],
                 identifiers=[
                     {
                         "namespace": "doi",
@@ -274,6 +284,7 @@ async def test_graph_namespaces_nodes_bridges_services_and_never_expands_opaque_
     bridge = next(item for item in edges if item["edge_kind"] == "external_reference")
     assert bridge["source"] == f"atlas::{atlas_euid}"
     assert bridge["target"] == f"bloom::{bloom_euid}"
+    assert bridge["assertion_provenance"] == ref["assertion_provenance"]
     assert len([call for call in transport.calls if call[0] == "graph"]) == 2
 
 
@@ -308,7 +319,7 @@ async def test_graph_rejects_reserved_fields_in_remote_opaque_projection():
         ],
     )
 
-    result = await client.graph(FederatedObjectKey("atlas", root))
+    result = await client.graph(FederatedObjectKey("atlas", root), mode="partial")
     assert result["meta"]["node_errors"] == 1
     assert result["elements"]["nodes"][0]["data"]["id"] == f"atlas::{root}"
     assert "attacker-controlled-node-id" not in repr(result)
@@ -333,7 +344,9 @@ async def test_graph_surfaces_failed_and_unadmitted_branches_as_boundaries():
     )
     transport.fail.add(("graph", "bloom"))
 
-    result = await client.graph(FederatedObjectKey("atlas", root))
+    with pytest.raises(FederationOperationError):
+        await client.graph(FederatedObjectKey("atlas", root))
+    result = await client.graph(FederatedObjectKey("atlas", root), mode="partial")
 
     boundaries = [
         item["data"]
@@ -369,7 +382,7 @@ async def test_graph_bounds_external_cycles_without_losing_valid_nodes():
             )
         ],
     )
-    result = await client.graph(FederatedObjectKey("atlas", atlas_euid))
+    result = await client.graph(FederatedObjectKey("atlas", atlas_euid), mode="partial")
     assert result["meta"]["cycle_blocks"] == 1
     assert result["meta"]["partial"] is True
 
@@ -674,7 +687,7 @@ async def test_graph_input_start_failure_local_edges_and_hard_bounds():
             )
         ],
     )
-    result = await bounded.graph(FederatedObjectKey("atlas", root))
+    result = await bounded.graph(FederatedObjectKey("atlas", root), mode="partial")
     assert result["meta"]["node_errors"] == 1
     assert result["meta"]["external_jumps"] == 0
 
@@ -717,7 +730,9 @@ async def test_graph_input_start_failure_local_edges_and_hard_bounds():
     malformed_ref_transport.graphs[("atlas", root)] = _graph(
         "atlas", [_node("atlas", root, refs=["malformed"])]
     )
-    result = await malformed_ref_client.graph(FederatedObjectKey("atlas", root))
+    result = await malformed_ref_client.graph(
+        FederatedObjectKey("atlas", root), mode="partial"
+    )
     assert result["meta"]["node_errors"] == 1
     assert result["elements"]["nodes"][0]["data"]["external_refs"] == []
 
@@ -765,7 +780,9 @@ async def test_unsupported_reference_is_reported_while_valid_external_jump_conti
     transport.graphs[("atlas", "valid-remote-label")] = _graph(
         "atlas", [_node("atlas", "valid-remote-label")]
     )
-    result = await client.graph(FederatedObjectKey(service, "root-label"))
+    result = await client.graph(
+        FederatedObjectKey(service, "root-label"), mode="partial"
+    )
     assert result["meta"]["external_jumps"] == 1
     assert result["meta"]["unsupported_external_references"] == 1
     assert result["meta"]["partial"] is True
@@ -778,7 +795,9 @@ async def test_unsupported_reference_is_reported_while_valid_external_jump_conti
     transport.graphs[(service, "root-label")] = _graph(
         service, [root, boundary], [local_edge]
     )
-    result = await client.graph(FederatedObjectKey(service, "root-label"))
+    result = await client.graph(
+        FederatedObjectKey(service, "root-label"), mode="partial"
+    )
     assert result["meta"]["node_errors"] == 1
     assert result["meta"]["external_jumps"] == 1
     assert not any(
@@ -840,7 +859,9 @@ async def test_malformed_node_stops_only_its_branch(malformed):
     transport.graphs[("dewey", "valid-remote-label")] = _graph(
         "dewey", [_node("dewey", "valid-remote-label")]
     )
-    result = await client.graph(FederatedObjectKey("ursa", "root-label"))
+    result = await client.graph(
+        FederatedObjectKey("ursa", "root-label"), mode="partial"
+    )
     nodes = {n["data"]["id"]: n["data"] for n in result["elements"]["nodes"]}
     assert set(nodes) == {
         "ursa::root-label",
@@ -882,7 +903,9 @@ async def test_conflicting_duplicate_node_is_a_boundary_not_an_arbitrary_winner(
     first, second = _node("ursa", "root-label"), _node("ursa", "root-label")
     second["data"]["display_label"] = "conflicting-private-data"
     transport.graphs[("ursa", "root-label")] = _graph("ursa", [first, second])
-    result = await client.graph(FederatedObjectKey("ursa", "root-label"))
+    result = await client.graph(
+        FederatedObjectKey("ursa", "root-label"), mode="partial"
+    )
     assert result["meta"]["node_errors"] == 1
     assert (
         result["elements"]["nodes"][0]["data"]["traversal_boundary"]["code"]
@@ -910,7 +933,9 @@ async def test_deadline_retains_root_and_marks_unavailable_remote_branch():
         return await original(target, **kwargs)
 
     transport.graph = graph
-    result = await client.graph(FederatedObjectKey("ursa", "root-label"))
+    result = await client.graph(
+        FederatedObjectKey("ursa", "root-label"), mode="partial"
+    )
     assert result["meta"]["truncation_reason"] == "deadline"
     assert result["meta"]["partial"] is True
     assert any(

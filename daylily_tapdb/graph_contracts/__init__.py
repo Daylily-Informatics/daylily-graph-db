@@ -1,8 +1,8 @@
 """Graph contract helpers exposed by TapDB."""
 
-from daylily_tapdb.graph_contracts.lsmc_v0 import (
-    LSMC_V0_EDGE_TYPES,
-    LSMC_V0_NODE_TYPES,
+from daylily_tapdb.graph_contracts.v0 import (
+    V0_EDGE_TYPES,
+    V0_NODE_TYPES,
     attach_v0_edge_metadata,
     build_v0_edge_metadata,
     canonical_edge_type,
@@ -13,8 +13,8 @@ from daylily_tapdb.graph_contracts.lsmc_v0 import (
 )
 
 __all__ = [
-    "LSMC_V0_EDGE_TYPES",
-    "LSMC_V0_NODE_TYPES",
+    "V0_EDGE_TYPES",
+    "V0_NODE_TYPES",
     "attach_v0_edge_metadata",
     "build_v0_edge_metadata",
     "canonical_edge_type",

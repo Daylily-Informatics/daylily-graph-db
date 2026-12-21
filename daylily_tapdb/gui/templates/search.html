@@ -3,6 +3,34 @@
 {% block content %}
 <section class="band">
   <h1>Search</h1>
+  {% if recall_enabled %}
+  <details>
+    <summary>Run a saved cross-service impact query</summary>
+    <form id="recall-search" class="toolbar" method="post" data-api="{{ tapdb_gui_url(request, '/api/saved-queries') }}">
+      <label>Saved query EUID <input name="euid" required></label>
+      <label>Revision <input name="revision" type="number" min="0" required></label>
+      <label>Coverage
+        <select name="mode">
+          <option value="strict">Require every owner</option>
+          <option value="partial">Explore incomplete results</option>
+        </select>
+      </label>
+      <button type="submit">Run impact query</button>
+    </form>
+    <div role="status" aria-atomic="true">
+      <p id="recall-identity" hidden></p>
+      <p id="recall-status"></p>
+    </div>
+    <table id="recall-items" hidden>
+      <thead><tr><th>Owner</th><th>EUID</th><th>Revision</th><th>Name</th><th>Depth</th></tr></thead>
+      <tbody></tbody>
+    </table>
+    <details id="recall-evidence" hidden>
+      <summary>Owner coverage and supporting assertions</summary>
+      <pre></pre>
+    </details>
+  </details>
+  {% endif %}
   <form id="object-search" data-api="{{ tapdb_gui_url(request, '/api/search') }}" method="get" action="{{ tapdb_gui_url(request, '/search') }}" class="toolbar">
     <input name="q" value="{{ query.q }}" placeholder="EUID, name, type, status">
     <select name="record_type">

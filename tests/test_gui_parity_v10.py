@@ -28,6 +28,7 @@ from daylily_tapdb.audit import AuditEntry
 from daylily_tapdb.gui.auth_routes import create_tapdb_gui_auth_router
 from daylily_tapdb.gui.router import _build_templates, create_tapdb_gui_router
 from daylily_tapdb.schema_inventory import TapdbSchemaInventory
+from daylily_tapdb.web import management
 from daylily_tapdb.web.dag_v2 import DagV2Limits, _build_router, _manifest_for
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -308,13 +309,13 @@ def test_canonical_gui_operator_inventory_retains_admin_database_inspection(
     live.add_trigger("generic_instance", "set_instance_euid")
     live.add_index("generic_instance", "generic_instance_euid_key")
     connection = _GuiConnection(_GuiSession())
-    monkeypatch.setattr(gui_router, "get_db", lambda _path: connection)
+    monkeypatch.setattr(management, "get_db", lambda _path: connection)
     monkeypatch.setattr(
         "daylily_tapdb.schema_inventory.load_live_schema_inventory",
         lambda _session, *, schema_name: live,
     )
 
-    payload = gui_router._inventory_payload(
+    payload = management._inventory_payload(
         config_path="/tmp/explicit-config.yaml", username="operator@example.test"
     )
 
@@ -335,19 +336,19 @@ def test_canonical_gui_operator_inventory_retains_admin_database_inspection(
     ]
 
     monkeypatch.setattr(
-        gui_router,
+        management,
         "get_db",
         lambda _path: _GuiConnection(_GuiSession(active_schema="")),
     )
     with pytest.raises(RuntimeError, match="schema is not configured"):
-        gui_router._inventory_payload(
+        management._inventory_payload(
             config_path="/tmp/explicit-config.yaml", username="operator@example.test"
         )
 
 
 def test_canonical_gui_audit_browser_preserves_role_scoping_and_filters(monkeypatch):
     connection = _GuiConnection(_GuiSession())
-    monkeypatch.setattr(gui_router, "get_db", lambda _path: connection)
+    monkeypatch.setattr(management, "get_db", lambda _path: connection)
     captured = []
     entry = AuditEntry(
         audit_uid=21,
@@ -381,7 +382,7 @@ def test_canonical_gui_audit_browser_preserves_role_scoping_and_filters(monkeypa
         return [entry]
 
     monkeypatch.setattr("daylily_tapdb.audit.query_audit_trail", query_audit)
-    scoped = gui_router._audit_payload(
+    scoped = management._audit_payload(
         config_path="/tmp/explicit-config.yaml",
         user={
             "username": "person@example.test",
@@ -408,7 +409,7 @@ def test_canonical_gui_audit_browser_preserves_role_scoping_and_filters(monkeypa
     }
     assert scoped["items"][0]["euid"] == "<persisted-object-euid>"
 
-    unrestricted = gui_router._audit_payload(
+    unrestricted = management._audit_payload(
         config_path="/tmp/explicit-config.yaml",
         user={"email": "admin@example.test", "role": "admin"},
         euid="",
@@ -422,7 +423,7 @@ def test_canonical_gui_audit_browser_preserves_role_scoping_and_filters(monkeypa
     assert captured[-1]["operation_type"] is None
 
     with pytest.raises(ValueError, match="operation_type must be"):
-        gui_router._audit_payload(
+        management._audit_payload(
             config_path="/tmp/explicit-config.yaml",
             user={"username": "admin@example.test", "role": "admin"},
             euid="",
@@ -465,9 +466,9 @@ def test_canonical_overview_audit_help_and_inventory_routes_are_self_contained(
         "triggers": [],
         "indexes": [],
     }
-    monkeypatch.setattr(gui_router, "_overview_payload", lambda **_kwargs: overview)
-    monkeypatch.setattr(gui_router, "_audit_payload", lambda **_kwargs: audit)
-    monkeypatch.setattr(gui_router, "_inventory_payload", lambda **_kwargs: inventory)
+    monkeypatch.setattr(management, "_overview_payload", lambda **_kwargs: overview)
+    monkeypatch.setattr(management, "_audit_payload", lambda **_kwargs: audit)
+    monkeypatch.setattr(management, "_inventory_payload", lambda **_kwargs: inventory)
 
     assert "2" in canonical_gui_client.get("/").text
     assert canonical_gui_client.get("/admin/overview").status_code == 200
@@ -479,14 +480,14 @@ def test_canonical_overview_audit_help_and_inventory_routes_are_self_contained(
     assert canonical_gui_client.get("/api/admin/inventory").json() == inventory
 
     monkeypatch.setattr(
-        gui_router,
+        management,
         "_audit_payload",
         lambda **_kwargs: (_ for _ in ()).throw(ValueError("invalid operation")),
     )
     assert canonical_gui_client.get("/audit").status_code == 422
     assert canonical_gui_client.get("/api/audit").status_code == 422
     monkeypatch.setattr(
-        gui_router,
+        management,
         "_inventory_payload",
         lambda **_kwargs: (_ for _ in ()).throw(RuntimeError("inventory offline")),
     )
@@ -512,9 +513,9 @@ def test_canonical_readiness_graph_and_repository_download_routes(
         },
         "checks": [{"name": "config", "ok": True, "detail": "loaded"}],
     }
-    monkeypatch.setattr(gui_router, "_readiness_payload", lambda **_kwargs: readiness)
+    monkeypatch.setattr(management, "_readiness_payload", lambda **_kwargs: readiness)
     monkeypatch.setattr(
-        gui_router,
+        management,
         "get_db_config",
         lambda **_kwargs: {
             "client_id": "tapdb",
@@ -523,7 +524,7 @@ def test_canonical_readiness_graph_and_repository_download_routes(
         },
     )
     monkeypatch.setattr(
-        gui_router,
+        management,
         "get_db",
         lambda _path: _GuiConnection(_GuiSession()),
     )
@@ -537,7 +538,7 @@ def test_canonical_readiness_graph_and_repository_download_routes(
     assert graph_payload["elements"] == {"nodes": [], "edges": []}
 
     monkeypatch.setattr(
-        gui_router,
+        management,
         "repository_pack_bytes",
         lambda *_args, **_kwargs: b'{"templates":[]}',
     )
@@ -547,7 +548,7 @@ def test_canonical_readiness_graph_and_repository_download_routes(
     assert "attachment" in download.headers["content-disposition"]
 
     monkeypatch.setattr(
-        gui_router,
+        management,
         "repository_pack_bytes",
         lambda *_args, **_kwargs: (_ for _ in ()).throw(LookupError("missing")),
     )
@@ -556,7 +557,7 @@ def test_canonical_readiness_graph_and_repository_download_routes(
         == 404
     )
     monkeypatch.setattr(
-        gui_router,
+        management,
         "repository_pack_bytes",
         lambda *_args, **_kwargs: (_ for _ in ()).throw(ValueError("invalid")),
     )
@@ -572,7 +573,7 @@ def test_canonical_rooted_graph_forwards_the_requested_edge_limit(
     root = SimpleNamespace(euid="persisted-root")
     captured = {}
     monkeypatch.setattr(
-        gui_router,
+        management,
         "get_db_config",
         lambda **_kwargs: {
             "client_id": "tapdb",
@@ -581,7 +582,7 @@ def test_canonical_rooted_graph_forwards_the_requested_edge_limit(
         },
     )
     monkeypatch.setattr(
-        gui_router,
+        management,
         "get_db",
         lambda _path: _GuiConnection(_GuiSession()),
     )
@@ -593,7 +594,7 @@ def test_canonical_rooted_graph_forwards_the_requested_edge_limit(
             "meta": {"effective_limits": {"max_edges": kwargs["max_edges"]}},
         }
 
-    monkeypatch.setattr(gui_router, "read_graph", build_graph)
+    monkeypatch.setattr(management, "read_graph", build_graph)
 
     response = canonical_gui_client.get(
         "/api/graph",
@@ -617,7 +618,7 @@ def test_canonical_governed_update_and_delete_api_retain_admin_operations(
     canonical_gui_client, monkeypatch
 ):
     connection = _GuiConnection(_GuiSession())
-    monkeypatch.setattr(gui_router, "get_db", lambda _path: connection)
+    monkeypatch.setattr(management, "get_db", lambda _path: connection)
     calls = []
 
     def update(_session, selector, changes, *, actor, dry_run, expected_revision):
@@ -630,8 +631,8 @@ def test_canonical_governed_update_and_delete_api_retain_admin_operations(
         calls.append(("delete", selector.euid, actor, dry_run))
         return {"status": "deleted", "euid": selector.euid, "dry_run": dry_run}
 
-    monkeypatch.setattr(gui_router, "update_object", update)
-    monkeypatch.setattr(gui_router, "soft_delete_object", delete)
+    monkeypatch.setattr(management, "update_object", update)
+    monkeypatch.setattr(management, "soft_delete_object", delete)
     preview = canonical_gui_client.patch(
         "/api/objects/<persisted-object-euid>",
         json={"changes": {"name": "Revised"}},
@@ -670,7 +671,7 @@ def test_canonical_governed_update_and_delete_api_retain_admin_operations(
         (ValueError("invalid"), 400),
     ):
         monkeypatch.setattr(
-            gui_router,
+            management,
             "update_object",
             lambda *_args, _error=error, **_kwargs: (_ for _ in ()).throw(_error),
         )
@@ -682,7 +683,7 @@ def test_canonical_governed_update_and_delete_api_retain_admin_operations(
             == status
         )
         monkeypatch.setattr(
-            gui_router,
+            management,
             "soft_delete_object",
             lambda *_args, _error=error, **_kwargs: (_ for _ in ()).throw(_error),
         )
@@ -698,7 +699,7 @@ def test_canonical_gui_rejects_unknown_mutation_and_invalid_search_template_inpu
     canonical_gui_client,
 ):
     with pytest.raises(HTTPException) as raised:
-        gui_router._reject_unknown_payload_fields({"unexpected": True}, allowed=set())
+        management._reject_unknown_payload_fields({"unexpected": True}, allowed=set())
     assert getattr(raised.value, "status_code", None) == 400
     assert "unexpected" in str(getattr(raised.value, "detail", ""))
 
@@ -715,12 +716,12 @@ def test_canonical_search_retains_combined_advanced_filters_and_forward_paginati
     canonical_gui_client, monkeypatch
 ):
     monkeypatch.setattr(
-        gui_router,
+        management,
         "get_db_config",
         lambda **_kwargs: {"client_id": "tapdb"},
     )
     monkeypatch.setattr(
-        gui_router,
+        management,
         "get_db",
         lambda _path: _GuiConnection(_GuiSession()),
     )
@@ -734,7 +735,7 @@ def test_canonical_search_retains_combined_advanced_filters_and_forward_paginati
             "filters": kwargs,
         }
 
-    monkeypatch.setattr(gui_router, "search_objects", search)
+    monkeypatch.setattr(management, "search_objects", search)
     response = canonical_gui_client.get(
         "/search?record_type=instance&name_like=Sample&euid_like=ABC&category=data"
     )

@@ -24,8 +24,15 @@ ENV PATH="/app/.venv/bin:${PATH}"
 ENV PYTHONUNBUFFERED=1
 ENV PYTHONDONTWRITEBYTECODE=1
 
-RUN apt-get update \
-    && apt-get install -y --no-install-recommends postgresql-client \
+# Resolve the exact Bookworm client even after PGDG publishes a newer minor.
+ADD https://www.postgresql.org/media/keys/ACCC4CF8.asc /etc/apt/keyrings/pgdg.asc
+ENV PATH="/usr/lib/postgresql/18/bin:$PATH"
+RUN chmod 0644 /etc/apt/keyrings/pgdg.asc \
+    && echo 'deb [signed-by=/etc/apt/keyrings/pgdg.asc,B97B0AFCAA1A47F044F244A07FCC7D46ACCC4CF8] https://apt-archive.postgresql.org/pub/repos/apt bookworm-pgdg-archive main' > /etc/apt/sources.list.d/pgdg.list \
+    && apt-get update \
+    && apt-get install -y --no-install-recommends postgresql-client-18=18.6-1.pgdg12+2 \
+    && for tool in psql pg_dump pg_restore; do test "$("$tool" --version | awk '{print $3}')" = 18.6 || exit 1; done \
+    && rm -f /etc/apt/sources.list.d/pgdg.list /etc/apt/keyrings/pgdg.asc \
     && rm -rf /var/lib/apt/lists/*
 
 RUN groupadd --system tapdb \

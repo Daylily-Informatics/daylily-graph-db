@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "daylily-tapdb"
 dynamic = ["version"]
-description = "Templated Abstract Polymorphic Database - A flexible object model library"
+description = "Semantic lineage on PostgreSQL for Python services. Explain which inputs contributed to a result and trace the evidence through corrections."
 readme = "README.md"
 license = "MIT"
 requires-python = ">=3.12"
@@ -20,7 +20,7 @@ classifiers = [
     "Topic :: Database",
     "Topic :: Software Development :: Libraries",
 ]
-keywords = ["database", "orm", "polymorphic", "templates", "sqlalchemy", "lims"]
+keywords = ["semantic lineage", "provenance", "postgresql", "database", "orm", "polymorphic", "templates", "sqlalchemy", "lims"]
 
 dependencies = [
     "sqlalchemy>=2.0,<2.1",
@@ -64,9 +64,16 @@ aurora = [
     "botocore",
 ]
 
-# Optional reusable API surface.
+# API hosts supply their own authentication and ASGI server.
+# No GUI, browser, or templating dependencies are required.
 api = [
     "fastapi",
+]
+
+# Optional read-only source adapters. PostgreSQL is included in core.
+ingestion = [
+    "pymongo>=4,<5",
+    "beautifulsoup4>=4.12,<5",
 ]
 
 # Optional canonical GUI surface for standalone and host-session FastAPI apps.
@@ -90,7 +97,7 @@ tapdb = "daylily_tapdb.cli:main"
 [project.urls]
 Homepage = "https://github.com/Daylily-Informatics/daylily-tapdb"
 Repository = "https://github.com/Daylily-Informatics/daylily-tapdb.git"
-Documentation = "https://daylily-tapdb.readthedocs.io"
+Documentation = "https://github.com/Daylily-Informatics/daylily-tapdb/blob/20.0.0/docs/README.md"
 
 [tool.setuptools.packages.find]
 where = ["."]

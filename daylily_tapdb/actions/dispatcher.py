@@ -5,10 +5,12 @@ from abc import ABC
 from datetime import datetime, timezone
 from typing import Any, Dict, Optional
 
+from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 from sqlalchemy.orm.attributes import flag_modified
 
 from daylily_tapdb.models.instance import action_instance, generic_instance
+from daylily_tapdb.models.template import generic_template
 
 logger = logging.getLogger(__name__)
 
@@ -146,15 +148,38 @@ class ActionDispatcher(ABC):
             else action_template_uid
         )
 
-        # This creates a first-class action record (XX prefix)
+        # The handler key can differ from the materialized template subtype.
+        # Re-read that exact UID in the caller's transaction. The allocator
+        # enforces the current family version and lifecycle at insertion.
+        template = session.scalar(
+            select(generic_template)
+            .where(
+                generic_template.uid == template_uid,
+                generic_template.domain_code == instance.domain_code,
+                generic_template.issuer_app_code
+                == func.tapdb_current_owner_repo_name(),
+                generic_template.issuer_app_code == instance.issuer_app_code,
+                generic_template.is_deleted.is_(False),
+                generic_template.category == "action",
+                or_(
+                    generic_template.tenant_id.is_(None),
+                    generic_template.tenant_id == instance.tenant_id,
+                ),
+            )
+            .execution_options(populate_existing=True)
+        )
+        if template is None:
+            raise ValueError("Action template unavailable in the current scope")
+
         action_record = action_instance(
             name=f"{action_key}@{instance.euid}",
             polymorphic_discriminator="action_instance",
-            category="action",
-            type="action",
-            subtype=action_key,
-            version="1.0",
-            template_uid=template_uid,
+            category=template.category,
+            type=template.type,
+            subtype=template.subtype,
+            version=template.version,
+            template_uid=template.uid,
+            tenant_id=instance.tenant_id,
             json_addl={
                 "target_instance_uid": instance.uid,
                 "target_instance_euid": instance.euid,

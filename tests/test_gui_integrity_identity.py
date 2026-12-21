@@ -7,8 +7,8 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from daylily_tapdb.gui import integrity
 from daylily_tapdb.revisions import RevisionConflict
+from daylily_tapdb.web import integrity
 
 
 @pytest.fixture
@@ -25,6 +25,7 @@ def api(monkeypatch):
         "username": "operator",
         "role": "admin",
         "authentication_source": "host",
+        "actor_kind": "service",
         "actor_subject": "caller",
         "actor_issuer": "trusted-host",
         "uid": 90,
@@ -42,7 +43,7 @@ def api(monkeypatch):
 
     @contextmanager
     def acquire(path):
-        assert path == "explicit-target"
+        assert path == "/test/explicit-target.yaml"
         conn.attribution = None
         yield conn
 
@@ -56,7 +57,7 @@ def api(monkeypatch):
     app = FastAPI()
     app.include_router(
         integrity.integrity_router(
-            config_path="explicit-target",
+            config_path="/test/explicit-target.yaml",
             require_user=lambda: reader,
             require_admin=lambda: admin,
             owner_validators=validators,

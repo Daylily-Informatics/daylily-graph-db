@@ -21,7 +21,7 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from daylily_tapdb.advisory_locks import derive_advisory_lock_key
 from daylily_tapdb.identity_inventory import is_lineage_endpoint_projection
-from daylily_tapdb.security_context import assert_operator_role
+from daylily_tapdb.security_context import assert_operator_role, schema_search_path
 from daylily_tapdb.timing import timed
 
 RECEIPT_VERSION = "tapdb-migration-receipt/v1"
@@ -557,6 +557,8 @@ def _apply_operator_context(connection: Connection, target: Mapping[str, Any]) -
             raise MigrationPreflightError(
                 f"operator transaction context is missing {name}"
             )
+        if name == "search_path":
+            value = schema_search_path(value)
         connection.execute(
             text("SELECT set_config(:name, :value, true)"),
             {"name": name, "value": value},

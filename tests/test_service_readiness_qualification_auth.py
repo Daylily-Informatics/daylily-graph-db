@@ -31,7 +31,6 @@ CORE_TABLES = (
     "tapdb_identity_prefix_config",
     "tapdb_issuance_profile",
     "tapdb_runtime_identity_access",
-    "tapdb_object_reference_access",
     "tapdb_legacy_outbox_mapping",
     "tapdb_runtime_principal_scope",
 )
@@ -80,7 +79,6 @@ class _OfflineCatalog:
             if obj["name"] not in {
                 "tapdb_runtime_principal_scope",
                 "tapdb_runtime_identity_access",
-                "tapdb_object_reference_access",
             }:
                 self.policies.append(
                     self.policy(
@@ -322,6 +320,7 @@ def test_offline_binding_positive_control(offline_binding, tmp_path):
     receipt = tmp_path / "positive.json"
     planned = rp.bind_runtime_principal(cfg, receipt_path=receipt)
     assert planned["status"] == "planned"
+    assert "object_reference_access" not in planned
     assert all(
         not sql.lstrip().startswith(("GRANT ", "REVOKE ", "INSERT ", "ALTER "))
         for sql, _ in catalog.commands
