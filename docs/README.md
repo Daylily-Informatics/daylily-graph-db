@@ -31,6 +31,7 @@ share one typed persistence model and one explicit database target.
 | Assess or repair records | [Evidence and governance](architecture/evidence_vs_governance.md) | [Scope correction](reviewed_scope_correction.md) |
 | Configure a service | [Runtime and CLI](runtime-and-cli.md) | [Readiness](service-readiness.md) |
 | Upgrade an existing database | [Migration procedure](operator-migrations.md) | [Backup and staged recovery](backup-and-recovery.md) |
+| Upgrade the same primary again | [In-place upgrade runbook](in-place-upgrades.md) | [Recover an interrupted operation](in-place-upgrades.md#how-do-we-recover-an-interrupted-operation) |
 | Migrate with a separate Compose administrator | [Community migration observer](community-migration-observer.md) | [Owner and control sessions](operator-migrations.md) |
 | Embed the console | [Host bridge and API](integration-and-embedding.md) | [GUI features and routes](tapdb_gui_inclusion.md) |
 | Enable standalone sign-in | [Native Cognito](cognito-native-admin.md) | [Daycog operations](daycog.md) |

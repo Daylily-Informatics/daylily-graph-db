@@ -1,5 +1,9 @@
 # Native operator migrations for TapDB
 
+**Keeping the same primary?** Start with the [in-place upgrade runbook](in-place-upgrades.md).
+It separates one-time adoption from later upgrades and shows how to
+recover a pending stage without repeating committed work.
+
 For **TapDB 20** review [which service writers gain reference registration](tapdb-20-release-notes.md#who-can-create-an-object-reference)
 before preparing a transfer or SQL update. The operator preserves historical
 approvals. A previous explicit revocation stops migration for owner review.

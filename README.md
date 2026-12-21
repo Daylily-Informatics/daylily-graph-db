@@ -84,6 +84,7 @@ actor, scope and revision that created it.
 | Reconstruct a transfer before and after a repair | Two local historical boundaries and typed evidence | [Specimen example](https://github.com/Daylily-Informatics/daylily-tapdb/blob/20.0.5/docs/tapdb-18-release-notes.md#trace-a-specimen-at-two-boundaries) |
 | Add an operator console | Native sign-in or a verified host session | [Embedding](#web-and-gui-embedding) |
 | Prepare a database change | Explicit operator credentials, receipts and rehearsed recovery | [Operations](https://github.com/Daylily-Informatics/daylily-tapdb/blob/20.0.5/docs/operator-migrations.md) |
+| Upgrade the same database again or recover an interruption | Keep the original family and resume from its recorded stage | [In-place upgrade runbook](docs/in-place-upgrades.md) |
 
 **First visit** · [Install](#install) → [Run the example](#quick-start) → [Design a template](https://github.com/Daylily-Informatics/daylily-tapdb/blob/20.0.5/docs/template-authoring.md)  
 **Existing service** · [Upgrade to TapDB 20](https://github.com/Daylily-Informatics/daylily-tapdb/blob/20.0.5/docs/semantic-adaptor-migration.md) → [Service acceptance](https://github.com/Daylily-Informatics/daylily-tapdb/blob/20.0.5/docs/service-readiness.md)
