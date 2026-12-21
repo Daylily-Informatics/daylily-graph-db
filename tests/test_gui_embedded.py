@@ -1519,8 +1519,12 @@ def test_host_bridge_rejects_foreign_or_inactive_actor_before_opening_a_session(
     tenant = "00000000-0000-0000-0000-000000000001"
     additional = "00000000-0000-0000-0000-000000000002"
     identity = {
-        "username": "host-account", "role": "admin", "tenant_id": tenant,
-        "actor_kind": "human", "actor_issuer": "host", "actor_subject": "operator",
+        "username": "host-account",
+        "role": "admin",
+        "tenant_id": tenant,
+        "actor_kind": "human",
+        "actor_issuer": "host",
+        "actor_subject": "operator",
     }
     cfg = {
         "tenant_id": tenant,

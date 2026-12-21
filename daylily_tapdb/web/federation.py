@@ -51,8 +51,12 @@ def reverse_reference_router(
                         ),
                     )
                 except StaleTraversalError as exc:
-                    raise HTTPException(status_code=409, detail="stale_traversal") from exc
+                    raise HTTPException(
+                        status_code=409, detail="stale_traversal"
+                    ) from exc
                 except ValueError as exc:
-                    raise HTTPException(status_code=422, detail="invalid_reverse_request") from exc
+                    raise HTTPException(
+                        status_code=422, detail="invalid_reverse_request"
+                    ) from exc
 
     return router

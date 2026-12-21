@@ -72,24 +72,38 @@ def test_json_nested_mapping_and_exact_multiple_keys():
         "sku": {"from": '["part.id"]', "cast": "string"},
         "tags": {"from": "details.tags", "cast": "json"},
         "description": {
-            "from": "description", "cast": "string", "nullable": True, "missing": "null"
+            "from": "description",
+            "cast": "string",
+            "nullable": True,
+            "missing": "null",
         },
     }
-    mappings.append({
-        "name": "price",
-        "template_code": "catalog/product/price/1.0",
-        "on_change": "append_observation",
-        "fields": {"amount": {"from": "prices[0]", "cast": "decimal", "unit": "USD"}},
-        "relationships": [{
-            "relationship_type": "has_price",
-            "direction": "parent",
-            "target_mapping": "product",
-            "target_key": ["supplier", '["part.id"]'],
-        }],
-    })
-    rows = records(config, b'{"products":[{"supplier":"west","part.id":"001",'
-                   b'"revision":"rA","cursor":12,"prices":[12.00],"details":{"tags":["a"]}}]}')
-    product, price = [map_record(rows[0], m) for m in SourceSpec.from_json_addl(config).mappings]
+    mappings.append(
+        {
+            "name": "price",
+            "template_code": "catalog/product/price/1.0",
+            "on_change": "append_observation",
+            "fields": {
+                "amount": {"from": "prices[0]", "cast": "decimal", "unit": "USD"}
+            },
+            "relationships": [
+                {
+                    "relationship_type": "has_price",
+                    "direction": "parent",
+                    "target_mapping": "product",
+                    "target_key": ["supplier", '["part.id"]'],
+                }
+            ],
+        }
+    )
+    rows = records(
+        config,
+        b'{"products":[{"supplier":"west","part.id":"001",'
+        b'"revision":"rA","cursor":12,"prices":[12.00],"details":{"tags":["a"]}}]}',
+    )
+    product, price = [
+        map_record(rows[0], m) for m in SourceSpec.from_json_addl(config).mappings
+    ]
     assert product.properties == {"sku": "001", "tags": ["a"], "description": None}
     assert rows[0].native_key == ("west", "001")
     assert price.properties == {"amount": "12.00"}
@@ -111,7 +125,7 @@ def test_key_ignores_order_and_selector_but_preserves_type():
     [
         (b'[{"sku":1},{"sku":1}]', "duplicate record key"),
         (b'[{"sku":1,"sku":2}]', "duplicate JSON"),
-        (b'[{}]', "missing path"),
+        (b"[{}]", "missing path"),
         (b'[{"sku":null}]', "non-null scalar"),
         (b'{"sku":"abc"}', "array"),
     ],
@@ -138,9 +152,10 @@ def test_rejects_undeclared_behavior_and_executable_settings():
 def test_invalid_cast_names_field_and_key_without_source_value():
     config = adapter(items="$")
     config["properties"]["mappings"][0]["fields"]["cost"] = {
-        "from": "amount", "cast": "integer"
+        "from": "amount",
+        "cast": "integer",
     }
-    row, = records(config, b'{"sku":"first","amount":"sensitive"}')
+    (row,) = records(config, b'{"sku":"first","amount":"sensitive"}')
     with pytest.raises(IngestionError, match="first.*product.cost") as failure:
         map_record(row, SourceSpec.from_json_addl(config).mappings[0])
     assert "sensitive" not in str(failure.value)
@@ -149,9 +164,14 @@ def test_invalid_cast_names_field_and_key_without_source_value():
 @pytest.mark.parametrize(("kind", "sep"), [("csv", ","), ("tsv", "\t")])
 def test_delimited_rows_preserve_quoted_separator_and_fail_on_ragged_rows(kind, sep):
     config = adapter(
-        kind, delimiter=sep, encoding="utf-8", quotechar='"', doublequote=True, escapechar=None
+        kind,
+        delimiter=sep,
+        encoding="utf-8",
+        quotechar='"',
+        doublequote=True,
+        escapechar=None,
     )
-    row, = records(config, f'sku{sep}label\n001{sep}"A{sep}B"\n'.encode())
+    (row,) = records(config, f'sku{sep}label\n001{sep}"A{sep}B"\n'.encode())
     assert row.values == {"sku": "001", "label": f"A{sep}B"}
     with pytest.raises(IngestionError, match="column count mismatch"):
         records(config, f"sku{sep}label\n001\n".encode())
@@ -162,27 +182,35 @@ def test_delimited_rows_preserve_quoted_separator_and_fail_on_ragged_rows(kind, 
 def test_html_requires_exactly_one_cell():
     pytest.importorskip("bs4")
     config = adapter(
-        "html", encoding="utf-8", rows="table tr",
-        columns={"sku": {"selector": ":scope", "attribute": "data-sku"},
-                 "amount": {"selector": "td"}},
+        "html",
+        encoding="utf-8",
+        rows="table tr",
+        columns={
+            "sku": {"selector": ":scope", "attribute": "data-sku"},
+            "amount": {"selector": "td"},
+        },
     )
-    row, = records(config, b'<table><tr data-sku="abc"><td>3</td></tr></table>')
+    (row,) = records(config, b'<table><tr data-sku="abc"><td>3</td></tr></table>')
     assert row.values == {"sku": "abc", "amount": "3"}
     with pytest.raises(IngestionError, match="one match"):
         records(config, b'<table><tr data-sku="abc"><td>3</td><td>2</td></tr></table>')
 
 
 def test_postgresql_host_statement_and_named_inputs():
-    source = SourceSpec.from_json_addl(adapter("postgresql", selector="items", parameters={"n": 4}))
+    source = SourceSpec.from_json_addl(
+        adapter("postgresql", selector="items", parameters={"n": 4})
+    )
     connect = MagicMock()
     cursor = connect.return_value.cursor.return_value.__enter__.return_value
     cursor.description = [("sku",)]
     cursor.__iter__.return_value = iter([("part",)])
     query = SQLQuery("SELECT sku FROM products WHERE n=%(n)s", frozenset({"n"}))
     registry = SourceRegistry({"catalog": PostgreSQLProfile(connect, {"items": query})})
-    row, = read_records(source, registry)
+    (row,) = read_records(source, registry)
     assert row.native_key == ("part",)
-    connect.return_value.set_session.assert_called_once_with(readonly=True, autocommit=False)
+    connect.return_value.set_session.assert_called_once_with(
+        readonly=True, autocommit=False
+    )
     cursor.execute.assert_called_once_with(query.statement, {"n": 4})
 
 
@@ -206,7 +234,7 @@ def test_mongo_scope_cannot_be_replaced_by_public_equality():
     collection.find.return_value.__iter__.return_value = iter([{"sku": "abc"}])
     query = MongoQuery("items", {"region": "west"}, {"kind": "category"})
     profile = MongoDBProfile({"items": collection}, {"items": query})
-    row, = read_records(source, SourceRegistry({"catalog": profile}))
+    (row,) = read_records(source, SourceRegistry({"catalog": profile}))
     assert row.native_key == ("abc",)
     collection.find.assert_called_once_with(
         {"$and": [{"region": "west"}, {"category": {"$eq": "box"}}]}, projection=None
@@ -214,12 +242,18 @@ def test_mongo_scope_cannot_be_replaced_by_public_equality():
 
 
 def test_transport_is_one_literal_file_and_propagates_transfer_failure():
-    transport = RcloneFile(Path("/bin/rclone"), Path("/etc/rclone.conf"), "supplier", "a file.csv")
-    with patch("subprocess.run", side_effect=subprocess.CalledProcessError(3, ["rclone"])) as run:
+    transport = RcloneFile(
+        Path("/bin/rclone"), Path("/etc/rclone.conf"), "supplier", "a file.csv"
+    )
+    with patch(
+        "subprocess.run", side_effect=subprocess.CalledProcessError(3, ["rclone"])
+    ) as run:
         with pytest.raises(IngestionError, match="exit status 3"):
             transport.open_binary()
         assert run.call_args.kwargs["input"] == b"a file.csv\n"
         assert "--files-from-raw" in run.call_args.args[0]
-    denied = RcloneFile(Path("/bin/rclone"), Path("/etc/rclone.conf"), "supplier", "a\nb")
+    denied = RcloneFile(
+        Path("/bin/rclone"), Path("/etc/rclone.conf"), "supplier", "a\nb"
+    )
     with pytest.raises(IngestionError, match="one relative file"):
         denied.open_binary()

@@ -151,8 +151,14 @@ def _select_step(index, step, origins, root, tenants, visibility):
         .where(
             origin == any_(literal(list(origins), type_=ARRAY(BigInteger))),
             active_binding(
-                edge, source, target, binding=step.rule, source_role=step.source,
-                target_role=step.target, root=root, tenants=tenants,
+                edge,
+                source,
+                target,
+                binding=step.rule,
+                source_role=step.source,
+                target_role=step.target,
+                root=root,
+                tenants=tenants,
             ),
             visibility.lineage(edge),
             visibility.instance(source),
@@ -282,7 +288,8 @@ def _evaluate(session, request, registry, tenant_scope, visibility, target_euid)
                     continue
                 prior = answers.get(target.uid)
                 if prior is None or (
-                    not _direct(candidate, request.predicate), _order(candidate)
+                    not _direct(candidate, request.predicate),
+                    _order(candidate),
                 ) < (not _direct(prior, request.predicate), _order(prior)):
                     answers[target.uid] = candidate
         if "max_edges" in reasons or not following:

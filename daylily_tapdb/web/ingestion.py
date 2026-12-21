@@ -54,39 +54,41 @@ def _call(method, *args, **kwargs):
     except IngestionError as exc:
         raise HTTPException(422, str(exc)) from None
     except ValueError:
-        raise HTTPException(422, "invalid import definition or native constraint") from None
+        raise HTTPException(
+            422, "invalid import definition or native constraint"
+        ) from None
 
 
 def ingestion_router(*, service_dependency: Callable) -> APIRouter:
     router = APIRouter(prefix="/api/ingestion/v1", tags=["Source ingestion"])
-    Service = Annotated[IngestionService, Depends(service_dependency)]
+    service_arg = Annotated[IngestionService, Depends(service_dependency)]
 
     @router.get("/schemas/{source_type}")
-    def schema(source_type: str, service: Service):
+    def schema(source_type: str, service: service_arg):
         return _call(service.schema, source_type)
 
     @router.post("/adapters")
-    def configure(body: Configure, service: Service):
+    def configure(body: Configure, service: service_arg):
         return _call(service.configure, **body.model_dump())
 
     @router.get("/adapters/{euid}")
-    def definition(euid: str, service: Service):
+    def definition(euid: str, service: service_arg):
         return _call(service.definition, euid)
 
     @router.put("/adapters/{euid}")
-    def revise(euid: str, body: Revise, service: Service):
+    def revise(euid: str, body: Revise, service: service_arg):
         return _call(service.revise, euid, **body.model_dump())
 
     @router.post("/adapters/{euid}/preview")
-    def preview(euid: str, body: Preview, service: Service):
+    def preview(euid: str, body: Preview, service: service_arg):
         return _call(service.preview, euid, **body.model_dump())
 
     @router.post("/adapters/{euid}/apply")
-    def apply(euid: str, body: Apply, service: Service):
+    def apply(euid: str, body: Apply, service: service_arg):
         return _call(service.apply, euid, **body.model_dump())
 
     @router.get("/receipts/{operation_id}")
-    def receipt(operation_id: str, service: Service):
+    def receipt(operation_id: str, service: service_arg):
         return _call(service.receipt, operation_id)
 
     return router

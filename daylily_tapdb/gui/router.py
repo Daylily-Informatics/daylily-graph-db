@@ -34,8 +34,8 @@ from admin.domain_access import (
 )
 from daylily_tapdb import __version__
 from daylily_tapdb.cli.db_config import get_admin_settings
-from daylily_tapdb.services.saved_queries import QueryExecutor
 from daylily_tapdb.services.saved_federation import RECALL
+from daylily_tapdb.services.saved_queries import QueryExecutor
 from daylily_tapdb.templates.loader import ConfigIssue
 from daylily_tapdb.web import management
 from daylily_tapdb.web.bridge import (
@@ -45,8 +45,8 @@ from daylily_tapdb.web.bridge import (
     _requested_path,
     resolve_bridge_url,
     resolve_host_context,
-    resolve_host_user,
     resolve_host_shell,
+    resolve_host_user,
 )
 from daylily_tapdb.web.dag_v2 import DagV2Limits, mount_tapdb_dag_surfaces
 from daylily_tapdb.web.principal import require_host_identity
@@ -373,6 +373,7 @@ def create_tapdb_gui_router(
     if not resolved_config_path:
         raise ValueError("config_path is required for TapDB GUI")
     templates = _build_templates(host_bridge)
+
     async def bind_gui_route(request: Request):
         # Resolve the local path through the router. FastAPI can retain nested
         # routers lazily, and an ASGI mount contributes a separate root_path.
@@ -402,7 +403,9 @@ def create_tapdb_gui_router(
                     raise HTTPException(401, "host_session_required")
                 raise HTTPException(
                     302,
-                    headers={"Location": resolve_bridge_url(host_bridge.login_url, request)},
+                    headers={
+                        "Location": resolve_bridge_url(host_bridge.login_url, request)
+                    },
                 )
             request.scope["tapdb_host_user"] = actor
 
@@ -556,7 +559,11 @@ def create_tapdb_gui_router(
         user: dict[str, Any] = Depends(require_tapdb_gui_user),
     ):
         return _render(
-            templates, request, "search.html", user=user, query=request.query_params,
+            templates,
+            request,
+            "search.html",
+            user=user,
+            query=request.query_params,
             recall_enabled=RECALL in (saved_query_executors or {}),
         )
 

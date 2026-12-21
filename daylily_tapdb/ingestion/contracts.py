@@ -36,7 +36,7 @@ Parameter = str | int | float | bool | None
 
 # Paths are selectors only. Bracket notation quotes literal keys containing dots.
 _COMPONENT = re.compile(
-    r'(?:^|\.)([^.$\[\]\x00-\x1f]+)|\[(0|[1-9][0-9]*)\]'
+    r"(?:^|\.)([^.$\[\]\x00-\x1f]+)|\[(0|[1-9][0-9]*)\]"
     r'|\[("(?:[^"\\]|\\.)*")\]'
 )
 
@@ -182,7 +182,9 @@ _READ_TYPES: dict[str, type[ReadSpec]] = {
 
 class FieldSpec(_Contract):
     path: Path = Field(alias="from")
-    cast: Literal["string", "integer", "decimal", "float", "boolean", "date", "datetime", "json"]
+    cast: Literal[
+        "string", "integer", "decimal", "float", "boolean", "date", "datetime", "json"
+    ]
     unit: Text | None = None
     nullable: bool = False
     missing: Literal["error", "null"] = "error"
@@ -206,7 +208,9 @@ class MappingSpec(_Contract):
     name: Name
     template_code: Annotated[
         str,
-        Field(pattern=r"^[A-Za-z0-9_-]+/[A-Za-z0-9_-]+/[A-Za-z0-9_.-]+/[0-9]+(\.[0-9]+)*/?$"),
+        Field(
+            pattern=r"^[A-Za-z0-9_-]+/[A-Za-z0-9_-]+/[A-Za-z0-9_.-]+/[0-9]+(\.[0-9]+)*/?$"
+        ),
     ]
     change_policy: ChangePolicy = Field(alias="on_change")
     fields: Annotated[dict[Name, FieldSpec], Field(min_length=1)]
@@ -215,7 +219,9 @@ class MappingSpec(_Contract):
     @field_validator("fields")
     @classmethod
     def owned_properties(cls, value: dict[str, FieldSpec]) -> dict[str, FieldSpec]:
-        if any(name == "object_euid" or name.endswith("_object_euid") for name in value):
+        if any(
+            name == "object_euid" or name.endswith("_object_euid") for name in value
+        ):
             raise ValueError("declare object relationships through relationships")
         return value
 
@@ -233,7 +239,11 @@ class SourceSpec(_Contract):
             return data
         data = dict(data)
         source_type = data.get("source_type")
-        if isinstance(source_type, str) and source_type in _READ_TYPES and "read" in data:
+        if (
+            isinstance(source_type, str)
+            and source_type in _READ_TYPES
+            and "read" in data
+        ):
             data["read"] = _READ_TYPES[source_type].model_validate(data["read"])
         if isinstance(data.get("mappings"), list):
             data["mappings"] = tuple(data["mappings"])

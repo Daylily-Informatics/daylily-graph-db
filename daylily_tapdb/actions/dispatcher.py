@@ -156,7 +156,8 @@ class ActionDispatcher(ABC):
             .where(
                 generic_template.uid == template_uid,
                 generic_template.domain_code == instance.domain_code,
-                generic_template.issuer_app_code == func.tapdb_current_owner_repo_name(),
+                generic_template.issuer_app_code
+                == func.tapdb_current_owner_repo_name(),
                 generic_template.issuer_app_code == instance.issuer_app_code,
                 generic_template.is_deleted.is_(False),
                 generic_template.category == "action",

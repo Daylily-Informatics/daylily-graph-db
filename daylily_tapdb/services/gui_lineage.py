@@ -16,11 +16,11 @@ from daylily_tapdb.graph_contracts import (
     describe_lineage_contract,
     is_strict_canonical_edge_type,
 )
+from daylily_tapdb.ingestion.templates import managed
 from daylily_tapdb.models.instance import generic_instance
 from daylily_tapdb.models.lineage import generic_instance_lineage
 from daylily_tapdb.revisions import lock_records, require_revision
 from daylily_tapdb.services.saved_queries import is_saved_definition
-from daylily_tapdb.ingestion.templates import managed
 from daylily_tapdb.validation.governance import assess_evidence
 
 

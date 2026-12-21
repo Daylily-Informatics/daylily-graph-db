@@ -192,9 +192,16 @@ def _extract_bloom_user(request: Request) -> Optional[dict]:
         **{
             key: user_data[key]
             for key in (
-                "username", "role", "is_active", "actor_kind", "actor_issuer",
-                "actor_subject", "tenant_id", "additional_tenant_ids",
-                "allow_global_claims", "require_password_change",
+                "username",
+                "role",
+                "is_active",
+                "actor_kind",
+                "actor_issuer",
+                "actor_subject",
+                "tenant_id",
+                "additional_tenant_ids",
+                "allow_global_claims",
+                "require_password_change",
             )
             if key in user_data
         },

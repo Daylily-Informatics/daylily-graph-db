@@ -243,7 +243,9 @@ async def test_owner_page_limits_budgets_and_conflicting_assertions():
         )
 
 
-def test_owner_shared_reference_projection_and_boundary_root(db, current_reference_targets):
+def test_owner_shared_reference_projection_and_boundary_root(
+    db, current_reference_targets
+):
     factory = InstanceFactory(TemplateManager(), domain_code="Z")
     with connection(db) as conn, conn.session_scope() as session:
         root, other = [create(session, name) for name in ("root", "peer")]

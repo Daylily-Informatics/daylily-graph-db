@@ -270,7 +270,17 @@ class TestDatabaseNameNormalization:
 
     @pytest.mark.parametrize(
         "schema_name",
-        ["", "TapDB_App", "-app", "app-", "a--b", "a -b", "1tapdb", "tapdb.app", "a" * 64],
+        [
+            "",
+            "TapDB_App",
+            "-app",
+            "app-",
+            "a--b",
+            "a -b",
+            "1tapdb",
+            "tapdb.app",
+            "a" * 64,
+        ],
     )
     def test_validate_postgres_identifier_component_rejects_unsafe_values(
         self, schema_name: str

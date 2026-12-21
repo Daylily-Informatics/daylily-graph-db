@@ -16,7 +16,7 @@ from daylily_tapdb.services.saved_federation import (
     RecallParameters,
     recall,
 )
-from tests.test_combined_federation import _Owners, _bridge, _client, _query
+from tests.test_combined_federation import _bridge, _client, _Owners, _query
 from tests.test_federation_v10 import _graph, _node, _ref
 from tests.test_federation_v10 import _persisted_euids as _persisted_euids
 
@@ -33,8 +33,13 @@ async def test_three_owner_graph_preserves_evidence_and_safe_coverage():
 
     owners = Fleet()
     refs = [
-        dict(_ref(target, "target", target), assertion_provenance="α" * 2048,
-             source_revision=3, lineage_revision=2, external_reference_revision=1)
+        dict(
+            _ref(target, "target", target),
+            assertion_provenance="α" * 2048,
+            source_revision=3,
+            lineage_revision=2,
+            external_reference_revision=1,
+        )
         for target in ("beta", "gamma")
     ]
     root = _node("alpha", "root", refs=refs)
@@ -48,11 +53,17 @@ async def test_three_owner_graph_preserves_evidence_and_safe_coverage():
         await client.graph(start)
     result = await client.graph(start, mode="partial")
     assert result["coverage"]["owners_by_outcome"] == {
-        "restricted": ["beta"], "missing": ["gamma"], "truncated": ["alpha"]
+        "restricted": ["beta"],
+        "missing": ["gamma"],
+        "truncated": ["alpha"],
     }
     assert result["coverage"]["owner_revisions"] == [
-        dict(service_id="alpha", root_euid="root", root_revision=3,
-             owner_revision=graph["meta"]["graph_revision"])
+        dict(
+            service_id="alpha",
+            root_euid="root",
+            root_revision=3,
+            owner_revision=graph["meta"]["graph_revision"],
+        )
     ]
     assert result["meta"]["truncation_reason"] == "max_depth"
     assert "private destination" not in repr(result)
@@ -228,10 +239,12 @@ def test_recall_form_discards_late_responses_and_labels_the_completed_run():
     sync_api = pytest.importorskip("playwright.sync_api")
     gui = Path(__file__).resolve().parents[1] / "daylily_tapdb" / "gui"
     template = jinja.Environment(
-        loader=jinja.DictLoader({
-            "base.html": "{% block content %}{% endblock %}",
-            "search.html": (gui / "templates" / "search.html").read_text(),
-        }),
+        loader=jinja.DictLoader(
+            {
+                "base.html": "{% block content %}{% endblock %}",
+                "search.html": (gui / "templates" / "search.html").read_text(),
+            }
+        ),
         autoescape=True,
     ).get_template("search.html")
     html = template.render(
@@ -244,7 +257,9 @@ def test_recall_form_discards_late_responses_and_labels_the_completed_run():
             pytest.skip(f"Playwright Chromium is unavailable: {exc}")
         try:
             page = browser.new_page()
-            page.route("**/*", lambda route: route.fulfill(body=html, content_type="text/html"))
+            page.route(
+                "**/*", lambda route: route.fulfill(body=html, content_type="text/html")
+            )
             page.goto("https://fixture.invalid/search")
             page.evaluate("""() => {
                 window.fetch = async () => ({ok: true, json: async () => ({items: [], page: {}})});

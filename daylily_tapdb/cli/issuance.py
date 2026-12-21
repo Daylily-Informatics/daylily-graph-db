@@ -40,7 +40,9 @@ def _grant_error(exc: Exception) -> NoReturn:
 @issuance_app.command("bind-successor")
 def bind_replacement(
     decisions: list[Path] = typer.Option(
-        ..., "--decision", help="Repeat once per writable APP with an absolute transfer file"
+        ...,
+        "--decision",
+        help="Repeat once per writable APP with an absolute transfer file",
     ),
     restore_result: Path = typer.Option(
         ..., "--restore-result", help="Completed fenced relocation result"
@@ -70,7 +72,9 @@ def bind_replacement(
 
 @issuance_app.command("grant-record")
 def record_grant(
-    decision: Path = typer.Option(..., "--decision", help="Absolute holder decision JSON"),
+    decision: Path = typer.Option(
+        ..., "--decision", help="Absolute holder decision JSON"
+    ),
     stage: str = typer.Option(..., "--stage", help="acknowledged or applied"),
     receipt: Path = typer.Option(..., "--receipt", help="New absolute writer receipt"),
     native_result: Path | None = typer.Option(
@@ -103,8 +107,12 @@ def record_grant(
 
 @issuance_app.command("grant-status")
 def describe_grant(
-    decision: Path = typer.Option(..., "--decision", help="Absolute holder decision JSON"),
-    reachability: str = typer.Option(..., "--reachability", help="reachable or unreachable"),
+    decision: Path = typer.Option(
+        ..., "--decision", help="Absolute holder decision JSON"
+    ),
+    reachability: str = typer.Option(
+        ..., "--reachability", help="reachable or unreachable"
+    ),
     acknowledgement: Path | None = typer.Option(None, "--acknowledgement"),
     last_applied: Path | None = typer.Option(None, "--last-applied"),
     restore_result: Path | None = typer.Option(None, "--restore-result"),

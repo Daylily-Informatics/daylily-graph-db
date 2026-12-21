@@ -10,7 +10,11 @@ from sqlalchemy.orm import Session
 
 from daylily_tapdb.factory import TemplateVersionError
 from daylily_tapdb.revisions import RevisionConflict
-from daylily_tapdb.services.assertion_corrections import InputRule, Replacement, replace_input
+from daylily_tapdb.services.assertion_corrections import (
+    InputRule,
+    Replacement,
+    replace_input,
+)
 
 
 @dataclass(frozen=True)
@@ -23,14 +27,17 @@ class CorrectionContext:
 
 def corrections_router(*, context_dependency: Callable) -> APIRouter:
     router = APIRouter(prefix="/api/corrections/v1", tags=["Input correction"])
-    Context = Annotated[CorrectionContext, Depends(context_dependency)]
+    context_arg = Annotated[CorrectionContext, Depends(context_dependency)]
 
     @router.post("/replace-input")
-    def replace(body: Replacement, context: Context):
+    def replace(body: Replacement, context: context_arg):
         try:
             with context.session_for(body.operation_id, body.reason) as session:
                 return replace_input(
-                    session, body, rule=context.rule, authorize=context.authorize,
+                    session,
+                    body,
+                    rule=context.rule,
+                    authorize=context.authorize,
                     owner_validators=context.owner_validators,
                 )
         except PermissionError:

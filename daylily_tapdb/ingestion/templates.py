@@ -16,7 +16,10 @@ def source_template(source_type: str) -> str:
 
 
 def managed(obj: object) -> bool:
-    if getattr(obj, "category", None) != "integration" or getattr(obj, "version", None) != "1.0":
+    if (
+        getattr(obj, "category", None) != "integration"
+        or getattr(obj, "version", None) != "1.0"
+    ):
         return False
     kind, subtype = getattr(obj, "type", None), getattr(obj, "subtype", None)
     return (kind == "source" and subtype in SOURCE_TYPES) or (

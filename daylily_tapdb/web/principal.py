@@ -92,9 +92,7 @@ def _exact_identity(value: Any) -> bool:
     )
 
 
-def require_host_scope(
-    identity: Mapping[str, Any], *, cfg: Mapping[str, Any]
-) -> None:
+def require_host_scope(identity: Mapping[str, Any], *, cfg: Mapping[str, Any]) -> None:
     """Reject less than full scope before any local lookup or provisioning."""
     primary = str(cfg.get("tenant_id") or "") or None
     allowed = canonical_additional_tenant_ids(cfg.get("additional_tenant_ids", ()))
@@ -120,9 +118,7 @@ def require_host_scope(
         raise HTTPException(403, "tapdb_gui_tenant_denied")
 
 
-def require_host_identity(
-    identity: Any, *, cfg: Mapping[str, Any]
-) -> dict[str, Any]:
+def require_host_identity(identity: Any, *, cfg: Mapping[str, Any]) -> dict[str, Any]:
     """Admit a host actor authorized for this entire immutable runtime binding.
 
     Database RLS grants the role its full configured scope. Selecting one member

@@ -227,8 +227,10 @@ def test_tenant_writer_registers_one_audited_reference_without_global_writes(
 ):
     cfg, _, templates = governed_tenant
     target = TapDBObjectTarget(
-        "lab-owner", current_reference_targets[1],
-        target_euid_spec_version="2.0.0", target_object_kind="template",
+        "lab-owner",
+        current_reference_targets[1],
+        target_euid_spec_version="2.0.0",
+        target_object_kind="template",
     )
     engine = _runtime_engine(cfg)
     install_engine_profile(
@@ -243,14 +245,17 @@ def test_tenant_writer_registers_one_audited_reference_without_global_writes(
             assert _target_from_reference(reference) == target
             assert service.register(target).uid == reference.uid
             assert session.scalar(text("SELECT NOT tapdb_allow_global_rows()"))
-            assert session.scalar(
-                text("""
+            assert (
+                session.scalar(
+                    text("""
                     SELECT count(*) FROM audit_log
                     WHERE rel_table_name = 'generic_instance' AND operation_type = 'INSERT'
                       AND rel_table_uid_fk = :uid AND tenant_id IS NULL
                 """),
-                {"uid": reference.uid},
-            ) == 1
+                    {"uid": reference.uid},
+                )
+                == 1
+            )
             # A real reference is the only starting point for the negative cases.
             row = session.execute(
                 text("""
@@ -277,13 +282,16 @@ def test_tenant_writer_registers_one_audited_reference_without_global_writes(
             )
         with Session(engine) as session, session.begin():
             apply_transaction_context(session, _context(cfg))
-            assert session.scalar(
-                text("""
+            assert (
+                session.scalar(
+                    text("""
                     SELECT tapdb_can_register_object_reference(to_jsonb(i))
                     FROM generic_instance i WHERE uid = :uid
                 """),
-                {"uid": uid},
-            ) is False
+                    {"uid": uid},
+                )
+                is False
+            )
     finally:
         engine.dispose()
 
@@ -359,7 +367,10 @@ def test_visible_blank_prefix_is_distinct_from_retired_template(principal_databa
             text("UPDATE generic_template SET is_deleted = TRUE WHERE uid = :uid"),
             {"uid": uid},
         )
-        assert _allocation_failure(db, uid) == "Template version 1.0 is retired or inactive"
+        assert (
+            _allocation_failure(db, uid)
+            == "Template version 1.0 is retired or inactive"
+        )
 
 
 def test_role_routing_cannot_allocate_from_foreign_template(governed_tenant):

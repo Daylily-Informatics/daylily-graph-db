@@ -143,7 +143,9 @@ def test_role_scope_is_not_narrowed_by_selecting_one_allowed_tenant(host):
     assert read().status_code == 403
     host.actor.update(tenant_id=additional, allow_global_claims=True)
     assert read().status_code == 403
-    host.actor.update(tenant_id=host.cfg["tenant_id"], additional_tenant_ids=[additional])
+    host.actor.update(
+        tenant_id=host.cfg["tenant_id"], additional_tenant_ids=[additional]
+    )
     assert read().json() == {"actor": host.actor["actor_subject"]}
     (verified,) = host.authorized
     assert verified["authentication_source"] == "host"
@@ -225,10 +227,14 @@ def test_http_and_embedded_clients_receive_the_same_service_result(host, monkeyp
     with TestClient(gui) as browser:
         embedded = browser.patch(path, json=payload)
     assert standalone.status_code == embedded.status_code == 200
-    assert standalone.json() == embedded.json() == {
-        "record_revision": 5,
-        "actor": host.actor["username"],
-    }
+    assert (
+        standalone.json()
+        == embedded.json()
+        == {
+            "record_revision": 5,
+            "actor": host.actor["username"],
+        }
+    )
     assert writes == [host.actor["actor_subject"]] * 2
 
 

@@ -163,13 +163,17 @@ def _html_rows(stream: BinaryIO, read: HTMLRead) -> Iterator[Row]:
                     else element.select(column.selector)
                 )
                 if len(nodes) != 1:
-                    raise IngestionError(f"HTML column {name} requires one match per row")
+                    raise IngestionError(
+                        f"HTML column {name} requires one match per row"
+                    )
                 if column.attribute is None:
                     values[name] = nodes[0].get_text()
                 else:
                     attribute = nodes[0].get(column.attribute)
                     if not isinstance(attribute, str):
-                        raise IngestionError(f"HTML column {name} requires a scalar attribute")
+                        raise IngestionError(
+                            f"HTML column {name} requires a scalar attribute"
+                        )
                     values[name] = attribute
             yield values
     except SelectorSyntaxError:
@@ -208,15 +212,21 @@ def read_records(
                 except IngestionError as exc:
                     raise IngestionError(f"source row {ordinal}: {exc}") from None
                 if record.record_key in seen:
-                    raise IngestionError(f"duplicate record key at source row {ordinal}")
+                    raise IngestionError(
+                        f"duplicate record key at source row {ordinal}"
+                    )
                 seen.add(record.record_key)
                 yield record
     except IngestionError:
         raise
     except json.JSONDecodeError as exc:
-        raise IngestionError(f"invalid JSON at line {exc.lineno}, column {exc.colno}") from None
+        raise IngestionError(
+            f"invalid JSON at line {exc.lineno}, column {exc.colno}"
+        ) from None
     except (csv.Error, UnicodeError, LookupError):
-        raise IngestionError(f"{source.source_type} value or encoding unavailable") from None
+        raise IngestionError(
+            f"{source.source_type} value or encoding unavailable"
+        ) from None
     except Exception:
         # Host-side exceptions can include credentials, SQL and the source URI.
         raise IngestionError(f"{source.source_type} source read failed") from None

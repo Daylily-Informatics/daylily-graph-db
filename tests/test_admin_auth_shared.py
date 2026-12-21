@@ -94,9 +94,7 @@ def test_extract_bloom_user_parses_signed_cookie(monkeypatch: pytest.MonkeyPatch
     )
     cookie = _signed_bloom_cookie(
         secret="secret-a",
-        payload={
-            "user_data": _host_claims(email="ADMIN@EXAMPLE.COM", role="admin")
-        },
+        payload={"user_data": _host_claims(email="ADMIN@EXAMPLE.COM", role="admin")},
     )
     request = SimpleNamespace(cookies={"session": cookie})
 

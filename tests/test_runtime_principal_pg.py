@@ -1681,7 +1681,10 @@ def test_upgrade_preserves_prior_approval_and_stops_on_revocation(
     cfg, _, definitions = governed_tenant
     with rp.operator_connection(cfg) as db:
         apply_transaction_context(db, _context(cfg), assert_runtime_role=False)
-        assert db.scalar(text("SELECT to_regclass('tapdb_object_reference_access')")) is None
+        assert (
+            db.scalar(text("SELECT to_regclass('tapdb_object_reference_access')"))
+            is None
+        )
         db.exec_driver_sql("""
             CREATE TABLE tapdb_object_reference_access (
                 role_name name PRIMARY KEY, template_uid bigint NOT NULL, enabled boolean NOT NULL
@@ -1692,23 +1695,37 @@ def test_upgrade_preserves_prior_approval_and_stops_on_revocation(
                 TO CURRENT_USER USING (true) WITH CHECK (true);
         """)
         db.execute(
-            text("INSERT INTO tapdb_object_reference_access VALUES (:role, :uid, :enabled)"),
+            text(
+                "INSERT INTO tapdb_object_reference_access VALUES (:role, :uid, :enabled)"
+            ),
             {"role": cfg["user"], "uid": definitions["2.0"].uid, "enabled": enabled},
         )
-        policy = (ROOT / "schema/object_reference_access.sql").read_text().replace("%", "%%")
+        policy = (
+            (ROOT / "schema/object_reference_access.sql").read_text().replace("%", "%%")
+        )
         if enabled:
             db.exec_driver_sql(policy)
-            assert db.scalar(text("""
+            assert (
+                db.scalar(
+                    text("""
                 SELECT polcmd FROM pg_policy
                  WHERE polrelid = 'tapdb_object_reference_access'::regclass
                    AND polname = 'tapdb_operator_access'
-            """)) == "r"
+            """)
+                )
+                == "r"
+            )
         else:
-            with pytest.raises(DBAPIError, match="explicitly revoked"), db.begin_nested():
+            with (
+                pytest.raises(DBAPIError, match="explicitly revoked"),
+                db.begin_nested(),
+            ):
                 db.exec_driver_sql(policy)
-        assert db.execute(text(
-            "SELECT role_name, template_uid, enabled FROM tapdb_object_reference_access"
-        )).one() == (cfg["user"], definitions["2.0"].uid, enabled)
+        assert db.execute(
+            text(
+                "SELECT role_name, template_uid, enabled FROM tapdb_object_reference_access"
+            )
+        ).one() == (cfg["user"], definitions["2.0"].uid, enabled)
 
 
 def test_singleton_race_has_one_lifetime_winner_per_tenant_and_global_scope(

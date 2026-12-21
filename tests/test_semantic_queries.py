@@ -156,13 +156,19 @@ def test_input_corrections_require_a_current_writer_at_the_registered_version():
             rules=rules,
         )
         return InputRule(
-            owner="daylily-tapdb", registry=registry, predicate="input", max_inputs=1,
+            owner="daylily-tapdb",
+            registry=registry,
+            predicate="input",
+            max_inputs=1,
         )
 
     def binding(version, contract):
         return _rule(
-            "input", "RUN_CONSUMED", "child_to_parent",
-            version=version, writer_contract=contract,
+            "input",
+            "RUN_CONSUMED",
+            "child_to_parent",
+            version=version,
+            writer_contract=contract,
         )
 
     historical = binding("1.0", "earlier_catalog_writer")
@@ -194,9 +200,7 @@ def graph(db):
     factory = InstanceFactory(TemplateManager(), domain_code="Z")
     with connection(db) as conn, conn.session_scope(commit=True) as session:
         nodes = {name: create(session, name) for name in names}
-        nodes["run"] = factory.create_instance(
-            session, template_code=_SET, name="run"
-        )
+        nodes["run"] = factory.create_instance(session, template_code=_SET, name="run")
         edges = {}
         for parent, child, label in (
             ("source", "left", "input_to"),
@@ -246,7 +250,9 @@ def test_direction_broadening_and_participation_do_not_invent_origin(db, graph):
         broad = _read(session, ids["library"], "source")
         assert all(item["kind"] == "inferred" for item in broad["items"])
         assert _ids(_read(session, ids["library"], "ancestor")) == [
-            ids["source"], ids["left"], ids["right"]
+            ids["source"],
+            ids["left"],
+            ids["right"],
         ]
         assert _ids(_read(session, ids["library"], "member")) == [ids["run"]]
         assert _ids(_read(session, ids["run"], "ancestor")) == []
@@ -263,10 +269,14 @@ def test_direction_broadening_and_participation_do_not_invent_origin(db, graph):
         ]
         assert all(h["direction"] == "child_to_parent" for h in chain)
         assert all(h["lineage_revision"] >= 1 for h in chain)
-        assert all(h["source_revision"] >= 1 and h["target_revision"] >= 1 for h in chain)
+        assert all(
+            h["source_revision"] >= 1 and h["target_revision"] >= 1 for h in chain
+        )
         explanation = explain(
             session,
-            ExplainQuery(**_request(ids["run"], "represented"), target_euid=ids["source"]),
+            ExplainQuery(
+                **_request(ids["run"], "represented"), target_euid=ids["source"]
+            ),
             registry=_registry(),
             tenant_scope=None,
             visibility=SemanticVisibility.rls_only(),
@@ -281,13 +291,18 @@ def test_true_pool_keeps_both_material_sources_and_excludes_receipt(db, graph):
     with connection(db) as conn, conn.session_scope(commit=True) as session:
         factory = InstanceFactory(TemplateManager(), domain_code="Z")
         pool = create(session, "pooled material")
-        for name, label in (("library", "input_to"), ("peer", "input_to"),
-                            ("receipt", "qualifies_for_pool")):
+        for name, label in (
+            ("library", "input_to"),
+            ("peer", "input_to"),
+            ("receipt", "qualifies_for_pool"),
+        ):
             item = session.query(generic_instance).filter_by(euid=ids[name]).one()
             factory.link_instances(session, item, pool, label)
         pool_key = pool.euid
     with connection(db) as conn, conn.session_scope(read_snapshot=True) as session:
-        expected = {ids[k] for k in ("source", "left", "right", "library", "other", "peer")}
+        expected = {
+            ids[k] for k in ("source", "left", "right", "library", "other", "peer")
+        }
         assert set(_ids(_read(session, pool_key, "ancestor"))) == expected
         assert _ids(_read(session, ids["run"], "ancestor")) == []
         assert ids["peer"] not in _ids(_read(session, ids["library"], "ancestor"))
@@ -296,7 +311,10 @@ def test_true_pool_keeps_both_material_sources_and_excludes_receipt(db, graph):
 def test_shared_location_is_terminal_and_producers_remain_distinct(db, graph):
     ids, _ = graph
     with connection(db) as conn, conn.session_scope(read_snapshot=True) as session:
-        for name, producer in (("registration", "library"), ("second_registration", "peer")):
+        for name, producer in (
+            ("registration", "library"),
+            ("second_registration", "peer"),
+        ):
             assert _ids(_read(session, ids[name], "producer")) == [ids[producer]]
             result = _read(session, ids[name], "stored")
             assert _ids(result) == [ids["location"]]
@@ -328,12 +346,16 @@ def test_policy_applies_before_discovery_and_does_not_leak_hidden_support(db, gr
         with pytest.raises(SemanticIncompleteError) as error:
             _read(session, ids["holder"], "origin", policy=restricted)
         assert error.value.meta["restricted"]
-        partial = _read(session, ids["holder"], "origin", policy=restricted, mode="partial")
+        partial = _read(
+            session, ids["holder"], "origin", policy=restricted, mode="partial"
+        )
         assert partial["items"] == [] and not partial["meta"]["complete"]
         assert not partial["meta"]["truncated"]
 
 
-@pytest.mark.parametrize("field", ["max_depth", "max_nodes", "max_edges", "max_results"])
+@pytest.mark.parametrize(
+    "field", ["max_depth", "max_nodes", "max_edges", "max_results"]
+)
 def test_strict_withholds_incomplete_sets_and_exploration_is_explicit(db, graph, field):
     ids, _ = graph
     with connection(db) as conn, conn.session_scope(read_snapshot=True) as session:
@@ -347,7 +369,9 @@ def test_strict_withholds_incomplete_sets_and_exploration_is_explicit(db, graph,
             _read(session, ids["run"], "represented", rule_version="2")
 
 
-def test_withdrawing_one_support_changes_the_witness_then_removes_the_conclusion(db, graph):
+def test_withdrawing_one_support_changes_the_witness_then_removes_the_conclusion(
+    db, graph
+):
     ids, edges = graph
 
     def proof():
@@ -366,7 +390,13 @@ def test_withdrawing_one_support_changes_the_witness_then_removes_the_conclusion
         actor = replace(context(), correction_reason="Withdraw the incorrect input")
         with connection(db) as conn, conn.session_scope() as session:
             plan = HistoryService(session).plan_correction(
-                [{"euid": edge, "record_type": "lineage", "fields": {"is_deleted": True}}],
+                [
+                    {
+                        "euid": edge,
+                        "record_type": "lineage",
+                        "fields": {"is_deleted": True},
+                    }
+                ],
                 operation_id=actor.operation_id,
                 reason=actor.correction_reason,
             )
@@ -394,11 +424,7 @@ def test_exact_writer_version_and_active_state_are_required(db):
 
     registry = _registry(
         predicates=(_predicate("origin"),),
-        rules=(
-            _rule(
-                "origin", "MATERIAL_FROM_SUBJECT", writer_contract=V0_CONTRACT
-            ),
-        ),
+        rules=(_rule("origin", "MATERIAL_FROM_SUBJECT", writer_contract=V0_CONTRACT),),
     )
     factory = InstanceFactory(TemplateManager(), domain_code="Z")
     with connection(db) as conn, conn.session_scope(commit=True) as session:
@@ -426,15 +452,18 @@ def test_exact_writer_version_and_active_state_are_required(db):
         options = dict(tenant_scope=None, visibility=SemanticVisibility.rls_only())
         assert _ids(related(session, query, registry=registry, **options)) == [expected]
         unannotated = _registry(
-            predicates=registry.predicates, rules=(_rule("origin", "MATERIAL_FROM_SUBJECT"),)
+            predicates=registry.predicates,
+            rules=(_rule("origin", "MATERIAL_FROM_SUBJECT"),),
         )
         assert _ids(related(session, query, registry=unannotated, **options)) == []
         other_version = _registry(
             predicates=registry.predicates,
             rules=(
                 _rule(
-                    "origin", "MATERIAL_FROM_SUBJECT",
-                    version="2.0", writer_contract=V0_CONTRACT,
+                    "origin",
+                    "MATERIAL_FROM_SUBJECT",
+                    version="2.0",
+                    writer_contract=V0_CONTRACT,
                 ),
             ),
         )

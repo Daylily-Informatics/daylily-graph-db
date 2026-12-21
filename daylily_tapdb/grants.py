@@ -80,8 +80,14 @@ class GrantDecision(_Record):
 
     decision_id: str
     action: Literal[
-        "reserve", "assign", "delegate", "dispute", "suspend", "reinstate",
-        "transfer", "retire",
+        "reserve",
+        "assign",
+        "delegate",
+        "dispute",
+        "suspend",
+        "reinstate",
+        "transfer",
+        "retire",
     ]
     holder: str
     holder_policy_revision: str
@@ -193,7 +199,9 @@ def _handoff(
     _restored_target(restore, decision.writer)
     plan = restore.get("plan")
     if not isinstance(plan, Mapping) or not isinstance(plan.get("recovery"), Mapping):
-        raise ValueError("Transfer requires the full restore result including plan.recovery")
+        raise ValueError(
+            "Transfer requires the full restore result including plan.recovery"
+        )
     recovery = plan["recovery"]
     source = recovery["recovery_source"]
     if (
@@ -212,14 +220,17 @@ def _handoff(
         or quarantine["phase"] != "quarantined"
         or quarantine["target"] != old
         or contract["sequence_inventory"]["target"] != old
-        or quarantine["physical_target"] != contract["sequence_inventory"]["physical_target"]
+        or quarantine["physical_target"]
+        != contract["sequence_inventory"]["physical_target"]
         or quarantine["recovery_family"] != family
         or contract["recovery_family"] != family
         or quarantine["source_receipts_dir"] != source["source_receipts_dir"]
         or not recovery.get("source_state_sha256")
         or not recovery.get("family_state_sha256")
     ):
-        raise ValueError("Transfer requires the predecessor quarantine and family history")
+        raise ValueError(
+            "Transfer requires the predecessor quarantine and family history"
+        )
     required = set(apps)
     allocations: dict[str, str] = {}
     for row in contract["sequence_inventory"]["sequences"]:
@@ -228,9 +239,13 @@ def _handoff(
             continue
         app = mapping["prefix"]
         if app in allocations or not row["name"]:
-            raise ValueError("Each transferred APP must identify one original allocator")
+            raise ValueError(
+                "Each transferred APP must identify one original allocator"
+            )
         allocations[app] = row["name"]
-    if allocations.keys() != required or len(set(allocations.values())) != len(required):
+    if allocations.keys() != required or len(set(allocations.values())) != len(
+        required
+    ):
         raise ValueError("Each transferred APP must identify one original allocator")
     # The restore operator explicitly binds a relocation to a destination config.
     # Without that record a database name alone cannot identify another host.
@@ -270,9 +285,13 @@ class SuccessorTransfer(Mapping[str, Any]):
         restore_result: Mapping[str, Any],
     ) -> None:
         decisions = tuple(decisions)
-        if cfg.get("historical_copy_only") or not decisions or any(
-            not isinstance(item, GrantDecision) or item.action != "transfer"
-            for item in decisions
+        if (
+            cfg.get("historical_copy_only")
+            or not decisions
+            or any(
+                not isinstance(item, GrantDecision) or item.action != "transfer"
+                for item in decisions
+            )
         ):
             raise ValueError("Successor binding requires explicit writable transfers")
         first = decisions[0]
@@ -338,7 +357,9 @@ def bind_successor(
     """
     from daylily_tapdb.runtime_principal import bind_runtime_principal
 
-    transfer = SuccessorTransfer(cfg, decisions=decisions, restore_result=restore_result)
+    transfer = SuccessorTransfer(
+        cfg, decisions=decisions, restore_result=restore_result
+    )
     return bind_runtime_principal(
         cfg,
         receipt_path=receipt_path,
@@ -367,13 +388,16 @@ def _application(
         operation = result.get("schema_version"), result.get("phase")
         if (
             restore is not None
-            or operation not in {
+            or operation
+            not in {
                 ("tapdb-writer-relocation-handoff/v1", "closed_for_relocation"),
                 ("tapdb-writer-fence-takeover/v1", "quarantined"),
             }
             or result["target"] != decision.writer.target()
         ):
-            raise ValueError("Stopping issuance requires this writer's closure or quarantine")
+            raise ValueError(
+                "Stopping issuance requires this writer's closure or quarantine"
+            )
         return {
             "operation": result["phase"],
             "native_result_sha256": result["sha256"],
@@ -393,7 +417,8 @@ def _application(
     if result["target"]["user"] != cfg["user"]:
         raise ValueError("Result belongs to another runtime principal")
     if (result.get("format"), result.get("operation")) == (
-        "tapdb-runtime-principal/v1", "bind"
+        "tapdb-runtime-principal/v1",
+        "bind",
     ):
         if result.get("read_only", False) is not False:
             raise ValueError("A reader binding cannot issue")
@@ -422,7 +447,9 @@ def _application(
             or any(transfer.get(key) != value for key, value in handoff.items())
             or not result.get("plan_sha256")
         ):
-            raise ValueError("Native bind does not cover this exact transfer and restore")
+            raise ValueError(
+                "Native bind does not cover this exact transfer and restore"
+            )
         evidence = {
             "native_plan_sha256": result["plan_sha256"],
             "applied_decision_id": transfer["decisions"][decision.app]["decision_id"],
@@ -503,10 +530,13 @@ def _receipt_decision(
             if evidence["operation"] != "bind" or not all(
                 evidence.get(key)
                 for key in (
-                    "restore_receipt_id", "destination_receipts_dir",
-                    "source_receipts_dir", "source_intent_receipt_id",
+                    "restore_receipt_id",
+                    "destination_receipts_dir",
+                    "source_receipts_dir",
+                    "source_intent_receipt_id",
                     "source_sequence",
-                    "source_quarantine_sha256", "source_contract_sha256",
+                    "source_quarantine_sha256",
+                    "source_contract_sha256",
                     "recovery_family_id",
                 )
             ):
@@ -515,7 +545,8 @@ def _receipt_decision(
             if evidence["operation"] not in {"closed_for_relocation", "quarantined"}:
                 raise ValueError("Missing writer stop evidence")
         elif decision.action not in _ENABLE or evidence["operation"] not in {
-            "bind", "role-prefix-transition"
+            "bind",
+            "role-prefix-transition",
         }:
             raise ValueError("Expected a native grant application")
     return decision
@@ -550,22 +581,30 @@ def grant_status(
             state = "restored_non_issuing"
         elif applied.action in _ENABLE:
             if applied.action != "transfer" or last_applied is None:
-                raise ValueError("Restored copies cannot inherit an active grant receipt")
+                raise ValueError(
+                    "Restored copies cannot inherit an active grant receipt"
+                )
             refs = _app_handoff(
                 _handoff(applied, restore_result, apps=[applied.app]), applied.app
             )
-            if any(last_applied["evidence"][key] != value for key, value in refs.items()):
+            if any(
+                last_applied["evidence"][key] != value for key, value in refs.items()
+            ):
                 raise ValueError("Transfer does not match this restore")
     return {
         "requested": requested.summary(),
         "requested_effect": (
-            "permit" if requested.requests_issuance
-            else "stop" if requested.action in _DISABLE
+            "permit"
+            if requested.requests_issuance
+            else "stop"
+            if requested.action in _DISABLE
             else "no_issuance_authority"
         ),
         "delivery": (
-            "applied" if applied == requested
-            else "acknowledged" if acknowledged
+            "applied"
+            if applied == requested
+            else "acknowledged"
+            if acknowledged
             else "pending"
         ),
         "last_applied": applied.summary() if applied else None,

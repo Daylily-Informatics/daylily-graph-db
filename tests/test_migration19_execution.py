@@ -246,12 +246,15 @@ def test_frozen_source_consumes_the_existing_backup_inventory(rig, exact):
         }
 
 
-@pytest.mark.parametrize("change", [
-    {"assigned_floor": 12},
-    {"cache_size": 5, "assigned_floor": 8},
-    {"is_called": False, "allocated_floor": None, "last_value": 2},
-    {"is_called": False, "allocated_floor": None, "assigned_floor": None},
-])
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"assigned_floor": 12},
+        {"cache_size": 5, "assigned_floor": 8},
+        {"is_called": False, "allocated_floor": None, "last_value": 2},
+        {"is_called": False, "allocated_floor": None, "assigned_floor": None},
+    ],
+)
 def test_frozen_source_never_infers_consumption_from_rows(rig, exact, change):
     rig.inventory["sequences"][1].update(change)
     path, family, kwargs = start(rig, "internal")
@@ -285,7 +288,9 @@ def test_frozen_source_cannot_select_a_copy(rig, exact):
 
 
 @pytest.mark.parametrize("mode", ["internal", "both", "transfer"])
-def test_exact_cutoff_binds_source_inventory_and_preserves_unused_start(rig, exact, mode):
+def test_exact_cutoff_binds_source_inventory_and_preserves_unused_start(
+    rig, exact, mode
+):
     path, family, kwargs = start(rig, mode)
     with journal(path, family, "owner", write=True) as log:
         service = Migration(log=log, euid_cutoff=exact, **kwargs)
@@ -378,7 +383,9 @@ def test_exact_cutoff_blocks_prior_reservation(rig, exact):
     with journal(path, family, "owner", write=True) as log:
         previous = str(uuid4())
         log.start(previous, {}, generation=log.current().generation)
-        attempt = log.intent(previous, "allocators", generation=log.current().generation)
+        attempt = log.intent(
+            previous, "allocators", generation=log.current().generation
+        )
         log.reserve(
             previous,
             "allocators",

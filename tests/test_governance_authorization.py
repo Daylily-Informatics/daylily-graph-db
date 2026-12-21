@@ -808,7 +808,9 @@ def test_versioned_private_holder_and_approval_requirements(
     cfg["issuance_profile"]["site"] = RESERVED_SITE
     domains = Path(cfg["domain_registry_path"])
     owners = Path(cfg["prefix_ownership_registry_path"])
-    domains.write_text(json.dumps({"domains": {RESERVED_SITE: DOMAIN_METADATA[RESERVED_SITE]}}))
+    domains.write_text(
+        json.dumps({"domains": {RESERVED_SITE: DOMAIN_METADATA[RESERVED_SITE]}})
+    )
     assigned = json.loads(owners.read_text())
     assigned["ownership"][RESERVED_SITE] = assigned["ownership"].pop("LAB")
     owners.write_text(json.dumps(assigned))

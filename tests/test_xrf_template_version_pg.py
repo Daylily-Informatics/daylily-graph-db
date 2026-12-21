@@ -156,7 +156,8 @@ def test_additive_xrf_version_preserves_history_and_public_paths(
             with pytest.raises(TemplateVersionError, match="superseded"):
                 service.register(historical_target)
             target = TapDBObjectTarget(
-                "remote-catalog", current_reference_targets[0],
+                "remote-catalog",
+                current_reference_targets[0],
                 target_euid_spec_version="2.0.0",
             )
             spec = ExternalLinkSpec(

@@ -23,8 +23,8 @@ from daylily_tapdb.graph_contracts.v0 import (
     v0_edge_metadata_from_lineage,
 )
 from daylily_tapdb.history import HistoryError, HistoryService, _canonical
-from daylily_tapdb.models.instance import generic_instance as Instance
-from daylily_tapdb.models.lineage import generic_instance_lineage as Edge
+from daylily_tapdb.models.instance import generic_instance
+from daylily_tapdb.models.lineage import generic_instance_lineage
 from daylily_tapdb.revisions import (
     RevisionConflict,
     apply_guarded_fields,
@@ -35,6 +35,9 @@ from daylily_tapdb.semantics import NativeRule, Role, SemanticRegistry
 from daylily_tapdb.semantics.selection import active_binding
 from daylily_tapdb.services.gui_lineage import _new_lineage
 from daylily_tapdb.services.object_operations import _reject_service_owned_mutation
+
+Instance = generic_instance
+Edge = generic_instance_lineage
 
 
 class _Command(BaseModel):
@@ -86,9 +89,13 @@ class InputRule:
             type(self.max_inputs) is not int or self.max_inputs < 1
         ):
             raise ValueError("max_inputs must be positive or explicitly unbounded")
-        bindings = tuple(r for r in self.registry.rules if r.predicate == self.predicate)
+        bindings = tuple(
+            r for r in self.registry.rules if r.predicate == self.predicate
+        )
         if not bindings or len({r.direction for r in bindings}) != 1:
-            raise ValueError("input corrections require one native predicate orientation")
+            raise ValueError(
+                "input corrections require one native predicate orientation"
+            )
         predicate, _ = self.registry.bindings()[self.predicate]
         roles = {role.name: role for role in self.registry.roles}
         parent, child = roles[predicate.source], roles[predicate.target]
@@ -97,7 +104,9 @@ class InputRule:
         object.__setattr__(self, "bindings", bindings)
         object.__setattr__(self, "input_role", parent)
         object.__setattr__(self, "consumer_role", child)
-        registered = {(r.relationship_type, r.version, r.writer_contract) for r in bindings}
+        registered = {
+            (r.relationship_type, r.version, r.writer_contract) for r in bindings
+        }
         for binding in bindings:
             # Historical labels remain readable. A new governed assertion always
             # uses the current writer without silently changing its lineage version.
@@ -120,8 +129,14 @@ def _check_membership(session, old, consumer, replacement, rule):
     tenants = frozenset({str(consumer.tenant_id)})
     selectors = [
         active_binding(
-            Edge, parent, child, binding=binding, source_role=rule.input_role,
-            target_role=rule.consumer_role, root=consumer, tenants=tenants,
+            Edge,
+            parent,
+            child,
+            binding=binding,
+            source_role=rule.input_role,
+            target_role=rule.consumer_role,
+            root=consumer,
+            tenants=tenants,
         )
         for binding in rule.bindings
     ]
@@ -139,15 +154,17 @@ def _check_membership(session, old, consumer, replacement, rule):
         raise RevisionConflict("disputed assertion is outside the active input rule")
     if any(link.parent_instance_uid == replacement.uid for link in current):
         raise RevisionConflict("replacement is already a current input")
-    if (len({link.parent_instance_uid for link in current}) != len(current)
-            or (rule.max_inputs is not None and len(current) > rule.max_inputs)):
+    if len({link.parent_instance_uid for link in current}) != len(current) or (
+        rule.max_inputs is not None and len(current) > rule.max_inputs
+    ):
         raise RevisionConflict("ambiguous input set or cardinality conflict")
 
 
 def _locked_subjects(session, scope, request):
     """Use the same deterministic endpoint and lineage lock order as history."""
     owner = dict(
-        tenant_id=UUID(scope["tenant"]), domain_code=scope["domain"],
+        tenant_id=UUID(scope["tenant"]),
+        domain_code=scope["domain"],
         issuer_app_code=scope["owner"],
     )
     refs = (request.previous, request.replacement, request.consumer, *request.evidence)
@@ -156,23 +173,35 @@ def _locked_subjects(session, scope, request):
         row.euid: row
         for row in instances.filter(Instance.euid.in_([ref.euid for ref in refs]))
     }
-    old = session.query(Edge).filter_by(**owner, euid=request.assertion.euid).one_or_none()
+    old = (
+        session.query(Edge)
+        .filter_by(**owner, euid=request.assertion.euid)
+        .one_or_none()
+    )
     if old is None or any(ref.euid not in rows for ref in refs):
         raise LookupError("correction subject is unavailable")
     previous, replacement, consumer, *evidence = (rows[ref.euid] for ref in refs)
     if len({previous.uid, replacement.uid, consumer.uid}) != 3:
         raise HistoryError("expected two different inputs and a distinct consumer")
-    if (old.parent_instance_uid, old.child_instance_uid) != (previous.uid, consumer.uid):
+    if (old.parent_instance_uid, old.child_instance_uid) != (
+        previous.uid,
+        consumer.uid,
+    ):
         raise RevisionConflict("disputed assertion endpoints differ")
     lock_records(session, [*rows.values(), old])
     return previous, replacement, consumer, old, evidence
 
 
 def replace_input(
-    session, request: Replacement, *, rule: InputRule,
-    authorize: Callable[[Any, Replacement], bool], owner_validators: dict | None = None,
+    session,
+    request: Replacement,
+    *,
+    rule: InputRule,
+    authorize: Callable[[Any, Replacement], bool],
+    owner_validators: dict | None = None,
 ):
     """Caller owns the transaction and must authorize every subject, even on replay."""
+
     def require_access():
         if authorize(session, request) is not True:
             raise PermissionError("input correction is not authorized")
@@ -189,14 +218,20 @@ def replace_input(
     body = request.model_dump()
     ctx = history._correction_attribution(body)
     plan = {
-        **body, "format": "tapdb.input-replacement/v1",
-        "scope": scope, "predicate": rule.predicate, "service_id": rule.registry.service_id,
+        **body,
+        "format": "tapdb.input-replacement/v1",
+        "scope": scope,
+        "predicate": rule.predicate,
+        "service_id": rule.registry.service_id,
         "input_role": rule.input_role.model_dump(),
         "consumer_role": rule.consumer_role.model_dump(),
         "bindings": [binding.model_dump() for binding in rule.bindings],
         "max_inputs": rule.max_inputs,
         "actor": [
-            ctx["actor_kind"], ctx["actor_issuer"], ctx["actor_subject"], ctx["service_identity"],
+            ctx["actor_kind"],
+            ctx["actor_issuer"],
+            ctx["actor_subject"],
+            ctx["service_identity"],
         ],
     }
     digest = hashlib.sha256(_canonical(plan).encode()).hexdigest()
@@ -218,8 +253,13 @@ def replace_input(
         return replay
 
     subjects = (previous, replacement, consumer, old, *supporting)
-    refs = (request.previous, request.replacement, request.consumer, request.assertion,
-            *request.evidence)
+    refs = (
+        request.previous,
+        request.replacement,
+        request.consumer,
+        request.assertion,
+        *request.evidence,
+    )
     for obj, ref in zip(subjects, refs, strict=True):
         require_revision(obj, ref.revision)
         if obj.is_deleted:
@@ -228,7 +268,9 @@ def replace_input(
     _check_role(replacement, rule.input_role)
     _check_role(consumer, rule.consumer_role)
     _check_membership(session, old, consumer, replacement, rule)
-    evidence = [{"euid": row.euid, "revision": row.record_revision} for row in supporting]
+    evidence = [
+        {"euid": row.euid, "revision": row.record_revision} for row in supporting
+    ]
     prior_metadata = v0_edge_metadata_from_lineage(old)
     metadata = None
     if is_strict_canonical_edge_type(old.relationship_type):
@@ -242,25 +284,45 @@ def replace_input(
         }
     with session.begin_nested():
         validator(session, old, {"is_deleted": True})
-        apply_guarded_fields(session, old, {"is_deleted": True},
-                             expected_revision=request.assertion.revision)
+        apply_guarded_fields(
+            session,
+            old,
+            {"is_deleted": True},
+            expected_revision=request.assertion.revision,
+        )
         new = _new_lineage(
-            parent=replacement, child=consumer, relationship_type=old.relationship_type,
+            parent=replacement,
+            child=consumer,
+            relationship_type=old.relationship_type,
             coordinates=(old.category, old.type, old.subtype, old.version),
             v0_edge=metadata,
         )
         session.add(new)
         session.flush()
         validator(session, new, {"is_deleted": False})
-        return history._save_receipt(scope, key, {
-            "format": "tapdb.correction-receipt/v1", "plan_sha256": digest,
-            "operation": "tapdb.input-replacement/v1",
-            "operation_id": request.operation_id, "reason": request.reason,
-            "rule_version": rule.version, "predicate": rule.predicate,
-            "relationship": old.relationship_type, "lineage_version": old.version,
-            "previous_contract": prior_metadata["contract"] if prior_metadata else None,
-            "writer_contract": V0_CONTRACT if metadata else None,
-            "withdrawn": old.euid, "asserted": new.euid,
-            "revisions": {old.euid: old.record_revision, new.euid: new.record_revision},
-            "evidence_refs": evidence,
-        })
+        return history._save_receipt(
+            scope,
+            key,
+            {
+                "format": "tapdb.correction-receipt/v1",
+                "plan_sha256": digest,
+                "operation": "tapdb.input-replacement/v1",
+                "operation_id": request.operation_id,
+                "reason": request.reason,
+                "rule_version": rule.version,
+                "predicate": rule.predicate,
+                "relationship": old.relationship_type,
+                "lineage_version": old.version,
+                "previous_contract": prior_metadata["contract"]
+                if prior_metadata
+                else None,
+                "writer_contract": V0_CONTRACT if metadata else None,
+                "withdrawn": old.euid,
+                "asserted": new.euid,
+                "revisions": {
+                    old.euid: old.record_revision,
+                    new.euid: new.record_revision,
+                },
+                "evidence_refs": evidence,
+            },
+        )

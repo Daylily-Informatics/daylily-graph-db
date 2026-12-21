@@ -161,7 +161,9 @@ def test_attach_detach_reactivate_reverse_lookup_and_guards(
         with connection.session_scope(commit=True) as session:
             source = _create_instance(session, "External lifecycle source")
             target = TapDBObjectTarget(
-                "lifecycle-remote", current_reference_targets[0], target_euid_spec_version="2.0.0"
+                "lifecycle-remote",
+                current_reference_targets[0],
+                target_euid_spec_version="2.0.0",
             )
             service = ExternalReferenceService(session)
 
@@ -427,7 +429,9 @@ def test_external_assertion_survives_dag_export(
         with connection.session_scope(commit=False) as session:
             source = _create_instance(session, "Evidence source")
             target = TapDBObjectTarget(
-                "remote-catalog", current_reference_targets[0], target_euid_spec_version="2.0.0"
+                "remote-catalog",
+                current_reference_targets[0],
+                target_euid_spec_version="2.0.0",
             )
             spec = replace(_spec(target), assertion_provenance=provenance)
             created = ExternalReferenceService(session).attach(
@@ -508,7 +512,9 @@ def test_outer_transaction_rollback_removes_link_and_xrf(
         with connection.session_scope(commit=False) as session:
             source = _create_instance(session, "Rollback source")
             target = TapDBObjectTarget(
-                "rollback-remote", current_reference_targets[0], target_euid_spec_version="2.0.0"
+                "rollback-remote",
+                current_reference_targets[0],
+                target_euid_spec_version="2.0.0",
             )
             result = ExternalReferenceService(session).attach(
                 source, _spec(target), expected_source_revision=source.record_revision

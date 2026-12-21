@@ -9,14 +9,14 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from daylily_tapdb.federation import (
+    _BRIDGE_EVIDENCE,
+    _TARGET_FIELDS,
     CombinedTransport,
     DagV2FederationClient,
     FederatedObjectKey,
     FederationContractError,
     FederationOperationError,
     StaleContinuationError,
-    _BRIDGE_EVIDENCE,
-    _TARGET_FIELDS,
     _coverage,
     _declared_euid,
     _failure,
@@ -24,7 +24,10 @@ from daylily_tapdb.federation import (
     _service_id,
     _success,
 )
-from daylily_tapdb.services.combined_search import CombinedSearchRequest, StaleTraversalError
+from daylily_tapdb.services.combined_search import (
+    CombinedSearchRequest,
+    StaleTraversalError,
+)
 
 
 def _count(value: Any, maximum: int, *, minimum: int = 0) -> int:
@@ -159,11 +162,22 @@ class CombinedWalk:
 
     def _follow(self, branch: _Branch, assertion: dict[str, Any]) -> None:
         service = branch.root.service_id
-        if set(assertion) - _BRIDGE_EVIDENCE - _TARGET_FIELDS - {
-            "source_euid", "source_euid_spec_version", "depth",
-        }:
+        if (
+            set(assertion)
+            - _BRIDGE_EVIDENCE
+            - _TARGET_FIELDS
+            - {
+                "source_euid",
+                "source_euid_spec_version",
+                "depth",
+            }
+        ):
             raise FederationContractError("unknown assertion fields")
-        for name in ("source_revision", "lineage_revision", "external_reference_revision"):
+        for name in (
+            "source_revision",
+            "lineage_revision",
+            "external_reference_revision",
+        ):
             _count(assertion.get(name), 2**63 - 1)
         target = FederatedObjectKey(
             _service_id(assertion["target_service_id"]),
@@ -244,11 +258,15 @@ class CombinedWalk:
         ):
             raise FederationContractError("invalid combined owner page")
         count = _count(traversal["visited"], query.max_nodes, minimum=1)
-        edges = _count(traversal["edges"], 0 if branch.edge_limited else query.max_edges)
+        edges = _count(
+            traversal["edges"], 0 if branch.edge_limited else query.max_edges
+        )
         reason = traversal["reason"]
-        if (
-            traversal["truncated"] is not (reason is not None)
-            or reason not in (None, "max_nodes", "max_depth", "max_edges")
+        if traversal["truncated"] is not (reason is not None) or reason not in (
+            None,
+            "max_nodes",
+            "max_depth",
+            "max_edges",
         ):
             raise FederationContractError("invalid traversal limit")
         shape = count, edges, reason
@@ -303,7 +321,8 @@ class CombinedWalk:
                 row["service"] != root.service_id
                 or row["record_type"] != "instance"
                 or (depth == 0) != (key == root)
-                or key == root and row["record_revision"] != root_revision
+                or key == root
+                and row["record_revision"] != root_revision
                 or depth == 0
                 and not query.include_root
             ):
@@ -343,13 +362,15 @@ class CombinedWalk:
         self.truncated.add(reason)
         owners = {root.service_id, *(key.service_id for key in self.pending)}
         for owner in sorted(owners):
-            self.receipts.append({
-                "service_id": owner,
-                "operation": "combined_search",
-                "status": "not_traversed",
-                "coverage": "truncated",
-                "truncated_reasons": [reason],
-            })
+            self.receipts.append(
+                {
+                    "service_id": owner,
+                    "operation": "combined_search",
+                    "status": "not_traversed",
+                    "coverage": "truncated",
+                    "truncated_reasons": [reason],
+                }
+            )
         self.pending.clear()
 
     async def _discover(self) -> None:
@@ -405,7 +426,9 @@ class CombinedWalk:
         try:
             await self._fetch(branch)
         except StaleTraversalError:
-            raise StaleContinuationError("owner traversal changed between pages") from None
+            raise StaleContinuationError(
+                "owner traversal changed between pages"
+            ) from None
         except (PermissionError, FileNotFoundError):
             raise StaleContinuationError("owner scope changed between pages") from None
         except FederationContractError:
@@ -455,7 +478,9 @@ class CombinedWalk:
         return deepcopy(
             {
                 "coverage": _coverage(
-                    self.receipts, self.failures, self.truncated,
+                    self.receipts,
+                    self.failures,
+                    self.truncated,
                     pending=self.token is not None,
                 ),
                 "items": items,
