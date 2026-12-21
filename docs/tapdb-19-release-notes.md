@@ -124,6 +124,10 @@ requires recovery of the actual authority. Do not initialize over a lost one.
 
 ### Existing families
 
+For a historical member renamed in place before its first adoption, see
+[Adopt a renamed recovery member](renamed-member-adoption.md). That path
+requires separate owner evidence. It is unavailable in the 19.x releases.
+
 1. Freeze every legacy journal writer. Select the full family descriptor and
    the last authorized physical member. Finalize its sequence inventory under
    the outgoing controls. Retain the originals read-only.

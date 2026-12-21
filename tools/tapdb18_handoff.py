@@ -18,11 +18,12 @@ from daylily_tapdb.backup.recovery import (
     require_retained_definitions,
 )
 from daylily_tapdb.backup.service import inventory_target
+from daylily_tapdb.backup.source_contract import validate_source_contract
 from daylily_tapdb.backup.verify import STATUS_FAIL, _check_prefix_claimability
 from daylily_tapdb.cli.db_config import get_db_config
 from daylily_tapdb.identity_inventory import validate_target
 from daylily_tapdb.issuance import profile_from_config
-from daylily_tapdb.migration_identity import write_json_receipt
+from daylily_tapdb.migration_identity import read_json_receipt, write_json_receipt
 from daylily_tapdb.sequences import sequence_definition
 
 
@@ -35,8 +36,12 @@ def absolute(value: str) -> Path:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    for flag in ("family", "config", "inventory", "output"):
+    for flag in ("family", "config", "output"):
         parser.add_argument("--" + flag, type=absolute, required=True)
+    source = parser.add_mutually_exclusive_group(required=True)
+    source.add_argument("--inventory", type=absolute)
+    source.add_argument("--renamed-member-receipt", type=absolute,
+                        help="Original member's journal receipt for rename adoption only")
     parser.add_argument("--manifest", type=absolute)
     parser.add_argument("--source-contract", type=absolute)
     parser.add_argument("--authorization", required=True)
@@ -46,7 +51,16 @@ def main() -> None:
     cfg = get_db_config(config_path=args.config)
     profile = profile_from_config(cfg)
     family = json.loads(args.family.read_bytes())
-    inventory = json.loads(args.inventory.read_bytes())
+    archived = args.renamed_member_receipt
+    if archived:
+        if profile.version != 1 or profile.mode != "canonical":
+            parser.error("Rename history requires the original canonical v1 issuer")
+        if str(archived.parent) not in family["receipts_dirs"]:
+            parser.error("Select a receipt in the original recovery family")
+        receipt = read_json_receipt(archived)
+        inventory, = receipt["detail"]["inventories"]
+    else:
+        inventory = json.loads(args.inventory.read_bytes())
     member = _member_identity(inventory)
     if member["target"] != validate_target(inventory_target(cfg), cfg["schema_name"]):
         parser.error("Select the active member's exact operator configuration")
@@ -56,10 +70,19 @@ def main() -> None:
             parser.error("Canonical v1 requires its original manifest and full source contract")
         manifest = BackupManifest.from_bytes(args.manifest.read_bytes())
         contract = json.loads(args.source_contract.read_bytes())
+        snapshot = contract["sequence_inventory"]
         if (manifest.status != "complete"
-                or manifest.source_contract["sha256"] != contract["sha256"]
-                or _member_identity(contract["sequence_inventory"]) != member
-                or contract["sequence_inventory"] != inventory):
+                or manifest.source_contract["sha256"] != contract["sha256"]):
+            parser.error("Historical role evidence must belong to this member and snapshot")
+        if archived:
+            validate_source_contract(contract)
+            # A relocation's manifest describes the origin. Its retained
+            # destination is evidenced independently in the same family.
+            if (contract.get("recovery_family") != family
+                    or manifest.source_contract.get("recovery_family") != family
+                    or (_member_identity(snapshot) != family["origin"] and snapshot != inventory)):
+                parser.error("Historical role evidence is outside this recovery family")
+        elif _member_identity(snapshot) != member or snapshot != inventory:
             parser.error("Historical role evidence must belong to this member and snapshot")
         result = _check_prefix_claimability(
             cfg, manifest, relocation_config=cfg, source_contract=contract,
@@ -73,6 +96,14 @@ def main() -> None:
     state = recovery_family_state(family)
     if member not in state["members"]:
         parser.error("The outgoing writer is not a member of this recovery family")
+    positions = dict(state["journal_heads"])
+    if archived:
+        if inventory not in state["inventories"]:
+            parser.error("The original inventory is absent from the validated journals")
+        positions["archived_member"] = {
+            "receipt": str(archived), "inventory_sha256": inventory["sha256"],
+            "family_sha256": state["family_sha256"], "origin": family["origin"],
+        }
     require_retained_definitions(inventory, state["inventories"])
     limits = {}
     for item in state["floors"] + inventory_floors(inventory, source="outgoing"):
@@ -80,8 +111,9 @@ def main() -> None:
         if name not in limits or limits[name]["value"] < item["value"]:
             limits[name] = item
     write_json_receipt(args.output, {
-        "format": "tapdb-recovery-handoff/19", "family_id": family["family_id"],
-        "member": member, "members": state["members"], "positions": state["journal_heads"],
+        "format": "tapdb-rename-history/v1" if archived else "tapdb-recovery-handoff/19",
+        "family_id": family["family_id"],
+        "member": member, "members": state["members"], "positions": positions,
         "floors": list(limits.values()), "pending": state["pending"],
         "definitions": [sequence_definition(s) for s in inventory["sequences"]],
         "issuer": profile.to_dict(), "source_release": __version__,

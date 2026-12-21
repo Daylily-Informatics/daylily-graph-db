@@ -101,7 +101,7 @@ class AppliedIssuerTransition(BaseModel):
         return ReviewedTransition(endpoint, member, evidence)
 
 
-def _require_pair(plan: dict, result: dict) -> None:
+def _require_pair(plan: dict, result: dict, *, format_change: bool = False) -> None:
     """Consume the issuance operation's native seals and plan reference."""
     if (
         plan != _seal(plan)
@@ -112,7 +112,7 @@ def _require_pair(plan: dict, result: dict) -> None:
         or result["status"] != "applied"
         or result["plan_sha256"] != plan["sha256"]
         or plan["expected_profile"] != result["previous_profile"]
-        or plan["euid_format"]["changes"] is not False
+        or plan["euid_format"]["changes"] is not format_change
         or not isinstance(plan["target"], dict)
         or not plan["physical_target"]
         or not plan["native_version"]

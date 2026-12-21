@@ -24,12 +24,15 @@ from daylily_tapdb.migration19 import (
     Endpoint,
     Migration,
     RecoveryError,
+    RenamedMember,
     adopt,
+    adopt_renamed_member,
     initialize_origin,
     journal,
     scope,
 )
 from daylily_tapdb.migration19.cutoff import CutoffRequest, reviewed_request
+from daylily_tapdb.migration19.renamed import HISTORY
 from daylily_tapdb.migration19.state import runtime_member
 from daylily_tapdb.migration_identity import write_json_receipt
 from daylily_tapdb.runtime_principal import RuntimePrincipalError
@@ -251,11 +254,26 @@ def adopt_state(
     handoff: Annotated[Path, typer.Option("--handoff")],
     runtime_binding: Annotated[Path | None, typer.Option("--runtime-binding")] = None,
     apply: Annotated[bool, typer.Option("--apply")] = False,
+    renamed_member: Annotated[Path | None, typer.Option("--renamed-member")] = None,
+    rename_plan: Annotated[Path | None, typer.Option("--rename-plan")] = None,
 ) -> dict[str, Any] | None:
     """Initialize a new authority once from an outgoing operator's handoff."""
     try:
         actor = _actor()
         payload = _read(handoff)
+        if renamed_member is not None or rename_plan is not None:
+            if runtime_binding is not None or renamed_member is None or rename_plan is None:
+                raise RecoveryError(
+                    "Use --renamed-member and --rename-plan together without --runtime-binding"
+                )
+            dry = dry_run_requested()
+            return preview_or_emit(adopt_renamed_member(
+                state, payload, RenamedMember.model_validate(_read(renamed_member)),
+                get_db_config(), actor=actor.actor_subject, plan=rename_plan,
+                apply=apply and not dry, dry_run=dry,
+            ))
+        if payload.get("format") == HISTORY or "archived_member" in payload.get("positions", {}):
+            raise RecoveryError("Rename history requires explicit renamed-member adoption")
         binding = _read(runtime_binding) if runtime_binding is not None else None
         cfg = get_db_config() if binding is not None else None
         result = {"family": payload["family_id"], "state": str(state)}

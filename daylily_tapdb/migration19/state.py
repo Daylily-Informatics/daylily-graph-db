@@ -141,6 +141,8 @@ def adopt(
     """Consume only a v19 manifest from the outgoing operator. Never read prior journals."""
     if not str(handoff.get("source_release", "")).startswith("18."):
         raise RecoveryError("Only the outgoing 18.x operator can publish an adoption")
+    if "archived_member" in handoff.get("positions", {}):
+        raise RecoveryError("Rename history requires explicit renamed-member adoption")
     if (binding is None) != (cfg is None):
         raise RecoveryError("Provide the binding and registered configuration together")
     if binding is not None:
@@ -169,7 +171,10 @@ def adopt(
     return handoff["member"]
 
 
-def _initialize(path: Path, handoff: dict, *, actor: str) -> None:
+def _validate_handoff(
+    handoff: dict, *, actor: str
+) -> tuple[str, IssuanceProfile, dict[str, int], dict]:
+    """Validate outgoing history before resolving any successor identity."""
     fields = {
         "format",
         "family_id",
@@ -219,6 +224,12 @@ def _initialize(path: Path, handoff: dict, *, actor: str) -> None:
     definitions = _merge_definitions({}, handoff["definitions"])
     if not definitions or floors.keys() - definitions.keys():
         raise RecoveryError("Incomplete retained generator definitions")
+    return family, profile, floors, definitions
+
+
+def _initialize(path: Path, handoff: dict, *, actor: str) -> None:
+    family, profile, floors, definitions = _validate_handoff(handoff, actor=actor)
+    member = handoff["member"]
     if not path.is_absolute() or not path.parent.is_dir():
         raise RecoveryError("Existing absolute recovery directory required")
     # The operator must explicitly resolve an interrupted initialization.
