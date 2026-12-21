@@ -5,10 +5,11 @@ standalone or be mounted by a host; both forms contain the same features.
 
 ## Install
 
-Before installing TapDB 18.0.0, review the [management API changes](tapdb-18-release-notes.md#update-an-administration-client).
+For 20.0.0, review the [migration guide](semantic-adaptor-migration.md).
+For an earlier host, also review the [18.0 management API changes](tapdb-18-release-notes.md#update-an-administration-client).
 
 ~~~bash
-python -m pip install "daylily-tapdb[gui]==18.0.0"
+python -m pip install "daylily-tapdb[gui]==20.0.0"
 ~~~
 
 The `gui` extra includes FastAPI, Uvicorn, Jinja, form/session support,
@@ -17,6 +18,11 @@ TapDB-native Cognito auth, and password hashing. There is no separate
 for Cognito 4 configuration and the session lifecycle.
 
 ## Mount under a host
+
+A host that displays explanations can request evidence from
+the [semantic API](api-host.md#how-does-a-client-ask-why-two-records-are-related).
+The host selects the rules and visibility policy. A GUI mount alone does
+not define which relationships qualify as inputs.
 
 This integration snippet expects your authenticated `my_host_user_resolver`
 and an absolute path to an existing configuration. The resolver must supply

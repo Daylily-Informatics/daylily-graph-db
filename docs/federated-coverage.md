@@ -5,6 +5,21 @@ the requested traversal under the caller’s visible scope. Each owner reads
 its own PostgreSQL snapshot. The composition makes no claim about a shared
 point in time or the existence of objects outside that scope.
 
+## What if a semantic explanation ends at another owner?
+
+An analysis service can prove which **local reference** its input assertion
+used. If a file service owns the referenced record, ask that service for the
+remote evidence under the caller's credentials. A reference alone cannot
+establish which revision the file service would return.
+
+Keep `meta.complete` from an [owner-local semantic query](semantic-queries.md)
+separate from `coverage.complete` on the federated walk. A complete local
+answer can coexist with an unavailable file service. Report the known input
+and the unresolved owner separately. Retain the individual owner revisions
+if the result will be reviewed later.
+
+## How does a restricted owner affect the result?
+
 ```mermaid
 sequenceDiagram
     title What happens when a third owner restricts access?

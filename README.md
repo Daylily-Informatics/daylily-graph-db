@@ -45,6 +45,19 @@ can correct a relationship while preserving both endpoints. The
 [comparative study](https://github.com/Daylily-Informatics/daylily-tapdb/blob/20.0.0/docs/studies/object-graph/README.md) reports 27 read
 queries across purpose-built SQL, TapDB, MongoDB and GraphDB.
 
+## Which kind of answer do you need?
+
+| Question | Read | What the result establishes |
+| --- | --- | --- |
+| What records are connected? | [Graph traversal](docs/search-and-graph.md#choose-a-read) | Visible neighbors, subject to the requested bounds. |
+| Which connected records have a particular property? | [Combined search](docs/combined-search.md) | Reachable records that also pass endpoint filters. |
+| Which inputs contributed to this result? | [Semantic queries](docs/semantic-queries.md) | The inputs that meet the owner's rule, with one supporting path per result and a coverage statement. |
+
+For a worked example, [compare run membership with material origin](docs/semantic-queries.md#how-does-run-membership-differ-from-origin)
+and [show the evidence to a reviewer](docs/semantic-queries.md#how-can-a-client-present-the-evidence).
+The [architecture](docs/architecture.md#how-does-a-recorded-fact-become-an-answer)
+explains where interpretation, authorization and correction happen.
+
 ## Build a traceable record
 
 A webhook can be delivered twice. Use an identity claim to keep one stored
@@ -151,7 +164,10 @@ access and the active reference template for its issuer can register a
 canonical reference, even without prior enrollment. Existing references
 retain their identities and audit history.
 
-## TapDB 19.0.3
+<details>
+<summary>Earlier release changes and upgrade paths through 19.0.3</summary>
+
+### TapDB 19.0.3
 
 This patch restores the [read-only graph browser](https://github.com/Daylily-Informatics/daylily-tapdb/blob/19.0.3/docs/graph-browser.md)
 from 18.0.1. Choose **Explore loaded lineage** to trace paths on an authorized
@@ -171,7 +187,7 @@ Existing identifiers retain their original spelling.
 Read the [migration and recovery guide](https://github.com/Daylily-Informatics/daylily-tapdb/blob/20.0.0/docs/tapdb-19-release-notes.md)
 before switching operators. The recovery format breaks with version 18.
 
-## TapDB 18.0.0
+### TapDB 18.0.0
 
 Read the [upgrade guide](https://github.com/Daylily-Informatics/daylily-tapdb/blob/20.0.0/docs/tapdb-18-release-notes.md)
 before adopting grouped reads, repair evidence or new migration plans.
@@ -183,7 +199,7 @@ explicitly admit remote owners through the [federation client](https://github.co
 The admin console uses authenticated service operations. Its interactive state
 is never a prerequisite for the [service CLI](https://github.com/Daylily-Informatics/daylily-tapdb/blob/20.0.0/docs/service-cli.md).
 
-## Upgrading through 17.0.0
+### Upgrading through 17.0.0
 
 **Check future EUIDs before upgrading.** A package or schema upgrade preserves
 the selected issuer. Profile 1 still issues three-hyphen keys, including in
@@ -214,6 +230,11 @@ private Compose deployments. The [benchmark kit](https://github.com/Daylily-Info
 runs only when invoked.
 
 Moving from 14.x? Read [Upgrading to TapDB 15](https://github.com/Daylily-Informatics/daylily-tapdb/blob/20.0.0/docs/upgrading-to-15.md).
+
+</details>
+
+## Library and host configuration
+
 Version 15 separates Meridian issuance policy from database ownership
 and tenant access. Read exact stored keys under their original declarations.
 TapDB pins `meridian-euid==2.1.0` with wire specification `2.0.0`.
@@ -370,6 +391,11 @@ TapDB stores four primary kinds of durable facts:
 | Persisted typed object | `generic_instance` |
 | Object-to-object relationship | `generic_instance_lineage` |
 | Actor-attributed change evidence | `audit_log` |
+
+A semantic answer is computed from these facts in a scoped read. An
+inferred conclusion creates no new row. If the question is important
+enough to drive a decision, preserve the response and the version of the
+rule used with that decision.
 
 All runtime PostgreSQL access installs schema, config identity, domain, owner,
 tenant, actor, and global-row policy together inside the transaction. Row-level
@@ -674,6 +700,10 @@ database ACL, `PUBLIC` and runtime `TEMP` revocations, any explicit operator
 runtime session.
 
 ## Documentation
+
+The [source documentation index](docs/README.md) follows this checkout.
+Use the [20.0.0 release guide](https://github.com/Daylily-Informatics/daylily-tapdb/blob/20.0.0/docs/tapdb-20-release-notes.md)
+for the published package.
 
 [Browse the task index](https://github.com/Daylily-Informatics/daylily-tapdb/blob/20.0.0/docs/README.md) or [run an opt-in capacity study](https://github.com/Daylily-Informatics/daylily-tapdb/blob/20.0.0/tools/db_loadtest/README.md) on a dedicated database. The study is separate from release CI.
 

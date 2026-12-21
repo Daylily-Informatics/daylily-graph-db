@@ -8,6 +8,7 @@ Cognito. A single Python distribution supplies these profiles.
 | --- | --- | --- | --- |
 | Library or local CLI | `daylily-tapdb` | Python services or `tapdb --config` | Explicit target and authorized database role |
 | Management API | `daylily-tapdb[api]` | `daylily_tapdb.web.create_tapdb_api_router` | Owning service dependencies, including non-browser credentials |
+| Semantic reads | `daylily-tapdb[api]` | `daylily_tapdb.web.semantic_router` | Owner-authorized snapshot and visibility dependencies |
 | Native GUI | `daylily-tapdb[gui]` | `tapdb ui` or `create_tapdb_gui_app` | Native TapDB actor and login policy |
 | Embedded GUI | `daylily-tapdb[gui]` | `create_tapdb_gui_app` with `TapdbHostBridge` or direct `create_tapdb_gui_router` | Authenticated host session |
 | Additional storage clients | `daylily-tapdb[aurora]` or `daylily-tapdb[ingestion]` | Selected connection or source reader | Explicitly configured owner credentials |
@@ -16,6 +17,26 @@ The API extra adds FastAPI. The host supplies its ASGI server, transport
 security, request middleware and lifetime. The GUI extra adds browser login,
 presentation and standalone serving. Installing a source client grants no
 read or issuance rights.
+
+## How does a client ask why two records are related?
+
+Mount the [semantic router](semantic-queries.md#expose-the-same-reads-to-http-callers)
+explicitly with the service's registry, tenant scope and authenticated
+dependencies. Installing the API extra or mounting the management router
+alone does not publish the service's vocabulary.
+
+1. Use `GET /api/semantics/v1/describe` to discover the owner, rule version,
+   roles and allowed predicates.
+2. Send the selected predicate, `rule_version`, persisted root and bounds to
+   `POST /api/semantics/v1/related`. Check `meta.complete` before treating an
+   empty set as evidence of absence.
+3. Use `POST /api/semantics/v1/explain` with the same question and a
+   `target_euid` to examine one conclusion. Each request reads a fresh
+   snapshot. Keep the original response when the exact review matters.
+
+A strict query that cannot cover the requested scope returns HTTP 409
+with `detail.code=incomplete_coverage`. Show the gap to the caller.
+Changing to partial mode requires an explicit caller choice.
 
 ## Where does a request go?
 

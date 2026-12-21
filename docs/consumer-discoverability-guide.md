@@ -1,5 +1,20 @@
 # Consumer Discoverability Guide
 
+## Which question should a client ask?
+
+| Question | Where to start |
+| --- | --- |
+| Which owner can resolve this record? | Discover the DAG v2 service, then request exact lookup under the caller's credentials. |
+| Which visible neighbors match these properties? | Use [combined search](combined-search.md) and inspect traversal bounds. |
+| Why does this input count for this result? | Ask the owner for its [semantic vocabulary and explanation](semantic-queries.md#expose-the-same-reads-to-http-callers). |
+| Did all required owners respond? | Inspect [federated coverage](federated-coverage.md), including outstanding pages and owner revisions. |
+
+An advertised DAG endpoint alone gives no assurance that an owner serves
+semantic queries. A client needs the owner's registered version and
+predicate. Keep unanswered questions visible when assembling a report.
+
+## Discover the graph interface
+
 TapDB 18 adds [combined lineage and property search](combined-search.md)
 as a separately authenticated capability. The DAG v2 manifest stays unchanged.
 A v2 advertisement alone does not establish support for combined search.

@@ -1,11 +1,16 @@
 # Explore a loaded TapDB graph
 
-TapDB 19.0.3 includes a read-only lineage browser. Open Graph Explorer,
+TapDB 20 includes a read-only lineage browser. Open Graph Explorer,
 load a graph and choose **Explore loaded lineage**. Use **Back to Graph
 Explorer** for administration, querying, JSON download or Mermaid export.
 The browser sees the complete **loaded** snapshot, independently of display
 filters in the classic explorer. Nothing in this view grants access to another
 record or requests another page.
+
+Use this view to inspect the links the owner returned. A visible path
+through shared storage or a shared run can have several interpretations.
+To establish contribution, request the owner's [semantic explanation](semantic-queries.md)
+and inspect its supporting evidence and coverage.
 
 ## From an owner response to a selected record
 
@@ -35,7 +40,7 @@ for the browser.
 
 ## Use the wheel in another application
 
-Install `daylily-tapdb==19.0.3` or the appropriate extras. The package
+Install `daylily-tapdb==20.0.0` or the appropriate extras. The package
 includes the following static resources. At asset build time, copy them
 into the application's own static asset directory, keeping their versions
 together. The read-only browser has no dependency on the admin application.

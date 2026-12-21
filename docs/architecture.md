@@ -1,13 +1,42 @@
 # TapDB architecture
 
-This document describes the `daylily-tapdb` repository. The Python import package is `daylily_tapdb`.
+TapDB 20 stores what a service recorded and can explain what follows from
+those facts. A stored edge might say that a library belonged to a run.
+Whether the library supplied a particular result depends on the service's
+versioned definition of an input. Keeping that definition in one place
+lets an API client, a review screen and a background process ask the same
+question.
 
-TapDB persists typed objects, relationships and audit evidence for Python
-applications. Each client owns its business rules, authenticated principal
-and access decisions. TapDB applies those decisions within the configured
-database, owner and tenant scope.
+## How does a recorded fact become an answer?
 
-### Execution paths in TapDB 18
+```mermaid
+flowchart TD
+    W[Authorized write] --> O[Typed objects and native lineage]
+    W --> H[Audit history]
+    C[Authorized correction] --> O
+    C --> H
+    O --> S[Visible assertions in one read snapshot]
+    V[Owner visibility policy] --> S
+    S --> Q[Evaluate a local predicate]
+    R[Owner's versioned rule registry] --> Q
+    Q --> A[Distinct results with a supporting path and coverage]
+    A --> D[Owner reviews the evidence and decides what to do]
+```
+
+| Layer | Authority | What a caller can conclude |
+| --- | --- | --- |
+| Recorded facts | The writer commits typed objects and lineage with audit history. | A relationship was recorded at a particular revision. |
+| Meaning | The service binds roles and predicates to exact templates and directed relationship versions. | A visible chain satisfies the named rule. A shared location can be irrelevant. |
+| Coverage | The authenticated principal, tenant scope, visibility policy and traversal bounds constrain the read. | A complete answer covers the declared visible scope at this snapshot. |
+| Action | The owning service authorizes corrections and decisions. | A query can support a decision. It grants no permission to perform it. |
+
+The [semantic reader](semantic-queries.md) computes the answer on demand.
+It writes no inferred edge. A [correction](input-corrections.md) can change
+the next answer without rewriting the earlier observation. A typed reference
+ends local reasoning. [Federation](federated-coverage.md) requires a separate
+authorized request and records each responding owner's revision.
+
+## Execution paths in TapDB 20
 
 ```mermaid
 flowchart LR
@@ -20,6 +49,8 @@ flowchart LR
   R --> Q[Windows and audit pages]
   R --> G[Search and scoped graph]
   G --> J[Bounded lineage and JSONB predicates]
+  R --> L[Semantic reads in a scoped snapshot]
+  L --> P[One supporting path per result and coverage]
   R --> B[Batch creation]
   B --> T[Objects and lineage]
   T --> A[Audit revisions]
@@ -107,6 +138,11 @@ Deduplicate at the receiver and treat a stale completion as lost ownership.
 For worker migration see [delivery ownership](upgrading-to-15.md#outbox-workers).
 
 ## Read path
+
+Use [search](search-and-graph.md) to find records, [combined search](combined-search.md)
+to filter reachable endpoints and [semantic queries](semantic-queries.md)
+to establish why a relationship follows from a particular rule. Each method
+has its own contract for filters, scope and coverage.
 
 Search narrows candidates. Exact lookup resolves the stored identifier
 under the same visibility rules. A graph page follows authoritative lineage

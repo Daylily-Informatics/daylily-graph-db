@@ -1,8 +1,10 @@
 # TapDB DAG v2 Contract
 
-TapDB 18 adds [combined lineage and property search](combined-search.md)
-as a separately authenticated capability. The DAG v2 manifest stays unchanged.
-A v2 advertisement alone does not establish support for combined search.
+Use DAG v2 to discover recorded objects and connections. Use
+[semantic reads](semantic-queries.md) for conclusions under a named rule,
+or [combined search](combined-search.md) for reachable objects matching
+property filters. These capabilities have separate contracts. A DAG v2
+advertisement alone does not establish support for either one.
 
 TapDB exposes `tapdb.dag_v2` with contract `dag:v2` for graph discovery.
 It is an authenticated, bounded projection of persisted typed objects and

@@ -1,6 +1,17 @@
 # Why use TapDB on PostgreSQL?
 
-*Engineering design review / Object identity, lineage and distributed ownership*
+*Engineering design review / Object identity, semantic lineage and distributed ownership*
+
+**TapDB 20 lets a service explain why a record belongs in an answer.**
+One service might need every participant in a run. Another investigation
+needs only the inputs that contributed to a result. Reusing a membership
+query for both can put unrelated records under review. The service can
+[define both questions](semantic-queries.md), version their meaning and
+show the evidence behind each result.
+
+TapDB stores typed objects and relationships in PostgreSQL. Independent
+services can connect their records through typed references while keeping
+their own databases, access policies and decision rules.
 
 > **TapDB is a PostgreSQL-backed, template-driven, polymorphic object graph framework that enables independently owned systems to participate in a governed, distributed graph without requiring a shared physical database or a continually expanding relational schema.**
 
@@ -204,7 +215,11 @@ flowchart TD
 
 Follow solid arrows backward from the result through actual inputs. The two paths converge on specimen A. Dashed arrows record participation. They admit B to a run inquiry only.
 
-The tested **prototype** expanded narrower predicates, reversed joins for inverse reads and used recursive SQL for transitive paths. The proposed semantic extension would let a service define conclusions over several visible local assertions. Its first scope stops at another owner’s reference. Existing graph composition and permission to interpret a remote service’s facts are separate capabilities.
+In [TapDB 20](tapdb-20-release-notes.md), an owner can give a question
+a name, bind it to the exact relationships that support it and publish a
+version. A rule can traverse a link in reverse, combine named steps or
+repeat an allowed relationship. Every step must be visible to the caller.
+A local explanation ends at a typed reference to another owner.
 
 | Question | Permitted reasoning in the example |
 | --- | --- |
@@ -213,9 +228,24 @@ The tested **prototype** expanded narrower predicates, reversed joins for invers
 | Which specimen supplied a result? | Walk from the result to its analysis, back through actual inputs and then through material ancestry. Restrict the final kind to specimen. |
 | Who was on the run? | Follow inverse membership first, then material ancestry. A run with 384 represented specimens still has zero material ancestors in this vocabulary. |
 
-**Proposed evidence contract.** Return a visible supporting chain of assertion identities, directions and revisions, the owner, snapshot, rule version and completeness. Withdrawing one of two independent paths should keep the conclusion. Removing the last support should withdraw it. Hidden evidence must stay hidden. A derived answer must remain distinguishable from a recorded observation.
+**What the caller can defend.** The [read contract](semantic-queries.md#interpret-evidence-after-a-correction)
+reports the owner, snapshot, rule version and coverage. Each distinct
+answer includes one ordered path of assertion identities, directions and
+revisions. A result can survive withdrawal of one input if a second path
+still supports it. Counting paths would double-count the specimen.
+Counting every run participant would include unrelated material.
 
-The prototype retained examples of evidence. It did not deliver general proof generation, historical rule replay or cross-service inference. The domain service decides what counts as ancestry and who may act. A shared engine can implement the traversal and explanation mechanics once.
+**What still requires judgment.** The owner decides which relationships
+count and whether a corrected input warrants a rerun. A current explanation
+cannot reproduce an earlier review on its own. Retain the original rule
+and evidence when the decision must be reproducible.
+
+The [original prototype](studies/object-graph/README.md) measured identifier
+sets. The [later PostgreSQL study](studies/semantic-postgres/README.md)
+also measured explanations and withdrawals. Fixed SQL was faster on those
+local workloads. The reason to adopt a shared reader is to keep meanings,
+visibility and evidence consistent as questions change. For a stable query
+with a tight latency budget, compare the two using equivalent answers.
 
 ## Which parts should run on the read path?
 
@@ -292,4 +322,4 @@ Business Process Model and Notation (BPMN) can express repeatable work. Case Man
 
 **Then add an independent owner.** Compare conventional PostgreSQL services, TapDB services and an RDF read model under the same authorization and correction cases. Measure the work to introduce and replace a service, the time until a correction becomes visible, complete-query p95 and how often a partial response is misread as complete. None of those outcomes can be inferred from local read latency.
 
-Evidence scope covers the [reviewed TapDB source](https://github.com/Daylily-Informatics/daylily-tapdb/tree/f8662b954b11b0bbe0d5f238eed01cb7e193223a), the 19.0.3 pilot and the [study’s full methods and results](studies/object-graph/README.md). The [implementation guide](architecture.md) covers the runtime components.
+The historical comparison covers the [reviewed TapDB source](https://github.com/Daylily-Informatics/daylily-tapdb/tree/f8662b954b11b0bbe0d5f238eed01cb7e193223a), the 19.0.3 pilot and the [study’s full methods and results](studies/object-graph/README.md). For current behavior see the [20.0.0 query contract](semantic-queries.md), the [paired local study](studies/semantic-postgres/README.md) and the [implementation guide](architecture.md).

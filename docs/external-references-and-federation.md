@@ -1,8 +1,13 @@
 # External References, Discoverability, and Federation
 
-TapDB 18 adds [combined lineage and property search](combined-search.md)
-as a separately authenticated capability. The DAG v2 manifest stays unchanged.
-A v2 advertisement alone does not establish support for combined search.
+A typed reference records what the local owner linked. A [semantic
+query](semantic-queries.md) can explain the link up to that local reference.
+To learn what a remote owner can establish, request its evidence with the
+caller's credentials and preserve [coverage for each owner](federated-coverage.md).
+
+[Combined lineage and property search](combined-search.md) is a separately
+authenticated capability. A DAG v2 advertisement alone does not establish
+support for combined search or semantic queries.
 
 TapDB retains the [attribution, revision and adoption requirements](tapdb-11-integrity.md).
 The [upgrade guide](upgrading-to-15.md) covers exact historical and current
@@ -133,8 +138,10 @@ The reference and its native audit entry share one transaction. The source
 lineage remains tenant-scoped. No general global write permission is needed.
 The target tenant must be null or a canonical UUID. An optional object kind
 must contain 1 to 128 characters without surrounding whitespace or control
-characters. See the [upgrade procedure](tapdb-19-release-notes.md#service-writer-references)
-for installations that previously managed registration by template version.
+characters. For installations that previously managed registration by
+template version, review the [20.0.0 policy change](tapdb-20-release-notes.md#who-can-create-an-object-reference).
+Eligible writers can include previously unenrolled logins. An explicit
+prior revocation blocks migration pending review.
 
 Import the five public lifecycle types only from
 `daylily_tapdb.external_references`:

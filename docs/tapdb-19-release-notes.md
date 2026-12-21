@@ -1,5 +1,11 @@
 # TapDB 19.1.0 migration and recovery guide
 
+For the behavior of the released 19.1.1 operator, use the
+[tagged 19.1.1 guide](https://github.com/Daylily-Informatics/daylily-tapdb/blob/19.1.1/docs/tapdb-19-release-notes.md).
+The service writer section below describes the transition to
+[TapDB 20.0.0](tapdb-20-release-notes.md). The recovery format retains
+its version 19 identity.
+
 ## Adopting 19.1.0
 
 Update callers that instantiate superseded templates, including nested
@@ -14,8 +20,8 @@ the source to have the current SQL already.
 
 ### Service writer references
 
-This source supersedes the separate reference enrollment used by earlier
-19.1 operators. Upgrade the operator and installed SQL together. Review
+TapDB 20.0.0 supersedes the separate reference enrollment used by
+19.1.1. Upgrade the operator and installed SQL together. Review
 which tenant logins already have instance INSERT for an issuer with the
 canonical global reference template. Those writers can register references,
 including writers with no previous enrollment. Readers remain read-only.

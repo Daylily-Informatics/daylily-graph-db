@@ -1,6 +1,6 @@
 # TapDB documentation
 
-**TapDB 20.0.0** · [Semantic lineage and breaking changes](tapdb-20-release-notes.md) · [Upgrade from 19.x](semantic-adaptor-migration.md) · [Write a semantic rule](semantic-queries.md)
+**TapDB 20.0.0** · [Semantic lineage and breaking changes](tapdb-20-release-notes.md) · [Upgrade from 19.x](semantic-adaptor-migration.md) · [Write a semantic rule](semantic-queries.md) · [Show a reviewer the evidence](semantic-queries.md#how-can-a-client-present-the-evidence)
 
 Which inputs contributed to a result, and which merely shared a location?
 The owning service defines the rule. TapDB returns a visible supporting
@@ -20,6 +20,7 @@ share one typed persistence model and one explicit database target.
 | Trace imported data back to its source | [Ingestion](ingestion.md) | [Source readers](source-readers.md) |
 | Evaluate the cost of returning evidence | [PostgreSQL measurements](studies/semantic-postgres/README.md) | [Evaluation design](semantic-evaluation.md) |
 | Choose a persistence model | [Why use TapDB on PostgreSQL?](why-tapdb.md) | [Comparative study and timings](studies/object-graph/README.md) |
+| Understand what a visible connection establishes | [How a recorded fact becomes an answer](architecture.md#how-does-a-recorded-fact-become-an-answer) | [Choose a read operation](search-and-graph.md#choose-a-read) |
 | Decide if a migration is needed | [Typed migrations](typed-migrations.md) | [Recovery](backup-and-recovery.md) |
 | Page through recent history | [Query windows](query-windows.md) | [Search and graph](search-and-graph.md) |
 | Investigate latency | [Debug timing](debug-timing.md) | [Benchmark kit](../tools/db_loadtest/README.md) |

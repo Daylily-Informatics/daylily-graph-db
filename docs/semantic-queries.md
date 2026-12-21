@@ -1,9 +1,15 @@
-# Explain a service's local lineage
+# Semantic queries in TapDB 20
 
 Which records contributed to a result, and which merely shared a run? The owner
 defines this distinction with an immutable, versioned vocabulary. TapDB follows
 only the declared native lineage rows visible in the caller's transaction.
 Each returned record includes one supporting chain. No derived record is written.
+
+**Use a semantic query when the path determines the answer.** A
+[graph page](dag_spec.md) lists visible connections. [Combined search](combined-search.md)
+filters reachable records by properties. A semantic query tests whether a
+specific sequence of relationships satisfies the owner's named predicate.
+The client can then explain which assertions support a result.
 
 ## How does run membership differ from origin?
 
@@ -23,6 +29,16 @@ inputs. Both specimens qualify. An origin inquiry starting at Library A
 finds Specimen A. Neither co-membership nor the receipt proves another input.
 Similarly, a service can require both placement and a collection assertion
 to infer origin. A shared storage location alone cannot identify a producer.
+
+| Starting record | Predicate and target | Expected result for the visible graph above |
+| --- | --- | --- |
+| Run | `represented`, restricted to `specimen` | Specimens A and B. Each supplied one member library. |
+| Library A | `ancestor`, restricted to `specimen` | Specimen A only. The path through Run to Library B is outside the rule. |
+| Library A | `source`, restricted to `material` | Extract A. The immediate input is distinct from the earlier specimen. |
+
+This distinction matters during a correction. Treating run membership as
+ancestry would send Specimen B for review even though none of its recorded
+material went into Library A.
 
 ## Register a vocabulary in the service
 
@@ -148,6 +164,53 @@ A visible root outside the predicate's source role has no such conclusions.
 The four bounds are specific to this operation. Existing graph search limits
 stay unchanged. A result filter only selects endpoints and never prunes a
 necessary intermediary. The root is excluded from its own answers.
+
+## What should the reviewer see?
+
+For the `represented` question above, show each specimen once. Expand a
+result to show the path from the run back through its member library to
+the source. Preserve the direction of each step. A reverse read of
+`member_of` still describes the original assertion.
+
+| Value in the response | How to use it |
+| --- | --- |
+| `meta.service_id`, `meta.rule_version`, `meta.predicate` | Name the owner and the exact meaning of this result. |
+| `meta.root_revision`, `meta.snapshot_at` | Tie the question to the observed revision and read time. |
+| `items[].kind` | Distinguish a direct assertion from a conclusion inferred from the declared rules. |
+| `items[].witness[]` | Display the ordered links. Each includes the original relationship type, direction, lineage identity and revision, and both endpoint revisions. |
+| `meta.complete`, `meta.restricted`, `meta.truncated` | Display missing coverage before counts. A partial answer with zero rows cannot rule out an input. |
+
+For the two-path case, see [why a result can survive a correction](tapdb-20-release-notes.md#why-might-a-result-stay-in-the-answer-after-a-correction).
+
+### How can a client present the evidence?
+
+The following example uses the `answer` returned above. A strict request
+raises on incomplete coverage. An application that deliberately requests
+partial results can still show visible rows, provided it labels the gap.
+
+```python
+meta = answer["meta"]
+print(meta["service_id"], meta["predicate"], meta["rule_version"], meta["snapshot_at"])
+if not meta["complete"]:
+    if meta["restricted"]:
+        print("Coverage limited by access policy")
+    if meta["truncated"]:
+        print("Traversal stopped at", ", ".join(meta["truncation_reasons"]))
+elif not answer["items"]:
+    print("No matching record in the visible scope at this snapshot")
+
+for item in answer["items"]:
+    print(item["euid"], item["kind"], item["record_revision"])
+    for step in item["witness"]:
+        print(
+            step["source_euid"], step["relationship_type"], step["direction"],
+            step["target_euid"], step["lineage_euid"], step["lineage_revision"],
+        )
+```
+
+Display this evidence to the authorized reviewer. If a client needs to
+count physical contributions, use the recorded input assertions. The
+number of returned endpoints answers a different question.
 
 ## Expose the same reads to HTTP callers
 

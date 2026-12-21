@@ -5,6 +5,13 @@ templates and commits the result in PostgreSQL. Merely opening a reference
 does no source I/O. An import creates local evidence about an observation.
 It gives the caller no extra access to the source or to another owner.
 
+**A recorded observation and a conclusion have different lifetimes.** The
+import receipt explains what the reader saw and how the owner mapped it.
+A [semantic query](semantic-queries.md) explains what follows from the
+currently visible assertions under a named rule. Keep both pieces of
+evidence when a decision depends on the mapping. After a correction, a
+fresh explanation may change while the original receipt stays intact.
+
 ## Which object holds the key?
 
 **FIG-1 / Which links survive a change in price?**

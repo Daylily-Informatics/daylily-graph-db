@@ -14,6 +14,18 @@ The host owns domain semantics, business policy, its session or service
 credentials, external-system validation, fleet admission, and its surrounding
 UI.
 
+## Showing the basis for a decision
+
+If a page displays which inputs supplied a result, the host can expose
+the [semantic router](api-host.md#how-does-a-client-ask-why-two-records-are-related)
+to both the page and automation. Display the returned rule version,
+supporting path and coverage. The graph on the screen may include
+unrelated neighbors or omit an unloaded page. Computing a conclusion
+from just the loaded nodes would make the answer depend on pagination.
+
+Use the original response when explaining a recorded decision. A fresh
+`explain` request can reflect later corrections or a change of permissions.
+
 ## Install
 
 ~~~bash
