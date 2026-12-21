@@ -1,4 +1,4 @@
-# Upgrading to TapDB 20.0.0
+# Upgrading to TapDB 20.0.1
 
 Start with [what semantic lineage changes](tapdb-20-release-notes.md).
 Then identify the interfaces and writer permissions that each service uses.
@@ -29,6 +29,7 @@ flowchart TD
 | 19.0.5 | Keep supported assertion provenance through 2,048 characters end to end. Preserve source, reference and assertion identities independently. A change to assertion proof leaves the target key intact. |
 | 19.1.0 | Keep the current-template rule. The service writer policy supersedes per-version grants. This source integrates them with the 19.0.4 read-only login and 19.0.5 assertion-provenance changes. Reuse a prior identity at its original coordinates. Only the active highest numeric family version can create an identity. |
 | 19.1.1 | Replace use of `db runtime-principal object-reference-access`. Review all tenant writers with instance insert access, including those never enrolled. An existing explicit revocation blocks migration. Resolve it with the owner under the previous release. |
+| 20.0.0 | If a standalone registry update left the idle checkpoint behind, [supply the paired transition receipts](tapdb-19-release-notes.md#recognize-a-registry-revision-already-applied-to-the-active-member) when planning an in-place update. Other migrations keep the same request. |
 
 ### Which changes require an operator?
 

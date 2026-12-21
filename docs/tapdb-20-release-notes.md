@@ -1,4 +1,4 @@
-# TapDB 20.0.0 · Semantic lineage on PostgreSQL
+# TapDB 20.0.1 · Semantic lineage on PostgreSQL
 
 **Which results need review when an input changes?** A graph can show that
 two records are connected. The answer to a review question depends on what
@@ -10,6 +10,22 @@ rule. Callers get distinct visible results, a supporting path with revisions
 for each result, and the scope of the evidence. An operator can explain an
 inclusion, revisit it after a correction and see when the evidence is too
 limited to draw a conclusion.
+
+## What changed for operators in 20.0.1?
+
+An issuer can already be running a newer registry revision than the one
+recorded at its last migration. In 20.0.0 that difference stopped planning
+even when the operator held both original transition receipts.
+
+For an idle, in-place family, [select the original plan and applied result](tapdb-19-release-notes.md#recognize-a-registry-revision-already-applied-to-the-active-member)
+with `applied_issuer_transition`. The installed issuer, member, runtime scope
+and allocator bindings must match the evidence. Only the registry revision
+may differ between the two issuer profiles.
+
+Planning leaves the journal unchanged. A separately authorized apply records
+recognition at plan acceptance. Recognition preserves history and sequence
+positions and never reruns the completed issuance change. Ordinary migrations
+continue to use the existing request.
 
 ## Why might a result stay in the answer after a correction?
 
@@ -79,7 +95,7 @@ Use Python 3.12 or newer. Installing the package leaves existing databases
 and writer assignments unchanged.
 
 ```bash
-python -m pip install "daylily-tapdb==20.0.0"
+python -m pip install "daylily-tapdb==20.0.1"
 ```
 
 Use the [API host](api-host.md) for a service without a GUI. The

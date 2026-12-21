@@ -97,7 +97,7 @@ tapdb = "daylily_tapdb.cli:main"
 [project.urls]
 Homepage = "https://github.com/Daylily-Informatics/daylily-tapdb"
 Repository = "https://github.com/Daylily-Informatics/daylily-tapdb.git"
-Documentation = "https://github.com/Daylily-Informatics/daylily-tapdb/blob/20.0.0/docs/README.md"
+Documentation = "https://github.com/Daylily-Informatics/daylily-tapdb/blob/20.0.1/docs/README.md"
 
 [tool.setuptools.packages.find]
 where = ["."]
