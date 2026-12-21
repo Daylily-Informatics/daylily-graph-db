@@ -133,6 +133,8 @@ def migrate(
     attempt: Annotated[int | None, typer.Option("--attempt")] = None,
     no_commit: Annotated[Path | None, typer.Option("--no-commit")] = None,
     preserved_backup: Annotated[Path | None, typer.Option("--preserved-backup")] = None,
+    replan_sql: Annotated[Path | None, typer.Option("--replan-sql")] = None,
+    approved_sql: Annotated[Path | None, typer.Option("--approved-sql")] = None,
 ) -> dict[str, Any] | None:
     """Plan or apply transfer and release updates. Resume with the same plan and selection."""
     try:
@@ -146,7 +148,18 @@ def migrate(
             reconcile_stage != "backup" or no_commit is None or not internal_update_only
         ):
             raise RecoveryError("Preserved backup requires in-place no-commit reconciliation")
-        if reconcile_stage is not None:
+        if replan_sql is not None or approved_sql is not None:
+            if (
+                reconcile_stage != "sql" or attempt is None or not internal_update_only
+                or resume or accept_euid_format_change is not None or preserved_backup is not None
+                or (replan_sql is not None and (
+                    apply or approved_sql is not None or no_commit is not None
+                    or not replan_sql.is_absolute() or replan_sql == plan
+                ))
+                or (approved_sql is not None and (not apply or no_commit is None))
+            ):
+                raise RecoveryError("Plan and approve SQL separately for the pending in-place attempt")
+        elif reconcile_stage is not None:
             if (
                 not apply
                 or resume
@@ -188,6 +201,20 @@ def migrate(
                 euid_cutoff=spec.euid_cutoff,
                 applied_issuer_transition=spec.applied_issuer_transition,
             )
+            if replan_sql is not None:
+                proposal = runner.replan_sql(_read(plan), attempt=attempt)
+                if not dry:
+                    write_json_receipt(replan_sql, proposal)
+                return preview_or_emit(proposal)
+            if approved_sql is not None:
+                runner.reconcile(
+                    _read(plan), attempt=attempt, stage="sql", rollback=no_commit,
+                    approved_sql=approved_sql, dry_run=dry,
+                )
+                return preview_or_emit({
+                    "status": "planned" if dry else "reconciled",
+                    "stage": "sql", "operation": runner.op, "attempt": attempt,
+                })
             if not apply:
                 outcome = runner.prepare()
                 if not dry:

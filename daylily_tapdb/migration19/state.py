@@ -360,9 +360,18 @@ class Journal:
         ).fetchone()
         return json.loads(row["detail"])["recovery"] if row else None
 
+    def sql_recovery(self, op: str) -> dict | None:
+        row = self.db.execute(
+            "SELECT detail FROM events WHERE operation=? AND phase='sql_recovery'",
+            (_id(op),),
+        ).fetchone()
+        return json.loads(row["detail"])["recovery"] if row else None
+
     def _ready_status(self, op: str) -> str:
         # Older executables only understand 'ready'. They must not launch a
         # stage after a successor has accepted responsibility for the operation.
+        if self.sql_recovery(op) is not None:
+            return "sql_recovery_ready"
         return "recovery_ready" if self.recovery(op) is not None else "ready"
 
     def _event(self, op: str, stage: str, phase: str, detail: dict) -> None:
@@ -531,6 +540,7 @@ class Journal:
     def retry(
         self, op: str, stage: str, attempt: int, *, resolution: str,
         recovery: dict | None = None,
+        sql_recovery: dict | None = None,
     ) -> None:
         """An explicit owning-system resolution is mandatory after an ambiguous stop."""
         with _transaction(self.db):
@@ -542,7 +552,19 @@ class Journal:
                     "Reconciliation requires the matching attempt and resolution"
                 )
             detail = {"attempt": attempt, "resolution": resolution}
-            if recovery is not None:
+            if sql_recovery is not None:
+                proposal = sql_recovery["proposal"]
+                if (
+                    stage != "sql" or recovery is not None or self.sql_recovery(op) is not None
+                    or proposal["generation"] != self.current().generation
+                    or proposal["attempt"] != attempt or proposal["operation"] != op
+                    or proposal["family"] != self.family
+                    or proposal["original_plan"] != self.operation(op)["request"]
+                    or proposal["backup_recovery"] != self.recovery(op)
+                ):
+                    raise RecoveryError("Stale or foreign SQL recovery decision")
+                self._event(op, stage, "sql_recovery", {**detail, "recovery": sql_recovery})
+            elif recovery is not None:
                 state = self.current()
                 choice = recovery["selection"]
                 if (

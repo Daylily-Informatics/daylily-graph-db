@@ -1,4 +1,4 @@
-# TapDB 20.0.3 · Semantic lineage on PostgreSQL
+# TapDB 20.0.4 · Semantic lineage on PostgreSQL
 
 **Which inputs actually contributed to a result?** Two records can share
 a rack, a run or a file without one contributing to the other. TapDB lets a
@@ -12,18 +12,18 @@ why an answer changed, or tell an empty result from an incomplete search.
 The records, history and rules stay with their owners. Local queries run
 on PostgreSQL without a separate graph database.
 
-[Read the 20.0.3 release notes](https://github.com/Daylily-Informatics/daylily-tapdb/blob/20.0.3/docs/tapdb-20-release-notes.md) ·
-[Define a rule and explain a result](https://github.com/Daylily-Informatics/daylily-tapdb/blob/20.0.3/docs/semantic-queries.md) ·
-[Upgrade from 19.x](https://github.com/Daylily-Informatics/daylily-tapdb/blob/20.0.3/docs/semantic-adaptor-migration.md)
+[Read the 20.0.4 release notes](https://github.com/Daylily-Informatics/daylily-tapdb/blob/20.0.4/docs/tapdb-20-release-notes.md) ·
+[Define a rule and explain a result](https://github.com/Daylily-Informatics/daylily-tapdb/blob/20.0.4/docs/semantic-queries.md) ·
+[Upgrade from 19.x](https://github.com/Daylily-Informatics/daylily-tapdb/blob/20.0.4/docs/semantic-adaptor-migration.md)
 
 ```bash
-python -m pip install "daylily-tapdb==20.0.3"
+python -m pip install "daylily-tapdb==20.0.4"
 ```
 
-**New in 20.0.3** · Operators can [preserve a called sequence’s unused next reservation](https://github.com/Daylily-Informatics/daylily-tapdb/blob/20.0.3/docs/preserved-reservations.md)
+**Available since 20.0.3** · Operators can [preserve a called sequence’s unused next reservation](https://github.com/Daylily-Informatics/daylily-tapdb/blob/20.0.4/docs/preserved-reservations.md)
 when the original committed advance and current frozen inventory agree.
 For a first handoff after an owner rename, use the
-[rename procedure](https://github.com/Daylily-Informatics/daylily-tapdb/blob/20.0.3/docs/renamed-member-adoption.md).
+[rename procedure](https://github.com/Daylily-Informatics/daylily-tapdb/blob/20.0.4/docs/renamed-member-adoption.md).
 An interrupted backup requires a separate recovery decision before resume.
 
 **Before upgrading a database**, review which tenant logins can create
@@ -37,18 +37,18 @@ An explicit prior revocation stops migration for owner review.
 </p>
 
 <p align="center">
-  <a href="https://github.com/Daylily-Informatics/daylily-tapdb/blob/20.0.3/docs/runtime-and-cli.md">Operate</a> ·
-  <a href="https://github.com/Daylily-Informatics/daylily-tapdb/blob/20.0.3/docs/service-readiness.md">Prepare a service</a> ·
-  <a href="https://github.com/Daylily-Informatics/daylily-tapdb/blob/20.0.3/docs/integration-and-embedding.md">Embed</a> ·
-  <a href="https://github.com/Daylily-Informatics/daylily-tapdb/blob/20.0.3/docs/consumer-discoverability-guide.md">Discover</a> ·
-  <a href="https://github.com/Daylily-Informatics/daylily-tapdb/blob/20.0.3/docs/external-references-and-federation.md">Federate</a> ·
-  <a href="https://github.com/Daylily-Informatics/daylily-tapdb/blob/20.0.3/docs/template-authoring.md">Model</a> ·
-  <a href="https://github.com/Daylily-Informatics/daylily-tapdb/blob/20.0.3/docs/backup-and-recovery.md">Recover</a>
+  <a href="https://github.com/Daylily-Informatics/daylily-tapdb/blob/20.0.4/docs/runtime-and-cli.md">Operate</a> ·
+  <a href="https://github.com/Daylily-Informatics/daylily-tapdb/blob/20.0.4/docs/service-readiness.md">Prepare a service</a> ·
+  <a href="https://github.com/Daylily-Informatics/daylily-tapdb/blob/20.0.4/docs/integration-and-embedding.md">Embed</a> ·
+  <a href="https://github.com/Daylily-Informatics/daylily-tapdb/blob/20.0.4/docs/consumer-discoverability-guide.md">Discover</a> ·
+  <a href="https://github.com/Daylily-Informatics/daylily-tapdb/blob/20.0.4/docs/external-references-and-federation.md">Federate</a> ·
+  <a href="https://github.com/Daylily-Informatics/daylily-tapdb/blob/20.0.4/docs/template-authoring.md">Model</a> ·
+  <a href="https://github.com/Daylily-Informatics/daylily-tapdb/blob/20.0.4/docs/backup-and-recovery.md">Recover</a>
 </p>
 
-**[Why use TapDB on PostgreSQL?](https://github.com/Daylily-Informatics/daylily-tapdb/blob/20.0.3/docs/why-tapdb.md)** explains how a service
+**[Why use TapDB on PostgreSQL?](https://github.com/Daylily-Informatics/daylily-tapdb/blob/20.0.4/docs/why-tapdb.md)** explains how a service
 can correct a relationship while preserving both endpoints. The
-[comparative study](https://github.com/Daylily-Informatics/daylily-tapdb/blob/20.0.3/docs/studies/object-graph/README.md) reports 27 read
+[comparative study](https://github.com/Daylily-Informatics/daylily-tapdb/blob/20.0.4/docs/studies/object-graph/README.md) reports 27 read
 queries across purpose-built SQL, TapDB, MongoDB and GraphDB.
 
 ## Which kind of answer do you need?
@@ -73,20 +73,20 @@ actor, scope and revision that created it.
 
 | When you need to… | Use | Start with |
 | --- | --- | --- |
-| Explain which inputs contributed to a result | An owner-defined rule and a revisioned path per visible result | [Semantic reads](https://github.com/Daylily-Informatics/daylily-tapdb/blob/20.0.3/docs/semantic-queries.md) |
-| Correct a mistaken input and retain its history | An authorized correction with a receipt | [Input corrections](https://github.com/Daylily-Informatics/daylily-tapdb/blob/20.0.3/docs/input-corrections.md) |
-| Determine whether a cross-service answer is complete | Per-owner revisions and explicit coverage | [Federated coverage](https://github.com/Daylily-Informatics/daylily-tapdb/blob/20.0.3/docs/federated-coverage.md) |
+| Explain which inputs contributed to a result | An owner-defined rule and a revisioned path per visible result | [Semantic reads](https://github.com/Daylily-Informatics/daylily-tapdb/blob/20.0.4/docs/semantic-queries.md) |
+| Correct a mistaken input and retain its history | An authorized correction with a receipt | [Input corrections](https://github.com/Daylily-Informatics/daylily-tapdb/blob/20.0.4/docs/input-corrections.md) |
+| Determine whether a cross-service answer is complete | Per-owner revisions and explicit coverage | [Federated coverage](https://github.com/Daylily-Informatics/daylily-tapdb/blob/20.0.4/docs/federated-coverage.md) |
 | Import a record idempotently by business key | An explicit global or tenant identity claim | [Python API](#python-api) |
 | Trace where an object came from | Directed lineage, revisions and audit evidence | [Object model](#object-model) |
 | Connect records owned by different services | A typed external reference and a lineage edge | [External references](#canonical-external-references) |
 | Explore a bounded graph | Authenticated search, exact lookup and traversal | [DAG v2](#discoverable-dag-v2) |
-| Find matching specimens through intermediate objects | Bounded lineage plus JSONB predicates | [Combined search in 18](https://github.com/Daylily-Informatics/daylily-tapdb/blob/20.0.3/docs/combined-search.md) |
-| Reconstruct a transfer before and after a repair | Two local historical boundaries and typed evidence | [Specimen example](https://github.com/Daylily-Informatics/daylily-tapdb/blob/20.0.3/docs/tapdb-18-release-notes.md#trace-a-specimen-at-two-boundaries) |
+| Find matching specimens through intermediate objects | Bounded lineage plus JSONB predicates | [Combined search in 18](https://github.com/Daylily-Informatics/daylily-tapdb/blob/20.0.4/docs/combined-search.md) |
+| Reconstruct a transfer before and after a repair | Two local historical boundaries and typed evidence | [Specimen example](https://github.com/Daylily-Informatics/daylily-tapdb/blob/20.0.4/docs/tapdb-18-release-notes.md#trace-a-specimen-at-two-boundaries) |
 | Add an operator console | Native sign-in or a verified host session | [Embedding](#web-and-gui-embedding) |
-| Prepare a database change | Explicit operator credentials, receipts and rehearsed recovery | [Operations](https://github.com/Daylily-Informatics/daylily-tapdb/blob/20.0.3/docs/operator-migrations.md) |
+| Prepare a database change | Explicit operator credentials, receipts and rehearsed recovery | [Operations](https://github.com/Daylily-Informatics/daylily-tapdb/blob/20.0.4/docs/operator-migrations.md) |
 
-**First visit** · [Install](#install) → [Run the example](#quick-start) → [Design a template](https://github.com/Daylily-Informatics/daylily-tapdb/blob/20.0.3/docs/template-authoring.md)  
-**Existing service** · [Upgrade to TapDB 20](https://github.com/Daylily-Informatics/daylily-tapdb/blob/20.0.3/docs/semantic-adaptor-migration.md) → [Service acceptance](https://github.com/Daylily-Informatics/daylily-tapdb/blob/20.0.3/docs/service-readiness.md)
+**First visit** · [Install](#install) → [Run the example](#quick-start) → [Design a template](https://github.com/Daylily-Informatics/daylily-tapdb/blob/20.0.4/docs/template-authoring.md)  
+**Existing service** · [Upgrade to TapDB 20](https://github.com/Daylily-Informatics/daylily-tapdb/blob/20.0.4/docs/semantic-adaptor-migration.md) → [Service acceptance](https://github.com/Daylily-Informatics/daylily-tapdb/blob/20.0.4/docs/service-readiness.md)
 
 ## What does a semantic rule add to a lineage graph?
 
@@ -125,46 +125,46 @@ Neither result authorizes a physical action.
 | MongoDB | Embed data read together and traverse indexed document references | Model independent contributions, history and access across documents. |
 | GraphDB with RDF and SPARQL | Share formal vocabularies and evaluate explicit or inferred paths | Map source revisions and visibility, then account for inference refresh and retraction. |
 
-**How much did proof cost?** In the [local PostgreSQL 16.14 study](https://github.com/Daylily-Informatics/daylily-tapdb/blob/20.0.3/docs/studies/semantic-postgres/README.md),
+**How much did proof cost?** In the [local PostgreSQL 16.14 study](https://github.com/Daylily-Informatics/daylily-tapdb/blob/20.0.4/docs/studies/semantic-postgres/README.md),
 all 1,280 impact and provenance reads matched the expected visible answers.
 For whole-run impact at 384 specimens with full access, median fixed SQL
 latency was 8.30 and 9.45 ms in the two trial orders. The semantic API took
 20.64 and 23.88 ms and returned additional rule metadata. A stable hot path
 can merit a specialized query. Those timings establish no Aurora target.
 
-The earlier [27-question comparison](https://github.com/Daylily-Informatics/daylily-tapdb/blob/20.0.3/docs/studies/object-graph/README.md)
+The earlier [27-question comparison](https://github.com/Daylily-Informatics/daylily-tapdb/blob/20.0.4/docs/studies/object-graph/README.md)
 measured warm identifier sets. For the 384-specimen run, median latency was
 1.69 ms for fixed SQL, 10.03 ms for the TapDB prototype, 15.57 ms for
 GraphDB paths and 7.29 ms for GraphDB with inference already built.
 Inference construction and correction freshness were outside that comparison.
 GraphDB is a benchmark comparator. TapDB requires no second database engine.
-See the [engineering guide](https://github.com/Daylily-Informatics/daylily-tapdb/blob/20.0.3/docs/why-tapdb.md) for the full tradeoffs.
+See the [engineering guide](https://github.com/Daylily-Informatics/daylily-tapdb/blob/20.0.4/docs/why-tapdb.md) for the full tradeoffs.
 
 ## What can a service do with TapDB 20?
 
-The [migration guide](https://github.com/Daylily-Informatics/daylily-tapdb/blob/20.0.3/docs/semantic-adaptor-migration.md) covers the
-20.0.3 interfaces and the operator decisions they require. Use the
-[headless API](https://github.com/Daylily-Informatics/daylily-tapdb/blob/20.0.3/docs/api-host.md) with the same service contracts as the
+The [migration guide](https://github.com/Daylily-Informatics/daylily-tapdb/blob/20.0.4/docs/semantic-adaptor-migration.md) covers the
+20.0.4 interfaces and the operator decisions they require. Use the
+[headless API](https://github.com/Daylily-Informatics/daylily-tapdb/blob/20.0.4/docs/api-host.md) with the same service contracts as the
 optional GUI.
 
 | Owner question | Contract |
 | --- | --- |
-| Which local assertions support this answer? | [Semantic reads and ordered witnesses](https://github.com/Daylily-Informatics/daylily-tapdb/blob/20.0.3/docs/semantic-queries.md) |
-| Which input changed, and what happens on retry? | [Guarded corrections](https://github.com/Daylily-Informatics/daylily-tapdb/blob/20.0.3/docs/input-corrections.md) |
-| Which services contributed to this result? | [Federated coverage and saved recall](https://github.com/Daylily-Informatics/daylily-tapdb/blob/20.0.3/docs/federated-coverage.md) |
-| How do I map a database, file or page into native objects? | [Import transactions](https://github.com/Daylily-Informatics/daylily-tapdb/blob/20.0.3/docs/ingestion.md) and [reader definitions](https://github.com/Daylily-Informatics/daylily-tapdb/blob/20.0.3/docs/source-readers.md) |
-| Which writer holds an applied grant? | [Meridian grant lifecycle](https://github.com/Daylily-Informatics/daylily-tapdb/blob/20.0.3/docs/grant-lifecycle.md) |
-| When does a PostgreSQL projection pay for itself? | [Evaluation design and decision criteria](https://github.com/Daylily-Informatics/daylily-tapdb/blob/20.0.3/docs/semantic-evaluation.md) |
-| How fast are authorized proofs and corrections? | [Local PostgreSQL study and paired timings](https://github.com/Daylily-Informatics/daylily-tapdb/blob/20.0.3/docs/studies/semantic-postgres/README.md) |
+| Which local assertions support this answer? | [Semantic reads and ordered witnesses](https://github.com/Daylily-Informatics/daylily-tapdb/blob/20.0.4/docs/semantic-queries.md) |
+| Which input changed, and what happens on retry? | [Guarded corrections](https://github.com/Daylily-Informatics/daylily-tapdb/blob/20.0.4/docs/input-corrections.md) |
+| Which services contributed to this result? | [Federated coverage and saved recall](https://github.com/Daylily-Informatics/daylily-tapdb/blob/20.0.4/docs/federated-coverage.md) |
+| How do I map a database, file or page into native objects? | [Import transactions](https://github.com/Daylily-Informatics/daylily-tapdb/blob/20.0.4/docs/ingestion.md) and [reader definitions](https://github.com/Daylily-Informatics/daylily-tapdb/blob/20.0.4/docs/source-readers.md) |
+| Which writer holds an applied grant? | [Meridian grant lifecycle](https://github.com/Daylily-Informatics/daylily-tapdb/blob/20.0.4/docs/grant-lifecycle.md) |
+| When does a PostgreSQL projection pay for itself? | [Evaluation design and decision criteria](https://github.com/Daylily-Informatics/daylily-tapdb/blob/20.0.4/docs/semantic-evaluation.md) |
+| How fast are authorized proofs and corrections? | [Local PostgreSQL study and paired timings](https://github.com/Daylily-Informatics/daylily-tapdb/blob/20.0.4/docs/studies/semantic-postgres/README.md) |
 
 ## Upgrading from 19.1
 
 New instances require the highest version of their template family. The
 selected definition must be active. An old or retired selection fails before
 EUID allocation. Existing objects keep their original definitions and history.
-See [version selection](https://github.com/Daylily-Informatics/daylily-tapdb/blob/20.0.3/docs/template-authoring.md#creating-instances).
+See [version selection](https://github.com/Daylily-Informatics/daylily-tapdb/blob/20.0.4/docs/template-authoring.md#creating-instances).
 
-For TapDB 20, [review the writer policy](https://github.com/Daylily-Informatics/daylily-tapdb/blob/20.0.3/docs/tapdb-20-release-notes.md#who-can-create-an-object-reference)
+For TapDB 20, [review the writer policy](https://github.com/Daylily-Informatics/daylily-tapdb/blob/20.0.4/docs/tapdb-20-release-notes.md#who-can-create-an-object-reference)
 before installing the new SQL. A bound tenant writer with instance insert
 access and the active reference template for its issuer can register a
 canonical reference, even without prior enrollment. Existing references
@@ -190,52 +190,52 @@ activates the selected issuer. For an already restored database use
 `--skip-internal-update`. A format change needs explicit acceptance.
 Existing identifiers retain their original spelling.
 
-Read the [migration and recovery guide](https://github.com/Daylily-Informatics/daylily-tapdb/blob/20.0.3/docs/tapdb-19-release-notes.md)
+Read the [migration and recovery guide](https://github.com/Daylily-Informatics/daylily-tapdb/blob/20.0.4/docs/tapdb-19-release-notes.md)
 before switching operators. The recovery format breaks with version 18.
 
 ### TapDB 18.0.0
 
-Read the [upgrade guide](https://github.com/Daylily-Informatics/daylily-tapdb/blob/20.0.3/docs/tapdb-18-release-notes.md)
+Read the [upgrade guide](https://github.com/Daylily-Informatics/daylily-tapdb/blob/20.0.4/docs/tapdb-18-release-notes.md)
 before adopting grouped reads, repair evidence or new migration plans.
 
-Use [combined search](https://github.com/Daylily-Informatics/daylily-tapdb/blob/20.0.3/docs/combined-search.md) to follow selected relationship
+Use [combined search](https://github.com/Daylily-Informatics/daylily-tapdb/blob/20.0.4/docs/combined-search.md) to follow selected relationship
 types and filter matching instances by nested properties. A nonmatching
 intermediate object can lead to a match. Local reads stay local. A caller can
-explicitly admit remote owners through the [federation client](https://github.com/Daylily-Informatics/daylily-tapdb/blob/20.0.3/docs/combined-search.md#explicit-federation).
+explicitly admit remote owners through the [federation client](https://github.com/Daylily-Informatics/daylily-tapdb/blob/20.0.4/docs/combined-search.md#explicit-federation).
 The admin console uses authenticated service operations. Its interactive state
-is never a prerequisite for the [service CLI](https://github.com/Daylily-Informatics/daylily-tapdb/blob/20.0.3/docs/service-cli.md).
+is never a prerequisite for the [service CLI](https://github.com/Daylily-Informatics/daylily-tapdb/blob/20.0.4/docs/service-cli.md).
 
 ### Upgrading through 17.0.0
 
 **Check future EUIDs before upgrading.** A package or schema upgrade preserves
 the selected issuer. Profile 1 still issues three-hyphen keys, including in
 canonical mode. Profile 2 issues Meridian 2.0.0 keys with two hyphens. See
-[format decisions and consent](https://github.com/Daylily-Informatics/daylily-tapdb/blob/20.0.3/docs/identity-and-scoping.md#review-an-euid-format-change)
+[format decisions and consent](https://github.com/Daylily-Informatics/daylily-tapdb/blob/20.0.4/docs/identity-and-scoping.md#review-an-euid-format-change)
 before changing a writer. The installed-wheel test exercises both v2 issuance
 and historical reads on PostgreSQL 18.6.
 
 **Does your service actually need a migration?** Start with a
-[typed compatibility decision](https://github.com/Daylily-Informatics/daylily-tapdb/blob/20.0.3/docs/typed-migrations.md). Compatible services
+[typed compatibility decision](https://github.com/Daylily-Informatics/daylily-tapdb/blob/20.0.4/docs/typed-migrations.md). Compatible services
 can skip apply. A reviewed nullable-column addition can skip full migration
 verification inventories. Allocator protection and the recovery journal still apply.
 
 | Task | TapDB 17 interface |
 | --- | --- |
-| Read a recent interval and keep stable page boundaries | [QueryWindow and audit pages](https://github.com/Daylily-Informatics/daylily-tapdb/blob/20.0.3/docs/query-windows.md) |
-| Find where time goes in a request | [Scoped timing and request groups](https://github.com/Daylily-Informatics/daylily-tapdb/blob/20.0.3/docs/debug-timing.md) |
-| Reduce search hydration and repeated graph work | [Search projections, graph traversal and optional trigram index](https://github.com/Daylily-Informatics/daylily-tapdb/blob/20.0.3/docs/search-and-graph.md) |
-| Create typed objects and their links in one transaction | [Batch creation](https://github.com/Daylily-Informatics/daylily-tapdb/blob/20.0.3/docs/bulk-creation.md) |
-| Allocate independent readers or tune a PostgreSQL session | [Runtime configuration](https://github.com/Daylily-Informatics/daylily-tapdb/blob/20.0.3/docs/runtime-and-cli.md) |
+| Read a recent interval and keep stable page boundaries | [QueryWindow and audit pages](https://github.com/Daylily-Informatics/daylily-tapdb/blob/20.0.4/docs/query-windows.md) |
+| Find where time goes in a request | [Scoped timing and request groups](https://github.com/Daylily-Informatics/daylily-tapdb/blob/20.0.4/docs/debug-timing.md) |
+| Reduce search hydration and repeated graph work | [Search projections, graph traversal and optional trigram index](https://github.com/Daylily-Informatics/daylily-tapdb/blob/20.0.4/docs/search-and-graph.md) |
+| Create typed objects and their links in one transaction | [Batch creation](https://github.com/Daylily-Informatics/daylily-tapdb/blob/20.0.4/docs/bulk-creation.md) |
+| Allocate independent readers or tune a PostgreSQL session | [Runtime configuration](https://github.com/Daylily-Informatics/daylily-tapdb/blob/20.0.4/docs/runtime-and-cli.md) |
 
-Read [the 17.0.0 upgrade guide](https://github.com/Daylily-Informatics/daylily-tapdb/blob/20.0.3/docs/tapdb-17-release-notes.md) before changing a pin.
+Read [the 17.0.0 upgrade guide](https://github.com/Daylily-Informatics/daylily-tapdb/blob/20.0.4/docs/tapdb-17-release-notes.md) before changing a pin.
 TapDB 17 targets PostgreSQL 18.6 and Aurora PostgreSQL 18.6.2. Moving from
-15.x on PostgreSQL 16.13 requires a separate [engine and data migration](https://github.com/Daylily-Informatics/daylily-tapdb/blob/20.0.3/docs/tapdb-16-release-notes.md).
+15.x on PostgreSQL 16.13 requires a separate [engine and data migration](https://github.com/Daylily-Informatics/daylily-tapdb/blob/20.0.4/docs/tapdb-16-release-notes.md).
 Existing 16.x users keep the same server targets. The
-[community migration observer](https://github.com/Daylily-Informatics/daylily-tapdb/blob/20.0.3/docs/community-migration-observer.md) supports
-private Compose deployments. The [benchmark kit](https://github.com/Daylily-Informatics/daylily-tapdb/blob/20.0.3/tools/db_loadtest/README.md)
+[community migration observer](https://github.com/Daylily-Informatics/daylily-tapdb/blob/20.0.4/docs/community-migration-observer.md) supports
+private Compose deployments. The [benchmark kit](https://github.com/Daylily-Informatics/daylily-tapdb/blob/20.0.4/tools/db_loadtest/README.md)
 runs only when invoked.
 
-Moving from 14.x? Read [Upgrading to TapDB 15](https://github.com/Daylily-Informatics/daylily-tapdb/blob/20.0.3/docs/upgrading-to-15.md).
+Moving from 14.x? Read [Upgrading to TapDB 15](https://github.com/Daylily-Informatics/daylily-tapdb/blob/20.0.4/docs/upgrading-to-15.md).
 
 </details>
 
@@ -249,15 +249,15 @@ activates a new issuer or migrates a database.
 
 The CLI uses `cli-core-yo==3.0.3`. The base install includes database,
 object and backup commands. Use `daylily-tapdb[cli]` to add [Cognito
-administration](https://github.com/Daylily-Informatics/daylily-tapdb/blob/20.0.3/docs/daycog.md) without installing the GUI. The `gui` extra
+administration](https://github.com/Daylily-Informatics/daylily-tapdb/blob/20.0.4/docs/daycog.md) without installing the GUI. The `gui` extra
 requires `daylily-auth-cognito[web,cli]>=4.1.0`.
 
-Choose [native Cognito sign-in](https://github.com/Daylily-Informatics/daylily-tapdb/blob/20.0.3/docs/cognito-native-admin.md) for a
-standalone console or [host sessions](https://github.com/Daylily-Informatics/daylily-tapdb/blob/20.0.3/docs/integration-and-embedding.md)
+Choose [native Cognito sign-in](https://github.com/Daylily-Informatics/daylily-tapdb/blob/20.0.4/docs/cognito-native-admin.md) for a
+standalone console or [host sessions](https://github.com/Daylily-Informatics/daylily-tapdb/blob/20.0.4/docs/integration-and-embedding.md)
 when the embedding service already authenticates users. The base library
 requires no login service. The optional GUI works without any private
 repository or shared sign-in broker. See the
-[15.0.0 release notes](https://github.com/Daylily-Informatics/daylily-tapdb/blob/20.0.3/docs/tapdb-15-release-notes.md) for upgrade order,
+[15.0.0 release notes](https://github.com/Daylily-Informatics/daylily-tapdb/blob/20.0.4/docs/tapdb-15-release-notes.md) for upgrade order,
 session changes and compatibility limits.
 
 ```mermaid
@@ -287,11 +287,11 @@ runtime account and preprovisioned allocation rights; it does not acquire an
 operator account. Typed saved queries and independent DAG views use native
 properties, lineage, permissions and revision history.
 
-Read the [upgrade guide](https://github.com/Daylily-Informatics/daylily-tapdb/blob/20.0.3/docs/upgrading-to-15.md),
-[issuance configuration](https://github.com/Daylily-Informatics/daylily-tapdb/blob/20.0.3/docs/identity-and-scoping.md),
-[runtime authoring API](https://github.com/Daylily-Informatics/daylily-tapdb/blob/20.0.3/docs/runtime_template_authoring.md),
-[prefix discovery](https://github.com/Daylily-Informatics/daylily-tapdb/blob/20.0.3/docs/identity-prefix-discovery.md) and
-[saved-query/view API](https://github.com/Daylily-Informatics/daylily-tapdb/blob/20.0.3/docs/saved_queries.md) before adopting this release.
+Read the [upgrade guide](https://github.com/Daylily-Informatics/daylily-tapdb/blob/20.0.4/docs/upgrading-to-15.md),
+[issuance configuration](https://github.com/Daylily-Informatics/daylily-tapdb/blob/20.0.4/docs/identity-and-scoping.md),
+[runtime authoring API](https://github.com/Daylily-Informatics/daylily-tapdb/blob/20.0.4/docs/runtime_template_authoring.md),
+[prefix discovery](https://github.com/Daylily-Informatics/daylily-tapdb/blob/20.0.4/docs/identity-prefix-discovery.md) and
+[saved-query/view API](https://github.com/Daylily-Informatics/daylily-tapdb/blob/20.0.4/docs/saved_queries.md) before adopting this release.
 Publication, deployment and live workflow acceptance are distinct outcomes;
 source changes alone do not establish a successful service rollout.
 
@@ -302,7 +302,7 @@ expected revisions for guarded mutations, and reviewed adoption of existing
 databases. Audit history is append-only for constrained runtime roles. It does
 not protect against database owners or superusers.
 
-Read the [integrity and consumer handoff](https://github.com/Daylily-Informatics/daylily-tapdb/blob/20.0.3/docs/tapdb-11-integrity.md)
+Read the [integrity and consumer handoff](https://github.com/Daylily-Informatics/daylily-tapdb/blob/20.0.4/docs/tapdb-11-integrity.md)
 before changing a service dependency. A package upgrade alone does not adopt
 its database or authenticated writer paths.
 
@@ -322,26 +322,26 @@ but never becomes the relationship authority.
 
 Use Python 3.12 or newer. The base distribution includes the database CLI.
 To install from source in a dedicated virtual environment, set
-`TAPDB_SOURCE` to the absolute root of the 20.0.3 checkout and run
+`TAPDB_SOURCE` to the absolute root of the 20.0.4 checkout and run
 `python -m pip install -e "${TAPDB_SOURCE}[api,gui]"`.
-To install TapDB 20.0.3 from PyPI, run the following command.
+To install TapDB 20.0.4 from PyPI, run the following command.
 
 ```bash
-python -m pip install "daylily-tapdb==20.0.3"
+python -m pip install "daylily-tapdb==20.0.4"
 tapdb --help
 ```
 
 | Optional capability | Package selector |
 | --- | --- |
-| Cognito management without the GUI | `daylily-tapdb[cli]==20.0.3` |
-| Reusable FastAPI routes | `daylily-tapdb[api]==20.0.3` |
-| Standalone or embedded console | `daylily-tapdb[gui]==20.0.3` |
-| Additional source readers for ingestion | `daylily-tapdb[ingestion]==20.0.3` |
-| Aurora management with web support | `daylily-tapdb[aurora,gui]==20.0.3` |
+| Cognito management without the GUI | `daylily-tapdb[cli]==20.0.4` |
+| Reusable FastAPI routes | `daylily-tapdb[api]==20.0.4` |
+| Standalone or embedded console | `daylily-tapdb[gui]==20.0.4` |
+| Additional source readers for ingestion | `daylily-tapdb[ingestion]==20.0.4` |
+| Aurora management with web support | `daylily-tapdb[aurora,gui]==20.0.4` |
 
 Use a distinct config for each database and credential policy. The
-[operator guide](https://github.com/Daylily-Informatics/daylily-tapdb/blob/20.0.3/docs/operator-migrations.md) covers schema changes and
-recovery. See [identity and scoping](https://github.com/Daylily-Informatics/daylily-tapdb/blob/20.0.3/docs/identity-and-scoping.md) for
+[operator guide](https://github.com/Daylily-Informatics/daylily-tapdb/blob/20.0.4/docs/operator-migrations.md) covers schema changes and
+recovery. See [identity and scoping](https://github.com/Daylily-Informatics/daylily-tapdb/blob/20.0.4/docs/identity-and-scoping.md) for
 role assignments and historical profiles.
 
 ## Quick start
@@ -372,19 +372,19 @@ persisted `instance_euid` and `issuer_app_code`. Each run creates a new event.
 The last command stops the local server and keeps its data under the
 working directory. If you stop early, run that command before leaving.
 
-- [Smoke script](https://github.com/Daylily-Informatics/daylily-tapdb/blob/20.0.3/examples/readme/00_smoke.sh) shows the installed CLI and library.
-- [Local bootstrap](https://github.com/Daylily-Informatics/daylily-tapdb/blob/20.0.3/examples/readme/10_bootstrap_local.sh) provisions this isolated target.
-- [First transaction](https://github.com/Daylily-Informatics/daylily-tapdb/blob/20.0.3/examples/readme/20_python_api.py) shows the complete connection and write.
+- [Smoke script](https://github.com/Daylily-Informatics/daylily-tapdb/blob/20.0.4/examples/readme/00_smoke.sh) shows the installed CLI and library.
+- [Local bootstrap](https://github.com/Daylily-Informatics/daylily-tapdb/blob/20.0.4/examples/readme/10_bootstrap_local.sh) provisions this isolated target.
+- [First transaction](https://github.com/Daylily-Informatics/daylily-tapdb/blob/20.0.4/examples/readme/20_python_api.py) shows the complete connection and write.
 
 For an existing installation, use `tapdb --config <path> ...` with the
 selected config. Never run the example bootstrap on a service database.
 The Python snippets below illustrate host integration. Supply the service’s
 own actor, config, identity keys and authenticated request handlers.
 
-Meridian 2.1.0 references [Meridian Registry 0.3.2](https://github.com/Daylily-Informatics/daylily-tapdb/blob/20.0.3/docs/governance-authorization.md).
+Meridian 2.1.0 references [Meridian Registry 0.3.2](https://github.com/Daylily-Informatics/daylily-tapdb/blob/20.0.4/docs/governance-authorization.md).
 It describes allocation policy. A public site entry alone cannot authorize an
 application. Use the approved local snapshots and holder-granted assignments
-documented in the [upgrade guide](https://github.com/Daylily-Informatics/daylily-tapdb/blob/20.0.3/docs/upgrading-to-15.md).
+documented in the [upgrade guide](https://github.com/Daylily-Informatics/daylily-tapdb/blob/20.0.4/docs/upgrading-to-15.md).
 
 
 ## Object model
@@ -515,8 +515,8 @@ change what the second read sees. Close the connection at service shutdown.
 
 Independent reads size themselves automatically unless you supply an
 `ExecutionConfig`. The caller shares the connection pool with any child
-processes. See [pool sizing and transaction tuning](https://github.com/Daylily-Informatics/daylily-tapdb/blob/20.0.3/docs/runtime-and-cli.md#runtime-read-settings)
-and [the opt-in comparison](https://github.com/Daylily-Informatics/daylily-tapdb/blob/20.0.3/docs/runtime-and-cli.md#compare-independent-reads).
+processes. See [pool sizing and transaction tuning](https://github.com/Daylily-Informatics/daylily-tapdb/blob/20.0.4/docs/runtime-and-cli.md#runtime-read-settings)
+and [the opt-in comparison](https://github.com/Daylily-Informatics/daylily-tapdb/blob/20.0.4/docs/runtime-and-cli.md#compare-independent-reads).
 
 Any replay of the same identity key returns `EXISTING` and the stored winner.
 TapDB does not compare consumer payload fingerprints. A race-safe consumer first claims or reads the committed stored winner, then compares its
@@ -570,7 +570,7 @@ business status, and fleet configuration.
 
 There is no URL-bearing reference shape, metadata-derived edge, generic XRF
 writer, or legacy GUI writer. Use the
-[`external-reference and federation guide`](https://github.com/Daylily-Informatics/daylily-tapdb/blob/20.0.3/docs/external-references-and-federation.md)
+[`external-reference and federation guide`](https://github.com/Daylily-Informatics/daylily-tapdb/blob/20.0.4/docs/external-references-and-federation.md)
 for scopes, failure modes, reverse lookup, migration guidance, and complete API
 examples.
 
@@ -633,7 +633,7 @@ retry aliases, or fall back to another protocol.
 
 See the runnable request flow, eligibility reasons, adoption checklist, and
 anti-patterns in the
-[`consumer discoverability guide`](https://github.com/Daylily-Informatics/daylily-tapdb/blob/20.0.3/docs/consumer-discoverability-guide.md).
+[`consumer discoverability guide`](https://github.com/Daylily-Informatics/daylily-tapdb/blob/20.0.4/docs/consumer-discoverability-guide.md).
 
 ## Web and GUI embedding
 
@@ -669,7 +669,7 @@ app.mount("/tapdb", tapdb_gui)
 
 Implement `resolve_host_user` using your authenticated session. Include the
 stable `actor_issuer` and `actor_subject`, the authorized tenant and the
-user's role. The [host example](https://github.com/Daylily-Informatics/daylily-tapdb/blob/20.0.3/docs/integration-and-embedding.md) shows
+user's role. The [host example](https://github.com/Daylily-Informatics/daylily-tapdb/blob/20.0.4/docs/integration-and-embedding.md) shows
 the complete mapping. An email address alone cannot authorize writes.
 
 ## Development and release checks
@@ -691,7 +691,7 @@ as `18.6`. The writer must report `18.6.2` during protected operations.
 A community suite result alone cannot establish Aurora acceptance.
 
 The published 15.0.2 release was tested on PostgreSQL 16.13. Use that
-version as the source of the [migration rehearsal](https://github.com/Daylily-Informatics/daylily-tapdb/blob/20.0.3/docs/service-readiness.md).
+version as the source of the [migration rehearsal](https://github.com/Daylily-Informatics/daylily-tapdb/blob/20.0.4/docs/service-readiness.md).
 Installing the library does not upgrade an existing database.
 
 Release checks include Ruff, mypy, Bandit, detect-secrets, package metadata,
@@ -709,20 +709,20 @@ runtime session.
 ## Documentation
 
 The [source documentation index](docs/README.md) follows this checkout.
-Use the [20.0.3 release guide](https://github.com/Daylily-Informatics/daylily-tapdb/blob/20.0.3/docs/tapdb-20-release-notes.md)
+Use the [20.0.4 release guide](https://github.com/Daylily-Informatics/daylily-tapdb/blob/20.0.4/docs/tapdb-20-release-notes.md)
 for the published package.
 
-[Browse the task index](https://github.com/Daylily-Informatics/daylily-tapdb/blob/20.0.3/docs/README.md) or [run an opt-in capacity study](https://github.com/Daylily-Informatics/daylily-tapdb/blob/20.0.3/tools/db_loadtest/README.md) on a dedicated database. The study is separate from release CI.
+[Browse the task index](https://github.com/Daylily-Informatics/daylily-tapdb/blob/20.0.4/docs/README.md) or [run an opt-in capacity study](https://github.com/Daylily-Informatics/daylily-tapdb/blob/20.0.4/tools/db_loadtest/README.md) on a dedicated database. The study is separate from release CI.
 
-- [`docs/architecture.md`](https://github.com/Daylily-Informatics/daylily-tapdb/blob/20.0.3/docs/architecture.md): structural model and write path
-- [`docs/identity-and-scoping.md`](https://github.com/Daylily-Informatics/daylily-tapdb/blob/20.0.3/docs/identity-and-scoping.md): EUID, tenant,
+- [`docs/architecture.md`](https://github.com/Daylily-Informatics/daylily-tapdb/blob/20.0.4/docs/architecture.md): structural model and write path
+- [`docs/identity-and-scoping.md`](https://github.com/Daylily-Informatics/daylily-tapdb/blob/20.0.4/docs/identity-and-scoping.md): EUID, tenant,
   domain, owner, and runtime scope
-- [`docs/template-authoring.md`](https://github.com/Daylily-Informatics/daylily-tapdb/blob/20.0.3/docs/template-authoring.md): consumer template packs
-- [`docs/runtime-and-cli.md`](https://github.com/Daylily-Informatics/daylily-tapdb/blob/20.0.3/docs/runtime-and-cli.md): explicit-target operation
-- [`docs/service-readiness.md`](https://github.com/Daylily-Informatics/daylily-tapdb/blob/20.0.3/docs/service-readiness.md): inventory, principal,
+- [`docs/template-authoring.md`](https://github.com/Daylily-Informatics/daylily-tapdb/blob/20.0.4/docs/template-authoring.md): consumer template packs
+- [`docs/runtime-and-cli.md`](https://github.com/Daylily-Informatics/daylily-tapdb/blob/20.0.4/docs/runtime-and-cli.md): explicit-target operation
+- [`docs/service-readiness.md`](https://github.com/Daylily-Informatics/daylily-tapdb/blob/20.0.4/docs/service-readiness.md): inventory, principal,
   recovery, migration, final-floor, and service-acceptance prerequisites
-- [`docs/integration-and-embedding.md`](https://github.com/Daylily-Informatics/daylily-tapdb/blob/20.0.3/docs/integration-and-embedding.md): GUI and API embedding
-- [`docs/consumer-discoverability-guide.md`](https://github.com/Daylily-Informatics/daylily-tapdb/blob/20.0.3/docs/consumer-discoverability-guide.md): DAG v2 federation contract
-- [`docs/external-references-and-federation.md`](https://github.com/Daylily-Informatics/daylily-tapdb/blob/20.0.3/docs/external-references-and-federation.md): canonical XRF lifecycle, federated search/graph composition, and tagged-consumer migration map
-- [`docs/backup-and-recovery.md`](https://github.com/Daylily-Informatics/daylily-tapdb/blob/20.0.3/docs/backup-and-recovery.md): backup and staged recovery
-- [Cognito administration](https://github.com/Daylily-Informatics/daylily-tapdb/blob/20.0.3/docs/daycog.md) and [native GUI login](https://github.com/Daylily-Informatics/daylily-tapdb/blob/20.0.3/docs/cognito-native-admin.md)
+- [`docs/integration-and-embedding.md`](https://github.com/Daylily-Informatics/daylily-tapdb/blob/20.0.4/docs/integration-and-embedding.md): GUI and API embedding
+- [`docs/consumer-discoverability-guide.md`](https://github.com/Daylily-Informatics/daylily-tapdb/blob/20.0.4/docs/consumer-discoverability-guide.md): DAG v2 federation contract
+- [`docs/external-references-and-federation.md`](https://github.com/Daylily-Informatics/daylily-tapdb/blob/20.0.4/docs/external-references-and-federation.md): canonical XRF lifecycle, federated search/graph composition, and tagged-consumer migration map
+- [`docs/backup-and-recovery.md`](https://github.com/Daylily-Informatics/daylily-tapdb/blob/20.0.4/docs/backup-and-recovery.md): backup and staged recovery
+- [Cognito administration](https://github.com/Daylily-Informatics/daylily-tapdb/blob/20.0.4/docs/daycog.md) and [native GUI login](https://github.com/Daylily-Informatics/daylily-tapdb/blob/20.0.4/docs/cognito-native-admin.md)

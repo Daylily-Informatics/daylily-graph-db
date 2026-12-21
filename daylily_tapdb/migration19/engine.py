@@ -24,6 +24,7 @@ from .cutoff import (
 from .postgres import Endpoint
 from .recognition import AppliedIssuerTransition, ReviewedTransition
 from .reservations import BackupRecovery
+from .sql_recovery import approve_sql, pending_sql
 from .state import Journal, RecoveryError, _id
 
 FORMAT = "tapdb-migration/19"
@@ -80,6 +81,7 @@ class Migration:
             raise RecoveryError("Issuer recognition requires an in-place update")
         self.applied_issuer_transition = applied_issuer_transition
         self._preserved: dict = {}
+        self._approved_sql: dict | None = None
         if not work.is_absolute() or not work.is_dir() or work.is_symlink():
             raise RecoveryError("Use an existing absolute, private work directory")
         if (source is None) != (mode == "internal"):
@@ -204,8 +206,21 @@ class Migration:
             else None,
         }
 
+    def replan_sql(self, plan: dict, *, attempt: int) -> dict:
+        """Read the installed ledger under the existing quarantine without retrying SQL."""
+        context = pending_sql(self.log, plan, attempt, __version__)
+        self._match(plan, sql_context=context)
+        member = plan["destination"]
+        with self.target.exclusive(member):
+            inspected = self.target.inspect(
+                empty=False, issuer=plan["previous_issuer"], update=True
+            )
+            if inspected["member"] != member or inspected["sql"]["release"] != __version__:
+                raise RecoveryError("SQL replan requires the original member and exact release")
+            return {**context, "sql": inspected["sql"]}
+
     def _match(
-        self, plan: dict, *, recovery: dict | None = None
+        self, plan: dict, *, recovery: dict | None = None, sql_context: dict | None = None,
     ) -> ReviewedTransition | None:
         reviewed = (
             reviewed_request(plan["euid_cutoff"]) if "euid_cutoff" in plan else None
@@ -217,12 +232,26 @@ class Migration:
         if initial != plan.get("preserved_reservations", {}):
             raise RecoveryError("Adoption reservations differ from the reviewed plan")
         self._preserved = initial
+        self._approved_sql = None
         if plan["release"] != __version__:
             approved = recovery if recovery is not None else self.log.recovery(self.op)
             if approved is not None:
                 selected = approved["selection"]
+                accepted = self.log.sql_recovery(self.op)
+                successor = selected["successor_release"]
+                if accepted is not None or sql_context is not None:
+                    proposal = accepted["proposal"] if accepted is not None else sql_context
+                    if (
+                        proposal["original_plan"] != plan
+                        or proposal["backup_recovery"] != approved
+                        or proposal["backup_release"] != successor
+                    ):
+                        raise RecoveryError("SQL successor differs from the retained operation")
+                    successor = proposal["successor_release"]
+                    if accepted is not None:
+                        self._approved_sql = proposal["sql"]
                 if (
-                    selected["successor_release"] != __version__
+                    successor != __version__
                     or selected["original_release"] != plan["release"]
                     or selected["operation"] != self.op
                     or selected["family"] != self.log.family
@@ -444,7 +473,8 @@ class Migration:
                 **({"preserved": self._preserved} if self._preserved else {}),
             )
         if stage == "sql":
-            return target.update(destination, plan["sql"])
+            decision = plan["sql"] if self._approved_sql is None else self._approved_sql
+            return target.update(destination, decision)
         with target.exclusive(destination):
             if stage in ("issuance_plan", "issuance"):
                 apply = stage == "issuance"
@@ -494,19 +524,28 @@ class Migration:
     def reconcile(
         self, plan: dict, *, attempt: int, stage: str, rollback: Path | None = None,
         preserved_backup: BackupRecovery | None = None, dry_run: bool = False,
+        approved_sql: Path | None = None,
     ) -> None:
         """Consume a committed native result, or the owner's exact no-commit decision."""
         recovery = None
-        if preserved_backup is not None:
+        sql_recovery = None
+        if approved_sql is not None:
+            if stage != "sql" or rollback is None or preserved_backup is not None:
+                raise RecoveryError("SQL approval requires a separate no-commit decision")
+            context = pending_sql(self.log, plan, attempt, __version__)
+            self._match(plan, sql_context=context)
+            sql_recovery = approve_sql(context, approved_sql)
+        elif preserved_backup is not None:
             if stage != "backup" or rollback is None:
                 raise RecoveryError("Backup recovery requires a no-commit decision")
             recovery = preserved_backup.review(self.log, plan, __version__, attempt)
         elif dry_run:
             raise RecoveryError("Recovery preview requires a preserved backup selection")
-        if recovery is None:
-            self._match(plan)
-        else:
-            self._match(plan, recovery=recovery)
+        if sql_recovery is None:
+            if recovery is None:
+                self._match(plan)
+            else:
+                self._match(plan, recovery=recovery)
         op = self.op
         row = self.log.operation(op)
         if (
@@ -552,7 +591,13 @@ class Migration:
                     raise RecoveryError(
                         "Resolve the existing native result instead of retrying it"
                     )
-            if recovery is not None:
+            if sql_recovery is not None:
+                if resolution["outcome"] != "not_started":
+                    raise RecoveryError("Require the SQL owner's no-start decision")
+                sql_recovery["no_commit"] = resolution
+                if dry_run:
+                    return
+            elif recovery is not None:
                 recovery["no_commit"] = {**expected, "outcome": resolution["outcome"],
                                          "native_evidence": resolution["native_evidence"]}
                 if dry_run:
@@ -560,6 +605,7 @@ class Migration:
             self.log.retry(
                 op, stage, attempt, resolution=str(rollback),
                 **({"recovery": recovery} if recovery is not None else {}),
+                **({"sql_recovery": sql_recovery} if sql_recovery is not None else {}),
             )
             return
         if stage == "binding":

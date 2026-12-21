@@ -126,7 +126,9 @@ def interrupted(tmp_path, recovery, monkeypatch):
     target.target.return_value = member["target"]
     target.cfg = {"issuance_profile": original["issuer"]}
     target.identity.return_value = {"sequence_mappings": {}}
-    target.inspect.return_value = {"member": member}
+    target.inspect.return_value = {
+        "member": member, "sql": {"release": "20.0.1", "status": "apply"},
+    }
     actor = Attribution("human", "operator", "owner", "migration", str(uuid4()), op)
     with journal(path, family, "owner", write=True) as log:
         log.start(prior, {"family": family, "release": "19.0.1"}, generation=0)
@@ -204,3 +206,68 @@ def test_no_partial_release_change(interrupted, change):
         runner.reconcile(plan, **args)
     assert runner.log.current() == before
     assert runner.log.operation(runner.op)["status"] == "pending"
+
+
+def test_preserved_successor_sql_is_separately_reviewed(interrupted, monkeypatch, tmp_path):
+    from contextlib import nullcontext
+
+    runner, plan, backup_args = interrupted
+    log, op, target = runner.log, runner.op, runner.target
+    member = plan["active_member"]
+    runner.reconcile(plan, **backup_args)
+    saved = log.recovery(op)["preserved_reservations"]
+    position = {"member": member, "euid_next": {NAME: 41}, "preserved_reservations": saved}
+    target.backup.return_value = {**position, "archive": "retained", "pg_dump": 0, "euid_cutoff": {}}
+    target.allocate.return_value = {**position, "release": "released"}
+    target.update.side_effect = RecoveryError(
+        "The installed SQL plan changed. Replan under the writer controls."
+    )
+    with pytest.raises(RecoveryError, match="installed SQL plan changed"):
+        runner.run(plan, resume=True)
+    original = log.current()
+    attempt = log.operation(op)["attempt"]
+    monkeypatch.setattr(engine, "__version__", "20.0.4")
+    sql = {"release": "20.0.4", "status": "apply", "migrations": ["managed"], "indexes": []}
+    target.exclusive.return_value = nullcontext()
+    target.inspect.return_value = {"member": member, "sql": sql}
+    proposal = runner.replan_sql(plan, attempt=attempt)
+    assert log.current() == original
+    target.exclusive.assert_called_once_with(member)
+    report = tmp_path / "proposal.json"
+    report.write_text(json.dumps(proposal))
+    decision = {
+        "format": "tapdb-sql-approval/v1", "proposal": str(report), "authorization": "owner",
+        **{key: proposal[key] for key in (
+            "operation", "family", "generation", "attempt", "recovery_generation",
+            "original_release", "backup_release", "successor_release", "sql",
+        )},
+    }
+    approval = tmp_path / "approval.json"
+    rollback = tmp_path / "sql-stop.json"
+    rollback.write_text(json.dumps({
+        **json.loads(backup_args["rollback"].read_text()), "stage": "sql",
+        "attempt": attempt, "native_evidence": str(report),
+    }))
+    args = dict(stage="sql", attempt=attempt, rollback=rollback, approved_sql=approval)
+    for changed in ({"recovery_generation": -1}, {"generation": 0},
+                    {"authorization": ""}, {"sql": plan["sql"]}):
+        approval.write_text(json.dumps({**decision, **changed}))
+        with pytest.raises(RecoveryError):
+            runner.reconcile(plan, **args)
+        assert log.current() == original
+    approval.write_text(json.dumps(decision))
+    runner.reconcile(plan, **args)
+    assert log.operation(op)["request"] == plan
+    assert log.operation(op)["status"] == "sql_recovery_ready"
+    assert log.sql_recovery(op)["proposal"] == proposal
+    monkeypatch.setattr(engine, "__version__", "20.0.2")
+    with pytest.raises(RecoveryError):
+        runner.run(plan, resume=True)
+    monkeypatch.setattr(engine, "__version__", "20.0.4")
+    target.update.side_effect = RecoveryError("stop at SQL")
+    with pytest.raises(RecoveryError, match="stop at SQL"):
+        runner.run(plan, resume=True)
+    target.update.assert_called_with(member, sql)
+    target.backup.assert_called_once()
+    target.allocate.assert_called_once()
+    target.quarantine.assert_not_called()

@@ -111,3 +111,34 @@ Resume separately with the same approved executable, original inputs and
 Only the interrupted operation can use it. A later interruption requires
 its own stage disposition. Never edit the original plan, replay the
 quarantine, reset a sequence or activate another recovery authority.
+
+## How can the owner resume after a successor SQL plan mismatch?
+
+TapDB 20.0.4 covers a 20.0.1 in-place request already recovered with
+20.0.2. The original quarantine, backup and allocator release must have
+committed. Only the pending SQL attempt interrupted by the native
+pre-execution plan mismatch qualifies. Keep the original plan, frozen
+source, member, attribution, work directory and recovery authority.
+
+1. Add `--reconcile-stage sql --attempt "$ATTEMPT" --replan-sql "$PROPOSAL"`
+   to the original internal migration arguments without `--apply`. Under
+   the existing writer controls, TapDB reads the installed ledger and
+   writes a separate immutable proposal at the specified absolute path.
+   The pending attempt remains unchanged.
+2. Review the release, pending migrations and indexes in `sql` alongside
+   the original plan and committed results. The owner must supply a
+   separate `tapdb-no-commit/19` decision with outcome `not_started`
+   and evidence for that specific attempt.
+3. Record explicit approval in a new JSON object. Set `format` to
+   `tapdb-sql-approval/v1`, `proposal` to the absolute proposal path and
+   `authorization` to the owner's decision reference. Copy exactly the
+   proposal's `family`, `operation`, `attempt`, `generation`,
+   `recovery_generation`, `original_release`, `backup_release`,
+   `successor_release` and complete `sql` decision.
+4. Use `--apply --reconcile-stage sql --attempt "$ATTEMPT" --no-commit "$DECISION" --approved-sql "$APPROVAL"`.
+   The journal records approval and makes the SQL stage eligible for
+   the named successor. This action executes no SQL migration.
+5. After authorization resume the original request with `--apply --resume`
+   on 20.0.4. The installer still requires an exact match before executing
+   any statements. Completed stages stay committed. Binding retains the
+   allocator evidence from the accepted backup recovery.
