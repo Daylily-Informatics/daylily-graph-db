@@ -243,6 +243,18 @@ class _OfflineCatalog:
                 return _Rows(copy.deepcopy(result))
         if sql.startswith("SELECT pg_catalog.set_config('search_path'"):
             return _Rows([params["path"] if params else "pg_catalog"])
+        if sql.lstrip().startswith("SELECT a.template_uid, a.enabled, a.plan_sha256,"):
+            # This role has no previous external-reference enrollment. The
+            # planner still has to scope the lookup by role, domain and issuer.
+            assert 'FROM "qualification_scope".tapdb_object_reference_access a' in sql
+            assert "WHERE a.role_name = :role" in sql
+            assert "t.domain_code = :domain AND t.issuer_app_code = :owner" in sql
+            assert params == {
+                "role": self.cfg["user"],
+                "domain": self.cfg["domain_code"],
+                "owner": self.cfg["owner_repo_name"],
+            }
+            return _Rows()
         # Operator/ACL assertion blocks and write statements are recorded only.
         assert sql.lstrip().startswith(
             ("DO ", "INSERT ", "REVOKE ", "GRANT ", "ALTER ")
@@ -322,6 +334,7 @@ def test_offline_binding_positive_control(offline_binding, tmp_path):
     receipt = tmp_path / "positive.json"
     planned = rp.bind_runtime_principal(cfg, receipt_path=receipt)
     assert planned["status"] == "planned"
+    assert planned["object_reference_access"] is None
     assert all(
         not sql.lstrip().startswith(("GRANT ", "REVOKE ", "INSERT ", "ALTER "))
         for sql, _ in catalog.commands

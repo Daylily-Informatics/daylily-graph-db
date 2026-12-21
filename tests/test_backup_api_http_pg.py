@@ -101,7 +101,9 @@ def client(env, monkeypatch):
             "username": ADMIN["email"],
             "actor_issuer": "test-host",
             "actor_subject": "administrator",
-            "tenant_id": cfg.get("tenant_id"),
+            # The globally bound pg_instance has no UUID. A host principal
+            # expresses this explicitly as null, never the config's empty text.
+            "tenant_id": None,
             "allow_global_claims": cfg.get("allow_global_claims") is True,
         },
     )

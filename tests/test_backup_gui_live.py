@@ -125,7 +125,9 @@ def live(pg_instance, _schema_applied, tmp_path, monkeypatch):
             "is_active": True,
             "actor_issuer": "pytest-host",
             "actor_subject": "admin",
-            "tenant_id": cfg.get("tenant_id"),
+            # The authenticated host contract represents a global role with
+            # explicit null. pg_instance has no tenant UUID.
+            "tenant_id": None,
             "allow_global_claims": cfg.get("allow_global_claims") is True,
         },
     )

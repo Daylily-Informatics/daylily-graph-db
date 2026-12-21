@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from types import SimpleNamespace
+from uuid import uuid4
 
 import pytest
 
@@ -11,6 +12,10 @@ class _FakeSession:
     def __init__(self) -> None:
         self.added: list[object] = []
         self.flushed = False
+        self.template = None
+
+    def scalar(self, statement):
+        return self.template
 
     def add(self, obj: object) -> None:
         self.added.append(obj)
@@ -32,7 +37,10 @@ class _TestDispatcher(m.ActionDispatcher):
 def _instance_with_action(action_key: str = "ok") -> SimpleNamespace:
     return SimpleNamespace(
         uid=101,
-        euid="TGX-101",
+        euid="<persisted-key>",
+        domain_code="Z",
+        issuer_app_code="example-owner",
+        tenant_id=uuid4(),
         json_addl={
             "action_groups": {
                 "core_actions": {
@@ -208,6 +216,9 @@ def test_create_action_record_adds_action_instance(monkeypatch: pytest.MonkeyPat
     session = _FakeSession()
     instance = _instance_with_action("ok")
 
+    session.template = SimpleNamespace(
+        uid=77, category="action", type="core", subtype="record-success", version="2.1"
+    )
     monkeypatch.setattr(
         m,
         "action_instance",
@@ -227,12 +238,27 @@ def test_create_action_record_adds_action_instance(monkeypatch: pytest.MonkeyPat
 
     assert len(session.added) == 1
     record = session.added[0]
-    assert record.name == "ok@TGX-101"
+    assert record.name == f"ok@{instance.euid}"
     assert record.template_uid == 77
-    assert record.subtype == "ok"
+    assert (record.category, record.type, record.subtype, record.version) == (
+        "action", "core", "record-success", "2.1"
+    )
+    assert record.tenant_id == instance.tenant_id
+    assert record.json_addl["action_key"] == "ok"
     assert record.json_addl["target_instance_uid"] == 101
     assert record.json_addl["action_group"] == "core_actions"
     assert record.json_addl["captured_data"] == {"v": 1}
     assert record.json_addl["result"] == {"status": "success"}
     assert record.json_addl["executed_by"] == "admin"
     assert session.flushed is True
+
+
+def test_action_record_rejects_a_template_outside_the_current_scope():
+    session = _FakeSession()
+    with pytest.raises(ValueError, match="Action template unavailable"):
+        _TestDispatcher()._create_action_record(
+            session, _instance_with_action(), "core_actions", "ok",
+            {"action_template_uid": 77}, {}, {"status": "success"}, "admin"
+        )
+    assert not session.added
+    assert not session.flushed

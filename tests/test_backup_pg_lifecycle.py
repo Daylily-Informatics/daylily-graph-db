@@ -43,7 +43,10 @@ from daylily_tapdb.backup.verify import MODE_IN_PLACE, RestoreOptions
 from daylily_tapdb.cli import app
 from daylily_tapdb.cli.context import clear_cli_context, set_cli_context
 from daylily_tapdb.cli.db_config import get_backup_settings, get_db_config
+from daylily_tapdb.factory import InstanceFactory
 from daylily_tapdb.runtime_principal import bind_runtime_principal, operator_connection
+from daylily_tapdb.templates.manager import TemplateManager
+from daylily_tapdb.validation.governance import GOVERNANCE_VALIDATOR_TEMPLATE_CODE
 
 runner = CliRunner()
 
@@ -267,40 +270,16 @@ def _max_euid_seq(cfg, *, database: str | None = None, prefix: str = "GVR") -> i
     return int(rows[0][0])
 
 
-def _template_uid(cfg, *, database: str | None = None, prefix: str = "GVR") -> int:
-    """A template whose instances carry ``prefix``.
-
-    The EUID prefix comes from the template, not from a column the caller sets
-    -- ``set_generic_instance_euid`` raises without one -- so an insert has to
-    go through a real template the way the application does.
-    """
-    schema = str(cfg["schema_name"])
-    rows = _exec(
-        cfg,
-        f'SELECT uid FROM "{schema}".generic_template '
-        f"WHERE instance_prefix = '{prefix}' ORDER BY uid LIMIT 1",
-        commit=False,
-        database=database,
-    )
-    assert rows, f"no template with instance_prefix {prefix}"
-    return int(rows[0][0])
-
-
-def _new_instance(cfg, *, database: str | None = None, name: str, prefix: str = "GVR"):
-    """Insert an instance and return its trigger-assigned EUID and sequence."""
-    schema = str(cfg["schema_name"])
-    template_uid = _template_uid(cfg, database=database, prefix=prefix)
-    rows = _exec(
-        cfg,
-        f'INSERT INTO "{schema}".generic_instance '
-        "(template_uid, name, polymorphic_discriminator, category, type, "
-        "subtype, version, bstatus) "
-        f"VALUES ({template_uid}, '{name}', 'generic_instance', 'governance', "
-        "'validator', 'lifecycle-test', '1', 'active') "
-        "RETURNING euid, euid_seq",
-        database=database,
-    )
-    return rows[0][0], int(rows[0][1])
+def _new_instance(cfg, *, database: str | None = None, name: str):
+    """Use one seeded GVR template and let PostgreSQL issue the identity."""
+    target = dict(cfg, database=database) if database else cfg
+    factory = InstanceFactory(TemplateManager(), domain_code=target["domain_code"])
+    with service.open_session(target, app_username="pytest") as conn:
+        with conn.session_scope(commit=True) as session:
+            row = factory.create_instance(
+                session, GOVERNANCE_VALIDATOR_TEMPLATE_CODE, name, create_children=False
+            )
+            return row.euid, int(row.euid_seq)
 
 
 @pytest.fixture
