@@ -1,4 +1,4 @@
-# TapDB 20.0.1 · Semantic lineage on PostgreSQL
+# TapDB 20.0.2 · Semantic lineage on PostgreSQL
 
 **Which results need review when an input changes?** A graph can show that
 two records are connected. The answer to a review question depends on what
@@ -10,6 +10,23 @@ rule. Callers get distinct visible results, a supporting path with revisions
 for each result, and the scope of the evidence. An operator can explain an
 inclusion, revisit it after a correction and see when the evidence is too
 limited to draw a conclusion.
+
+## What changed for operators in 20.0.2?
+
+A sequence can point to an unused number already reserved by a prior handoff.
+The highest identifier in a table cannot establish who owns that number.
+TapDB can retain it when the original intent, committed result, journal
+reservation and frozen inventory identify the same allocation.
+
+| Starting state | Operator action |
+| --- | --- |
+| First adoption after a binding and issuer transition | [Use the registered primary](preserved-reservations.md#first-adoption-at-the-registered-path) with the original binding and both transition receipts. |
+| First adoption after an owner rename | [Document the rename](renamed-member-adoption.md) and show that the database identity, tenant and allocator assignments survived. |
+| Pending 20.0.1 backup interrupted before export by ambiguous consumption | [Review the original operation](preserved-reservations.md#recover-an-interrupted-2001-backup). Reconciliation records the decision and retains quarantine. Resume separately. |
+
+An existing recovery authority stays in control. Missing or inconsistent
+evidence stops the affected operation. Installing the package does not
+adopt a member, modify a database or start a writer.
 
 ## What changed for operators in 20.0.1?
 
@@ -95,7 +112,7 @@ Use Python 3.12 or newer. Installing the package leaves existing databases
 and writer assignments unchanged.
 
 ```bash
-python -m pip install "daylily-tapdb==20.0.1"
+python -m pip install "daylily-tapdb==20.0.2"
 ```
 
 Use the [API host](api-host.md) for a service without a GUI. The

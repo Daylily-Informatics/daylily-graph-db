@@ -1,6 +1,6 @@
 # Preserve an unused reservation across a handoff
 
-These interfaces require a successor to 20.0.1. Keep the original release,
+These interfaces were introduced in 20.0.2. Keep the original release,
 request, journal and receipts. A service decision must authorize each use.
 
 An advance has an **input floor** and a **next value**. Its native intent

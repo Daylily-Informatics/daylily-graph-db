@@ -1,4 +1,4 @@
-# Upgrading to TapDB 20.0.1
+# Upgrading to TapDB 20.0.2
 
 Start with [what semantic lineage changes](tapdb-20-release-notes.md).
 Then identify the interfaces and writer permissions that each service uses.
