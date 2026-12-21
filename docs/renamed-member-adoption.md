@@ -46,7 +46,10 @@ observed destination in the terminal journal. Preserve the original files.
 This export uses `tapdb-rename-history/v1`. Ordinary adoption refuses it.
 Keep the post-rename frozen native sequence inventory separately. Supply
 the complete inventory of the registered configuration, including all prior
-generator definitions. No generator is advanced by adoption.
+generator definitions. If any next value belongs to a previously committed
+reservation, supply the original `--sequence-commit` to the exporter.
+See [Preserve an unused reservation](preserved-reservations.md). No generator
+is advanced by adoption.
 
 ## Review and apply
 
@@ -65,6 +68,7 @@ include credentials in the selection.
 | `controls` | Committed owner receipt with `login`, `identity_bindings` and `prior_registry` |
 | `records` | Committed owner receipt with `operation_id` and `updated` counts for templates, instances and lineage |
 | `inventory` | Frozen native sequence inventory for the renamed database and registered identity |
+| `reservations` | Reviewed entries keyed by generator. Supply an empty object only if none need preservation |
 
 Each owner receipt has the corresponding `operation` name, `status` of
 `committed` and an offset-aware `at` timestamp. The application owner binds

@@ -14,9 +14,11 @@ from daylily_tapdb.backup.service import inventory_target
 from daylily_tapdb.identity_inventory import seal_receipt
 from daylily_tapdb.issuance import profile_from_config
 from daylily_tapdb.migration19 import (
+    BoundMember,
     RecoveryError,
     RenamedMember,
     adopt,
+    adopt_bound_member,
     adopt_renamed_member,
     journal,
     renamed,
@@ -126,6 +128,7 @@ def rename_case(recovery, cfg, tmp_path, monkeypatch):
     seq = state(**history["definitions"][0], last_value=15, allocated_floor=15, assigned_floor=12)
     frozen = inventory(seq, state(), schema_name=current["schema_name"], **new)
     selection = RenamedMember(
+        reservations={},
         family=family, database_oid=101, authorization="owner approval", operation_id=operation,
         previous_role="old", renamed_role="new", original_binding=write("bind.json", binding),
         upgrade=pair("upgrade", old, v2, 1, True),
@@ -177,6 +180,68 @@ def test_preview_adopt_and_preserve_previous_member(rename_case):
         assert len(evidence["transitions"]) == 2
     with pytest.raises(RecoveryError, match="unused"):
         adopt_renamed_member(**case, apply=True)
+
+
+@pytest.fixture
+def bound_case(rename_case, monkeypatch):
+    case = rename_case
+    selection = case["selection"]
+    case["history"]["format"] = renamed.BOUND_HISTORY
+    old = json.loads(selection.original_binding.read_text())["target"]
+    first = json.loads(selection.upgrade.result.read_text())["new_profile"]
+    final = {**first, "registry_revision": "second"}
+    case["cfg"] = {
+        **case["cfg"], **old, "hostaddr": "192.0.2.5", "issuance_profile": final,
+    }
+    physical = case["history"]["member"]["physical_target"]
+    frozen = json.loads(selection.inventory.read_text())
+    frozen.update(target=inventory_target(old), physical_target=physical, schema_name=old["schema_name"])
+    selection.inventory.write_text(json.dumps(seal_receipt(frozen)))
+    fields = {
+        "target": {**old, "issuance_profile": first}, "physical_target": physical,
+        "new_profile": final,
+    }
+    plan = _seal({
+        **json.loads(selection.transition.plan.read_text()), **fields, "expected_profile": first,
+    })
+    result = _seal({
+        **json.loads(selection.transition.result.read_text()), **fields,
+        "previous_profile": first, "plan_sha256": plan["sha256"],
+    })
+    selection.transition.plan.write_text(json.dumps(plan))
+    selection.transition.result.write_text(json.dumps(result))
+    scope = _scope(old)
+    monkeypatch.setattr(renamed, "physical_target", lambda *_: physical)
+    monkeypatch.setattr(renamed, "inspect_runtime_binding", Mock(return_value=(scope, scope)))
+    case["selection"] = BoundMember.model_validate(
+        selection.model_dump(include=set(BoundMember.model_fields))
+    )
+    return case
+
+
+def test_path_adoption_preserves_physical_member_and_both_transitions(bound_case):
+    case = bound_case
+    plan = adopt_bound_member(**case)
+    assert plan["member"]["physical_target"] == plan["previous"]["physical_target"]
+    assert plan["member"]["target"] == {
+        **plan["previous"]["target"], "config_identity": case["cfg"]["config_path"],
+    }
+    assert not case["path"].exists()
+    adopt_bound_member(**case, apply=True)
+    with journal(case["path"], case["selection"].family, "owner", write=False) as log:
+        detail = log.events(log.family)[0]["detail"]
+        assert log.current().issuer == case["cfg"]["issuance_profile"]
+        assert detail["positions"]["bound_member"]["original_issuer"]["version"] == 1
+        assert len(detail["positions"]["bound_member"]["transitions"]) == 2
+        assert "renamed_member" not in detail["positions"]
+
+
+@pytest.mark.parametrize("field", ["database", "schema_name", "owner_repo_name", "user", "tenant_id"])
+def test_primary_rebinding_cannot_perform_a_rename_or_grant(bound_case, field):
+    bound_case["cfg"][field] = str(uuid4()) if field == "tenant_id" else "foreign"
+    with pytest.raises(ValueError):
+        adopt_bound_member(**bound_case)
+    assert not bound_case["plan"].exists()
 
 
 @pytest.mark.parametrize("issue", [
@@ -266,6 +331,12 @@ def test_export_distinguishes_origin_from_restored_member(tmp_path, monkeypatch,
         "floors": [{"name": "object_uid_seq", "value": 29}], "pending": {},
     }))
     output = tmp_path / "history.json"
+    original_record = SimpleNamespace(
+        path=tmp_path / "renamed-member-receipt", detail={"inventories": [archived]},
+    )
+    monkeypatch.setattr(exporter, "read_journal", Mock(
+        return_value=SimpleNamespace(unreadable=[], receipts=[original_record])
+    ))
     argv = ["export", "--authorization", "operator", "--output", str(output)]
     for option, value in {
         "config": source, "manifest": {}, "source-contract": contract, "family": family,

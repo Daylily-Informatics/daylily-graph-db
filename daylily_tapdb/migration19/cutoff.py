@@ -5,7 +5,11 @@ from __future__ import annotations
 from typing import Literal
 
 from daylily_tapdb.issuance import IssuanceProfile
-from daylily_tapdb.sequences import SequenceProtectionError, sequence_next_value
+from daylily_tapdb.sequences import (
+    SequenceProtectionError,
+    sequence_definition,
+    sequence_next_value,
+)
 
 from .state import RecoveryError
 
@@ -69,7 +73,39 @@ def _frozen_position(state: dict) -> int | None:
     )
 
 
-def verify_handoff(inventory: dict, expected: dict[str, int]) -> None:
+def reserved_position(
+    state: dict, floor: int | None, next_value: int, advance_floor: int
+) -> dict:
+    """Describe an already positioned generator without claiming any consumption."""
+    assigned = state["assigned_floor"]
+    if (
+        type(next_value) is not int
+        or type(floor) is not int
+        or state["mapping"]["kind"] != "prefix"
+        or state["cache_size"] != 1
+        or state["increment_by"] != 1
+        or state["is_called"] is not False
+        or state["allocated_floor"] is not None
+        or type(advance_floor) is not int
+        or not 0 <= advance_floor < next_value
+        or sequence_next_value(state) != next_value
+        or floor != next_value
+        or (assigned is not None and assigned > advance_floor)
+    ):
+        raise RecoveryError("Expected an unchanged, reserved, uncalled next value")
+    return {
+        "definition": sequence_definition(state),
+        "mapping": state["mapping"],
+        "assigned_floor": assigned,
+        "advance_floor": advance_floor,
+        "retained_floor": floor,
+        "next_value": next_value,
+    }
+
+
+def verify_handoff(
+    inventory: dict, expected: dict[str, int], *, preserved: dict | None = None
+) -> None:
     """Inspect the final position without drawing or reserving another number."""
     prefixes = {
         s["name"]: s for s in inventory["sequences"] if s["mapping"]["kind"] == "prefix"
@@ -78,6 +114,12 @@ def verify_handoff(inventory: dict, expected: dict[str, int]) -> None:
         raise RecoveryError("EUID generator coverage changed before binding completed")
     for name, want in expected.items():
         state = prefixes[name]
+        if preserved and name in preserved:
+            prior = preserved[name]
+            if reserved_position(
+                state, prior["retained_floor"], want, prior["advance_floor"]
+            ) != prior:
+                raise RecoveryError("Preserved reservation changed before binding")
         try:
             actual = sequence_next_value(state)
         except SequenceProtectionError as exc:
@@ -106,20 +148,28 @@ def cutoff_evidence(
     retained: dict[str, int],
     *,
     advances: list[dict] | None = None,
+    preserved: dict | None = None,
 ) -> dict:
     """Use the existing source or allocator snapshot without drawing a value."""
     prefixes = {
         s["name"]: s for s in inventory["sequences"] if s["mapping"]["kind"] == "prefix"
     }
+    reserved = {} if preserved is None else preserved
+    if reserved.keys() - prefixes.keys():
+        raise RecoveryError("Missing a previously reserved prefix")
     if cutoff == "frozen_source":
         if advances is not None:
             raise RecoveryError("Allocation requires the recorded backup cutoff")
-        cutoff = reviewed_cutoff(
-            {name: _frozen_position(s) for name, s in prefixes.items()}
-        )
-    if prefixes.keys() != cutoff.keys():
-        missing = sorted(prefixes.keys() - cutoff.keys())
-        extra = sorted(cutoff.keys() - prefixes.keys())
+        cutoff = {
+            name: _frozen_position(s) for name, s in prefixes.items()
+            if name not in reserved
+        }
+        if cutoff or not reserved:
+            cutoff = reviewed_cutoff(cutoff)
+    ordinary = prefixes.keys() - reserved.keys()
+    if ordinary != cutoff.keys():
+        missing = sorted(ordinary - cutoff.keys())
+        extra = sorted(cutoff.keys() - ordinary)
         raise RecoveryError(
             f"euid_cutoff coverage differs. Unlisted generators {missing}, "
             f"missing or non-prefix generators {extra}"
@@ -129,6 +179,16 @@ def cutoff_evidence(
     )
     expected = {}
     evidence = {}
+    for name, prior in reserved.items():
+        want = prior["next_value"]
+        if (
+            reserved_position(
+                prefixes[name], retained.get(name), want, prior["advance_floor"]
+            ) != prior
+            or (proposed is not None and proposed.get(name) != want)
+        ):
+            raise RecoveryError("Preserved reservation differs from approved position")
+        expected[name] = want
     for name, issued in cutoff.items():
         state = prefixes[name]
         if state["increment_by"] != 1:
@@ -167,4 +227,7 @@ def cutoff_evidence(
             "retained_floor": floor,
             "native_next": current,
         }
-    return {"euid_cutoff": cutoff, "euid_next": expected, "euid_evidence": evidence}
+    return {
+        "euid_cutoff": cutoff, "euid_next": expected, "euid_evidence": evidence,
+        **({"preserved_reservations": reserved} if reserved else {}),
+    }

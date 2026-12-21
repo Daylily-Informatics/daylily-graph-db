@@ -1,0 +1,99 @@
+# Preserve an unused reservation across a handoff
+
+These interfaces require a successor to 20.0.1. Keep the original release,
+request, journal and receipts. A service decision must authorize each use.
+
+An advance has an **input floor** and a **next value**. Its native intent
+reserves the proposed next value before commit, even when the sequence
+already points there. A committed, uncalled next value remains unused.
+An assigned row below it or the absence of assigned rows cannot establish
+which values were consumed.
+
+| Evidence | Acceptance condition |
+| --- | --- |
+| Identity | Same family and physical member. A rename requires its separate owner evidence |
+| Prior allocation | One original intent and its committed result. Match the intent ID, plan, reservation, sequence name and original next value |
+| Current inventory | Same definition, prefix mapping, assigned floor including null and uncalled next value. Cache and increment are both one |
+| Recovery journal | Its retained position equals the unused next value reserved by that exact operation |
+| Normal prefixes | Every other prefix must independently satisfy the frozen-source cutoff rules |
+
+The reviewed `reservations` object is keyed by actual sequence name.
+Each entry contains `assigned_floor` (integer or null), `advance_floor`
+(original plan input) and `next_value` (reserved unused position). Retain
+the original native receipts. The selection identifies evidence and grants
+no permission on its own.
+
+```mermaid
+flowchart TD
+    A[Original committed advance] --> C[Match member, owner, definition and position]
+    B[Current frozen inventory] --> C
+    C -->|Missing or different| D[Hold this family for its owner]
+    C -->|Matches| E[Approved first adoption or pending backup recovery]
+    E --> F[Preserve the journal reservation]
+    F --> G[Verify the same unused next value through binding]
+```
+
+The original input floor is used only to plan an unchanged next position
+for its owner. The recovery journal keeps the full reservation. A changed
+next value stops the operation before allocator changes. The backup
+records `preserved_reservations` separately from consumed `euid_cutoff`
+entries. `euid_next` includes both groups. Binding checks the final
+positions without drawing an identifier.
+
+## First adoption at the registered path
+
+Use this only when there is no current authority. Recover an existing
+checkpoint through its owner. Freeze the original journals before export.
+
+1. Run [the exporter](../tools/tapdb18_handoff.py) in the original 18.x
+   installation with absolute `--family`, original `--config`,
+   `--bound-member-receipt` and unused `--output` paths, and a named
+   `--authorization`. Use the observed destination receipt containing
+   the original inventory. For canonical v1, supply the original
+   `--manifest` and full `--source-contract`. For reservations, supply
+   `--sequence-commit` from that journal. A continuation must identify
+   the same committed advance. Keep all source receipts unchanged.
+2. Create the [BoundMember](../daylily_tapdb/migration19/renamed.py) selection
+   with `family`, `database_oid`, `authorization`, `original_binding`,
+   `upgrade`, `transition`, `inventory` and `reservations`. Supply the
+   applied primary binding and the registered member's complete native
+   frozen inventory. Both transition objects contain absolute `plan` and
+   `result` paths. The first proves the v1 to v2 upgrade. The second changes
+   only the registry revision. Preserve the role map, operator, runtime
+   login, issuer, database, schema and scope.
+3. With explicit attribution and the registered configuration, run
+   `db migration-state adopt --handoff "$HISTORY" --state "$STATE" --bound-member "$SELECTION" --binding-plan "$PLAN"`.
+   The plan reads the installed binding and current issuer. Review the
+   member, history and reservations. A reviewed, separately authorized
+   `--apply` creates the authority once. The first in-place migration
+   selects `frozen_source` and carries those reservations.
+
+Keep [owner renames](renamed-member-adoption.md) separate. Ordinary
+`--runtime-binding` still requires the exact issuer.
+
+## Recover an interrupted 20.0.1 backup
+
+Use the original internal migration and frozen-source decision. This
+procedure requires a committed quarantine and a pending backup interrupted
+by ambiguous consumption before export. Leave the quarantine in place.
+
+The [BackupRecovery selection](../daylily_tapdb/migration19/reservations.py)
+requires `format` equal to `tapdb-preserved-backup/v1`, `original_release`
+equal to `20.0.1`, the exact approved `successor_release` on the 20.0
+patch line, `family`, `operation`, `generation`, `attempt`, owner
+`authorization`, `prior_operation`, `prior_receipt`, `inventory` and
+`reservations`. Select the preceding 19.0.1 operation's original release
+intent with its committed result and the current private inventory.
+
+Use the original migration arguments plus `--apply --reconcile-stage backup
+--attempt "$ATTEMPT" --no-commit "$DECISION" --preserved-backup "$SELECTION"`.
+Global `--dry-run` reviews the decision without a journal write. An
+authorized reconciliation records the selection and the owning system's
+no-commit decision together. It leaves the original plan, reservations,
+active operation and completed quarantine intact. It does not resume work.
+
+Resume separately with the same approved executable, original inputs and
+`--apply --resume`. The successor reads the immutable recovery event.
+Only the interrupted operation can use it. A later interruption requires
+its own stage disposition. Never edit the original plan, replay the
+quarantine, reset a sequence or activate another recovery authority.

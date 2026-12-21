@@ -23,6 +23,7 @@ from .cutoff import (
 )
 from .postgres import Endpoint
 from .recognition import AppliedIssuerTransition, ReviewedTransition
+from .reservations import BackupRecovery
 from .state import Journal, RecoveryError, _id
 
 FORMAT = "tapdb-migration/19"
@@ -78,6 +79,7 @@ class Migration:
         if applied_issuer_transition is not None and mode != "internal":
             raise RecoveryError("Issuer recognition requires an in-place update")
         self.applied_issuer_transition = applied_issuer_transition
+        self._preserved: dict = {}
         if not work.is_absolute() or not work.is_dir() or work.is_symlink():
             raise RecoveryError("Use an existing absolute, private work directory")
         if (source is None) != (mode == "internal"):
@@ -125,10 +127,23 @@ class Migration:
             return None
         return self.applied_issuer_transition.review(self.target, member, generation)
 
+    def _initial_reservations(self, generation: int) -> dict:
+        if generation != 0:
+            return {}
+        original = self.log.events(self.log.family)[0]["detail"]
+        positions = original["positions"].get("preserved_reservations", {})
+        if positions and (
+            self.mode != "internal" or self.euid_cutoff != "frozen_source"
+            or self.target.target() != original["member"]["target"]
+        ):
+            raise RecoveryError("Preserved reservations require the frozen adopted member")
+        return positions
+
     def prepare(self) -> dict:
         state = self.log.current()
         if state.active:
             raise RecoveryError(f"Resume the active operation {state.active}")
+        preserved = self._initial_reservations(state.generation)
         transition = self._recognition(state.member, state.generation)
         previous = transition.evidence["new_profile"] if transition else state.issuer
         before = IssuanceProfile.from_mapping(previous)
@@ -172,6 +187,7 @@ class Migration:
         return {
             **self._request(),
             "generation": state.generation,
+            **({"preserved_reservations": preserved} if preserved else {}),
             "stages": order,
             "active_member": state.member,
             "destination": destination,
@@ -188,13 +204,37 @@ class Migration:
             else None,
         }
 
-    def _match(self, plan: dict) -> ReviewedTransition | None:
+    def _match(
+        self, plan: dict, *, recovery: dict | None = None
+    ) -> ReviewedTransition | None:
         reviewed = (
             reviewed_request(plan["euid_cutoff"]) if "euid_cutoff" in plan else None
         )
         if reviewed != self.euid_cutoff:
             raise RecoveryError("euid_cutoff differs from the reviewed plan")
-        if any(plan[key] != value for key, value in self._request().items()):
+        request = self._request()
+        initial = self._initial_reservations(plan["generation"])
+        if initial != plan.get("preserved_reservations", {}):
+            raise RecoveryError("Adoption reservations differ from the reviewed plan")
+        self._preserved = initial
+        if plan["release"] != __version__:
+            approved = recovery if recovery is not None else self.log.recovery(self.op)
+            if approved is not None:
+                selected = approved["selection"]
+                if (
+                    selected["successor_release"] != __version__
+                    or selected["original_release"] != plan["release"]
+                    or selected["operation"] != self.op
+                    or selected["family"] != self.log.family
+                    or self.log.operation(self.op)["request"] != plan
+                    or self.log.current().active != self.op
+                    or approved["member"] != plan["active_member"]
+                    or initial
+                ):
+                    raise RecoveryError("Use the exact approved backup successor")
+                request["release"] = selected["original_release"]
+                self._preserved = approved["preserved_reservations"]
+        if any(plan[key] != value for key, value in request.items()):
             raise RecoveryError(
                 "Release, request, mode, attribution or endpoint differs from plan"
             )
@@ -336,7 +376,7 @@ class Migration:
             return {}
         expected = self.log.results(self.op)["allocators"]["euid_next"]
         with self.target.session(member) as conn, conn.begin():
-            verify_handoff(self.target.inventory(conn), expected)
+            verify_handoff(self.target.inventory(conn), expected, preserved=self._preserved)
         return {"euid_next": expected}
 
     def _finish(self, plan: dict, stage: str, attempt: int, detail: dict) -> None:
@@ -370,6 +410,7 @@ class Migration:
                 move=stage == "export",
                 attribution=self.actor,
                 euid_cutoff=self.euid_cutoff,
+                **({"preserved": self._preserved} if self._preserved else {}),
                 log=self.log,
                 op=self.op,
                 stage=stage,
@@ -381,9 +422,16 @@ class Migration:
             if cutoff == "frozen_source":
                 # Reuse the durable backup result on resume. Never rebase an
                 # in-progress operation on a subsequently observed position.
-                cutoff = reviewed_cutoff(results["backup"].get("euid_cutoff"))
+                backup = results["backup"]
+                if backup.get("preserved_reservations", {}) != self._preserved:
+                    raise RecoveryError("Backup and accepted reservations differ")
+                raw = backup.get("euid_cutoff")
+                cutoff = {} if self._preserved and raw == {} else reviewed_cutoff(raw)
                 if plan["previous_issuer"] != plan["target_issuer"]:
-                    require_profile_allocators(profile_from_config(target.cfg), cutoff)
+                    require_profile_allocators(
+                        profile_from_config(target.cfg),
+                        {**cutoff, **{name: None for name in self._preserved}},
+                    )
             return target.allocate(
                 destination,
                 folder,
@@ -393,6 +441,7 @@ class Migration:
                 stage=stage,
                 restored=source is not None,
                 euid_cutoff=cutoff,
+                **({"preserved": self._preserved} if self._preserved else {}),
             )
         if stage == "sql":
             return target.update(destination, plan["sql"])
@@ -443,10 +492,21 @@ class Migration:
         raise RecoveryError("Unknown migration stage")
 
     def reconcile(
-        self, plan: dict, *, attempt: int, stage: str, rollback: Path | None = None
+        self, plan: dict, *, attempt: int, stage: str, rollback: Path | None = None,
+        preserved_backup: BackupRecovery | None = None, dry_run: bool = False,
     ) -> None:
         """Consume a committed native result, or the owner's exact no-commit decision."""
-        self._match(plan)
+        recovery = None
+        if preserved_backup is not None:
+            if stage != "backup" or rollback is None:
+                raise RecoveryError("Backup recovery requires a no-commit decision")
+            recovery = preserved_backup.review(self.log, plan, __version__, attempt)
+        elif dry_run:
+            raise RecoveryError("Recovery preview requires a preserved backup selection")
+        if recovery is None:
+            self._match(plan)
+        else:
+            self._match(plan, recovery=recovery)
         op = self.op
         row = self.log.operation(op)
         if (
@@ -492,7 +552,15 @@ class Migration:
                     raise RecoveryError(
                         "Resolve the existing native result instead of retrying it"
                     )
-            self.log.retry(op, stage, attempt, resolution=str(rollback))
+            if recovery is not None:
+                recovery["no_commit"] = {**expected, "outcome": resolution["outcome"],
+                                         "native_evidence": resolution["native_evidence"]}
+                if dry_run:
+                    return
+            self.log.retry(
+                op, stage, attempt, resolution=str(rollback),
+                **({"recovery": recovery} if recovery is not None else {}),
+            )
             return
         if stage == "binding":
             receipt = self.work / op / str(attempt) / "binding.json"

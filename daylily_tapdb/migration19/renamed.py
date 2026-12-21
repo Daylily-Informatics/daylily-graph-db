@@ -27,6 +27,7 @@ from daylily_tapdb.runtime_principal import (
 from daylily_tapdb.security_context import assert_operator_role
 
 from .recognition import _require_pair, _same_host
+from .reservations import Reservation, from_archive
 from .state import (
     FORMAT,
     RecoveryError,
@@ -34,9 +35,11 @@ from .state import (
     _initialize,
     _merge_definitions,
     _validate_handoff,
+    runtime_member,
 )
 
 HISTORY = "tapdb-rename-history/v1"
+BOUND_HISTORY = "tapdb-bound-history/v1"
 
 
 class TransitionReceipts(BaseModel):
@@ -58,23 +61,63 @@ class TransitionReceipts(BaseModel):
         return result
 
 
-class RenamedMember(BaseModel):
-    """Absolute receipt paths and the owner's explicit identity selection."""
+class BoundMember(BaseModel):
+    """An unchanged primary binding with two previously applied issuer changes."""
 
     model_config = ConfigDict(extra="forbid", frozen=True)
     family: str
     database_oid: int = Field(strict=True, gt=0)
     authorization: str
+    original_binding: Path
+    upgrade: TransitionReceipts
+    transition: TransitionReceipts
+    inventory: Path
+    reservations: dict[str, Reservation]
+
+
+class RenamedMember(BoundMember):
+    """A distinct, explicitly evidenced owner rename between both transitions."""
+
     operation_id: str
     previous_role: str
     renamed_role: str
-    original_binding: Path
-    upgrade: TransitionReceipts
     names: Path
     controls: Path
     records: Path
-    transition: TransitionReceipts
-    inventory: Path
+
+
+def _bound_identity(
+    selection: BoundMember, source: dict, cfg: dict, binding: dict,
+    upgrade: dict, transition: dict, target: dict, member: dict,
+) -> None:
+    original = source["issuer"]
+    old = binding["target"]
+    physical = member["physical_target"]
+    first = upgrade["new_profile"]
+    final = transition["new_profile"]
+    if (
+        binding != _seal(binding) or binding.get("read_only", False) is not False
+        or runtime_member(source, binding, {**cfg, "issuance_profile": original}) != member
+        or physical["database_oid"] != selection.database_oid
+        or target["engine_type"] != "aurora"
+        or not _same_host(target["hostaddr"], physical["server_address"])
+        or old["hostaddr"] not in ("", target["hostaddr"])
+        or old != upgrade["target"] or upgrade["physical_target"] != physical
+        or transition["physical_target"] != physical
+        or transition["target"] != {**old, "issuance_profile": first}
+        or not _time(binding["applied_at"]) <= _time(upgrade["applied_at"])
+        <= _time(transition["applied_at"])
+    ):
+        raise RecoveryError("Only the same registered primary member can be adopted")
+    if (
+        upgrade["previous_profile"] != original or first["version"] != 2
+        or IssuanceProfile.from_mapping(first).to_dict() != first
+        or first["role_prefixes"] != original["role_prefixes"]
+        or first != transition["previous_profile"] or first == final
+        or {**first, "registry_revision": final["registry_revision"]} != final
+        or final != target["issuance_profile"]
+    ):
+        raise RecoveryError("Expected an unchanged role map and a registry-only revision")
 
 
 def _time(value: str) -> datetime:
@@ -216,19 +259,23 @@ def _inspect(cfg: dict, member: dict, target: dict, binding: dict) -> dict:
         return scope
 
 
-def _prepare(history: dict, selection: RenamedMember, cfg: dict, actor: str) -> dict:
+def _prepare(history: dict, selection: BoundMember, cfg: dict, actor: str) -> dict:
+    rename = isinstance(selection, RenamedMember)
+    expected = HISTORY if rename else BOUND_HISTORY
+    key = "renamed_member" if rename else "bound_member"
     if (
-        history["format"] != HISTORY or not history["source_release"].startswith("18.")
+        history["format"] != expected or not history["source_release"].startswith("18.")
         or history["family_id"] != selection.family or not selection.authorization.strip()
-        or "renamed_member" in history["positions"]
+        or {"bound_member", "renamed_member", "preserved_reservations"} & history["positions"].keys()
     ):
-        raise RecoveryError("Select the approved original 18.x rename history")
+        raise RecoveryError("Select the approved original 18.x member history")
     source = {**history, "format": FORMAT}
-    _, profile, _, definitions = _validate_handoff(source, actor=actor)
+    _, profile, retained, definitions = _validate_handoff(source, actor=actor)
     archive = source["positions"]["archived_member"]
     previous = _member_identity(source["member"])
     if (
-        profile.version != 1 or profile.mode != "canonical"
+        profile.version != 1 or profile.mode not in {"canonical", "template_split"}
+        or (rename and profile.mode != "canonical")
         or profile.to_dict() != source["issuer"]
         or archive["origin"] not in source["members"]
         or str(Path(archive["receipt"]).parent) not in source["positions"]
@@ -246,13 +293,18 @@ def _prepare(history: dict, selection: RenamedMember, cfg: dict, actor: str) -> 
         or member in source["members"]
     ):
         raise RecoveryError("Select the new member's exact frozen inventory")
-    _policy(selection, source["issuer"], upgrade, transition, target)
-    _identity(selection, previous, binding, upgrade, transition, target, member)
-    receipts = _owner_evidence(selection, binding, upgrade, transition)
+    receipts = {}
+    if isinstance(selection, RenamedMember):
+        _policy(selection, source["issuer"], upgrade, transition, target)
+        _identity(selection, previous, binding, upgrade, transition, target, member)
+        receipts = _owner_evidence(selection, binding, upgrade, transition)
+    else:
+        _bound_identity(selection, source, cfg, binding, upgrade, transition, target, member)
     floors = inventory_floors(inventory, source="renamed")
     merged = _merge_definitions(definitions, inventory["sequences"])
     if len(merged) != len(inventory["sequences"]):
-        raise RecoveryError("Rename lost a retained generator")
+        raise RecoveryError("Adoption lost a retained generator")
+    preserved = from_archive(source, inventory, retained, definitions, selection.reservations)
     scope = _inspect(cfg, member, target, binding)
     evidence = {
         "native_version": __version__,
@@ -273,12 +325,15 @@ def _prepare(history: dict, selection: RenamedMember, cfg: dict, actor: str) -> 
         **source, "member": member, "members": [*source["members"], member],
         "issuer": target["issuance_profile"], "definitions": list(merged.values()),
         "floors": [*source["floors"], *floors],
-        "positions": {**source["positions"], "renamed_member": evidence},
+        "positions": {
+            **source["positions"], key: evidence,
+            **({"preserved_reservations": preserved} if preserved else {}),
+        },
     }
 
 
-def adopt_renamed_member(
-    path: Path, history: dict, selection: RenamedMember, cfg: dict, *,
+def _adopt_history(
+    path: Path, history: dict, selection: BoundMember, cfg: dict, *,
     actor: str, plan: Path, apply: bool = False, dry_run: bool = False,
 ) -> dict:
     """Bind review to the specific state path, operator, family and receipts."""
@@ -290,24 +345,49 @@ def adopt_renamed_member(
     ):
         raise RecoveryError("Select an unused absolute recovery authority")
     if plan == path or not plan.is_absolute() or (apply and dry_run):
-        raise RecoveryError("Select a separate rename plan and a single action")
+        raise RecoveryError("Select a separate adoption plan and a single action")
     try:
         resolved = _prepare(history, selection, cfg, actor)
     except (KeyError, TypeError, AttributeError, IndexError) as exc:
-        raise RecoveryError("Incomplete renamed-member evidence") from exc
+        raise RecoveryError("Incomplete archived member evidence") from exc
+    rename = isinstance(selection, RenamedMember)
     review = {
-        "format": "tapdb-rename-adoption/v1", "state": str(path),
+        "format": "tapdb-rename-adoption/v1" if rename else "tapdb-bound-adoption/v1",
+        "state": str(path),
         "actor": actor, "handoff": resolved,
     }
     if apply:
         if read_json_receipt(plan) != review:
-            raise RecoveryError("Rename differs from the reviewed handoff")
+            raise RecoveryError("Adoption differs from the reviewed handoff")
         _initialize(path, resolved, actor=actor)
     elif not dry_run:
         write_json_receipt(plan, review)
     return {
         "family": selection.family, "state": str(path), "plan": str(plan),
-        "operation_id": selection.operation_id, "previous": history["member"],
+        **({"operation_id": selection.operation_id} if isinstance(selection, RenamedMember) else {}),
+        "previous": history["member"],
         "member": resolved["member"], "issuer": resolved["issuer"],
         "status": "adopted" if apply else "planned",
     }
+
+
+def adopt_bound_member(
+    path: Path, history: dict, selection: BoundMember, cfg: dict, *,
+    actor: str, plan: Path, apply: bool = False, dry_run: bool = False,
+) -> dict:
+    if type(selection) is not BoundMember:
+        raise RecoveryError("Bound-member adoption cannot authorize a rename")
+    return _adopt_history(
+        path, history, selection, cfg, actor=actor, plan=plan, apply=apply, dry_run=dry_run
+    )
+
+
+def adopt_renamed_member(
+    path: Path, history: dict, selection: RenamedMember, cfg: dict, *,
+    actor: str, plan: Path, apply: bool = False, dry_run: bool = False,
+) -> dict:
+    if not isinstance(selection, RenamedMember):
+        raise RecoveryError("Rename adoption requires the owner receipts")
+    return _adopt_history(
+        path, history, selection, cfg, actor=actor, plan=plan, apply=apply, dry_run=dry_run
+    )

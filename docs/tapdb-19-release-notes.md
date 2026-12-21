@@ -127,6 +127,9 @@ requires recovery of the actual authority. Do not initialize over a lost one.
 For a historical member renamed in place before its first adoption, see
 [Adopt a renamed recovery member](renamed-member-adoption.md). That path
 requires separate owner evidence. It is unavailable in the 19.x releases.
+For a primary with an unchanged database, schema and login that completed
+both issuer transitions, see [Registered primary adoption and preserved
+reservations](preserved-reservations.md).
 
 1. Freeze every legacy journal writer. Select the full family descriptor and
    the last authorized physical member. Finalize its sequence inventory under

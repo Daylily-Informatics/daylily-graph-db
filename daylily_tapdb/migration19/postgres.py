@@ -255,6 +255,7 @@ class Endpoint:
         op: str,
         stage: str,
         euid_cutoff: CutoffRequest | None = None,
+        preserved: dict | None = None,
     ) -> dict:
         cfg = self.cfg
         artifact = folder / "database.dump"
@@ -281,7 +282,7 @@ class Endpoint:
                 inventory = self.inventory(connection)
                 retained = retain(log, op, stage, attempt, inventory)
                 evidence = (
-                    cutoff_evidence(euid_cutoff, inventory, retained)
+                    cutoff_evidence(euid_cutoff, inventory, retained, preserved=preserved)
                     if euid_cutoff is not None
                     else {}
                 )
@@ -361,6 +362,7 @@ class Endpoint:
         stage: str,
         restored: bool,
         euid_cutoff: EuidCutoff | None = None,
+        preserved: dict | None = None,
     ) -> dict:
         directory = folder / "fence"
         with self.exclusive(member) as control, self.session(member) as connection:
@@ -368,13 +370,25 @@ class Endpoint:
                 current = self.inventory(connection)
                 retain(log, op, stage, attempt, current)
                 state = log.current()
+                floors = state.allocator_floors()
+                if preserved:
+                    # The historical intent reserved its own unused next value.
+                    # Use the committed input only for that same position. The
+                    # durable high water never decreases. cutoff_evidence below
+                    # rejects any changed position before the fence or DDL.
+                    for item in floors:
+                        if item["name"] in preserved:
+                            prior = preserved[item["name"]]
+                            item["value"] = prior["advance_floor"]
+                            item["source"] = f"committed-reservation:{state.family}"
                 plan = sequences.build_sequence_advance_plan(
                     current,
-                    floors=state.allocator_floors(),
+                    floors=floors,
                 )
                 evidence = (
                     cutoff_evidence(
-                        euid_cutoff, current, state.floors, advances=plan["advances"]
+                        euid_cutoff, current, state.floors, advances=plan["advances"],
+                        preserved=preserved,
                     )
                     if euid_cutoff is not None
                     else {}

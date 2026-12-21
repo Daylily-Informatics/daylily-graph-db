@@ -141,7 +141,7 @@ def adopt(
     """Consume only a v19 manifest from the outgoing operator. Never read prior journals."""
     if not str(handoff.get("source_release", "")).startswith("18."):
         raise RecoveryError("Only the outgoing 18.x operator can publish an adoption")
-    if "archived_member" in handoff.get("positions", {}):
+    if {"archived_member", "preserved_reservations"}.intersection(handoff.get("positions", {})):
         raise RecoveryError("Rename history requires explicit renamed-member adoption")
     if (binding is None) != (cfg is None):
         raise RecoveryError("Provide the binding and registered configuration together")
@@ -352,6 +352,19 @@ class Journal:
         )
         return {r["stage"]: json.loads(r["detail"]) for r in rows}
 
+    def recovery(self, op: str) -> dict | None:
+        """A successor is bound by a separate event, never by editing a request."""
+        row = self.db.execute(
+            "SELECT detail FROM events WHERE operation=? AND phase='reservation_recovery'",
+            (_id(op),),
+        ).fetchone()
+        return json.loads(row["detail"])["recovery"] if row else None
+
+    def _ready_status(self, op: str) -> str:
+        # Older executables only understand 'ready'. They must not launch a
+        # stage after a successor has accepted responsibility for the operation.
+        return "recovery_ready" if self.recovery(op) is not None else "ready"
+
     def _event(self, op: str, stage: str, phase: str, detail: dict) -> None:
         self.db.execute("UPDATE current SET generation=generation+1 WHERE singleton=1")
         self.db.execute(
@@ -427,7 +440,7 @@ class Journal:
 
     def intent(self, op: str, stage: str, *, generation: int) -> int:
         with _transaction(self.db):
-            row = self._require(op, "ready", None)
+            row = self._require(op, self._ready_status(op), None)
             if generation != self.current().generation or stage in self.results(op):
                 raise RecoveryError("Stale stage or already committed operation")
             attempt = row["attempt"] + 1
@@ -510,12 +523,15 @@ class Journal:
             self._event(op, stage, "committed", detail)
             self.db.execute(
                 "UPDATE operations SET status=?,stage=NULL WHERE id=?",
-                ("completed" if terminal else "ready", op),
+                ("completed" if terminal else self._ready_status(op), op),
             )
             if terminal:
                 self.db.execute("UPDATE current SET active=NULL WHERE singleton=1")
 
-    def retry(self, op: str, stage: str, attempt: int, *, resolution: str) -> None:
+    def retry(
+        self, op: str, stage: str, attempt: int, *, resolution: str,
+        recovery: dict | None = None,
+    ) -> None:
         """An explicit owning-system resolution is mandatory after an ambiguous stop."""
         with _transaction(self.db):
             if (
@@ -525,11 +541,25 @@ class Journal:
                 raise RecoveryError(
                     "Reconciliation requires the matching attempt and resolution"
                 )
-            self._event(
-                op, stage, "retryable", {"attempt": attempt, "resolution": resolution}
-            )
+            detail = {"attempt": attempt, "resolution": resolution}
+            if recovery is not None:
+                state = self.current()
+                choice = recovery["selection"]
+                if (
+                    stage != "backup" or self.recovery(op) is not None
+                    or choice["family"] != self.family or choice["operation"] != op
+                    or choice["generation"] != state.generation or choice["attempt"] != attempt
+                    or state.member != recovery["member"]
+                ):
+                    raise RecoveryError("Stale or foreign backup recovery decision")
+                self._event(
+                    op, stage, "reservation_recovery", {**detail, "recovery": recovery}
+                )
+            else:
+                self._event(op, stage, "retryable", detail)
             self.db.execute(
-                "UPDATE operations SET status='ready',stage=NULL WHERE id=?", (op,)
+                "UPDATE operations SET status=?,stage=NULL WHERE id=?",
+                (self._ready_status(op), op),
             )
 
 
