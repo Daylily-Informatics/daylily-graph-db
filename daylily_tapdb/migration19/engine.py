@@ -22,6 +22,7 @@ from .cutoff import (
     verify_handoff,
 )
 from .postgres import Endpoint
+from .recognition import AppliedIssuerTransition, ReviewedTransition
 from .state import Journal, RecoveryError, _id
 
 FORMAT = "tapdb-migration/19"
@@ -64,6 +65,7 @@ class Migration:
         work: Path,
         mode: str,
         euid_cutoff: CutoffRequest | None = None,
+        applied_issuer_transition: AppliedIssuerTransition | None = None,
     ):
         self.log, self.target, self.source = log, target, source
         self.actor, self.op = attribution, _id(attribution.operation_id)
@@ -73,6 +75,9 @@ class Migration:
         )
         if self.euid_cutoff == "frozen_source" and mode != "internal":
             raise RecoveryError("A frozen source cutoff requires an in-place update")
+        if applied_issuer_transition is not None and mode != "internal":
+            raise RecoveryError("Issuer recognition requires an in-place update")
+        self.applied_issuer_transition = applied_issuer_transition
         if not work.is_absolute() or not work.is_dir() or work.is_symlink():
             raise RecoveryError("Use an existing absolute, private work directory")
         if (source is None) != (mode == "internal"):
@@ -113,29 +118,41 @@ class Migration:
             ),
         }
 
+    def _recognition(
+        self, member: dict, generation: int
+    ) -> ReviewedTransition | None:
+        if self.applied_issuer_transition is None:
+            return None
+        return self.applied_issuer_transition.review(self.target, member, generation)
+
     def prepare(self) -> dict:
         state = self.log.current()
         if state.active:
             raise RecoveryError(f"Resume the active operation {state.active}")
-        before = IssuanceProfile.from_mapping(state.issuer)
+        transition = self._recognition(state.member, state.generation)
+        previous = transition.evidence["new_profile"] if transition else state.issuer
+        before = IssuanceProfile.from_mapping(previous)
         after = profile_from_config(self.target.cfg)
         if self.source and profile_from_config(self.source.cfg) != before:
             raise RecoveryError("Source configuration must name the active issuer")
         order = stages(self.mode, before != after)
         if before != after:
             _profiles(
-                {**self.target.cfg, "issuance_profile": state.issuer},
-                state.issuer,
+                {**self.target.cfg, "issuance_profile": previous},
+                previous,
                 after.to_dict(),
             )
             if isinstance(self.euid_cutoff, dict):
                 require_profile_allocators(after, self.euid_cutoff)
-        active = self.source if self.source else self.target
-        installed = active.inspect(
-            empty=False,
-            issuer=state.issuer,
-            update=self.mode != "transfer",
-        )
+        if transition:
+            installed = transition.inspect(state, planning=True)
+        else:
+            active = self.source if self.source else self.target
+            installed = active.inspect(
+                empty=False,
+                issuer=state.issuer,
+                update=self.mode != "transfer",
+            )
         if installed["member"] != state.member:
             raise RecoveryError("Only the active physical member can migrate")
         destination = state.member
@@ -159,14 +176,19 @@ class Migration:
             "active_member": state.member,
             "destination": destination,
             "sql": installed.get("sql", {"status": "skipped"}),
-            "previous_issuer": state.issuer,
+            **(
+                {"applied_issuer_transition": transition.evidence}
+                if transition
+                else {}
+            ),
+            "previous_issuer": previous,
             "target_issuer": after.to_dict(),
             "requires_acceptance": after.spec_version
             if before.version != after.version
             else None,
         }
 
-    def _match(self, plan: dict) -> None:
+    def _match(self, plan: dict) -> ReviewedTransition | None:
         reviewed = (
             reviewed_request(plan["euid_cutoff"]) if "euid_cutoff" in plan else None
         )
@@ -176,6 +198,16 @@ class Migration:
             raise RecoveryError(
                 "Release, request, mode, attribution or endpoint differs from plan"
             )
+        transition = self._recognition(plan["active_member"], plan["generation"])
+        if ("applied_issuer_transition" in plan) != (transition is not None) or (
+            transition is not None
+            and (
+                plan["applied_issuer_transition"] != transition.evidence
+                or plan["previous_issuer"] != transition.evidence["new_profile"]
+                or plan["destination"] != transition.member
+            )
+        ):
+            raise RecoveryError("Issuer transition differs from the reviewed plan")
         change = plan["previous_issuer"] != plan["target_issuer"]
         if change and isinstance(reviewed, dict):
             require_profile_allocators(profile_from_config(self.target.cfg), reviewed)
@@ -185,6 +217,7 @@ class Migration:
             or plan["destination"]["target"] != self.target.target()
         ):
             raise RecoveryError("Invalid migration stages, issuer or destination")
+        return transition
 
     def run(
         self,
@@ -194,7 +227,7 @@ class Migration:
         acceptance: str | None = None,
         progress: Callable[[dict], None] | None = None,
     ) -> dict:
-        self._match(plan)
+        transition = self._match(plan)
         op, log = self.op, self.log
         if acceptance is not None and (
             not resume or acceptance != plan["requires_acceptance"]
@@ -203,15 +236,16 @@ class Migration:
                 "Accept the exact planned spec only when resuming issuance"
             )
         if not resume:
-            current = log.current()
-            if (
-                current.member != plan["active_member"]
-                or current.issuer != plan["previous_issuer"]
-            ):
-                raise RecoveryError(
-                    "The active writer or issuer changed. Prepare a new plan."
-                )
-            log.start(op, plan, generation=plan["generation"])
+            if transition is None:
+                current = log.current()
+                if (
+                    current.member != plan["active_member"]
+                    or current.issuer != plan["previous_issuer"]
+                ):
+                    raise RecoveryError(
+                        "The active writer or issuer changed. Prepare a new plan."
+                    )
+            log.start(op, plan, generation=plan["generation"], transition=transition)
         row = log.operation(op)
         if row["request"] != plan:
             raise RecoveryError("Resume requires the original operation and plan")

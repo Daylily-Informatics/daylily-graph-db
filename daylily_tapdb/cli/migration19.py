@@ -8,12 +8,19 @@ from typing import Annotated, Any
 
 import typer
 from cli_core_yo import ccyo_out
-from pydantic import BaseModel, BeforeValidator, ConfigDict, ValidationError
+from pydantic import (
+    BaseModel,
+    BeforeValidator,
+    ConfigDict,
+    ValidationError,
+    field_validator,
+)
 
 from daylily_tapdb.cli.db_config import get_db_config
 from daylily_tapdb.cli.identity import _read
 from daylily_tapdb.cli.output import dry_run_requested, emit_document, preview_or_emit
 from daylily_tapdb.migration19 import (
+    AppliedIssuerTransition,
     Endpoint,
     Migration,
     RecoveryError,
@@ -52,6 +59,14 @@ class Request(BaseModel):
     euid_cutoff: Annotated[CutoffRequest | None, BeforeValidator(reviewed_request)] = (
         None
     )
+    applied_issuer_transition: AppliedIssuerTransition | None = None
+
+    @field_validator("applied_issuer_transition", mode="before")
+    @classmethod
+    def _explicit_transition(cls, value: Any) -> Any:
+        if value is None:
+            raise ValueError("Omit applied_issuer_transition unless selecting receipts")
+        return value
 
 
 def _actor():
@@ -160,6 +175,7 @@ def migrate(
                 work=spec.work,
                 mode=mode,
                 euid_cutoff=spec.euid_cutoff,
+                applied_issuer_transition=spec.applied_issuer_transition,
             )
             if not apply:
                 outcome = runner.prepare()

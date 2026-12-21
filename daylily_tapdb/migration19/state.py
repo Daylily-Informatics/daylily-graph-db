@@ -14,11 +14,14 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
 from daylily_tapdb.issuance import IssuanceProfile
 from daylily_tapdb.sequences import sequence_definition
+
+if TYPE_CHECKING:
+    from .recognition import ReviewedTransition
 
 FORMAT = "tapdb-recovery-handoff/19"
 VERSION = 19
@@ -354,7 +357,14 @@ class Journal:
                 op, stage, "interrupted", {"attempt": attempt, "reason": reason}
             )
 
-    def start(self, op: str, request: dict, *, generation: int) -> None:
+    def start(
+        self,
+        op: str,
+        request: dict,
+        *,
+        generation: int,
+        transition: ReviewedTransition | None = None,
+    ) -> None:
         with _transaction(self.db):
             state = self.current()
             if op == self.family:
@@ -363,12 +373,36 @@ class Journal:
                 raise RecoveryError(
                     "Family is busy or the plan is stale. Resume its owner or replan."
                 )
+            detail: dict[str, Any] = {"generation": generation}
+            if ("applied_issuer_transition" in request) != (transition is not None):
+                raise RecoveryError("Issuer transition differs from the reviewed plan")
+            if transition is not None:
+                if (
+                    request["mode"] != "internal"
+                    or request["family"] != state.family
+                    or request["generation"] != generation
+                    or request["active_member"] != state.member
+                    or request["destination"] != state.member
+                    or request["applied_issuer_transition"] != transition.evidence
+                    or request["previous_issuer"] != transition.evidence["new_profile"]
+                ):
+                    raise RecoveryError(
+                        "Issuer transition differs from the reviewed plan"
+                    )
+                # Consume the already applied result once, under the same write
+                # lock and generation as plan acceptance. Never replay issuance.
+                transition.inspect(state, planning=False)
+                self.db.execute(
+                    "UPDATE current SET issuer=? WHERE singleton=1",
+                    (_json(transition.evidence["new_profile"]),),
+                )
+                detail["applied_issuer_transition"] = transition.evidence
             self.db.execute(
                 "INSERT INTO operations VALUES (?,?,'ready',NULL,0,?)",
                 (_id(op), _json(request), _now()),
             )
             self.db.execute("UPDATE current SET active=? WHERE singleton=1", (op,))
-            self._event(op, "plan", "accepted", {"generation": generation})
+            self._event(op, "plan", "accepted", detail)
 
     def _require(self, op: str, status: str, stage: str | None) -> dict:
         row = self.operation(op)

@@ -199,6 +199,41 @@ immutable scope, including the configuration identity. A different scope
 requires a separate authorized login. Each control database must be on the
 same server as its endpoint and separate from that endpoint.
 
+### Recognize a registry revision already applied to the active member
+
+Use this option only with an operator that supports
+`applied_issuer_transition`. TapDB 20.0.0 and earlier do not support it.
+It covers a standalone Meridian 2 registry revision change after the last
+checkpoint. The family must be idle. A pending migration still requires
+the recorded operation, stage and attempt.
+
+Keep the existing family, state file, registered configuration, runtime
+binding and physical database. Select `--internal-update-only` and
+`"source": null`. Add the following field to the usual migration request.
+Replace the example generation with the idle generation from
+`db migration-state status`. Supply both original absolute paths.
+
+```json
+{
+  "applied_issuer_transition": {
+    "plan": "/srv/tapdb/issuance/transition.json",
+    "result": "/srv/tapdb/issuance/transition.result.json",
+    "generation": 13
+  }
+}
+```
+
+| Step | What the operator does |
+| --- | --- |
+| Plan | Reads the original plan and applied result. Matches the earlier profile to the checkpoint and the new profile to the installed issuer, runtime scope and core allocator bindings. Leaves the generation and all counters unchanged. |
+| Review | Inspect `applied_issuer_transition` for both paths, both native digests, generation, application time, `previous_profile` and `new_profile`. Only `registry_revision` may differ. The installed profile becomes `previous_issuer` for the requested migration. A separate change to `target_issuer` retains its usual stages and approvals. |
+| Authorized apply | Records recognition and accepts the migration in the same journal transaction. The ordinary acceptance event advances the generation once. Recognition leaves the original receipts, history, member and allocator positions intact. Normal migration stages then proceed. |
+| Resume or reconcile | Keep both files, the original request including its input generation, the reviewed migration plan and the same operation ID. TapDB matches the recorded evidence without repeating the transition. |
+
+If either receipt is unavailable or the binding differs, stop for owner
+review. Do not recreate the family, edit the journal or replay the issuer
+change. Omit the field entirely for ordinary migrations.
+
 ### Exact first EUID after shutdown
 
 For a cutover that requires the first draw from every existing prefix

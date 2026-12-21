@@ -23,7 +23,12 @@ from daylily_tapdb.identity_inventory import (
     validate_target,
 )
 from daylily_tapdb.issuance import IssuanceProfile, profile_from_config
-from daylily_tapdb.runtime_principal import _target, operator_session
+from daylily_tapdb.issuance_lifecycle import require_identity_bindings
+from daylily_tapdb.runtime_principal import (
+    _target,
+    inspect_runtime_binding,
+    operator_session,
+)
 from daylily_tapdb.security_context import (
     Attribution,
     TapdbTransactionContext,
@@ -153,6 +158,35 @@ class Endpoint:
                         "The session is not connected to the planned member"
                     )
             yield connection
+
+    def inspect_transition(self, member: dict, issuer: dict, *, planning: bool) -> dict:
+        """Recognize an installed revision without binding or allocating."""
+        target = {**_target(self.cfg), "issuance_profile": issuer}
+        with operator_session(
+            self.cfg, isolation_level="REPEATABLE READ", read_only=True
+        ) as conn:
+            with conn.begin():
+                if self.member(conn) != member:
+                    raise RecoveryError(
+                        "Issuer transition requires the same active member"
+                    )
+                assert_operator_role(
+                    conn,
+                    schema_name=target["schema_name"],
+                    operator_user=target["operator_user"],
+                )
+                _, existing = inspect_runtime_binding(conn, target)
+                if existing is None:
+                    raise RecoveryError(
+                        "Issuer transition requires an existing runtime binding"
+                    )
+                require_identity_bindings(
+                    conn, target, IssuanceProfile.from_mapping(issuer)
+                )
+                result = {"member": member}
+                if planning:
+                    result["sql"] = schema.release_plan(conn, member["target"])[0]
+                return result
 
     def inspect(self, *, empty: bool, issuer: dict, update: bool) -> dict:
         cfg = self.cfg
