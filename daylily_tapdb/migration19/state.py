@@ -14,11 +14,14 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
 from daylily_tapdb.issuance import IssuanceProfile
 from daylily_tapdb.sequences import sequence_definition
+
+if TYPE_CHECKING:
+    from .recognition import ReviewedTransition
 
 FORMAT = "tapdb-recovery-handoff/19"
 VERSION = 19
@@ -138,6 +141,8 @@ def adopt(
     """Consume only a v19 manifest from the outgoing operator. Never read prior journals."""
     if not str(handoff.get("source_release", "")).startswith("18."):
         raise RecoveryError("Only the outgoing 18.x operator can publish an adoption")
+    if {"archived_member", "preserved_reservations"}.intersection(handoff.get("positions", {})):
+        raise RecoveryError("Rename history requires explicit renamed-member adoption")
     if (binding is None) != (cfg is None):
         raise RecoveryError("Provide the binding and registered configuration together")
     if binding is not None:
@@ -166,7 +171,10 @@ def adopt(
     return handoff["member"]
 
 
-def _initialize(path: Path, handoff: dict, *, actor: str) -> None:
+def _validate_handoff(
+    handoff: dict, *, actor: str
+) -> tuple[str, IssuanceProfile, dict[str, int], dict]:
+    """Validate outgoing history before resolving any successor identity."""
     fields = {
         "format",
         "family_id",
@@ -216,6 +224,12 @@ def _initialize(path: Path, handoff: dict, *, actor: str) -> None:
     definitions = _merge_definitions({}, handoff["definitions"])
     if not definitions or floors.keys() - definitions.keys():
         raise RecoveryError("Incomplete retained generator definitions")
+    return family, profile, floors, definitions
+
+
+def _initialize(path: Path, handoff: dict, *, actor: str) -> None:
+    family, profile, floors, definitions = _validate_handoff(handoff, actor=actor)
+    member = handoff["member"]
     if not path.is_absolute() or not path.parent.is_dir():
         raise RecoveryError("Existing absolute recovery directory required")
     # The operator must explicitly resolve an interrupted initialization.
@@ -338,6 +352,37 @@ class Journal:
         )
         return {r["stage"]: json.loads(r["detail"]) for r in rows}
 
+    def recovery(self, op: str) -> dict | None:
+        """A successor is bound by a separate event, never by editing a request."""
+        row = self.db.execute(
+            "SELECT detail FROM events WHERE operation=? AND phase='reservation_recovery'",
+            (_id(op),),
+        ).fetchone()
+        return json.loads(row["detail"])["recovery"] if row else None
+
+    def sql_recovery(self, op: str) -> dict | None:
+        row = self.db.execute(
+            "SELECT detail FROM events WHERE operation=? AND phase='sql_recovery'",
+            (_id(op),),
+        ).fetchone()
+        return json.loads(row["detail"])["recovery"] if row else None
+
+    def binding_recovery(self, op: str) -> dict | None:
+        row = self.db.execute(
+            "SELECT detail FROM events WHERE operation=? AND phase='binding_recovery'",
+            (_id(op),),
+        ).fetchone()
+        return json.loads(row["detail"])["recovery"] if row else None
+
+    def _ready_status(self, op: str) -> str:
+        # Older executables only understand 'ready'. They must not launch a
+        # stage after a successor has accepted responsibility for the operation.
+        if self.binding_recovery(op) is not None:
+            return "binding_recovery_ready"
+        if self.sql_recovery(op) is not None:
+            return "sql_recovery_ready"
+        return "recovery_ready" if self.recovery(op) is not None else "ready"
+
     def _event(self, op: str, stage: str, phase: str, detail: dict) -> None:
         self.db.execute("UPDATE current SET generation=generation+1 WHERE singleton=1")
         self.db.execute(
@@ -354,7 +399,14 @@ class Journal:
                 op, stage, "interrupted", {"attempt": attempt, "reason": reason}
             )
 
-    def start(self, op: str, request: dict, *, generation: int) -> None:
+    def start(
+        self,
+        op: str,
+        request: dict,
+        *,
+        generation: int,
+        transition: ReviewedTransition | None = None,
+    ) -> None:
         with _transaction(self.db):
             state = self.current()
             if op == self.family:
@@ -363,12 +415,36 @@ class Journal:
                 raise RecoveryError(
                     "Family is busy or the plan is stale. Resume its owner or replan."
                 )
+            detail: dict[str, Any] = {"generation": generation}
+            if ("applied_issuer_transition" in request) != (transition is not None):
+                raise RecoveryError("Issuer transition differs from the reviewed plan")
+            if transition is not None:
+                if (
+                    request["mode"] != "internal"
+                    or request["family"] != state.family
+                    or request["generation"] != generation
+                    or request["active_member"] != state.member
+                    or request["destination"] != state.member
+                    or request["applied_issuer_transition"] != transition.evidence
+                    or request["previous_issuer"] != transition.evidence["new_profile"]
+                ):
+                    raise RecoveryError(
+                        "Issuer transition differs from the reviewed plan"
+                    )
+                # Consume the already applied result once, under the same write
+                # lock and generation as plan acceptance. Never replay issuance.
+                transition.inspect(state, planning=False)
+                self.db.execute(
+                    "UPDATE current SET issuer=? WHERE singleton=1",
+                    (_json(transition.evidence["new_profile"]),),
+                )
+                detail["applied_issuer_transition"] = transition.evidence
             self.db.execute(
                 "INSERT INTO operations VALUES (?,?,'ready',NULL,0,?)",
                 (_id(op), _json(request), _now()),
             )
             self.db.execute("UPDATE current SET active=? WHERE singleton=1", (op,))
-            self._event(op, "plan", "accepted", {"generation": generation})
+            self._event(op, "plan", "accepted", detail)
 
     def _require(self, op: str, status: str, stage: str | None) -> dict:
         row = self.operation(op)
@@ -382,7 +458,7 @@ class Journal:
 
     def intent(self, op: str, stage: str, *, generation: int) -> int:
         with _transaction(self.db):
-            row = self._require(op, "ready", None)
+            row = self._require(op, self._ready_status(op), None)
             if generation != self.current().generation or stage in self.results(op):
                 raise RecoveryError("Stale stage or already committed operation")
             attempt = row["attempt"] + 1
@@ -465,12 +541,17 @@ class Journal:
             self._event(op, stage, "committed", detail)
             self.db.execute(
                 "UPDATE operations SET status=?,stage=NULL WHERE id=?",
-                ("completed" if terminal else "ready", op),
+                ("completed" if terminal else self._ready_status(op), op),
             )
             if terminal:
                 self.db.execute("UPDATE current SET active=NULL WHERE singleton=1")
 
-    def retry(self, op: str, stage: str, attempt: int, *, resolution: str) -> None:
+    def retry(
+        self, op: str, stage: str, attempt: int, *, resolution: str,
+        recovery: dict | None = None,
+        sql_recovery: dict | None = None,
+        binding_recovery: dict | None = None,
+    ) -> None:
         """An explicit owning-system resolution is mandatory after an ambiguous stop."""
         with _transaction(self.db):
             if (
@@ -480,11 +561,51 @@ class Journal:
                 raise RecoveryError(
                     "Reconciliation requires the matching attempt and resolution"
                 )
-            self._event(
-                op, stage, "retryable", {"attempt": attempt, "resolution": resolution}
-            )
+            detail = {"attempt": attempt, "resolution": resolution}
+            if binding_recovery is not None:
+                choice = binding_recovery["selection"]
+                if (
+                    stage != "binding" or recovery is not None or sql_recovery is not None
+                    or self.binding_recovery(op) is not None
+                    or choice["generation"] != self.current().generation
+                    or choice["operation"] != op or choice["family"] != self.family
+                    or choice["attempt"] != attempt
+                    or binding_recovery["committed"] != self.results(op)
+                ):
+                    raise RecoveryError("Stale or foreign binding recovery decision")
+                self._event(
+                    op, stage, "binding_recovery", {**detail, "recovery": binding_recovery}
+                )
+            elif sql_recovery is not None:
+                proposal = sql_recovery["proposal"]
+                if (
+                    stage != "sql" or recovery is not None or self.sql_recovery(op) is not None
+                    or proposal["generation"] != self.current().generation
+                    or proposal["attempt"] != attempt or proposal["operation"] != op
+                    or proposal["family"] != self.family
+                    or proposal["original_plan"] != self.operation(op)["request"]
+                    or proposal["backup_recovery"] != self.recovery(op)
+                ):
+                    raise RecoveryError("Stale or foreign SQL recovery decision")
+                self._event(op, stage, "sql_recovery", {**detail, "recovery": sql_recovery})
+            elif recovery is not None:
+                state = self.current()
+                choice = recovery["selection"]
+                if (
+                    stage != "backup" or self.recovery(op) is not None
+                    or choice["family"] != self.family or choice["operation"] != op
+                    or choice["generation"] != state.generation or choice["attempt"] != attempt
+                    or state.member != recovery["member"]
+                ):
+                    raise RecoveryError("Stale or foreign backup recovery decision")
+                self._event(
+                    op, stage, "reservation_recovery", {**detail, "recovery": recovery}
+                )
+            else:
+                self._event(op, stage, "retryable", detail)
             self.db.execute(
-                "UPDATE operations SET status='ready',stage=NULL WHERE id=?", (op,)
+                "UPDATE operations SET status=?,stage=NULL WHERE id=?",
+                (self._ready_status(op), op),
             )
 
 

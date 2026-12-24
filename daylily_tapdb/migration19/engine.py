@@ -14,6 +14,7 @@ from daylily_tapdb.issuance_lifecycle import _profiles, transition_issuance_prof
 from daylily_tapdb.runtime_principal import bind_runtime_principal
 from daylily_tapdb.security_context import Attribution
 
+from .binding_recovery import BindingSuccessor
 from .cutoff import (
     CutoffRequest,
     require_profile_allocators,
@@ -22,6 +23,9 @@ from .cutoff import (
     verify_handoff,
 )
 from .postgres import Endpoint
+from .recognition import AppliedIssuerTransition, ReviewedTransition
+from .reservations import BackupRecovery
+from .sql_recovery import approve_sql, pending_sql
 from .state import Journal, RecoveryError, _id
 
 FORMAT = "tapdb-migration/19"
@@ -64,6 +68,7 @@ class Migration:
         work: Path,
         mode: str,
         euid_cutoff: CutoffRequest | None = None,
+        applied_issuer_transition: AppliedIssuerTransition | None = None,
     ):
         self.log, self.target, self.source = log, target, source
         self.actor, self.op = attribution, _id(attribution.operation_id)
@@ -73,6 +78,11 @@ class Migration:
         )
         if self.euid_cutoff == "frozen_source" and mode != "internal":
             raise RecoveryError("A frozen source cutoff requires an in-place update")
+        if applied_issuer_transition is not None and mode != "internal":
+            raise RecoveryError("Issuer recognition requires an in-place update")
+        self.applied_issuer_transition = applied_issuer_transition
+        self._preserved: dict = {}
+        self._approved_sql: dict | None = None
         if not work.is_absolute() or not work.is_dir() or work.is_symlink():
             raise RecoveryError("Use an existing absolute, private work directory")
         if (source is None) != (mode == "internal"):
@@ -113,29 +123,54 @@ class Migration:
             ),
         }
 
+    def _recognition(
+        self, member: dict, generation: int
+    ) -> ReviewedTransition | None:
+        if self.applied_issuer_transition is None:
+            return None
+        return self.applied_issuer_transition.review(self.target, member, generation)
+
+    def _initial_reservations(self, generation: int) -> dict:
+        if generation != 0:
+            return {}
+        original = self.log.events(self.log.family)[0]["detail"]
+        positions = original["positions"].get("preserved_reservations", {})
+        if positions and (
+            self.mode != "internal" or self.euid_cutoff != "frozen_source"
+            or self.target.target() != original["member"]["target"]
+        ):
+            raise RecoveryError("Preserved reservations require the frozen adopted member")
+        return positions
+
     def prepare(self) -> dict:
         state = self.log.current()
         if state.active:
             raise RecoveryError(f"Resume the active operation {state.active}")
-        before = IssuanceProfile.from_mapping(state.issuer)
+        preserved = self._initial_reservations(state.generation)
+        transition = self._recognition(state.member, state.generation)
+        previous = transition.evidence["new_profile"] if transition else state.issuer
+        before = IssuanceProfile.from_mapping(previous)
         after = profile_from_config(self.target.cfg)
         if self.source and profile_from_config(self.source.cfg) != before:
             raise RecoveryError("Source configuration must name the active issuer")
         order = stages(self.mode, before != after)
         if before != after:
             _profiles(
-                {**self.target.cfg, "issuance_profile": state.issuer},
-                state.issuer,
+                {**self.target.cfg, "issuance_profile": previous},
+                previous,
                 after.to_dict(),
             )
             if isinstance(self.euid_cutoff, dict):
                 require_profile_allocators(after, self.euid_cutoff)
-        active = self.source if self.source else self.target
-        installed = active.inspect(
-            empty=False,
-            issuer=state.issuer,
-            update=self.mode != "transfer",
-        )
+        if transition:
+            installed = transition.inspect(state, planning=True)
+        else:
+            active = self.source if self.source else self.target
+            installed = active.inspect(
+                empty=False,
+                issuer=state.issuer,
+                update=self.mode != "transfer",
+            )
         if installed["member"] != state.member:
             raise RecoveryError("Only the active physical member can migrate")
         destination = state.member
@@ -155,27 +190,114 @@ class Migration:
         return {
             **self._request(),
             "generation": state.generation,
+            **({"preserved_reservations": preserved} if preserved else {}),
             "stages": order,
             "active_member": state.member,
             "destination": destination,
             "sql": installed.get("sql", {"status": "skipped"}),
-            "previous_issuer": state.issuer,
+            **(
+                {"applied_issuer_transition": transition.evidence}
+                if transition
+                else {}
+            ),
+            "previous_issuer": previous,
             "target_issuer": after.to_dict(),
             "requires_acceptance": after.spec_version
             if before.version != after.version
             else None,
         }
 
-    def _match(self, plan: dict) -> None:
+    def replan_sql(self, plan: dict, *, attempt: int) -> dict:
+        """Read the installed ledger under the existing quarantine without retrying SQL."""
+        context = pending_sql(self.log, plan, attempt, __version__)
+        self._match(plan, sql_context=context)
+        member = plan["destination"]
+        with self.target.exclusive(member):
+            inspected = self.target.inspect(
+                empty=False, issuer=plan["previous_issuer"], update=True
+            )
+            if inspected["member"] != member or inspected["sql"]["release"] != __version__:
+                raise RecoveryError("SQL replan requires the original member and exact release")
+            return {**context, "sql": inspected["sql"]}
+
+    def _match(
+        self, plan: dict, *, recovery: dict | None = None, sql_context: dict | None = None,
+        binding_recovery: dict | None = None,
+    ) -> ReviewedTransition | None:
         reviewed = (
             reviewed_request(plan["euid_cutoff"]) if "euid_cutoff" in plan else None
         )
         if reviewed != self.euid_cutoff:
             raise RecoveryError("euid_cutoff differs from the reviewed plan")
-        if any(plan[key] != value for key, value in self._request().items()):
+        request = self._request()
+        initial = self._initial_reservations(plan["generation"])
+        if initial != plan.get("preserved_reservations", {}):
+            raise RecoveryError("Adoption reservations differ from the reviewed plan")
+        self._preserved = initial
+        self._approved_sql = None
+        if plan["release"] != __version__:
+            approved = recovery if recovery is not None else self.log.recovery(self.op)
+            binding = (
+                self.log.binding_recovery(self.op) if binding_recovery is None else binding_recovery
+            )
+            if binding is not None:
+                choice = binding["selection"]
+                results = self.log.results(self.op)
+                if (
+                    approved is not None or sql_context is not None or not initial
+                    or choice["successor_release"] != __version__
+                    or choice["original_release"] != plan["release"]
+                    or choice["operation"] != self.op or choice["family"] != self.log.family
+                    or self.log.current().active != self.op
+                    or self.log.operation(self.op)["request"] != plan
+                    or binding["member"] != plan["destination"]
+                    or binding["committed"] != results
+                    or set(plan["stages"]) - results.keys() != {"binding"}
+                ):
+                    raise RecoveryError("Use the exact approved binding successor")
+                request["release"] = choice["original_release"]
+            elif approved is not None:
+                selected = approved["selection"]
+                accepted = self.log.sql_recovery(self.op)
+                successor = selected["successor_release"]
+                if accepted is not None or sql_context is not None:
+                    proposal = accepted["proposal"] if accepted is not None else sql_context
+                    if (
+                        proposal["original_plan"] != plan
+                        or proposal["backup_recovery"] != approved
+                        or proposal["backup_release"] != successor
+                    ):
+                        raise RecoveryError("SQL successor differs from the retained operation")
+                    successor = proposal["successor_release"]
+                    if accepted is not None:
+                        self._approved_sql = proposal["sql"]
+                if (
+                    successor != __version__
+                    or selected["original_release"] != plan["release"]
+                    or selected["operation"] != self.op
+                    or selected["family"] != self.log.family
+                    or self.log.operation(self.op)["request"] != plan
+                    or self.log.current().active != self.op
+                    or approved["member"] != plan["active_member"]
+                    or initial
+                ):
+                    raise RecoveryError("Use the exact approved backup successor")
+                request["release"] = selected["original_release"]
+                self._preserved = approved["preserved_reservations"]
+        if any(plan[key] != value for key, value in request.items()):
             raise RecoveryError(
                 "Release, request, mode, attribution or endpoint differs from plan"
             )
+        transition = self._recognition(plan["active_member"], plan["generation"])
+        if ("applied_issuer_transition" in plan) != (transition is not None) or (
+            transition is not None
+            and (
+                plan["applied_issuer_transition"] != transition.evidence
+                or plan["previous_issuer"] != transition.evidence["new_profile"]
+                or plan["destination"] != transition.member
+            )
+        ):
+            raise RecoveryError("Issuer transition differs from the reviewed plan")
         change = plan["previous_issuer"] != plan["target_issuer"]
         if change and isinstance(reviewed, dict):
             require_profile_allocators(profile_from_config(self.target.cfg), reviewed)
@@ -185,6 +307,7 @@ class Migration:
             or plan["destination"]["target"] != self.target.target()
         ):
             raise RecoveryError("Invalid migration stages, issuer or destination")
+        return transition
 
     def run(
         self,
@@ -194,7 +317,7 @@ class Migration:
         acceptance: str | None = None,
         progress: Callable[[dict], None] | None = None,
     ) -> dict:
-        self._match(plan)
+        transition = self._match(plan)
         op, log = self.op, self.log
         if acceptance is not None and (
             not resume or acceptance != plan["requires_acceptance"]
@@ -203,15 +326,16 @@ class Migration:
                 "Accept the exact planned spec only when resuming issuance"
             )
         if not resume:
-            current = log.current()
-            if (
-                current.member != plan["active_member"]
-                or current.issuer != plan["previous_issuer"]
-            ):
-                raise RecoveryError(
-                    "The active writer or issuer changed. Prepare a new plan."
-                )
-            log.start(op, plan, generation=plan["generation"])
+            if transition is None:
+                current = log.current()
+                if (
+                    current.member != plan["active_member"]
+                    or current.issuer != plan["previous_issuer"]
+                ):
+                    raise RecoveryError(
+                        "The active writer or issuer changed. Prepare a new plan."
+                    )
+            log.start(op, plan, generation=plan["generation"], transition=transition)
         row = log.operation(op)
         if row["request"] != plan:
             raise RecoveryError("Resume requires the original operation and plan")
@@ -302,7 +426,7 @@ class Migration:
             return {}
         expected = self.log.results(self.op)["allocators"]["euid_next"]
         with self.target.session(member) as conn, conn.begin():
-            verify_handoff(self.target.inventory(conn), expected)
+            verify_handoff(self.target.inventory(conn), expected, preserved=self._preserved)
         return {"euid_next": expected}
 
     def _finish(self, plan: dict, stage: str, attempt: int, detail: dict) -> None:
@@ -336,6 +460,7 @@ class Migration:
                 move=stage == "export",
                 attribution=self.actor,
                 euid_cutoff=self.euid_cutoff,
+                **({"preserved": self._preserved} if self._preserved else {}),
                 log=self.log,
                 op=self.op,
                 stage=stage,
@@ -347,9 +472,16 @@ class Migration:
             if cutoff == "frozen_source":
                 # Reuse the durable backup result on resume. Never rebase an
                 # in-progress operation on a subsequently observed position.
-                cutoff = reviewed_cutoff(results["backup"].get("euid_cutoff"))
+                backup = results["backup"]
+                if backup.get("preserved_reservations", {}) != self._preserved:
+                    raise RecoveryError("Backup and accepted reservations differ")
+                raw = backup.get("euid_cutoff")
+                cutoff = {} if self._preserved and raw == {} else reviewed_cutoff(raw)
                 if plan["previous_issuer"] != plan["target_issuer"]:
-                    require_profile_allocators(profile_from_config(target.cfg), cutoff)
+                    require_profile_allocators(
+                        profile_from_config(target.cfg),
+                        {**cutoff, **{name: None for name in self._preserved}},
+                    )
             return target.allocate(
                 destination,
                 folder,
@@ -359,9 +491,11 @@ class Migration:
                 stage=stage,
                 restored=source is not None,
                 euid_cutoff=cutoff,
+                **({"preserved": self._preserved} if self._preserved else {}),
             )
         if stage == "sql":
-            return target.update(destination, plan["sql"])
+            decision = plan["sql"] if self._approved_sql is None else self._approved_sql
+            return target.update(destination, decision)
         with target.exclusive(destination):
             if stage in ("issuance_plan", "issuance"):
                 apply = stage == "issuance"
@@ -409,10 +543,40 @@ class Migration:
         raise RecoveryError("Unknown migration stage")
 
     def reconcile(
-        self, plan: dict, *, attempt: int, stage: str, rollback: Path | None = None
+        self, plan: dict, *, attempt: int, stage: str, rollback: Path | None = None,
+        preserved_backup: BackupRecovery | None = None, dry_run: bool = False,
+        approved_sql: Path | None = None,
+        binding_successor: BindingSuccessor | None = None,
     ) -> None:
         """Consume a committed native result, or the owner's exact no-commit decision."""
-        self._match(plan)
+        recovery = None
+        sql_recovery = None
+        binding_recovery = None
+        if binding_successor is not None:
+            if (
+                stage != "binding" or rollback is None
+                or preserved_backup is not None or approved_sql is not None
+            ):
+                raise RecoveryError("Binding recovery requires a separate no-start decision")
+            binding_recovery = binding_successor.review(self.log, plan, __version__, attempt)
+            self._match(plan, binding_recovery=binding_recovery)
+        elif approved_sql is not None:
+            if stage != "sql" or rollback is None or preserved_backup is not None:
+                raise RecoveryError("SQL approval requires a separate no-commit decision")
+            context = pending_sql(self.log, plan, attempt, __version__)
+            self._match(plan, sql_context=context)
+            sql_recovery = approve_sql(context, approved_sql)
+        elif preserved_backup is not None:
+            if stage != "backup" or rollback is None:
+                raise RecoveryError("Backup recovery requires a no-commit decision")
+            recovery = preserved_backup.review(self.log, plan, __version__, attempt)
+        elif dry_run:
+            raise RecoveryError("Recovery preview requires a preserved backup selection")
+        if sql_recovery is None and binding_recovery is None:
+            if recovery is None:
+                self._match(plan)
+            else:
+                self._match(plan, recovery=recovery)
         op = self.op
         row = self.log.operation(op)
         if (
@@ -458,7 +622,29 @@ class Migration:
                     raise RecoveryError(
                         "Resolve the existing native result instead of retrying it"
                     )
-            self.log.retry(op, stage, attempt, resolution=str(rollback))
+            if binding_recovery is not None:
+                if resolution["outcome"] != "not_started":
+                    raise RecoveryError("Binding recovery requires a separate no-start decision")
+                binding_recovery["no_commit"] = resolution
+                if dry_run:
+                    return
+            elif sql_recovery is not None:
+                if resolution["outcome"] != "not_started":
+                    raise RecoveryError("Require the SQL owner's no-start decision")
+                sql_recovery["no_commit"] = resolution
+                if dry_run:
+                    return
+            elif recovery is not None:
+                recovery["no_commit"] = {**expected, "outcome": resolution["outcome"],
+                                         "native_evidence": resolution["native_evidence"]}
+                if dry_run:
+                    return
+            self.log.retry(
+                op, stage, attempt, resolution=str(rollback),
+                **({"recovery": recovery} if recovery is not None else {}),
+                **({"sql_recovery": sql_recovery} if sql_recovery is not None else {}),
+                **({"binding_recovery": binding_recovery} if binding_recovery is not None else {}),
+            )
             return
         if stage == "binding":
             receipt = self.work / op / str(attempt) / "binding.json"

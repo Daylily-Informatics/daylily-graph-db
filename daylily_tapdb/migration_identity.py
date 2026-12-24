@@ -1818,6 +1818,27 @@ def finalize_migration_abort(
     }
 
 
+def read_json_receipt(path: Path) -> dict[str, Any]:
+    """Read an explicit JSON object; its owning API validates its contract."""
+    if not path.is_absolute() or not path.is_file():
+        raise ValueError("Receipt and mapping paths must be existing absolute files")
+
+    def unique_fields(pairs):
+        result = {}
+        for key, value in pairs:
+            if key in result:
+                raise ValueError(f"Duplicate JSON field: {key}")
+            result[key] = value
+        return result
+
+    payload = json.loads(
+        path.read_text(encoding="utf-8"), object_pairs_hook=unique_fields
+    )
+    if not isinstance(payload, dict):
+        raise ValueError("Receipt and mapping files must contain a JSON object")
+    return payload
+
+
 @timed("migration.write_receipt")
 def write_json_receipt(path: Path, receipt: Mapping[str, Any]) -> None:
     """Atomically publish one immutable deterministic receipt without overwrite."""

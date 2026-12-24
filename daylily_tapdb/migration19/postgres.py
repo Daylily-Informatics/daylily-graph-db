@@ -23,7 +23,12 @@ from daylily_tapdb.identity_inventory import (
     validate_target,
 )
 from daylily_tapdb.issuance import IssuanceProfile, profile_from_config
-from daylily_tapdb.runtime_principal import _target, operator_session
+from daylily_tapdb.issuance_lifecycle import require_identity_bindings
+from daylily_tapdb.runtime_principal import (
+    _target,
+    inspect_runtime_binding,
+    operator_session,
+)
 from daylily_tapdb.security_context import (
     Attribution,
     TapdbTransactionContext,
@@ -154,6 +159,35 @@ class Endpoint:
                     )
             yield connection
 
+    def inspect_transition(self, member: dict, issuer: dict, *, planning: bool) -> dict:
+        """Recognize an installed revision without binding or allocating."""
+        target = {**_target(self.cfg), "issuance_profile": issuer}
+        with operator_session(
+            self.cfg, isolation_level="REPEATABLE READ", read_only=True
+        ) as conn:
+            with conn.begin():
+                if self.member(conn) != member:
+                    raise RecoveryError(
+                        "Issuer transition requires the same active member"
+                    )
+                assert_operator_role(
+                    conn,
+                    schema_name=target["schema_name"],
+                    operator_user=target["operator_user"],
+                )
+                _, existing = inspect_runtime_binding(conn, target)
+                if existing is None:
+                    raise RecoveryError(
+                        "Issuer transition requires an existing runtime binding"
+                    )
+                require_identity_bindings(
+                    conn, target, IssuanceProfile.from_mapping(issuer)
+                )
+                result = {"member": member}
+                if planning:
+                    result["sql"] = schema.release_plan(conn, member["target"])[0]
+                return result
+
     def inspect(self, *, empty: bool, issuer: dict, update: bool) -> dict:
         cfg = self.cfg
         with operator_session(
@@ -221,6 +255,7 @@ class Endpoint:
         op: str,
         stage: str,
         euid_cutoff: CutoffRequest | None = None,
+        preserved: dict | None = None,
     ) -> dict:
         cfg = self.cfg
         artifact = folder / "database.dump"
@@ -247,7 +282,7 @@ class Endpoint:
                 inventory = self.inventory(connection)
                 retained = retain(log, op, stage, attempt, inventory)
                 evidence = (
-                    cutoff_evidence(euid_cutoff, inventory, retained)
+                    cutoff_evidence(euid_cutoff, inventory, retained, preserved=preserved)
                     if euid_cutoff is not None
                     else {}
                 )
@@ -327,6 +362,7 @@ class Endpoint:
         stage: str,
         restored: bool,
         euid_cutoff: EuidCutoff | None = None,
+        preserved: dict | None = None,
     ) -> dict:
         directory = folder / "fence"
         with self.exclusive(member) as control, self.session(member) as connection:
@@ -334,13 +370,25 @@ class Endpoint:
                 current = self.inventory(connection)
                 retain(log, op, stage, attempt, current)
                 state = log.current()
+                floors = state.allocator_floors()
+                if preserved:
+                    # The historical intent reserved its own unused next value.
+                    # Use the committed input only for that same position. The
+                    # durable high water never decreases. cutoff_evidence below
+                    # rejects any changed position before the fence or DDL.
+                    for item in floors:
+                        if item["name"] in preserved:
+                            prior = preserved[item["name"]]
+                            item["value"] = prior["advance_floor"]
+                            item["source"] = f"committed-reservation:{state.family}"
                 plan = sequences.build_sequence_advance_plan(
                     current,
-                    floors=state.allocator_floors(),
+                    floors=floors,
                 )
                 evidence = (
                     cutoff_evidence(
-                        euid_cutoff, current, state.floors, advances=plan["advances"]
+                        euid_cutoff, current, state.floors, advances=plan["advances"],
+                        preserved=preserved,
                     )
                     if euid_cutoff is not None
                     else {}

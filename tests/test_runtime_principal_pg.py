@@ -1705,6 +1705,9 @@ def test_upgrade_preserves_prior_approval_and_stops_on_revocation(
         )
         if enabled:
             db.exec_driver_sql(policy)
+            assert_operator_role(
+                db, schema_name=cfg["schema_name"], operator_user=cfg["operator_user"]
+            )
             assert (
                 db.scalar(
                     text("""
@@ -1726,6 +1729,14 @@ def test_upgrade_preserves_prior_approval_and_stops_on_revocation(
                 "SELECT role_name, template_uid, enabled FROM tapdb_object_reference_access"
             )
         ).one() == (cfg["user"], definitions["2.0"].uid, enabled)
+        if enabled:
+            with pytest.raises(DBAPIError, match="complete FORCE-RLS"), db.begin_nested():
+                db.exec_driver_sql(
+                    "ALTER TABLE tapdb_object_reference_access RENAME TO other_history"
+                )
+                assert_operator_role(
+                    db, schema_name=cfg["schema_name"], operator_user=cfg["operator_user"]
+                )
 
 
 def test_singleton_race_has_one_lifetime_winner_per_tenant_and_global_scope(

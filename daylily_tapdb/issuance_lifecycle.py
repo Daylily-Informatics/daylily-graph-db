@@ -188,6 +188,28 @@ def _displaced_runtime_grants(
     return grants
 
 
+def require_identity_bindings(
+    connection: Any, target: Mapping[str, Any], profile: IssuanceProfile
+) -> list[dict[str, Any]]:
+    """Require the stored core allocator bindings of the selected issuer."""
+    schema = _ident(target["schema_name"])
+    bindings = [
+        dict(row)
+        for row in connection.execute(
+            text(f"""
+        SELECT entity, prefix FROM {schema}.tapdb_identity_prefix_config
+        WHERE domain_code=:domain AND issuer_app_code=:owner ORDER BY entity
+    """),
+            {"domain": target["domain_code"], "owner": target["owner_repo_name"]},
+        ).mappings()
+    ]
+    if {row["entity"]: row["prefix"] for row in bindings} != profile.identity_prefixes():
+        raise IssuanceTransitionError(
+            "Persisted native identity bindings do not match the exact old profile"
+        )
+    return bindings
+
+
 def _plan(
     connection: Any,
     cfg: Mapping[str, Any],
@@ -276,20 +298,7 @@ def _plan(
         raise IssuanceTransitionError(
             "The profile table lacks the native profile constraints required for this upgrade"
         )
-    bindings = [
-        dict(row)
-        for row in connection.execute(
-            text(f"""
-        SELECT entity, prefix FROM {schema}.tapdb_identity_prefix_config
-        WHERE domain_code=:domain AND issuer_app_code=:owner ORDER BY entity
-    """),
-            {"domain": target["domain_code"], "owner": target["owner_repo_name"]},
-        ).mappings()
-    ]
-    if {row["entity"]: row["prefix"] for row in bindings} != before.identity_prefixes():
-        raise IssuanceTransitionError(
-            "Persisted native identity bindings do not match the exact old profile"
-        )
+    bindings = require_identity_bindings(connection, target, before)
     reference_change = (
         before.external_reference_prefix != after.external_reference_prefix
     )

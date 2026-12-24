@@ -1,6 +1,6 @@
 # TapDB documentation
 
-**TapDB 20.0.0** · [Semantic lineage and breaking changes](tapdb-20-release-notes.md) · [Upgrade from 19.x](semantic-adaptor-migration.md) · [Write a semantic rule](semantic-queries.md) · [Show a reviewer the evidence](semantic-queries.md#how-can-a-client-present-the-evidence)
+**TapDB 20.0.5** · [Semantic lineage and breaking changes](tapdb-20-release-notes.md) · [Upgrade from 19.x](semantic-adaptor-migration.md) · [Write a semantic rule](semantic-queries.md) · [Show a reviewer the evidence](semantic-queries.md#how-can-a-client-present-the-evidence)
 
 Which inputs contributed to a result, and which merely shared a location?
 The owning service defines the rule. TapDB returns a visible supporting
@@ -49,4 +49,4 @@ share one typed persistence model and one explicit database target.
 Use the [19-series recovery guide](tapdb-19-release-notes.md) for the
 operator procedure and the [18.0.0 release notes](tapdb-18-release-notes.md)
 for earlier changes to combined search and service commands. Follow the
-[20.0.0 migration guide](semantic-adaptor-migration.md) for current adoption.
+[20.0.5 migration guide](semantic-adaptor-migration.md) for current adoption.

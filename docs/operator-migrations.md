@@ -7,7 +7,10 @@ The [consumer guide](semantic-adaptor-migration.md) covers the change from
 19.1.1 and the separate steps for semantic readers.
 
 For transfers and in-place SQL and issuer updates, use the
-[native migration and recovery procedure](tapdb-19-release-notes.md). The procedures below cover separate,
+[native migration and recovery procedure](tapdb-19-release-notes.md).
+If the active database already received a standalone registry revision,
+review [how to recognize the applied change](tapdb-19-release-notes.md#recognize-a-registry-revision-already-applied-to-the-active-member)
+before preparing an in-place update. The procedures below cover separate,
 lower-level operations. For individual typed changes, start with
 [typed migration eligibility](typed-migrations.md).
 A compatible service can stop at M-1. M-2 handles one eligible metadata change.
