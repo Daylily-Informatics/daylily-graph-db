@@ -123,9 +123,7 @@ class Migration:
             ),
         }
 
-    def _recognition(
-        self, member: dict, generation: int
-    ) -> ReviewedTransition | None:
+    def _recognition(self, member: dict, generation: int) -> ReviewedTransition | None:
         if self.applied_issuer_transition is None:
             return None
         return self.applied_issuer_transition.review(self.target, member, generation)
@@ -136,10 +134,13 @@ class Migration:
         original = self.log.events(self.log.family)[0]["detail"]
         positions = original["positions"].get("preserved_reservations", {})
         if positions and (
-            self.mode != "internal" or self.euid_cutoff != "frozen_source"
+            self.mode != "internal"
+            or self.euid_cutoff != "frozen_source"
             or self.target.target() != original["member"]["target"]
         ):
-            raise RecoveryError("Preserved reservations require the frozen adopted member")
+            raise RecoveryError(
+                "Preserved reservations require the frozen adopted member"
+            )
         return positions
 
     def prepare(self) -> dict:
@@ -196,9 +197,7 @@ class Migration:
             "destination": destination,
             "sql": installed.get("sql", {"status": "skipped"}),
             **(
-                {"applied_issuer_transition": transition.evidence}
-                if transition
-                else {}
+                {"applied_issuer_transition": transition.evidence} if transition else {}
             ),
             "previous_issuer": previous,
             "target_issuer": after.to_dict(),
@@ -216,12 +215,21 @@ class Migration:
             inspected = self.target.inspect(
                 empty=False, issuer=plan["previous_issuer"], update=True
             )
-            if inspected["member"] != member or inspected["sql"]["release"] != __version__:
-                raise RecoveryError("SQL replan requires the original member and exact release")
+            if (
+                inspected["member"] != member
+                or inspected["sql"]["release"] != __version__
+            ):
+                raise RecoveryError(
+                    "SQL replan requires the original member and exact release"
+                )
             return {**context, "sql": inspected["sql"]}
 
     def _match(
-        self, plan: dict, *, recovery: dict | None = None, sql_context: dict | None = None,
+        self,
+        plan: dict,
+        *,
+        recovery: dict | None = None,
+        sql_context: dict | None = None,
         binding_recovery: dict | None = None,
     ) -> ReviewedTransition | None:
         reviewed = (
@@ -238,16 +246,21 @@ class Migration:
         if plan["release"] != __version__:
             approved = recovery if recovery is not None else self.log.recovery(self.op)
             binding = (
-                self.log.binding_recovery(self.op) if binding_recovery is None else binding_recovery
+                self.log.binding_recovery(self.op)
+                if binding_recovery is None
+                else binding_recovery
             )
             if binding is not None:
                 choice = binding["selection"]
                 results = self.log.results(self.op)
                 if (
-                    approved is not None or sql_context is not None or not initial
+                    approved is not None
+                    or sql_context is not None
+                    or not initial
                     or choice["successor_release"] != __version__
                     or choice["original_release"] != plan["release"]
-                    or choice["operation"] != self.op or choice["family"] != self.log.family
+                    or choice["operation"] != self.op
+                    or choice["family"] != self.log.family
                     or self.log.current().active != self.op
                     or self.log.operation(self.op)["request"] != plan
                     or binding["member"] != plan["destination"]
@@ -261,13 +274,17 @@ class Migration:
                 accepted = self.log.sql_recovery(self.op)
                 successor = selected["successor_release"]
                 if accepted is not None or sql_context is not None:
-                    proposal = accepted["proposal"] if accepted is not None else sql_context
+                    proposal = (
+                        accepted["proposal"] if accepted is not None else sql_context
+                    )
                     if (
                         proposal["original_plan"] != plan
                         or proposal["backup_recovery"] != approved
                         or proposal["backup_release"] != successor
                     ):
-                        raise RecoveryError("SQL successor differs from the retained operation")
+                        raise RecoveryError(
+                            "SQL successor differs from the retained operation"
+                        )
                     successor = proposal["successor_release"]
                     if accepted is not None:
                         self._approved_sql = proposal["sql"]
@@ -426,7 +443,9 @@ class Migration:
             return {}
         expected = self.log.results(self.op)["allocators"]["euid_next"]
         with self.target.session(member) as conn, conn.begin():
-            verify_handoff(self.target.inventory(conn), expected, preserved=self._preserved)
+            verify_handoff(
+                self.target.inventory(conn), expected, preserved=self._preserved
+            )
         return {"euid_next": expected}
 
     def _finish(self, plan: dict, stage: str, attempt: int, detail: dict) -> None:
@@ -543,8 +562,14 @@ class Migration:
         raise RecoveryError("Unknown migration stage")
 
     def reconcile(
-        self, plan: dict, *, attempt: int, stage: str, rollback: Path | None = None,
-        preserved_backup: BackupRecovery | None = None, dry_run: bool = False,
+        self,
+        plan: dict,
+        *,
+        attempt: int,
+        stage: str,
+        rollback: Path | None = None,
+        preserved_backup: BackupRecovery | None = None,
+        dry_run: bool = False,
         approved_sql: Path | None = None,
         binding_successor: BindingSuccessor | None = None,
     ) -> None:
@@ -554,15 +579,23 @@ class Migration:
         binding_recovery = None
         if binding_successor is not None:
             if (
-                stage != "binding" or rollback is None
-                or preserved_backup is not None or approved_sql is not None
+                stage != "binding"
+                or rollback is None
+                or preserved_backup is not None
+                or approved_sql is not None
             ):
-                raise RecoveryError("Binding recovery requires a separate no-start decision")
-            binding_recovery = binding_successor.review(self.log, plan, __version__, attempt)
+                raise RecoveryError(
+                    "Binding recovery requires a separate no-start decision"
+                )
+            binding_recovery = binding_successor.review(
+                self.log, plan, __version__, attempt
+            )
             self._match(plan, binding_recovery=binding_recovery)
         elif approved_sql is not None:
             if stage != "sql" or rollback is None or preserved_backup is not None:
-                raise RecoveryError("SQL approval requires a separate no-commit decision")
+                raise RecoveryError(
+                    "SQL approval requires a separate no-commit decision"
+                )
             context = pending_sql(self.log, plan, attempt, __version__)
             self._match(plan, sql_context=context)
             sql_recovery = approve_sql(context, approved_sql)
@@ -571,7 +604,9 @@ class Migration:
                 raise RecoveryError("Backup recovery requires a no-commit decision")
             recovery = preserved_backup.review(self.log, plan, __version__, attempt)
         elif dry_run:
-            raise RecoveryError("Recovery preview requires a preserved backup selection")
+            raise RecoveryError(
+                "Recovery preview requires a preserved backup selection"
+            )
         if sql_recovery is None and binding_recovery is None:
             if recovery is None:
                 self._match(plan)
@@ -624,7 +659,9 @@ class Migration:
                     )
             if binding_recovery is not None:
                 if resolution["outcome"] != "not_started":
-                    raise RecoveryError("Binding recovery requires a separate no-start decision")
+                    raise RecoveryError(
+                        "Binding recovery requires a separate no-start decision"
+                    )
                 binding_recovery["no_commit"] = resolution
                 if dry_run:
                     return
@@ -635,15 +672,25 @@ class Migration:
                 if dry_run:
                     return
             elif recovery is not None:
-                recovery["no_commit"] = {**expected, "outcome": resolution["outcome"],
-                                         "native_evidence": resolution["native_evidence"]}
+                recovery["no_commit"] = {
+                    **expected,
+                    "outcome": resolution["outcome"],
+                    "native_evidence": resolution["native_evidence"],
+                }
                 if dry_run:
                     return
             self.log.retry(
-                op, stage, attempt, resolution=str(rollback),
+                op,
+                stage,
+                attempt,
+                resolution=str(rollback),
                 **({"recovery": recovery} if recovery is not None else {}),
                 **({"sql_recovery": sql_recovery} if sql_recovery is not None else {}),
-                **({"binding_recovery": binding_recovery} if binding_recovery is not None else {}),
+                **(
+                    {"binding_recovery": binding_recovery}
+                    if binding_recovery is not None
+                    else {}
+                ),
             )
             return
         if stage == "binding":

@@ -203,7 +203,9 @@ def require_identity_bindings(
             {"domain": target["domain_code"], "owner": target["owner_repo_name"]},
         ).mappings()
     ]
-    if {row["entity"]: row["prefix"] for row in bindings} != profile.identity_prefixes():
+    if {
+        row["entity"]: row["prefix"] for row in bindings
+    } != profile.identity_prefixes():
         raise IssuanceTransitionError(
             "Persisted native identity bindings do not match the exact old profile"
         )

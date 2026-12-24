@@ -114,7 +114,9 @@ def recognition(cfg, versioned_issuance_config, recovery, tmp_path, monkeypatch)
     )
     monkeypatch.setattr(postgres, "physical_target", lambda *_: physical)
     monkeypatch.setattr(postgres, "assert_operator_role", Mock())
-    monkeypatch.setattr(postgres, "inspect_runtime_binding", Mock(return_value=({}, {})))
+    monkeypatch.setattr(
+        postgres, "inspect_runtime_binding", Mock(return_value=({}, {}))
+    )
     monkeypatch.setattr(postgres, "require_identity_bindings", Mock())
     monkeypatch.setattr(postgres.schema, "release_plan", Mock(return_value=({}, [])))
     with journal(path, family, "owner", write=True) as log:

@@ -282,7 +282,9 @@ class Endpoint:
                 inventory = self.inventory(connection)
                 retained = retain(log, op, stage, attempt, inventory)
                 evidence = (
-                    cutoff_evidence(euid_cutoff, inventory, retained, preserved=preserved)
+                    cutoff_evidence(
+                        euid_cutoff, inventory, retained, preserved=preserved
+                    )
                     if euid_cutoff is not None
                     else {}
                 )
@@ -387,7 +389,10 @@ class Endpoint:
                 )
                 evidence = (
                     cutoff_evidence(
-                        euid_cutoff, current, state.floors, advances=plan["advances"],
+                        euid_cutoff,
+                        current,
+                        state.floors,
+                        advances=plan["advances"],
                         preserved=preserved,
                     )
                     if euid_cutoff is not None

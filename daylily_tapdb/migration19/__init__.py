@@ -3,7 +3,12 @@
 from .engine import Migration, scope
 from .postgres import Endpoint, initialize_origin
 from .recognition import AppliedIssuerTransition
-from .renamed import BoundMember, RenamedMember, adopt_bound_member, adopt_renamed_member
+from .renamed import (
+    BoundMember,
+    RenamedMember,
+    adopt_bound_member,
+    adopt_renamed_member,
+)
 from .reservations import BackupRecovery
 from .state import RecoveryError, adopt, journal
 

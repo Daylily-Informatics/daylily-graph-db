@@ -125,9 +125,12 @@ def verify_handoff(
         state = prefixes[name]
         if preserved and name in preserved:
             prior = preserved[name]
-            if reserved_position(
-                state, prior["retained_floor"], want, prior["advance_floor"]
-            ) != prior:
+            if (
+                reserved_position(
+                    state, prior["retained_floor"], want, prior["advance_floor"]
+                )
+                != prior
+            ):
                 raise RecoveryError("Preserved reservation changed before binding")
         try:
             actual = sequence_next_value(state)
@@ -170,7 +173,8 @@ def cutoff_evidence(
         if advances is not None:
             raise RecoveryError("Allocation requires the recorded backup cutoff")
         cutoff = {
-            name: _frozen_position(s) for name, s in prefixes.items()
+            name: _frozen_position(s)
+            for name, s in prefixes.items()
             if name not in reserved
         }
         if cutoff or not reserved:
@@ -190,12 +194,9 @@ def cutoff_evidence(
     evidence = {}
     for name, prior in reserved.items():
         want = prior["next_value"]
-        if (
-            reserved_position(
-                prefixes[name], retained.get(name), want, prior["advance_floor"]
-            ) != prior
-            or (proposed is not None and proposed.get(name) != want)
-        ):
+        if reserved_position(
+            prefixes[name], retained.get(name), want, prior["advance_floor"]
+        ) != prior or (proposed is not None and proposed.get(name) != want):
             raise RecoveryError("Preserved reservation differs from approved position")
         expected[name] = want
     for name, issued in cutoff.items():
@@ -237,6 +238,8 @@ def cutoff_evidence(
             "native_next": current,
         }
     return {
-        "euid_cutoff": cutoff, "euid_next": expected, "euid_evidence": evidence,
+        "euid_cutoff": cutoff,
+        "euid_next": expected,
+        "euid_evidence": evidence,
         **({"preserved_reservations": reserved} if reserved else {}),
     }
