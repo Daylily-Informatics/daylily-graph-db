@@ -1730,12 +1730,17 @@ def test_upgrade_preserves_prior_approval_and_stops_on_revocation(
             )
         ).one() == (cfg["user"], definitions["2.0"].uid, enabled)
         if enabled:
-            with pytest.raises(DBAPIError, match="complete FORCE-RLS"), db.begin_nested():
+            with (
+                pytest.raises(DBAPIError, match="complete FORCE-RLS"),
+                db.begin_nested(),
+            ):
                 db.exec_driver_sql(
                     "ALTER TABLE tapdb_object_reference_access RENAME TO other_history"
                 )
                 assert_operator_role(
-                    db, schema_name=cfg["schema_name"], operator_user=cfg["operator_user"]
+                    db,
+                    schema_name=cfg["schema_name"],
+                    operator_user=cfg["operator_user"],
                 )
 
 

@@ -141,7 +141,9 @@ def adopt(
     """Consume only a v19 manifest from the outgoing operator. Never read prior journals."""
     if not str(handoff.get("source_release", "")).startswith("18."):
         raise RecoveryError("Only the outgoing 18.x operator can publish an adoption")
-    if {"archived_member", "preserved_reservations"}.intersection(handoff.get("positions", {})):
+    if {"archived_member", "preserved_reservations"}.intersection(
+        handoff.get("positions", {})
+    ):
         raise RecoveryError("Rename history requires explicit renamed-member adoption")
     if (binding is None) != (cfg is None):
         raise RecoveryError("Provide the binding and registered configuration together")
@@ -547,7 +549,12 @@ class Journal:
                 self.db.execute("UPDATE current SET active=NULL WHERE singleton=1")
 
     def retry(
-        self, op: str, stage: str, attempt: int, *, resolution: str,
+        self,
+        op: str,
+        stage: str,
+        attempt: int,
+        *,
+        resolution: str,
         recovery: dict | None = None,
         sql_recovery: dict | None = None,
         binding_recovery: dict | None = None,
@@ -565,36 +572,50 @@ class Journal:
             if binding_recovery is not None:
                 choice = binding_recovery["selection"]
                 if (
-                    stage != "binding" or recovery is not None or sql_recovery is not None
+                    stage != "binding"
+                    or recovery is not None
+                    or sql_recovery is not None
                     or self.binding_recovery(op) is not None
                     or choice["generation"] != self.current().generation
-                    or choice["operation"] != op or choice["family"] != self.family
+                    or choice["operation"] != op
+                    or choice["family"] != self.family
                     or choice["attempt"] != attempt
                     or binding_recovery["committed"] != self.results(op)
                 ):
                     raise RecoveryError("Stale or foreign binding recovery decision")
                 self._event(
-                    op, stage, "binding_recovery", {**detail, "recovery": binding_recovery}
+                    op,
+                    stage,
+                    "binding_recovery",
+                    {**detail, "recovery": binding_recovery},
                 )
             elif sql_recovery is not None:
                 proposal = sql_recovery["proposal"]
                 if (
-                    stage != "sql" or recovery is not None or self.sql_recovery(op) is not None
+                    stage != "sql"
+                    or recovery is not None
+                    or self.sql_recovery(op) is not None
                     or proposal["generation"] != self.current().generation
-                    or proposal["attempt"] != attempt or proposal["operation"] != op
+                    or proposal["attempt"] != attempt
+                    or proposal["operation"] != op
                     or proposal["family"] != self.family
                     or proposal["original_plan"] != self.operation(op)["request"]
                     or proposal["backup_recovery"] != self.recovery(op)
                 ):
                     raise RecoveryError("Stale or foreign SQL recovery decision")
-                self._event(op, stage, "sql_recovery", {**detail, "recovery": sql_recovery})
+                self._event(
+                    op, stage, "sql_recovery", {**detail, "recovery": sql_recovery}
+                )
             elif recovery is not None:
                 state = self.current()
                 choice = recovery["selection"]
                 if (
-                    stage != "backup" or self.recovery(op) is not None
-                    or choice["family"] != self.family or choice["operation"] != op
-                    or choice["generation"] != state.generation or choice["attempt"] != attempt
+                    stage != "backup"
+                    or self.recovery(op) is not None
+                    or choice["family"] != self.family
+                    or choice["operation"] != op
+                    or choice["generation"] != state.generation
+                    or choice["attempt"] != attempt
                     or state.member != recovery["member"]
                 ):
                     raise RecoveryError("Stale or foreign backup recovery decision")

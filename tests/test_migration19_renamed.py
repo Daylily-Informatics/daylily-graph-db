@@ -48,25 +48,45 @@ def rename_case(recovery, cfg, tmp_path, monkeypatch):
     _, family, outgoing = recovery
     operation = str(uuid4())
     # A retained prefix must be valid under both the historical and current alphabets.
-    roles = {"generic": "GX", "template": "TX", "lineage": "SP", "instances": {"old": "GX"}}
+    roles = {
+        "generic": "GX",
+        "template": "TX",
+        "lineage": "SP",
+        "instances": {"old": "GX"},
+    }
     v1 = {"version": 1, "mode": "canonical", "role_prefixes": roles}
     v2 = {
-        "version": 2, "mode": "canonical", "site": "LAB", "spec_version": "2.0.0",
-        "registry_revision": "first", "role_prefixes": roles,
+        "version": 2,
+        "mode": "canonical",
+        "site": "LAB",
+        "spec_version": "2.0.0",
+        "registry_revision": "first",
+        "role_prefixes": roles,
     }
     renamed_v2 = {**v2, "role_prefixes": {**roles, "instances": {"new": "GX"}}}
     active = {**renamed_v2, "registry_revision": "second"}
     shared = {
-        **cfg, "engine_type": "aurora", "host": "writer.example.org", "hostaddr": "",
-        "cluster_identifier": "test", "region": "us-west-2", "tenant_id": str(uuid4()),
-        "sslrootcert": str(tmp_path / "ca.pem"), "allow_global_claims": False,
+        **cfg,
+        "engine_type": "aurora",
+        "host": "writer.example.org",
+        "hostaddr": "",
+        "cluster_identifier": "test",
+        "region": "us-west-2",
+        "tenant_id": str(uuid4()),
+        "sslrootcert": str(tmp_path / "ca.pem"),
+        "allow_global_claims": False,
     }
 
     def config(name, profile):
         return {
-            **shared, "database": name + "_db", "schema_name": name + "_schema",
-            "owner_repo_name": name, "user": name + "_user", "client_id": name,
-            "database_name": name + "_db", "config_path": str(tmp_path / (name + ".yaml")),
+            **shared,
+            "database": name + "_db",
+            "schema_name": name + "_schema",
+            "owner_repo_name": name,
+            "user": name + "_user",
+            "client_id": name,
+            "database_name": name + "_db",
+            "config_path": str(tmp_path / (name + ".yaml")),
             "issuance_profile": profile,
         }
 
@@ -79,8 +99,10 @@ def rename_case(recovery, cfg, tmp_path, monkeypatch):
         return {
             "target": inventory_target(target),
             "physical_target": {
-                "database": target["database"], "database_oid": 101,
-                "server_address": "192.0.2.5/32", "server_port": target["port"],
+                "database": target["database"],
+                "database_oid": 101,
+                "server_address": "192.0.2.5/32",
+                "server_port": target["port"],
             },
         }
 
@@ -91,52 +113,112 @@ def rename_case(recovery, cfg, tmp_path, monkeypatch):
     new = member(current)
     archive = {
         "receipt": str(tmp_path / "journal/entry.json"),
-        "inventory_sha256": "old-inventory", "family_sha256": "family", "origin": previous,
+        "inventory_sha256": "old-inventory",
+        "family_sha256": "family",
+        "origin": previous,
     }
     history = {
-        **outgoing, "format": renamed.HISTORY, "issuer": v1, "member": previous,
+        **outgoing,
+        "format": renamed.HISTORY,
+        "issuer": v1,
+        "member": previous,
         "positions": {str(tmp_path / "journal"): "end", "archived_member": archive},
         "members": [previous],
     }
-    binding = _seal({
-        "format": "tapdb-runtime-principal/v1", "operation": "bind", "status": "applied",
-        "target": old, "scope": _scope(old), "applied_at": "2026-01-01T00:00:00Z",
-        "plan_sha256": "original",
-    })
+    binding = _seal(
+        {
+            "format": "tapdb-runtime-principal/v1",
+            "operation": "bind",
+            "status": "applied",
+            "target": old,
+            "scope": _scope(old),
+            "applied_at": "2026-01-01T00:00:00Z",
+            "plan_sha256": "original",
+        }
+    )
 
     def pair(name, target, profile, hour, change):
-        actor = Attribution("human", "operator", "owner", "test", str(uuid4()), str(uuid4()))
+        actor = Attribution(
+            "human", "operator", "owner", "test", str(uuid4()), str(uuid4())
+        )
         common = {
-            "format": "tapdb-issuance-transition/v1", "operation": "role-prefix-transition",
-            "native_version": "18.0.4", "target": target,
-            "physical_target": member(target)["physical_target"], "operator": target["operator_user"],
-            "attribution": asdict(actor), "euid_format": {"changes": change}, "new_profile": profile,
+            "format": "tapdb-issuance-transition/v1",
+            "operation": "role-prefix-transition",
+            "native_version": "18.0.4",
+            "target": target,
+            "physical_target": member(target)["physical_target"],
+            "operator": target["operator_user"],
+            "attribution": asdict(actor),
+            "euid_format": {"changes": change},
+            "new_profile": profile,
         }
-        plan = _seal({**common, "status": "planned", "expected_profile": target["issuance_profile"]})
-        result = _seal({
-            **common, "status": "applied", "plan_sha256": plan["sha256"],
-            "previous_profile": target["issuance_profile"], "applied_at": f"2026-01-01T0{hour}:00:00Z",
-            "accepted_euid_spec_version": "2.0.0" if change else None,
-        })
-        return {"plan": write(name + ".json", plan), "result": write(name + ".result.json", result)}
+        plan = _seal(
+            {
+                **common,
+                "status": "planned",
+                "expected_profile": target["issuance_profile"],
+            }
+        )
+        result = _seal(
+            {
+                **common,
+                "status": "applied",
+                "plan_sha256": plan["sha256"],
+                "previous_profile": target["issuance_profile"],
+                "applied_at": f"2026-01-01T0{hour}:00:00Z",
+                "accepted_euid_spec_version": "2.0.0" if change else None,
+            }
+        )
+        return {
+            "plan": write(name + ".json", plan),
+            "result": write(name + ".result.json", result),
+        }
 
     def owner(name, hour, **evidence):
-        return write(name + ".json", {
-            "operation": name, "status": "committed", "at": f"2026-01-01T0{hour}:00:00Z", **evidence,
-        })
+        return write(
+            name + ".json",
+            {
+                "operation": name,
+                "status": "committed",
+                "at": f"2026-01-01T0{hour}:00:00Z",
+                **evidence,
+            },
+        )
 
-    count = {"generic_instance": 5, "generic_template": 4, "generic_instance_lineage": 3}
-    seq = state(**history["definitions"][0], last_value=15, allocated_floor=15, assigned_floor=12)
+    count = {
+        "generic_instance": 5,
+        "generic_template": 4,
+        "generic_instance_lineage": 3,
+    }
+    seq = state(
+        **history["definitions"][0],
+        last_value=15,
+        allocated_floor=15,
+        assigned_floor=12,
+    )
     frozen = inventory(seq, state(), schema_name=current["schema_name"], **new)
     selection = RenamedMember(
         reservations={},
-        family=family, database_oid=101, authorization="owner approval", operation_id=operation,
-        previous_role="old", renamed_role="new", original_binding=write("bind.json", binding),
+        family=family,
+        database_oid=101,
+        authorization="owner approval",
+        operation_id=operation,
+        previous_role="old",
+        renamed_role="new",
+        original_binding=write("bind.json", binding),
         upgrade=pair("upgrade", old, v2, 1, True),
         names=owner("names", 2, databases=[current["database"]], login_count=1),
-        controls=owner("controls", 3, login=current["user"], identity_bindings=8,
-                       prior_registry="first", routines=1),
-        transition=pair("registry", _target(config("new", renamed_v2)), active, 4, False),
+        controls=owner(
+            "controls",
+            3,
+            login=current["user"],
+            identity_bindings=8,
+            prior_registry="first",
+            routines=1,
+        ),
+        transition=pair(
+            "registry", _target(config("new", renamed_v2)), active, 4, False
+        ),
         records=owner("records", 5, operation_id=operation, updated=count),
         inventory=write("inventory.json", frozen),
     )
@@ -147,10 +229,16 @@ def rename_case(recovery, cfg, tmp_path, monkeypatch):
     monkeypatch.setattr(renamed, "assert_operator_role", Mock())
     monkeypatch.setattr(renamed, "require_identity_bindings", Mock())
     scope = _scope(_target(current))
-    monkeypatch.setattr(renamed, "inspect_runtime_binding", Mock(return_value=(scope, scope)))
+    monkeypatch.setattr(
+        renamed, "inspect_runtime_binding", Mock(return_value=(scope, scope))
+    )
     return dict(
-        path=tmp_path / "new.sqlite", history=history, selection=selection, cfg=current,
-        actor="owner", plan=tmp_path / "review.json",
+        path=tmp_path / "new.sqlite",
+        history=history,
+        selection=selection,
+        cfg=current,
+        actor="owner",
+        plan=tmp_path / "review.json",
     )
 
 
@@ -173,7 +261,7 @@ def test_preview_adopt_and_preserve_previous_member(rename_case):
         assert checkpoint.issuer == case["cfg"]["issuance_profile"]
         assert checkpoint.historical_roles == history["historical_roles"]
         assert checkpoint.floors == {"counter": 30, "object_uid_seq": 8}
-        event, = log.events(family)
+        (event,) = log.events(family)
         assert event["detail"]["members"] == [history["member"], outcome["member"]]
         evidence = event["detail"]["positions"]["renamed_member"]
         assert evidence["previous"] == history["member"]
@@ -192,28 +280,46 @@ def bound_case(rename_case, monkeypatch):
     first = json.loads(selection.upgrade.result.read_text())["new_profile"]
     final = {**first, "registry_revision": "second"}
     case["cfg"] = {
-        **case["cfg"], **old, "hostaddr": "192.0.2.5", "issuance_profile": final,
+        **case["cfg"],
+        **old,
+        "hostaddr": "192.0.2.5",
+        "issuance_profile": final,
     }
     physical = case["history"]["member"]["physical_target"]
     frozen = json.loads(selection.inventory.read_text())
-    frozen.update(target=inventory_target(old), physical_target=physical, schema_name=old["schema_name"])
+    frozen.update(
+        target=inventory_target(old),
+        physical_target=physical,
+        schema_name=old["schema_name"],
+    )
     selection.inventory.write_text(json.dumps(seal_receipt(frozen)))
     fields = {
-        "target": {**old, "issuance_profile": first}, "physical_target": physical,
+        "target": {**old, "issuance_profile": first},
+        "physical_target": physical,
         "new_profile": final,
     }
-    plan = _seal({
-        **json.loads(selection.transition.plan.read_text()), **fields, "expected_profile": first,
-    })
-    result = _seal({
-        **json.loads(selection.transition.result.read_text()), **fields,
-        "previous_profile": first, "plan_sha256": plan["sha256"],
-    })
+    plan = _seal(
+        {
+            **json.loads(selection.transition.plan.read_text()),
+            **fields,
+            "expected_profile": first,
+        }
+    )
+    result = _seal(
+        {
+            **json.loads(selection.transition.result.read_text()),
+            **fields,
+            "previous_profile": first,
+            "plan_sha256": plan["sha256"],
+        }
+    )
     selection.transition.plan.write_text(json.dumps(plan))
     selection.transition.result.write_text(json.dumps(result))
     scope = _scope(old)
     monkeypatch.setattr(renamed, "physical_target", lambda *_: physical)
-    monkeypatch.setattr(renamed, "inspect_runtime_binding", Mock(return_value=(scope, scope)))
+    monkeypatch.setattr(
+        renamed, "inspect_runtime_binding", Mock(return_value=(scope, scope))
+    )
     case["selection"] = BoundMember.model_validate(
         selection.model_dump(include=set(BoundMember.model_fields))
     )
@@ -225,7 +331,8 @@ def test_path_adoption_preserves_physical_member_and_both_transitions(bound_case
     plan = adopt_bound_member(**case)
     assert plan["member"]["physical_target"] == plan["previous"]["physical_target"]
     assert plan["member"]["target"] == {
-        **plan["previous"]["target"], "config_identity": case["cfg"]["config_path"],
+        **plan["previous"]["target"],
+        "config_identity": case["cfg"]["config_path"],
     }
     assert not case["path"].exists()
     adopt_bound_member(**case, apply=True)
@@ -237,7 +344,9 @@ def test_path_adoption_preserves_physical_member_and_both_transitions(bound_case
         assert "renamed_member" not in detail["positions"]
 
 
-@pytest.mark.parametrize("field", ["database", "schema_name", "owner_repo_name", "user", "tenant_id"])
+@pytest.mark.parametrize(
+    "field", ["database", "schema_name", "owner_repo_name", "user", "tenant_id"]
+)
 def test_primary_rebinding_cannot_perform_a_rename_or_grant(bound_case, field):
     bound_case["cfg"][field] = str(uuid4()) if field == "tenant_id" else "foreign"
     with pytest.raises(ValueError):
@@ -245,10 +354,27 @@ def test_primary_rebinding_cannot_perform_a_rename_or_grant(bound_case, field):
     assert not bound_case["plan"].exists()
 
 
-@pytest.mark.parametrize("issue", [
-    "family", "pending", "issuer", "binding", "oid", "prefix", "registry", "records",
-    "target", "tenant", "login", "scope", "missing", "definition", "review", "pin",
-])
+@pytest.mark.parametrize(
+    "issue",
+    [
+        "family",
+        "pending",
+        "issuer",
+        "binding",
+        "oid",
+        "prefix",
+        "registry",
+        "records",
+        "target",
+        "tenant",
+        "login",
+        "scope",
+        "missing",
+        "definition",
+        "review",
+        "pin",
+    ],
+)
 def test_rename_rejects_partial_or_foreign_evidence(rename_case, issue):
     case = rename_case
     request = case["selection"]
@@ -303,44 +429,67 @@ def test_export_distinguishes_origin_from_restored_member(tmp_path, monkeypatch,
         physical_target={**origin["physical_target"], "database_oid": 54321},
     )
     family = {
-        "family_id": str(uuid4()), "origin": exporter._member_identity(origin),
-        "receipts_dirs": [str(tmp_path)], "sha256": "family",
+        "family_id": str(uuid4()),
+        "origin": exporter._member_identity(origin),
+        "receipts_dirs": [str(tmp_path)],
+        "sha256": "family",
     }
     contract = {
         "recovery_family": {} if issue == "family" else family,
-        "sequence_inventory": origin, "sha256": "source",
+        "sequence_inventory": origin,
+        "sha256": "source",
     }
     manifest = SimpleNamespace(
-        backup_id="original", status="complete",
+        backup_id="original",
+        status="complete",
         source_contract={"sha256": "source", "recovery_family": family},
     )
     source = {
-        **archived["target"], "config_path": archived["target"]["config_identity"],
+        **archived["target"],
+        "config_path": archived["target"]["config_identity"],
         "issuance_profile": {"version": 1, "mode": "canonical"},
     }
     monkeypatch.setattr(exporter, "__version__", "18.0.4")
     monkeypatch.setattr(exporter, "get_db_config", Mock(return_value=source))
     monkeypatch.setattr(exporter, "validate_source_contract", Mock())
-    monkeypatch.setattr(exporter.BackupManifest, "from_bytes", Mock(return_value=manifest))
-    monkeypatch.setattr(exporter, "_check_prefix_claimability", Mock(
-        return_value=SimpleNamespace(status="ok", data={"retained_core": {}})
-    ))
-    monkeypatch.setattr(exporter, "recovery_family_state", Mock(return_value={
-        "inventories": [origin] if issue == "detached" else [origin, archived],
-        "family_sha256": "family", "journal_heads": {str(tmp_path): "end"},
-        "members": [family["origin"], exporter._member_identity(archived)],
-        "floors": [{"name": "object_uid_seq", "value": 29}], "pending": {},
-    }))
+    monkeypatch.setattr(
+        exporter.BackupManifest, "from_bytes", Mock(return_value=manifest)
+    )
+    monkeypatch.setattr(
+        exporter,
+        "_check_prefix_claimability",
+        Mock(return_value=SimpleNamespace(status="ok", data={"retained_core": {}})),
+    )
+    monkeypatch.setattr(
+        exporter,
+        "recovery_family_state",
+        Mock(
+            return_value={
+                "inventories": [origin] if issue == "detached" else [origin, archived],
+                "family_sha256": "family",
+                "journal_heads": {str(tmp_path): "end"},
+                "members": [family["origin"], exporter._member_identity(archived)],
+                "floors": [{"name": "object_uid_seq", "value": 29}],
+                "pending": {},
+            }
+        ),
+    )
     output = tmp_path / "history.json"
     original_record = SimpleNamespace(
-        path=tmp_path / "renamed-member-receipt", detail={"inventories": [archived]},
+        path=tmp_path / "renamed-member-receipt",
+        detail={"inventories": [archived]},
     )
-    monkeypatch.setattr(exporter, "read_journal", Mock(
-        return_value=SimpleNamespace(unreadable=[], receipts=[original_record])
-    ))
+    monkeypatch.setattr(
+        exporter,
+        "read_journal",
+        Mock(return_value=SimpleNamespace(unreadable=[], receipts=[original_record])),
+    )
     argv = ["export", "--authorization", "operator", "--output", str(output)]
     for option, value in {
-        "config": source, "manifest": {}, "source-contract": contract, "family": family,
+        "config": source,
+        "manifest": {},
+        "source-contract": contract,
+        "family": family,
         "renamed-member-receipt": {"detail": {"inventories": [archived]}},
     }.items():
         path = tmp_path / option

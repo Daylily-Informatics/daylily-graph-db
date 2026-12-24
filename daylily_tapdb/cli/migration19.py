@@ -136,7 +136,9 @@ def migrate(
     preserved_backup: Annotated[Path | None, typer.Option("--preserved-backup")] = None,
     replan_sql: Annotated[Path | None, typer.Option("--replan-sql")] = None,
     approved_sql: Annotated[Path | None, typer.Option("--approved-sql")] = None,
-    binding_successor: Annotated[Path | None, typer.Option("--binding-successor")] = None,
+    binding_successor: Annotated[
+        Path | None, typer.Option("--binding-successor")
+    ] = None,
 ) -> dict[str, Any] | None:
     """Plan or apply transfer and release updates. Resume with the same plan and selection."""
     try:
@@ -149,23 +151,43 @@ def migrate(
         if preserved_backup is not None and (
             reconcile_stage != "backup" or no_commit is None or not internal_update_only
         ):
-            raise RecoveryError("Preserved backup requires in-place no-commit reconciliation")
+            raise RecoveryError(
+                "Preserved backup requires in-place no-commit reconciliation"
+            )
         if binding_successor is not None and (
-            reconcile_stage != "binding" or no_commit is None or not internal_update_only
-            or preserved_backup is not None or approved_sql is not None or replan_sql is not None
+            reconcile_stage != "binding"
+            or no_commit is None
+            or not internal_update_only
+            or preserved_backup is not None
+            or approved_sql is not None
+            or replan_sql is not None
         ):
-            raise RecoveryError("Binding recovery requires a separate no-start decision")
+            raise RecoveryError(
+                "Binding recovery requires a separate no-start decision"
+            )
         if replan_sql is not None or approved_sql is not None:
             if (
-                reconcile_stage != "sql" or attempt is None or not internal_update_only
-                or resume or accept_euid_format_change is not None or preserved_backup is not None
-                or (replan_sql is not None and (
-                    apply or approved_sql is not None or no_commit is not None
-                    or not replan_sql.is_absolute() or replan_sql == plan
-                ))
+                reconcile_stage != "sql"
+                or attempt is None
+                or not internal_update_only
+                or resume
+                or accept_euid_format_change is not None
+                or preserved_backup is not None
+                or (
+                    replan_sql is not None
+                    and (
+                        apply
+                        or approved_sql is not None
+                        or no_commit is not None
+                        or not replan_sql.is_absolute()
+                        or replan_sql == plan
+                    )
+                )
                 or (approved_sql is not None and (not apply or no_commit is None))
             ):
-                raise RecoveryError("Plan and approve SQL separately for the pending in-place attempt")
+                raise RecoveryError(
+                    "Plan and approve SQL separately for the pending in-place attempt"
+                )
         elif reconcile_stage is not None:
             if (
                 not apply
@@ -211,14 +233,22 @@ def migrate(
             if binding_successor is not None:
                 selection = BindingSuccessor.model_validate(_read(binding_successor))
                 runner.reconcile(
-                    _read(plan), attempt=attempt, stage="binding", rollback=no_commit,
-                    binding_successor=selection, dry_run=dry,
+                    _read(plan),
+                    attempt=attempt,
+                    stage="binding",
+                    rollback=no_commit,
+                    binding_successor=selection,
+                    dry_run=dry,
                 )
-                return preview_or_emit({
-                    "status": "planned" if dry else "reconciled",
-                    "stage": "binding", "operation": runner.op, "attempt": attempt,
-                    "successor_release": selection.successor_release,
-                })
+                return preview_or_emit(
+                    {
+                        "status": "planned" if dry else "reconciled",
+                        "stage": "binding",
+                        "operation": runner.op,
+                        "attempt": attempt,
+                        "successor_release": selection.successor_release,
+                    }
+                )
             if replan_sql is not None:
                 proposal = runner.replan_sql(_read(plan), attempt=attempt)
                 if not dry:
@@ -226,13 +256,21 @@ def migrate(
                 return preview_or_emit(proposal)
             if approved_sql is not None:
                 runner.reconcile(
-                    _read(plan), attempt=attempt, stage="sql", rollback=no_commit,
-                    approved_sql=approved_sql, dry_run=dry,
+                    _read(plan),
+                    attempt=attempt,
+                    stage="sql",
+                    rollback=no_commit,
+                    approved_sql=approved_sql,
+                    dry_run=dry,
                 )
-                return preview_or_emit({
-                    "status": "planned" if dry else "reconciled",
-                    "stage": "sql", "operation": runner.op, "attempt": attempt,
-                })
+                return preview_or_emit(
+                    {
+                        "status": "planned" if dry else "reconciled",
+                        "stage": "sql",
+                        "operation": runner.op,
+                        "attempt": attempt,
+                    }
+                )
             if not apply:
                 outcome = runner.prepare()
                 if not dry:
@@ -242,15 +280,23 @@ def migrate(
             if preserved_backup is not None:
                 selection = BackupRecovery.model_validate(_read(preserved_backup))
                 runner.reconcile(
-                    prepared, attempt=attempt, stage="backup", rollback=no_commit,
-                    preserved_backup=selection, dry_run=dry,
+                    prepared,
+                    attempt=attempt,
+                    stage="backup",
+                    rollback=no_commit,
+                    preserved_backup=selection,
+                    dry_run=dry,
                 )
-                return preview_or_emit({
-                    "status": "planned" if dry else "reconciled",
-                    "stage": "backup", "operation": runner.op, "attempt": attempt,
-                    "successor_release": selection.successor_release,
-                    "preserved_count": len(selection.reservations),
-                })
+                return preview_or_emit(
+                    {
+                        "status": "planned" if dry else "reconciled",
+                        "stage": "backup",
+                        "operation": runner.op,
+                        "attempt": attempt,
+                        "successor_release": selection.successor_release,
+                        "preserved_count": len(selection.reservations),
+                    }
+                )
             if dry:
                 return {
                     "dry_run": True,
@@ -330,31 +376,56 @@ def adopt_state(
         payload = _read(handoff)
         if bound_member is not None or binding_plan is not None:
             if (
-                bound_member is None or binding_plan is None or runtime_binding is not None
-                or renamed_member is not None or rename_plan is not None
+                bound_member is None
+                or binding_plan is None
+                or runtime_binding is not None
+                or renamed_member is not None
+                or rename_plan is not None
             ):
                 raise RecoveryError("Select only --bound-member with --binding-plan")
             dry = dry_run_requested()
-            return preview_or_emit(adopt_bound_member(
-                state, payload, BoundMember.model_validate(_read(bound_member)),
-                get_db_config(), actor=actor.actor_subject, plan=binding_plan,
-                apply=apply and not dry, dry_run=dry,
-            ))
+            return preview_or_emit(
+                adopt_bound_member(
+                    state,
+                    payload,
+                    BoundMember.model_validate(_read(bound_member)),
+                    get_db_config(),
+                    actor=actor.actor_subject,
+                    plan=binding_plan,
+                    apply=apply and not dry,
+                    dry_run=dry,
+                )
+            )
         if renamed_member is not None or rename_plan is not None:
-            if runtime_binding is not None or renamed_member is None or rename_plan is None:
+            if (
+                runtime_binding is not None
+                or renamed_member is None
+                or rename_plan is None
+            ):
                 raise RecoveryError(
                     "Use --renamed-member and --rename-plan together without --runtime-binding"
                 )
             dry = dry_run_requested()
-            return preview_or_emit(adopt_renamed_member(
-                state, payload, RenamedMember.model_validate(_read(renamed_member)),
-                get_db_config(), actor=actor.actor_subject, plan=rename_plan,
-                apply=apply and not dry, dry_run=dry,
-            ))
+            return preview_or_emit(
+                adopt_renamed_member(
+                    state,
+                    payload,
+                    RenamedMember.model_validate(_read(renamed_member)),
+                    get_db_config(),
+                    actor=actor.actor_subject,
+                    plan=rename_plan,
+                    apply=apply and not dry,
+                    dry_run=dry,
+                )
+            )
         if payload.get("format") == BOUND_HISTORY:
             raise RecoveryError("Bound history requires explicit bound-member adoption")
-        if payload.get("format") == HISTORY or "archived_member" in payload.get("positions", {}):
-            raise RecoveryError("Rename history requires explicit renamed-member adoption")
+        if payload.get("format") == HISTORY or "archived_member" in payload.get(
+            "positions", {}
+        ):
+            raise RecoveryError(
+                "Rename history requires explicit renamed-member adoption"
+            )
         binding = _read(runtime_binding) if runtime_binding is not None else None
         cfg = get_db_config() if binding is not None else None
         result = {"family": payload["family_id"], "state": str(state)}
